@@ -124,8 +124,11 @@ struct Case {
 }
 
 /// Every row: they differ along the settings the configuration started from, the state the
-/// update names (enabled, disabled), whether either of them names a `Days` at all, and the
-/// day count itself — each published bound of the range and a value well inside it.
+/// update names (enabled, disabled), the day count itself — each published bound of the range
+/// and a value well inside it — and the shape of the bucket name. An `ENABLED` expiration
+/// always names a day count and a `DISABLED` one never does: the pairs that disagree are
+/// refused, which [`super::metadata_record_expiration_pairs`] pins over both requests that
+/// carry a `RecordExpiration`.
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -161,19 +164,19 @@ fn cases() -> Vec<Case> {
             days: Some(MAX_DAYS),
         },
         Case {
-            name: "expiration turned on with no day count named",
+            name: "expiration turned on for a month on a dotted bucket",
             bucket: "journal.update.2026",
             start_expiration: "DISABLED",
             start_days: None,
             expiration: "ENABLED",
-            days: None,
+            days: Some(30),
         },
         Case {
-            name: "a day count dropped while expiration stays on",
+            name: "a long retention turned off",
             bucket: "journal-update-drop-days",
             start_expiration: "ENABLED",
             start_days: Some(90),
-            expiration: "ENABLED",
+            expiration: "DISABLED",
             days: None,
         },
         Case {

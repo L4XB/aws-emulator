@@ -1268,6 +1268,45 @@ pub const DEFAULT_BUCKET_ABAC_STATUS: &str = "Disabled";
 /// its tags ([`crate::service::request_authorization::AddressedTags`]).
 pub const ENABLED_BUCKET_ABAC_STATUS: &str = "Enabled";
 
+/// Whether the TAG-SET writes of a bucket whose ABAC status is `abac_enabled` are barred, and
+/// the refusal they are barred with: the code, the status and the sentence that states the
+/// condition and the operations that do the work instead.
+///
+/// "Sets the tags for a general purpose bucket if attribute based access control (ABAC) is not
+/// enabled for the bucket. When you enable ABAC for a general purpose bucket, you can no
+/// longer use this operation for that bucket and must use the `TagResource` or `UntagResource`
+/// operations instead" — `PutBucketTagging`'s own documentation, and the identical sentence on
+/// `DeleteBucketTagging`. Under ABAC a bucket's tags ARE its access control, so the plane that
+/// replaces a bucket's whole tag set in one call is closed and the tag-level operations take
+/// over: the two WRITES of that plane are barred, while the READ of it keeps reporting the
+/// tags the bucket carries (`GetBucketTagging` publishes no such condition, and the tags are
+/// what an ABAC policy is written against).
+///
+/// The refusal is [`BAD_REQUEST_CODE`] at [`TAG_REJECTION_STATUS`] — the request is one this
+/// bucket cannot be asked at all, whatever tag set it carries — under the FIXED sentence S3
+/// states for the condition ([`TAGGING_UNDER_ABAC_MESSAGE`]).
+///
+/// ONE reading, and one sentence, for both writes: the sentence names the tag-level operation
+/// of each direction, so neither write words the condition its own way.
+pub fn bucket_tagging_write_barred_by_abac(
+    abac_enabled: bool,
+) -> Option<(&'static str, u16, &'static str)> {
+    abac_enabled.then_some((
+        BAD_REQUEST_CODE,
+        TAG_REJECTION_STATUS,
+        TAGGING_UNDER_ABAC_MESSAGE,
+    ))
+}
+
+/// The sentence S3 refuses a tag-set write of a bucket under ABAC with: FIXED text naming the
+/// state the bucket is in and the tag-level operation each direction of the work is served by,
+/// with nothing of the request in it — neither the bucket nor the tag set, and not which of
+/// the two writes was refused. Recorded behaviour.
+pub const TAGGING_UNDER_ABAC_MESSAGE: &str =
+    "This S3 general purpose bucket has attribute-based access control (ABAC) enabled. To add \
+     tags to this bucket, initiate a TagResource request. To delete tags from this bucket, \
+     initiate an UntagResource request.";
+
 /// How many ownership control rules this emulator records for one bucket.
 ///
 /// NOT a fidelity claim: `OwnershipControlsRules` carries no `@length` in the model
@@ -1987,6 +2026,38 @@ pub const INVALID_REQUEST_CODE: &str = "InvalidRequest";
 /// ([`MALFORMED_XML_CODE`], which is what a document that does not validate is refused with).
 pub const METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE: &str = TERSE_INVALID_REQUEST_MESSAGE;
 
+/// The limits the tag set a CREATE states is judged against: a BUCKET's, with the sentence S3
+/// states the reserved-prefix refusal in on that path.
+///
+/// Same resource and so the same count and the same count sentence as
+/// [`super::BUCKET_TAG_SET_LIMITS`]; what differs is the wording of ONE refusal, which the two
+/// paths state differently — recorded behaviour. "An array of tags that you can apply to the
+/// bucket that you're creating" (`CreateBucketConfiguration$Tags`) is the caller's own tag set,
+/// and a key of it in the namespace AWS keeps for itself is reported as the USER-DEFINED key it
+/// is, with the prefix quoted and what to do about it
+/// ([`USER_DEFINED_RESERVED_TAG_KEY_MESSAGE`]).
+pub const CREATED_BUCKET_TAG_SET_LIMITS: super::TagSetLimits = super::TagSetLimits {
+    max_tags: super::MAX_TAGS_PER_BUCKET,
+    too_many_tags_message: super::TOO_MANY_BUCKET_TAGS_MESSAGE,
+    reserved_key_prefix_message: USER_DEFINED_RESERVED_TAG_KEY_MESSAGE,
+};
+
+/// The `<Message>` S3 sends for a tag key in the reserved namespace among the `Tags` a
+/// `CreateBucket` states.
+///
+/// FIXED text with no variable part: it quotes the reservation itself
+/// ([`super::RESERVED_TAG_KEY_PREFIX`], which the assertion below pins it to) and names
+/// neither the key the request carried nor the bucket it would have created.
+pub const USER_DEFINED_RESERVED_TAG_KEY_MESSAGE: &str =
+    "User-defined tag keys can't start with \"aws:\". This prefix is reserved for system \
+     tags. Remove \"aws:\" from your tag keys and try again.";
+
+// The sentence quotes the reserved prefix, so it is only correct for that prefix.
+const _: () = assert!(
+    matches!(super::RESERVED_TAG_KEY_PREFIX.as_bytes(), b"aws:"),
+    "the create's reserved-key sentence quotes the published reserved prefix"
+);
+
 /// The TERSE `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] where the refusal states
 /// nothing but that the request, as given, is not one it can carry out.
 ///
@@ -1997,6 +2068,31 @@ pub const METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE: &str = TERSE_INVALID_R
 /// ([`METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE`]) and a continuation token outside the
 /// bounds the shape carrying it publishes — so neither can word it its own way.
 pub const TERSE_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
+
+/// The code S3 answers a V1 S3 Metadata table call addressed to a bucket whose metadata
+/// configuration is a V2 one, and the status that code is rendered with.
+///
+/// "You can use the V2 `GetBucketMetadataConfiguration` API operation with V1 or V2 metadata
+/// table configurations. However, if you try to use the V1
+/// `GetBucketMetadataTableConfiguration` API operation with V2 configurations, you will
+/// receive an HTTP 405 Method Not Allowed error" — `GetBucketMetadataTableConfiguration`'s own
+/// documentation, and the identical sentence on `DeleteBucketMetadataTableConfiguration`. The
+/// V1 surface is closed over a V2 configuration: the configuration exists, so the call is
+/// neither a bucket that is not there nor a configuration that is not there, and the V2
+/// operations are what reach it.
+pub const V1_METADATA_APIS_NOT_ALLOWED_CODE: &str = "V1APIsNotAllowed";
+/// See [`V1_METADATA_APIS_NOT_ALLOWED_CODE`] — the status that sentence publishes.
+pub const V1_METADATA_APIS_NOT_ALLOWED_STATUS: u16 = 405;
+/// See [`V1_METADATA_APIS_NOT_ALLOWED_CODE`]: FIXED text stating the condition and the V2
+/// operation that reaches a V2 configuration instead — `v2_operation`, the counterpart of the
+/// V1 call that was made — with nothing of the request in it: it names neither the bucket nor
+/// the configuration.
+pub fn v1_metadata_apis_not_allowed_message(v2_operation: &str) -> String {
+    format!(
+        "V1 API operations aren't supported for V2 metadata configurations. Use the V2 \
+         {v2_operation} API operation instead."
+    )
+}
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a metadata table whose
 /// encryption names the KMS algorithm and no key ARN beside it.
@@ -3017,12 +3113,32 @@ pub const MAX_BUCKET_POLICY_BYTES: usize = 20 * 1024;
 ///
 /// Fixed text stating the PUBLISHED limit the document was judged against and nothing of the
 /// request: the number of bytes this one request carried is not part of the sentence, and
-/// neither is any member path.
+/// neither is any member path. It states the document it judged as the NORMALISED one, which
+/// is what [`normalized_bucket_policy_bytes`] measures.
 pub fn bucket_policy_too_large_message() -> String {
     format!(
         "Normalized policy document exceeds the maximum allowed size of \
          {MAX_BUCKET_POLICY_BYTES} bytes"
     )
+}
+
+/// How many bytes a submitted bucket policy is judged against [`MAX_BUCKET_POLICY_BYTES`]:
+/// the document's bytes with the insignificant whitespace between its JSON tokens dropped.
+///
+/// The whitespace between a document's tokens says nothing about the policy the document
+/// expresses — "the whitespace BETWEEN the document's JSON tokens is gone" is already how a
+/// stored policy is RENDERED ([`stored_bucket_policy`]) — so it is no part of the document
+/// the published ceiling bounds: a policy a caller indented is judged by the grant it states,
+/// and one past the ceiling with that whitespace gone is refused however it was spelled. The
+/// normalisation is the tree's one reading of insignificant JSON whitespace
+/// (`service_common::json_document::minified`), so the bytes counted here and the bytes a read
+/// reports cannot drift apart on what whitespace is.
+///
+/// Only the whitespace: nothing else about the text is rewritten to measure it — not the
+/// member order, not a one-element list, not an account principal's spelling — because those
+/// rewrites are what a READ of the stored policy reports and not what the caller submitted.
+pub fn normalized_bucket_policy_bytes(policy: &str) -> usize {
+    ::service_common::json_document::minified(policy).len()
 }
 
 /// The statements `policy` carries, or `None` when the document is not a JSON object with
@@ -3207,29 +3323,89 @@ pub(super) fn principal_names_wildcard(principal: &::serde_json::Value) -> bool 
     }
 }
 
-/// Whether `statement`'s `Condition` holds its grant back from the public: it restricts
-/// one of [`PUBLIC_ACCESS_RESTRICTING_CONDITION_KEYS`] to FIXED values, which is what the
+/// Whether `statement`'s `Condition` holds its grant back from the public: it REQUIRES one of
+/// [`PUBLIC_ACCESS_RESTRICTING_CONDITION_KEYS`] to match FIXED values, which is what the
 /// guide requires — a key whose operand names every value it could take (the bare
 /// wildcard, or the whole address space for `aws:SourceIp`) leaves the grant public, and a
 /// list restricts only while every value in it is fixed.
+///
+/// A clause restricts only when its OPERATOR makes the match a REQUIREMENT
+/// ([`operator_requires_a_match`]): a clause that is satisfied by a request carrying no value
+/// for the key at all — the `IfExists` spelling of an operator, a `ForAllValues:` qualified
+/// one, a `Null` check, a negated operator — admits callers the key says nothing about, so it
+/// holds nothing back from the public however fixed the values it names are.
 pub(super) fn condition_restricts_principals(
     statement: &::serde_json::Map<String, ::serde_json::Value>,
 ) -> bool {
     let Some(condition) = statement.get("Condition").and_then(::serde_json::Value::as_object) else {
         return false;
     };
-    condition.values().any(|operands| {
-        operands
-            .as_object()
-            .into_iter()
-            .flatten()
-            .any(|(key, values)| {
-                let key = key.to_ascii_lowercase();
-                PUBLIC_ACCESS_RESTRICTING_CONDITION_KEYS.contains(&key.as_str())
-                    && names_fixed_values(&key, values)
-            })
+    condition.iter().any(|(operator, operands)| {
+        operator_requires_a_match(operator)
+            && operands
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(key, values)| {
+                    let key = key.to_ascii_lowercase();
+                    PUBLIC_ACCESS_RESTRICTING_CONDITION_KEYS.contains(&key.as_str())
+                        && names_fixed_values(&key, values)
+                })
     })
 }
+
+/// Whether a `Condition` OPERATOR makes the clause under it a REQUIREMENT the request has to
+/// meet — which is what a clause has to be to hold a grant back from the public.
+///
+/// An operator is written `[ForAllValues:|ForAnyValue:]<Operator>[IfExists]` (IAM, *Condition
+/// operators* and *Multivalued context keys*). Three spellings are satisfied by a request that
+/// carries NO value for the key, so they add no requirement at all:
+///
+/// * `...IfExists` — "if the policy key is present in the context of the request, process the
+///   key as specified in the policy. If the key is not present, evaluate the condition element
+///   as true";
+/// * `ForAllValues:` — it "returns true if there are no context keys in the request", so a
+///   caller presenting none satisfies it;
+/// * `Null` — it tests whether the key is present rather than what it is.
+///
+/// A NEGATED operator (`StringNotEquals`, `ArnNotLike`, `NotIpAddress` and their siblings — no
+/// positive operator's name carries `Not`) admits every value the key does NOT take, which is
+/// not a set of fixed values either. `ForAnyValue:` is left a requirement: it "returns true if
+/// at least one value matches", so a request carrying no value fails it.
+///
+/// Compared case-insensitively, the way an operator's own name is read.
+fn operator_requires_a_match(operator: &str) -> bool {
+    let (qualifier, bare) = match operator.split_once(SET_QUALIFIER_SEPARATOR) {
+        Some((qualifier, bare)) => (Some(qualifier), bare),
+        None => (None, operator),
+    };
+    if qualifier.is_some_and(|qualifier| qualifier.eq_ignore_ascii_case(FOR_ALL_VALUES_QUALIFIER)) {
+        return false;
+    }
+    let bare = bare.to_ascii_lowercase();
+    !bare.ends_with(IF_EXISTS_SUFFIX)
+        && !bare.contains(NEGATED_OPERATOR_INFIX)
+        && bare != NULL_OPERATOR
+}
+
+/// What separates the set qualifier of a condition operator from the operator itself
+/// (`ForAllValues:StringEquals`).
+const SET_QUALIFIER_SEPARATOR: char = ':';
+
+/// The set qualifier that is satisfied by a request carrying no value for the key —
+/// see [`operator_requires_a_match`].
+const FOR_ALL_VALUES_QUALIFIER: &str = "ForAllValues";
+
+/// The operator suffix that makes a clause hold when the key is absent, folded to lower case
+/// the way [`operator_requires_a_match`] compares.
+const IF_EXISTS_SUFFIX: &str = "ifexists";
+
+/// What every NEGATED condition operator's name carries and no positive one does, folded the
+/// same way.
+const NEGATED_OPERATOR_INFIX: &str = "not";
+
+/// The operator that tests a key's PRESENCE rather than its value, folded the same way.
+const NULL_OPERATOR: &str = "null";
 
 /// Whether a condition key's operand names fixed values: a single fixed value, or a
 /// non-empty list of them.

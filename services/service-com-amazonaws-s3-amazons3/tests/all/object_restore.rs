@@ -98,13 +98,12 @@ async fn restore_object(
     .await
 }
 
-/// Where a row names the retrieval tier: both `RestoreRequest$Tier` and
-/// `GlacierJobParameters$Tier` name it, and a request that names neither takes the
-/// documented default.
+/// Where a row names the retrieval tier: `GlacierJobParameters$Tier` names it for a regular
+/// restore of an archived object, and a request that names none takes the documented default.
+/// The container's OWN `Tier` is the SELECT job's member and is refused on a regular restore,
+/// which [`super::restore_request_member_rules`] pins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TierNamedIn {
-    /// `<Tier>` directly inside the container.
-    Request(&'static str),
     /// `<GlacierJobParameters><Tier>` — "S3 Glacier related parameters pertaining to this
     /// job".
     GlacierJobParameters(&'static str),
@@ -116,7 +115,7 @@ impl TierNamedIn {
     /// The tier this names, if any — what the row expects the restore to be processed at.
     fn tier(self) -> Option<&'static str> {
         match self {
-            Self::Request(tier) | Self::GlacierJobParameters(tier) => Some(tier),
+            Self::GlacierJobParameters(tier) => Some(tier),
             Self::Nothing => None,
         }
     }
@@ -130,7 +129,6 @@ fn restore_payload(days: Option<i32>, tier: TierNamedIn) -> String {
         body.push_str(&format!("<Days>{days}</Days>"));
     }
     match tier {
-        TierNamedIn::Request(tier) => body.push_str(&format!("<Tier>{tier}</Tier>")),
         TierNamedIn::GlacierJobParameters(tier) => body.push_str(&format!(
             "<GlacierJobParameters><Tier>{tier}</Tier></GlacierJobParameters>"
         )),
@@ -198,24 +196,24 @@ type RestoreRow = (&'static str, &'static str, &'static str, i32, TierNamedIn);
 ///
 /// The rows differ along what the initiate-and-report rule generalises over: which archive
 /// storage class the object is in (both values of [`ARCHIVED_STORAGE_CLASSES`]), how long
-/// the copy lives (a day, a week, a month, a year), where the retrieval tier is named (the
-/// container, the Glacier job parameters, nowhere) and the shape of the key (a flat name, a
+/// the copy lives (a day, a week, a month, a year), whether the retrieval tier is named (in
+/// the Glacier job parameters, or nowhere at all) and the shape of the key (a flat name, a
 /// prefixed one, a deep path, one with dots).
 fn restore_rows() -> Vec<RestoreRow> {
     vec![
         (
-            "glacier, one day, Expedited named in the container",
+            "glacier, one day, Expedited named in the Glacier job parameters",
             "flat-key",
             "GLACIER",
             1,
-            TierNamedIn::Request("Expedited"),
+            TierNamedIn::GlacierJobParameters("Expedited"),
         ),
         (
-            "deep archive, a week, Standard named in the container",
+            "deep archive, a week, Standard named in the Glacier job parameters",
             "archive/weekly.bin",
             "DEEP_ARCHIVE",
             7,
-            TierNamedIn::Request("Standard"),
+            TierNamedIn::GlacierJobParameters("Standard"),
         ),
         (
             "glacier, a year, Bulk named in the Glacier job parameters",
@@ -418,7 +416,7 @@ async fn restoring_an_object_that_is_not_archived_is_refused_for_its_storage_cla
             &key,
             "",
             &[],
-            &restore_payload(Some(1), TierNamedIn::Request("Standard")),
+            &restore_payload(Some(1), TierNamedIn::GlacierJobParameters("Standard")),
         )
         .await;
         assert_eq!(
@@ -464,7 +462,7 @@ async fn a_restore_while_one_is_in_progress_is_refused_and_a_later_one_restates_
         "twice",
         "",
         &[],
-        &restore_payload(Some(1), TierNamedIn::Request("Standard")),
+        &restore_payload(Some(1), TierNamedIn::GlacierJobParameters("Standard")),
     )
     .await;
     assert_eq!(
@@ -482,7 +480,7 @@ async fn a_restore_while_one_is_in_progress_is_refused_and_a_later_one_restates_
         "twice",
         "",
         &[],
-        &restore_payload(Some(1), TierNamedIn::Request("Standard")),
+        &restore_payload(Some(1), TierNamedIn::GlacierJobParameters("Standard")),
     )
     .await;
     assert_eq!(
@@ -519,7 +517,7 @@ async fn a_restore_while_one_is_in_progress_is_refused_and_a_later_one_restates_
         "twice",
         "",
         &[],
-        &restore_payload(Some(10), TierNamedIn::Request("Bulk")),
+        &restore_payload(Some(10), TierNamedIn::GlacierJobParameters("Bulk")),
     )
     .await;
     assert_eq!(
@@ -570,7 +568,7 @@ async fn a_restore_belongs_to_the_object_version_it_names() {
         "versioned",
         &format!("&versionId={older}"),
         &[],
-        &restore_payload(Some(2), TierNamedIn::Request("Standard")),
+        &restore_payload(Some(2), TierNamedIn::GlacierJobParameters("Standard")),
     )
     .await;
     assert_eq!(
@@ -636,7 +634,7 @@ async fn a_restore_this_emulator_cannot_serve_answers_what_is_wrong_with_it() {
         .header("x-amz-version-id")
         .expect("a delete on a versioned bucket must mint the marker's version id");
 
-    let a_day = restore_payload(Some(1), TierNamedIn::Request("Standard"));
+    let a_day = restore_payload(Some(1), TierNamedIn::GlacierJobParameters("Standard"));
     let rows: Vec<RefusalRow> = vec![
         RefusalRow {
             case: "a bucket this emulator does not hold",
@@ -710,7 +708,7 @@ async fn a_restore_this_emulator_cannot_serve_answers_what_is_wrong_with_it() {
             key: "archived",
             query: String::new(),
             headers: Vec::new(),
-            payload: restore_payload(None, TierNamedIn::Request("Standard")),
+            payload: restore_payload(None, TierNamedIn::GlacierJobParameters("Standard")),
             status: 400,
             code: "MalformedXML",
             message: Some(MALFORMED_XML_MESSAGE),
@@ -721,7 +719,7 @@ async fn a_restore_this_emulator_cannot_serve_answers_what_is_wrong_with_it() {
             key: "archived",
             query: String::new(),
             headers: Vec::new(),
-            payload: restore_payload(Some(0), TierNamedIn::Request("Standard")),
+            payload: restore_payload(Some(0), TierNamedIn::GlacierJobParameters("Standard")),
             status: 400,
             code: "InvalidArgument",
             // S3's own sentence for a lifetime below one day: fixed text that states the
@@ -734,7 +732,7 @@ async fn a_restore_this_emulator_cannot_serve_answers_what_is_wrong_with_it() {
             key: "archived",
             query: String::new(),
             headers: Vec::new(),
-            payload: restore_payload(Some(-5), TierNamedIn::Request("Standard")),
+            payload: restore_payload(Some(-5), TierNamedIn::GlacierJobParameters("Standard")),
             status: 400,
             code: "InvalidArgument",
             message: Some("restoration days should be at least 1"),
@@ -748,7 +746,7 @@ async fn a_restore_this_emulator_cannot_serve_answers_what_is_wrong_with_it() {
             key: "archived",
             query: String::new(),
             headers: Vec::new(),
-            payload: restore_payload(Some(i32::MAX), TierNamedIn::Request("Standard")),
+            payload: restore_payload(Some(i32::MAX), TierNamedIn::GlacierJobParameters("Standard")),
             status: 400,
             code: "InvalidArgument",
             message: Some(
@@ -884,7 +882,7 @@ async fn a_second_restore_is_served_only_for_a_faster_tier() {
             &key,
             "",
             &[],
-            &restore_payload(Some(1), TierNamedIn::Request(running)),
+            &restore_payload(Some(1), TierNamedIn::GlacierJobParameters(running)),
         )
         .await;
         assert_eq!(
@@ -904,7 +902,7 @@ async fn a_second_restore_is_served_only_for_a_faster_tier() {
             &key,
             "",
             &[],
-            &restore_payload(None, TierNamedIn::Request(asked)),
+            &restore_payload(None, TierNamedIn::GlacierJobParameters(asked)),
         )
         .await;
         match served {
@@ -973,7 +971,7 @@ async fn an_upgraded_retrieval_is_not_due_later_than_the_one_it_upgrades() {
         "archived",
         "",
         &[],
-        &restore_payload(Some(1), TierNamedIn::Request("Bulk")),
+        &restore_payload(Some(1), TierNamedIn::GlacierJobParameters("Bulk")),
     )
     .await;
     assert_eq!(
@@ -988,7 +986,7 @@ async fn an_upgraded_retrieval_is_not_due_later_than_the_one_it_upgrades() {
         "archived",
         "",
         &[],
-        &restore_payload(None, TierNamedIn::Request("Standard")),
+        &restore_payload(None, TierNamedIn::GlacierJobParameters("Standard")),
     )
     .await;
     assert_eq!(

@@ -280,6 +280,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
             }
         }
 
+        // The member that names the tier of the OTHER kind of request this operation serves.
+        // `RestoreRequest` is one container for two jobs, and each member belongs to one of
+        // them: "the `Days` element is required for regular restores, and must not be provided
+        // for select requests" (`RestoreRequest$Days`) states that division for the lifetime,
+        // and `GlacierJobParameters` — "S3 Glacier related parameters pertaining to this job"
+        // — is where a REGULAR restore of an archived object states the retrieval tier. The
+        // container's own `Tier` therefore belongs to the select job beside the `Type`, the
+        // `SelectParameters` and the `OutputLocation` refused just above, so a regular restore
+        // carrying it is a document the published schema does not admit — whatever tier it
+        // names, since every value the enum publishes is a retrieval option of some class.
+        // That is what `MalformedXML` reports (HTTP 400), under that code's own fixed
+        // published sentence, and nothing is recorded: no restore is started.
+        //
+        // Recorded behaviour, and it is the SCHEMA refusal rather than the request-content one:
+        // the archive restore that names this member is recorded answering the same code and
+        // fixed sentence every document this service cannot read against its published schema
+        // earns, which is what [`crate::state::MALFORMED_XML_MESSAGE`] carries.
+        if input
+            .restore_request
+            .as_ref()
+            .is_some_and(|request| request.tier.is_some())
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                crate::state::MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store nothing can be restored and nothing can be reported about
             // the object, and the one modelled error here would be a false statement about
@@ -351,21 +380,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
         let now = ::std::time::SystemTime::now();
 
         // "When restoring an archived object, you can specify one of the following data
-        // access tier options in the Tier element of the request body", and
-        // `GlacierJobParameters$Tier` names the same tier for a Glacier job — so either
-        // container may carry it, and a request that names neither takes the documented
-        // default. Both target the `Tier` enum, so the boundary validator has already
-        // refused anything outside its values.
+        // access tier options" — `GlacierJobParameters$Tier` is where a regular restore names
+        // it (the container's own `Tier` is the select job's and is refused above), and a
+        // request that names none takes the documented default. The member targets the `Tier`
+        // enum, so the boundary validator has already refused anything outside its values.
         let tier = input
             .restore_request
             .as_ref()
             .and_then(|request| {
-                request.tier.clone().or_else(|| {
-                    request
-                        .glacier_job_parameters
-                        .as_ref()
-                        .map(|parameters| parameters.tier.clone())
-                })
+                request
+                    .glacier_job_parameters
+                    .as_ref()
+                    .map(|parameters| parameters.tier.clone())
             })
             .unwrap_or_else(|| crate::state::DEFAULT_RESTORE_TIER.to_string());
 
@@ -386,25 +412,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
             ));
         }
 
+        // The lifetime this request STATES, read before the retrieval in progress is judged:
+        // what a second restore may change about a running retrieval is the tier alone, so the
+        // lifetime it states is part of that decision.
+        let stated_days = input
+            .restore_request
+            .as_ref()
+            .and_then(|request| request.days);
+
         // The restore IN PROGRESS on the addressed version, judged against the clock: a
         // retrieval that has fallen due is not in progress, and one whose temporary copy has
         // since expired left the version archived again — both are versions a fresh restore
         // may be initiated on.
         //
-        // A retrieval that IS running may still be moved to a FASTER tier: "you can upgrade
-        // the speed of your restore while it is in progress" by issuing a second restore
-        // request naming a faster tier (Amazon S3 User Guide, *Upgrading the speed of an
-        // in-progress restore*), and only Expedited over Standard over Bulk is faster
-        // ([`RETRIEVAL_TIERS_FASTEST_FIRST`]). So a request for the same tier or a slower one
-        // asks for the retrieval that is already running, which is what
-        // `RestoreAlreadyInProgress` reports, and one for a faster tier is served: it states
-        // the retrieval afresh at that tier.
+        // A retrieval that IS running may be moved to a FASTER tier and to nothing else: "you
+        // can upgrade the speed of your restore while it is in progress" by issuing a second
+        // restore request naming a faster tier (Amazon S3 User Guide, *Upgrading the speed of
+        // an in-progress restore*), and only Expedited over Standard over Bulk is faster
+        // ([`RETRIEVAL_TIERS_FASTEST_FIRST`]). So an upgrade changes HOW FAST the copy arrives
+        // and may not restate how long it LIVES: a request for the same tier or a slower one,
+        // and one that also states a different lifetime, both ask for the retrieval that is
+        // already running to be something other than it is, which is what
+        // `RestoreAlreadyInProgress` reports. A request for a faster tier that restates the
+        // running lifetime, or states none at all, is served: it states that retrieval afresh
+        // at that tier.
         let running = object
             .restore
             .as_ref()
             .filter(|restore| restore.in_progress_at(now));
         if let Some(running) = running {
-            if !is_faster_retrieval(&tier, &running.tier) {
+            if !is_faster_retrieval(&tier, &running.tier)
+                || stated_days.is_some_and(|days| days != running.days)
+            {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::RESTORE_ALREADY_IN_PROGRESS_CODE,
                     crate::state::RESTORE_ALREADY_IN_PROGRESS_STATUS,
@@ -425,10 +464,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
         // with. A request that UPGRADES the tier of a running retrieval is the exception: it
         // changes how fast the copy arrives rather than how long it lives, so one naming no
         // lifetime keeps the lifetime the restore it upgrades was stated with.
-        let stated_days = input
-            .restore_request
-            .as_ref()
-            .and_then(|request| request.days);
         let Some(days) = stated_days.or(upgrading.map(|(days, _)| days)) else {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_XML_CODE,

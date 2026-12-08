@@ -969,17 +969,18 @@ pub(super) fn validate_lifecycle_filter(
     let tags: Vec<crate::ops::types::Tag> = lifecycle_filter_tags(filter).cloned().collect();
     for tag in &tags {
         // The published bounds every tag of this service is judged by
-        // ([`MAX_TAG_KEY_CHARS`] and [`MAX_TAG_VALUE_CHARS`]), so a predicate cannot name a
-        // tag no object could carry. The key's floor is one character — `Tag$Key` targets
-        // `ObjectKey`, `length {min 1}` — and the value's is none.
-        let key_chars = tag.key.chars().count();
+        // ([`MAX_TAG_KEY_CHARS`] and [`MAX_TAG_VALUE_CHARS`]), counted in the units the
+        // service counts tag text in ([`super::tag_text_length`]), so a predicate cannot
+        // name a tag no object could carry. The key's floor is one character — `Tag$Key`
+        // targets `ObjectKey`, `length {min 1}` — and the value's is none.
+        let key_chars = super::tag_text_length(&tag.key);
         if key_chars == 0 || key_chars > MAX_TAG_KEY_CHARS {
             return Err(Rejection::TagKeyOutsideBounds {
                 rule: position,
                 chars: key_chars,
             });
         }
-        let value_chars = tag.value.chars().count();
+        let value_chars = super::tag_text_length(&tag.value);
         if value_chars > MAX_TAG_VALUE_CHARS {
             return Err(Rejection::TagValueTooLong {
                 rule: position,

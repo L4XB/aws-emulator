@@ -296,10 +296,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a client error whatever the bucket's state, so both are judged before the
         // store is read — and the size check is what keeps the stored policy bounded. The
         // sentence states the published ceiling and nothing of the request
-        // ([`crate::state::bucket_policy_too_large_message`]); the document is measured as
-        // it arrived, which is the size S3 judges for a document carrying no superfluous
-        // whitespace.
-        if input.policy.len() > crate::state::MAX_BUCKET_POLICY_BYTES {
+        // ([`crate::state::bucket_policy_too_large_message`]).
+        //
+        // What is MEASURED is the document NORMALISED: the whitespace between its JSON tokens
+        // is insignificant to the policy it expresses, so S3 judges the document with that
+        // whitespace dropped — a caller that indents its policy is not charged for the
+        // indentation, and a document past the ceiling once it is gone is refused however it
+        // was spelled. That is the whole of the normalisation
+        // ([`crate::state::normalized_bucket_policy_bytes`]); nothing else about the text is
+        // rewritten to measure it.
+        if crate::state::normalized_bucket_policy_bytes(&input.policy)
+            > crate::state::MAX_BUCKET_POLICY_BYTES
+        {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,

@@ -764,13 +764,28 @@ pub const MAX_TAGS_PER_BUCKET: usize = 50;
 /// object's.
 pub const MAX_TAGS_PER_OBJECT: usize = 10;
 
-/// The longest tag key a tag set may carry, in Unicode characters.
+/// The longest tag key a tag set may carry, counted the way [`tag_text_length`] counts a
+/// tag's text.
 ///
 /// Same source as [`MAX_TAGS_PER_BUCKET`], and the same bound for an object's tag set. The
 /// model constrains the other end of the key — `Tag$Key` targets `ObjectKey`,
 /// `length {min 1}` (`smithy_query(query="shape",shape="Tag")`) — so an empty key is
 /// already refused at the boundary, before any handler runs.
 pub const MAX_TAG_KEY_CHARS: usize = 128;
+
+/// The LENGTH a tag key or value is judged against the published bounds by: its UTF-16 code
+/// units.
+///
+/// The published restrictions state the bounds in "Unicode characters", and a character
+/// OUTSIDE the Basic Multilingual Plane — a supplementary-plane letter — is one Unicode
+/// scalar value written as a SURROGATE PAIR, two UTF-16 code units. AWS measures tag text in
+/// those units, so such a letter counts twice against the bound and a key or value that is
+/// within the bound by scalar values can be past it. Recorded behaviour, and the one place
+/// the length of tag text is decided, so every bound on a tag key or value — a tag set's and
+/// a configuration filter's tag predicate alike — counts it the same way.
+pub fn tag_text_length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
 
 /// The sentence S3 refuses a tag key outside [`MAX_TAG_KEY_CHARS`] and its floor of one
 /// character with, stating the published bounds rather than echoing the key.
@@ -784,7 +799,8 @@ pub fn tag_key_bounds_message() -> String {
     format!("A Tag's Key must be a length between 1 and {MAX_TAG_KEY_CHARS}.")
 }
 
-/// The longest tag value a tag set may carry, in Unicode characters.
+/// The longest tag value a tag set may carry, counted the way [`tag_text_length`] counts a
+/// tag's text.
 ///
 /// Same source as [`MAX_TAG_KEY_CHARS`]. `Tag$Value` targets the unconstrained `Value`
 /// string, so nothing refuses an over-long value before this check.
@@ -912,7 +928,9 @@ pub struct TagSetLimits {
     /// Part of the limits for the reason [`Self::too_many_tags_message`] is: a BUCKET tag
     /// set is refused as a write of a system tag
     /// ([`SYSTEM_TAGS_NOT_BY_REQUESTER_MESSAGE`]), an OBJECT tag set as a key carrying the
-    /// reserved prefix ([`RESERVED_TAG_KEY_PREFIX_MESSAGE`]).
+    /// reserved prefix ([`RESERVED_TAG_KEY_PREFIX_MESSAGE`]), and the tag set a CREATE states
+    /// as a user-defined key in the reserved namespace
+    /// ([`CREATED_BUCKET_TAG_SET_LIMITS`]).
     pub reserved_key_prefix_message: &'static str,
 }
 
@@ -955,408 +973,6 @@ pub const OBJECT_TAG_SET_LIMITS: TagSetLimits = TagSetLimits {
     too_many_tags_message: TOO_MANY_OBJECT_TAGS_MESSAGE,
     reserved_key_prefix_message: RESERVED_TAG_KEY_PREFIX_MESSAGE,
 };
-
-/// Which published restriction a tag set breaks.
-///
-/// Each variant is one of the published restrictions on a tag set, or the key-uniqueness
-/// the set itself has. AWS answers every one of them with `InvalidTag`, which this
-/// service's model does not declare as a shape
-/// (`smithy_query(query="operation",operation="PutBucketTagging")` and the same query for
-/// `PutObjectTagging` both report `errors: []`), so the caller renders it through the
-/// framework's refusal channel — never as a success and never as a 501.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TagSetRejectionCause {
-    /// The tag set carries more tags than its resource's [`TagSetLimits::max_tags`].
-    TooManyTags { count: usize },
-    /// A tag carries an EMPTY key. `Tag$Key` targets `ObjectKey`, `length {min 1}`
-    /// (`smithy_query(query="shape",shape="Tag")`), so the modelled `Tagging` container
-    /// can never carry one — but a tag set that arrives as the URL-encoded
-    /// `x-amz-tagging` header is not a modelled `Tag` list, so this is where such a pair
-    /// is caught (see [`tag_set_from_header`]).
-    EmptyKey,
-    /// A key is longer than [`MAX_TAG_KEY_CHARS`] Unicode characters.
-    KeyTooLong { chars: usize },
-    /// A value is longer than [`MAX_TAG_VALUE_CHARS`] Unicode characters.
-    ValueTooLong { key: String, chars: usize },
-    /// Two tags in one set name the same key, so the set is not a key/value mapping.
-    DuplicateKey { key: String },
-    /// A key begins with the prefix AWS keeps for the tags it generates itself
-    /// ([`RESERVED_TAG_KEY_PREFIX`]), which a caller may therefore not write.
-    ReservedKeyPrefix { key: String },
-    /// A key or a value carries a character outside the published class every tag set
-    /// shares ([`tag_text_is_allowed`]).
-    DisallowedCharacter {
-        /// Which half of the tag carries it ([`TAG_KEY_FIELD`], [`TAG_VALUE_FIELD`]).
-        field: &'static str,
-        /// The character the published class does not allow.
-        character: char,
-    },
-}
-
-/// Why a tag set cannot be stored on a resource: the restriction it breaks, the limits it
-/// was judged against — so the refusal names the resource and the bound — and the TAG the
-/// refusal is about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TagSetRejection {
-    /// The limits the set was judged against.
-    pub limits: TagSetLimits,
-    /// The restriction it breaks.
-    pub cause: TagSetRejectionCause,
-    /// The tag the restriction refused, or `None` for a restriction on the SET rather than
-    /// on one of its tags.
-    ///
-    /// What the error document names the refusal by ([`TagSetRejection::tag_key`] and
-    /// [`TagSetRejection::tag_value`] read it), because every sentence S3 states for a tag
-    /// is fixed text that names no tag: the envelope is the only place a refused set says
-    /// WHICH of its tags the caller must change.
-    pub tag: Option<ResourceTag>,
-}
-
-impl std::fmt::Display for TagSetRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let TagSetLimits {
-            too_many_tags_message,
-            reserved_key_prefix_message,
-            ..
-        } = self.limits;
-        match &self.cause {
-            // The sentence this resource's tagging path states for a set past its published
-            // maximum: fixed text naming the bound the set was judged against, never the
-            // count the request carried.
-            TagSetRejectionCause::TooManyTags { .. } => {
-                write!(f, "{too_many_tags_message}")
-            }
-            TagSetRejectionCause::EmptyKey | TagSetRejectionCause::KeyTooLong { .. } => {
-                write!(f, "{INVALID_TAG_KEY_MESSAGE}")
-            }
-            TagSetRejectionCause::ValueTooLong { .. } => {
-                write!(f, "{INVALID_TAG_VALUE_MESSAGE}")
-            }
-            // Which half of the tag carried the character is what decides which of the two
-            // sentences S3 states; the character itself is not in either of them.
-            TagSetRejectionCause::DisallowedCharacter { field, .. } => {
-                let message = if *field == TAG_KEY_FIELD {
-                    INVALID_TAG_KEY_MESSAGE
-                } else {
-                    INVALID_TAG_VALUE_MESSAGE
-                };
-                write!(f, "{message}")
-            }
-            TagSetRejectionCause::DuplicateKey { .. } => {
-                write!(f, "Cannot provide multiple Tags with the same key")
-            }
-            // The sentence this resource's tagging path states for the reservation, which
-            // is fixed text: the key that carried the prefix is a variable part of the
-            // ENVELOPE ([`TagSetRejection::tag_key`]) rather than of the message.
-            TagSetRejectionCause::ReservedKeyPrefix { .. } => {
-                write!(f, "{reserved_key_prefix_message}")
-            }
-        }
-    }
-}
-
-/// Which half of a tag [`TagSetRejectionCause::DisallowedCharacter`] names, for the KEY.
-pub const TAG_KEY_FIELD: &str = "Tag.Key";
-
-/// Which half of a tag [`TagSetRejectionCause::DisallowedCharacter`] names, for the VALUE.
-pub const TAG_VALUE_FIELD: &str = "Tag.Value";
-
-/// The `<Message>` S3 sends for a tag whose KEY breaks one of the published restrictions —
-/// its length or the character class — and for a tag that carries no key at all.
-///
-/// Fixed text: S3 states which HALF of the tag was not valid and nothing else, interpolating
-/// neither the key, the bound it broke nor the character class.
-///
-/// `pub` because the two TAGGING writes answer it from two layers for one fault: the key the
-/// model's own floor refuses (`Tag$Key` targets `ObjectKey`, `length {min 1}`) is refused at
-/// the request boundary (`crate::service::published_refusal`), and every other key this
-/// sentence covers by the handler's own validator through [`TagSetRejection`] — so the two
-/// cannot word one refusal two ways.
-pub const INVALID_TAG_KEY_MESSAGE: &str = "The TagKey you have provided is invalid";
-
-/// The `<Message>` S3 sends for a tag whose VALUE breaks one of those restrictions — the
-/// value half of [`INVALID_TAG_KEY_MESSAGE`], worded the same way.
-const INVALID_TAG_VALUE_MESSAGE: &str = "The TagValue you have provided is invalid";
-
-/// The prefix AWS keeps for the tags it generates itself, and which a caller's tag key may
-/// therefore not begin with: "the `aws:` prefix is reserved for Amazon Web Services use",
-/// and "you can't edit, delete, or add tags with the `aws:` prefix" (AWS *Tagging your
-/// resources*, *Tag restrictions* — the same list both S3 tagging operations point at).
-pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
-
-/// The `<Message>` S3's OBJECT tagging path sends for a tag key beginning with
-/// [`RESERVED_TAG_KEY_PREFIX`].
-///
-/// Fixed text: S3 states the reservation and nothing else; the offending key is a member of
-/// the error document rather than part of this sentence.
-const RESERVED_TAG_KEY_PREFIX_MESSAGE: &str = "Your TagKey cannot be prefixed with aws:";
-
-/// The `<Message>` S3's BUCKET tagging path sends for the same reservation — the other
-/// wording of that one refusal, stated about the TAGS rather than about the key's spelling:
-/// a key in the reserved namespace names a tag the service generates, and a requester may
-/// not write one.
-///
-/// Also fixed text, with no variable part: it names neither the key, the prefix nor the
-/// bucket.
-const SYSTEM_TAGS_NOT_BY_REQUESTER_MESSAGE: &str =
-    "System tags cannot be added/updated by requester";
-
-impl TagSetRejection {
-    /// The wire error code S3 answers this rejection with.
-    ///
-    /// Two codes, one per class of restriction, both HTTP 400: a tag set carrying more
-    /// tags than its resource may hold is refused `BadRequest` — the set is too big,
-    /// whatever is in it — while a restriction one INDIVIDUAL tag breaks (its key, its
-    /// value, or the set naming that key twice) is refused `InvalidTag`, "the tag provided
-    /// was not a valid tag. This error can occur if the tag did not pass input validation"
-    /// (`PutBucketTagging`'s own list of special errors). Neither code is a shape in this
-    /// model, so a caller renders it through the unmodelled channel.
-    pub fn code(&self) -> &'static str {
-        match self.cause {
-            TagSetRejectionCause::TooManyTags { .. } => BAD_REQUEST_CODE,
-            TagSetRejectionCause::EmptyKey
-            | TagSetRejectionCause::KeyTooLong { .. }
-            | TagSetRejectionCause::ValueTooLong { .. }
-            | TagSetRejectionCause::DuplicateKey { .. }
-            | TagSetRejectionCause::ReservedKeyPrefix { .. }
-            | TagSetRejectionCause::DisallowedCharacter { .. } => INVALID_TAG_CODE,
-        }
-    }
-
-    /// The tag KEY this rejection's error document names, or `None` for a rejection whose
-    /// document names none.
-    ///
-    /// S3's envelope for a refusal about ONE tag is
-    /// `<Error><Code/><Message/><TagKey/><TagValue/><RequestId/><HostId/></Error>`: the
-    /// code and the message are the fixed text of the class — each of them states which
-    /// RESTRICTION the tag broke and names no tag — so the members between them are the
-    /// variable part, copied from the request, and the only place the refusal says WHICH
-    /// tag of the set it is about. The caller renders them through the naming channel, so
-    /// no handler decides them for itself.
-    ///
-    /// A rejection about the SET rather than about one of its tags — its size — names no
-    /// tag, and neither does one about a tag that carries no key at all: there is nothing
-    /// for the document to name it by.
-    pub fn tag_key(&self) -> Option<&str> {
-        self.tag
-            .as_ref()
-            .map(|tag| tag.key.as_str())
-            .filter(|key| !key.is_empty())
-    }
-
-    /// The tag VALUE that same document names, for a rejection about the value rather than
-    /// about the key — the other half of the pair the request carried, written after
-    /// [`TagSetRejection::tag_key`].
-    ///
-    /// Only a restriction the VALUE breaks names it: a key the published bounds refuse, a
-    /// key in the reserved namespace and a key the set names twice are all about the key,
-    /// and the value the request happened to pair with it is no part of why they were
-    /// refused.
-    pub fn tag_value(&self) -> Option<&str> {
-        let refused_value = match &self.cause {
-            TagSetRejectionCause::ValueTooLong { .. } => true,
-            TagSetRejectionCause::DisallowedCharacter { field, .. } => *field == TAG_VALUE_FIELD,
-            TagSetRejectionCause::TooManyTags { .. }
-            | TagSetRejectionCause::EmptyKey
-            | TagSetRejectionCause::KeyTooLong { .. }
-            | TagSetRejectionCause::DuplicateKey { .. }
-            | TagSetRejectionCause::ReservedKeyPrefix { .. } => false,
-        };
-        refused_value
-            .then(|| self.tag.as_ref().map(|tag| tag.value.as_str()))
-            .flatten()
-    }
-}
-
-/// The code S3 answers a tag set whose SIZE is past what the resource may hold:
-/// "BadRequest", HTTP 400 (Amazon S3 "Error responses", list of error codes).
-pub const BAD_REQUEST_CODE: &str = "BadRequest";
-
-/// The code S3 answers a tag that does not pass input validation: "InvalidTag - The tag
-/// provided was not a valid tag. This error can occur if the tag did not pass input
-/// validation" (`PutBucketTagging`'s own list of special errors), HTTP 400.
-pub const INVALID_TAG_CODE: &str = "InvalidTag";
-
-/// The sentence S3 answers [`INVALID_TAG_CODE`] with for a tag predicate whose KEY states
-/// nothing: the element left out of the predicate, or spelled out and left empty.
-///
-/// FIXED text, naming the member and the two ways it can state nothing, with nothing of the
-/// request in it. It is the sentence the S3 Intelligent-Tiering family states that refusal in;
-/// the other configuration families that take a tag predicate each publish their own
-/// ([`EMPTY_TAG_KEY_MESSAGE`] for replication, [`tag_key_bounds_message`] where the refusal is
-/// against the published bounds on a key), which is why each names its own rather than
-/// sharing one.
-pub const NULL_OR_EMPTY_TAG_KEY_MESSAGE: &str = "Tag Key cannot be null or empty.";
-
-/// The HTTP status both tag-set codes are rendered with: 400, from that same list.
-pub const TAG_REJECTION_STATUS: u16 = 400;
-
-/// Whether `tags` may be stored as the tag set of a resource with these `limits`,
-/// reporting the first restriction it breaks.
-///
-/// ONE rule for every tag set S3 holds: the count against the resource's own published
-/// maximum, then each key and value against the character bounds every tag set shares, then
-/// each key against the prefix AWS keeps for the tags it generates itself
-/// ([`RESERVED_TAG_KEY_PREFIX`]), and the key-uniqueness the set itself has. The count is
-/// checked before the per-tag rules so an enormous set is refused for what it is rather than
-/// for whichever of its tags happens to come first, and a key's own bounds are checked
-/// before the reservation so the key the refusal NAMES is one within those bounds.
-///
-/// The reservation is the one rule of the set that depends on WHO stated the key: a tag in
-/// that namespace is AWS's own, so a requester may not ADD or UPDATE one, while the AWS
-/// services that own such a tag set it from inside AWS through no public API
-/// ([`TagKeyOrigin`]). A requester's set that carries such a key with the value the resource
-/// ALREADY holds for it neither adds nor updates it — which is why `in_force`, the tag set
-/// this one replaces, is part of the rule: a read-modify-write of a resource AWS has tagged
-/// itself states those tags back unchanged, and refusing it would leave such a resource's
-/// own tags unwritable. Every other restriction here is the set's own and holds whichever
-/// path it arrived on.
-pub fn validate_tag_set(
-    tags: &[ResourceTag],
-    limits: TagSetLimits,
-    origin: TagKeyOrigin,
-    in_force: &[ResourceTag],
-) -> Result<(), TagSetRejection> {
-    // A restriction on the SET names no tag; one a single tag breaks carries that tag, so
-    // the error document can name it.
-    let refuse_set = |cause| {
-        Err(TagSetRejection {
-            limits,
-            cause,
-            tag: None,
-        })
-    };
-    let refuse_tag = |cause, tag: &ResourceTag| {
-        Err(TagSetRejection {
-            limits,
-            cause,
-            tag: Some(tag.clone()),
-        })
-    };
-    if tags.len() > limits.max_tags {
-        return refuse_set(TagSetRejectionCause::TooManyTags { count: tags.len() });
-    }
-    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for tag in tags {
-        if tag.key.is_empty() {
-            return refuse_tag(TagSetRejectionCause::EmptyKey, tag);
-        }
-        let key_chars = tag.key.chars().count();
-        if key_chars > MAX_TAG_KEY_CHARS {
-            return refuse_tag(TagSetRejectionCause::KeyTooLong { chars: key_chars }, tag);
-        }
-        if let Some(character) = first_disallowed_tag_char(&tag.key) {
-            return refuse_tag(
-                TagSetRejectionCause::DisallowedCharacter {
-                    field: TAG_KEY_FIELD,
-                    character,
-                },
-                tag,
-            );
-        }
-        // Judged after the key's own bounds, so the key this refusal names in the error
-        // document is one those bounds admit — and only for a key a REQUESTER states, since
-        // the namespace is AWS's to write in, and only where stating it would ADD or UPDATE
-        // the tag: a key already in force with this very value is neither.
-        if origin == TagKeyOrigin::Caller
-            && tag.key.starts_with(RESERVED_TAG_KEY_PREFIX)
-            && !carries_tag_unchanged(in_force, tag)
-        {
-            return refuse_tag(
-                TagSetRejectionCause::ReservedKeyPrefix {
-                    key: tag.key.clone(),
-                },
-                tag,
-            );
-        }
-        let value_chars = tag.value.chars().count();
-        if value_chars > MAX_TAG_VALUE_CHARS {
-            return refuse_tag(
-                TagSetRejectionCause::ValueTooLong {
-                    key: tag.key.clone(),
-                    chars: value_chars,
-                },
-                tag,
-            );
-        }
-        if let Some(character) = first_disallowed_tag_char(&tag.value) {
-            return refuse_tag(
-                TagSetRejectionCause::DisallowedCharacter {
-                    field: TAG_VALUE_FIELD,
-                    character,
-                },
-                tag,
-            );
-        }
-        if !seen.insert(tag.key.as_str()) {
-            return refuse_tag(
-                TagSetRejectionCause::DuplicateKey {
-                    key: tag.key.clone(),
-                },
-                tag,
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Whether `tag` is already in force with exactly this value, so a set that carries it
-/// leaves it as it is.
-///
-/// What the reservation on [`RESERVED_TAG_KEY_PREFIX`] forbids a requester is adding a tag
-/// in that namespace and updating one; a value identical to the one in force does neither.
-///
-/// It decides what a set the request CARRIES may hold, and nothing about a key the set
-/// omits: whether replacing a tag set with one that leaves out a key in that namespace is
-/// the deletion the reservation also forbids is a separate rule of this surface, which this
-/// emulator has no recorded answer for and which no caller here states.
-fn carries_tag_unchanged(in_force: &[ResourceTag], tag: &ResourceTag) -> bool {
-    in_force
-        .iter()
-        .any(|held| held.key == tag.key && held.value == tag.value)
-}
-
-/// The tag set a write's `x-amz-tagging` header names, or which published restriction it
-/// breaks — the ONE seam a handler uses, so no handler can store a header-delivered tag
-/// set the limits would have refused.
-///
-/// "The tag-set for the object. The tag-set must be encoded as URL Query parameters. (For
-/// example, "Key1=Value1")" — `PutObjectRequest$Tagging`, and the same sentence on
-/// `CopyObjectRequest$Tagging` and `CreateMultipartUploadRequest$Tagging`. So the header
-/// is an `application/x-www-form-urlencoded` string, read with the runtime's own parser
-/// for that grammar (`aws_smithy_schema_server::query::parse_form_urlencoded`, which the
-/// query-protocol services already read their bodies with): each `&`-separated pair is
-/// one tag, percent escapes and `+` are decoded, and a pair with no `=` is a key with an
-/// empty value. An EMPTY header carries no pairs and so is an empty tag set — the same
-/// state as no tag set at all.
-///
-/// The PAIR COUNT is judged BEFORE the set is materialised, by counting the `&`-separated
-/// pairs the same grammar defines — which allocates nothing — so a header naming more
-/// pairs than the resource may hold is refused for exactly that without this process ever
-/// holding a tag set it would never store. What is then materialised is at most
-/// `limits.max_tags` tags, each judged by [`validate_tag_set`] like any other tag set.
-pub fn tag_set_from_header(
-    header: &str,
-    limits: TagSetLimits,
-    origin: TagKeyOrigin,
-    in_force: &[ResourceTag],
-) -> Result<Vec<ResourceTag>, TagSetRejection> {
-    let pairs = header.split('&').filter(|pair| !pair.is_empty()).count();
-    if pairs > limits.max_tags {
-        return Err(TagSetRejection {
-            limits,
-            cause: TagSetRejectionCause::TooManyTags { count: pairs },
-            tag: None,
-        });
-    }
-    let tags: Vec<ResourceTag> =
-        ::aws_smithy_schema_server::query::parse_form_urlencoded(header.as_bytes())
-            .into_iter()
-            .map(|(key, value)| ResourceTag { key, value })
-            .collect();
-    validate_tag_set(&tags, limits, origin, in_force)?;
-    Ok(tags)
-}
 
 // ---------------------------------------------------------------------------
 // Access control lists.
@@ -2846,14 +2462,17 @@ pub enum NotificationConfigurationRejection {
         /// The kind named twice, as the request vocabulary spells it (`prefix`/`suffix`).
         kind: &'static str,
     },
-    /// Two configurations that would both match the same key for the same event VALUE: the
-    /// two name one event between them, and their prefixes overlap AND their suffixes
-    /// overlap, which leaves the document unable to say which rule an object matches.
+    /// Two rules the KEY FILTERS leave ambiguous: both are notified of one event, their
+    /// prefixes overlap AND their suffixes overlap, and at least one of them restricts the
+    /// keys it matches — so what the caller has to change is those filter rules, which is what
+    /// the refusal names ([`NotificationConfigurationRejection::argument`]).
     AmbiguousConfiguration,
-    /// Two configurations that SHARE AN EVENT TYPE without naming the same value: one names
-    /// the `s3:<Type>:*` form, which "stands for every event of that type", and the other an
-    /// event of that type, so one object event would be published for both. The conflict is
-    /// in the EVENT, which is the field the refusal names.
+    /// Two rules that share an event type over the WHOLE bucket: both are notified of one
+    /// event and NEITHER restricts the keys it matches, so there is no filter rule to narrow
+    /// and the conflict is in the EVENT, which is the field the refusal names. One names the
+    /// `s3:<Type>:*` form, which "stands for every event of that type", and the other an event
+    /// of that type, or both name one value outright; either way one object event would be
+    /// published for both.
     OverlappingEventTypes {
         /// The two `Event` values the pair overlaps in, as the request spelled them: the one
         /// each configuration names that the other is notified of too, in the order the
@@ -3400,52 +3019,60 @@ pub fn validate_notification_configuration(
     // object event. A rule is one `Events` entry under one configuration's key filter, so the
     // pairs are both the ones across two configurations and the ones INSIDE a single
     // configuration's `Events` list — two entries of one list share that configuration's
-    // filter, so nothing tells them apart at all. WHICH field such a conflict is in decides
-    // what S3 answers:
+    // filter, so nothing tells them apart at all. Which destination a configuration publishes
+    // to tells two rules apart no more than the id does: a queue and a topic notified of one
+    // event over one set of keys are still two rules one object event reaches.
     //
-    // * two rules that name the SAME event value are distinguished by their key filters alone
-    //   — "cannot have overlapping suffixes in two rules if the prefixes are overlapping for
-    //   the same event type" ([`filters_overlap`] is that half of the rule) — so a pair whose
-    //   prefixes are disjoint, or whose suffixes are, is kept, and one whose filters overlap
-    //   leaves the document AMBIGUOUS;
-    // * two that do NOT name the same value and are still both notified of one event — one
-    //   names the `s3:<Type>:*` form, which "stands for every event of that type", and the
-    //   other an event of that type — overlap in the EVENT, which is the field S3 reports.
+    // A pair is only in conflict when both are notified of ONE event AND their key filters
+    // admit a common key ([`filters_overlap`]) — so a pair whose prefixes are disjoint, or
+    // whose suffixes are, is kept, and two rules naming two DIFFERENT events of one type (a
+    // delete beside a delete marker, a tag write beside a tag removal) are notified of no
+    // event in common and are both kept, which is what lets one bucket fan the details of a
+    // type out to destinations of their own.
     //
-    // Two rules naming two DIFFERENT events of one type (a delete beside a delete marker, a
-    // tag write beside a tag removal) are notified of no event in common and are both kept,
-    // which is what lets one bucket fan the details of a type out to destinations of their
-    // own.
+    // WHICH field S3 reports such a conflict against is decided by whether the KEY FILTERS
+    // are part of it:
+    //
+    // * where either rule restricts the keys it matches, what the caller has to change is
+    //   those rules — "configuration is ambiguously defined. Cannot have overlapping suffixes
+    //   in two rules if the prefixes are overlapping for the same event type" — so the refusal
+    //   is about the FILTER RULES ([`NotificationConfigurationRejection::AmbiguousConfiguration`]);
+    // * where NEITHER restricts them, there is no rule to narrow: the two configurations
+    //   simply share an event type over the whole bucket, which is what the refusal about the
+    //   EVENT states ([`NotificationConfigurationRejection::OverlappingEventTypes`]).
     //
     // The walk inside one configuration comes first, so a list that overlaps itself is
     // reported for the entries that do rather than for whichever other configuration it also
     // meets.
     for (_, target) in configuration.targets() {
         if let Some(events) = self_overlapping_events(target) {
-            return Err(NotificationConfigurationRejection::OverlappingEventTypes { events });
+            return Err(match restricts_keys(target) {
+                true => NotificationConfigurationRejection::AmbiguousConfiguration,
+                false => NotificationConfigurationRejection::OverlappingEventTypes { events },
+            });
         }
     }
 
     // The pairs ACROSS configurations, over every pair across all three lists, since which
     // destination a configuration publishes to does not make two rules distinguish an object.
     //
-    // Each configuration's events are read ONCE, into the two bit sets [`named_mask`] and
-    // [`event_mask`] encode them as, so the pair walk below costs two ANDs per pair: the walk
+    // Each configuration's events are read ONCE, into the bit set [`event_mask`] encodes them
+    // as, so the pair walk below costs one AND per pair: the walk
     // is bounded by the configuration count alone (at most
     // [`MAX_NOTIFICATION_CONFIGURATIONS_PER_BUCKET`], checked above, so at most 4950
     // pairs) and reading the `Events` lists is ONE pass over them, whatever a request
     // carries in them. Comparing the lists pair by pair instead would multiply the pair
     // count by the two lists' lengths, which no published limit bounds.
-    let targets: Vec<(&NotificationTarget, u64, u64)> = configuration
+    let targets: Vec<(&NotificationTarget, u64)> = configuration
         .targets()
-        .map(|(_, target)| (target, named_mask(target), event_mask(target)))
+        .map(|(_, target)| (target, event_mask(target)))
         .collect();
-    for (position, (one, one_named, one_events)) in targets.iter().enumerate() {
-        for (other, other_named, other_events) in &targets[position + 1..] {
+    for (position, (one, one_events)) in targets.iter().enumerate() {
+        for (other, other_events) in &targets[position + 1..] {
             if one_events & other_events == 0 || !filters_overlap(one, other) {
                 continue;
             }
-            if one_named & other_named != 0 {
+            if restricts_keys(one) || restricts_keys(other) {
                 return Err(NotificationConfigurationRejection::AmbiguousConfiguration);
             }
             return Err(NotificationConfigurationRejection::OverlappingEventTypes {
@@ -3536,21 +3163,21 @@ fn overlapping_event(target: &NotificationTarget, events: u64) -> String {
         .unwrap_or_default()
 }
 
-/// The events one configuration NAMES, as the same bit set [`event_mask`] uses — the values
-/// as written, with no wildcard expanded.
+/// Whether one destination configuration RESTRICTS the object keys it is notified about: its
+/// key filter names a prefix, a suffix, or both.
 ///
-/// What two configurations sharing a bit of THIS set means is that both name one event value,
-/// which is the pair whose conflict is in their key filters rather than in their events.
-fn named_mask(target: &NotificationTarget) -> u64 {
-    target
-        .events
-        .iter()
-        .filter_map(|event| {
-            EVENT_VALUES
-                .iter()
-                .position(|published| *published == event.as_str())
-        })
-        .fold(0, |mask, index| mask | (1 << index))
+/// What this decides is which field a conflict between two configurations is reported against
+/// (see the pair walk in [`validate_notification_configuration`]): a configuration carrying no
+/// key-name rule is notified about every key of the bucket, so a pair of such configurations
+/// has no rule to narrow and shares an event type outright, while a pair where either of them
+/// restricts keys is one whose FILTER RULES the caller has to change.
+///
+/// Read off the values keys are MATCHED by ([`NotificationTarget::filtered_by`]), the same
+/// reading [`filters_overlap`] compares two configurations with, so "restricts nothing" means
+/// the same thing to both.
+fn restricts_keys(target: &NotificationTarget) -> bool {
+    !target.filtered_by(FILTER_RULE_PREFIX).is_empty()
+        || !target.filtered_by(FILTER_RULE_SUFFIX).is_empty()
 }
 
 /// The events one configuration is NOTIFIED OF, as one bit per published `Event` value —
@@ -4050,6 +3677,17 @@ pub const INVALID_RECORD_EXPIRATION_MESSAGE: &str =
      must be a whole number from 7 to 2147483647. Specify a valid Days value, and then try \
      again.";
 
+/// The `<Message>` S3 sends beside [`INVALID_REQUEST_CODE`] for a journal table record
+/// expiration that is DISABLED and states a retention anyway.
+///
+/// The other half of the rule [`INVALID_RECORD_EXPIRATION_MESSAGE`] states, worded the same
+/// way: a disabled expiration retains every record, so there is no retention to set, and the
+/// sentence names the member to change and both ways to change it. FIXED text with nothing of
+/// the request in it. Recorded behaviour.
+pub const DISABLED_RECORD_EXPIRATION_DAYS_MESSAGE: &str =
+    "When RecordExpiration is set to DISABLED, the Days value must not be specified. Either \
+     set RecordExpiration to ENABLED, or remove the Days value, and then try again.";
+
 /// The longest IAM role ARN this emulator records for an annotation table.
 ///
 /// An emulator resource guard, NOT an AWS quota: `Role` is "The ARN of the IAM role used
@@ -4134,24 +3772,51 @@ pub fn metadata_table_encryption_beside_a_disable_refusal(
 /// The `InvalidRequest` message the journal table record expiration settings `expiration`
 /// earn, or `None` when there is nothing wrong with them.
 ///
-/// "If you enable journal table record expiration, you can set the number of days to retain
-/// your journal table records. Journal table records must be retained for a minimum of 7
-/// days. To set this value, specify any whole number from `7` to `2147483647`"
-/// (`RecordExpiration$Days`): the model bounds that member at neither end, so a day count
-/// outside the published range reaches a handler. Recorded behaviour: S3 answers that class
-/// [`INVALID_REQUEST_CODE`] carrying the fixed sentence
-/// [`INVALID_RECORD_EXPIRATION_MESSAGE`], which states the rule and nothing of the request.
-/// A retention period is what the member bounds, so settings that name NO day count are
-/// nothing for this rule to judge — the one place that decides it, for every request that
-/// carries a `RecordExpiration`: the create that settles a configuration's journal table and
-/// the update that changes its record expiration, so the two cannot drift apart on it.
+/// `RecordExpiration` pairs a REQUIRED state with an optional day count: "specifies whether
+/// journal table record expiration is enabled or disabled" (`RecordExpiration$Expiration`,
+/// whose `ExpirationState` publishes `ENABLED` and `DISABLED`), and "IF YOU ENABLE journal
+/// table record expiration, you can set the number of days to retain your journal table
+/// records. Journal table records must be retained for a minimum of 7 days. To set this
+/// value, specify any whole number from `7` to `2147483647`" (`RecordExpiration$Days`). So the
+/// day count is the retention of an expiration that is ENABLED, and the two members have to
+/// agree:
+///
+/// * `ENABLED` states a retention, so a count is required and has to be in the published
+///   range — the model bounds that member at neither end, so a count outside it reaches a
+///   handler. Both are the one condition the published sentence states
+///   ([`INVALID_RECORD_EXPIRATION_MESSAGE`], which names the member to set and the range it
+///   has to be in);
+/// * `DISABLED` expires no record at all, so there is no retention to state: a count beside it
+///   asks for a state the configuration cannot be in, which that member's other published
+///   sentence states ([`DISABLED_RECORD_EXPIRATION_DAYS_MESSAGE`]).
+///
+/// Recorded behaviour: S3 answers that class [`INVALID_REQUEST_CODE`]. The one place that
+/// decides it, for every request that carries a `RecordExpiration` — the create that settles a
+/// configuration's journal table and the update that changes its record expiration, so the two
+/// cannot drift apart on it.
 pub fn metadata_record_expiration_refusal(
     expiration: &crate::ops::types::RecordExpiration,
 ) -> Option<&'static str> {
-    let days = expiration.days?;
-    (!(MIN_METADATA_RECORD_EXPIRATION_DAYS..=MAX_METADATA_RECORD_EXPIRATION_DAYS).contains(&days))
-        .then_some(INVALID_RECORD_EXPIRATION_MESSAGE)
+    let enabled = expiration.expiration == METADATA_RECORD_EXPIRATION_ENABLED;
+    match (enabled, expiration.days) {
+        (true, None) => Some(INVALID_RECORD_EXPIRATION_MESSAGE),
+        (true, Some(days)) => (!(MIN_METADATA_RECORD_EXPIRATION_DAYS
+            ..=MAX_METADATA_RECORD_EXPIRATION_DAYS)
+            .contains(&days))
+            .then_some(INVALID_RECORD_EXPIRATION_MESSAGE),
+        (false, Some(_)) => Some(DISABLED_RECORD_EXPIRATION_DAYS_MESSAGE),
+        (false, None) => None,
+    }
 }
+
+/// The `ExpirationState` value that turns journal table record expiration ON — the state a
+/// `Days` retention belongs to ([`metadata_record_expiration_refusal`]).
+///
+/// `ExpirationState` publishes `ENABLED` and `DISABLED`
+/// (`smithy_query(query="shape",shape="ExpirationState")`), and a value outside that pair
+/// never reaches a handler: the member targets the enum, so the boundary refuses it
+/// (`crate::service::published_refusal`).
+pub const METADATA_RECORD_EXPIRATION_ENABLED: &str = "ENABLED";
 
 /// The `ErrorDetails` an inventory table being provisioned NOW carries, or `None` when
 /// nothing stops it from being created: `name_taken` says the managed table bucket's
@@ -4917,3 +4582,8 @@ pub use cors::*;
 /// judged against, read in one place for the four families that state them.
 mod configuration_prefixes;
 pub use configuration_prefixes::*;
+
+/// The rule every TAG SET of this service is judged by, and the document each refusal of one
+/// is reported in.
+mod tag_sets;
+pub use tag_sets::*;

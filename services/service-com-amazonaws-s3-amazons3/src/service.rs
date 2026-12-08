@@ -1102,13 +1102,13 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 .message()
                 .to_string(),
         ),
-        // `CreateBucket`'s location constraint, the one member of its document S3 publishes
-        // a refusal of its own for: the value "specifies the Region where the bucket will be
-        // created" (`CreateBucketConfiguration$LocationConstraint`), so a value outside the
-        // Regions that member publishes names no location a bucket can be created in — which
-        // S3 reports against the CONSTRAINT rather than as a document that does not validate
-        // against its schema: the document is well formed and it is the Region that is not
-        // one.
+        // `CreateBucket`'s document carries two members S3 publishes a refusal of its own
+        // for. The location constraint is one: the value "specifies the Region where the
+        // bucket will be created" (`CreateBucketConfiguration$LocationConstraint`), so a value
+        // outside the Regions that member publishes names no location a bucket can be created
+        // in — which S3 reports against the CONSTRAINT rather than as a document that does not
+        // validate against its schema: the document is well formed and it is the Region that
+        // is not one.
         //
         // A value the request SPELLED is withheld from the codec and answered by the
         // operation, whose envelope also names the rejected value
@@ -1116,14 +1116,29 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         // words the one such value a document can carry without spelling any text — an
         // empty `<LocationConstraint></LocationConstraint>` — in the same class rather than
         // as a malformed document.
+        //
+        // The other is the `Tags` the create asks the bucket to come into being with: the one
+        // `key` inside this document is a `Tag$Key`, which targets `ObjectKey`,
+        // `length {min 1}` — the very member the `Tagging` row below reads — so a key spelled
+        // with no characters names no tag the bucket could carry and is reported the same way:
+        // against the TAG, under the code S3 answers a tag that does not pass input validation
+        // with and that refusal's own fixed sentence, with the key as sent in a member of its
+        // own. ONE sentence for an empty tag key however the tag set arrives, so the create and
+        // the tagging write cannot word it two ways.
         "createBucketConfiguration" => {
-            if !segments.any(|segment| segment == "locationConstraint") {
+            if key_states_nothing(violation) {
+                (
+                    crate::state::INVALID_TAG_CODE,
+                    crate::state::INVALID_TAG_KEY_MESSAGE.to_string(),
+                )
+            } else if segments.any(|segment| segment == "locationConstraint") {
+                (
+                    crate::state::INVALID_LOCATION_CONSTRAINT_CODE,
+                    crate::state::INVALID_LOCATION_CONSTRAINT_MESSAGE.to_string(),
+                )
+            } else {
                 return None;
             }
-            (
-                crate::state::INVALID_LOCATION_CONSTRAINT_CODE,
-                crate::state::INVALID_LOCATION_CONSTRAINT_MESSAGE.to_string(),
-            )
         }
         // The id a bucket configuration is addressed by ([`CONFIGURATION_ID_PARAMETER`]): a
         // call that states none names no configuration at all, which S3 reports against the

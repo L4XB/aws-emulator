@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteBucketMetadataTableConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteBucketMetadataTableConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: the V1 removal of a general purpose bucket's S3 Metadata table
+//! configuration.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteBucketMetadataTableConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The V1 surface is closed over a V2 configuration: "if you try to use the V1
+//! DeleteBucketMetadataTableConfiguration API operation with V2 configurations, you will
+//! receive an HTTP 405 Method Not Allowed error" (this operation's own documentation), which
+//! this handler answers with [`crate::state::V1_METADATA_APIS_NOT_ALLOWED_CODE`] — so a V2
+//! configuration is never removed by a V1 call. A bucket this emulator does not hold is
+//! `NoSuchBucket` (404) and a bucket carrying no metadata configuration at all reports that
+//! condition ([`crate::state::METADATA_CONFIGURATION_NOT_FOUND_CODE`]), the way the V2 read
+//! and delete of the same state report it.
+//!
+//! Every metadata configuration this emulator holds is a V2 one: the only operation that
+//! settles a configuration is `CreateBucketMetadataConfiguration`, the V2 create, while the V1
+//! `CreateBucketMetadataTableConfiguration` is still scaffolded — so there is no V1
+//! configuration for this delete to remove, and the day that create is implemented is the day
+//! this handler gains the arm that removes one.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +180,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteBucketMetadataTableConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteBucketMetadataTableConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteBucketMetadataTableConfiguration"))
+        // A removal needs nothing from the request beyond its deserialized input: the
+        // expected owner travels as a member, not as a raw header.
+        let _ = ctx;
+
+        // The expected owner of the general purpose bucket, judged the way every other
+        // bucket-scoped operation of this service judges it: this emulator serves one account,
+        // so that account owns every bucket it holds and a request naming another owner is
+        // refused 403.
+        if crate::service::authorization::names_another_bucket_owner(
+            crate::service::holds_addressed_bucket(&*self.engine, &input.bucket),
+            input.expected_bucket_owner.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                crate::state::ACCESS_DENIED_MESSAGE,
+            ));
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Without the store nothing can be removed and nothing can be reported about the
+            // bucket, and this operation models no error that would be a true statement about
+            // it, so the scaffold's 501 carries what is true.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteBucketMetadataTableConfiguration",
+            ));
+        };
+
+        // The bucket's state is read under the guard and nothing is written: a V1 delete
+        // removes no V2 configuration, so what this call changes is nothing at all.
+        let store = state.lock();
+        let Some(bucket) = store.bucket(&input.bucket) else {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::NO_SUCH_BUCKET_CODE,
+                // 404, from that shape's own `@httpError`.
+                404,
+                crate::state::NO_SUCH_BUCKET_MESSAGE,
+            )
+            .naming_bucket(&input.bucket));
+        };
+        match bucket.metadata_configuration().is_some() {
+            // The bucket carries a configuration, and every configuration this emulator holds
+            // is a V2 one (see this module's own documentation), so the V1 delete of it is the
+            // 405 its documentation publishes and the configuration stays exactly as it is.
+            true => Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::V1_METADATA_APIS_NOT_ALLOWED_CODE,
+                crate::state::V1_METADATA_APIS_NOT_ALLOWED_STATUS,
+                crate::state::v1_metadata_apis_not_allowed_message(
+                    "DeleteBucketMetadataConfiguration",
+                ),
+            )),
+            // There is no configuration to remove, which is the condition this family names
+            // for itself — worded where the V2 read words it, so the two cannot drift apart.
+            false => Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::METADATA_CONFIGURATION_NOT_FOUND_CODE,
+                crate::state::METADATA_CONFIGURATION_NOT_FOUND_STATUS,
+                crate::state::METADATA_CONFIGURATION_NOT_FOUND_MESSAGE,
+            )
+            .naming_bucket(&input.bucket)),
+        }
     }
 }

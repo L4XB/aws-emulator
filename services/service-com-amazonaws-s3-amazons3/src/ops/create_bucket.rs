@@ -1346,11 +1346,15 @@ fn invalid_location_constraint(constraint: &str) -> CreateBucketError {
 /// "An array of tags that you can apply to the bucket that you're creating"
 /// (`CreateBucketConfiguration$Tags`): the tags are the BUCKET's, so they are judged against
 /// the bucket's own published limits through the SAME rule and the SAME envelope
-/// `PutBucketTagging` judges a tag set by ([`crate::state::validate_tag_set`] with
-/// [`crate::state::BUCKET_TAG_SET_LIMITS`], and
+/// `PutBucketTagging` judges a tag set by ([`crate::state::validate_tag_set`] and
 /// [`crate::scaffolded::Scaffolded::tag_set`]) — so a tag set is accepted at create exactly
 /// when it is accepted afterwards, and refused with the same code either way. Judged here,
 /// before the bucket is recorded, so a refused create leaves nothing behind.
+///
+/// The limits are this path's own ([`crate::state::CREATED_BUCKET_TAG_SET_LIMITS`]): the
+/// counts and the bounds are the bucket's, and ONE refusal of them — a key in the namespace
+/// AWS keeps for its own tags — is worded differently on the two paths, which is recorded
+/// behaviour.
 ///
 /// `origin` is which path the create arrived on, which is what the reserved-namespace half of
 /// that rule turns on ([`crate::state::tag_key_origin`]).
@@ -1374,7 +1378,7 @@ fn requested_tags(
     }
     if let Err(rejection) = crate::state::validate_tag_set(
         &tags,
-        crate::state::BUCKET_TAG_SET_LIMITS,
+        crate::state::CREATED_BUCKET_TAG_SET_LIMITS,
         origin,
         // A create states the whole tag set of a bucket that does not exist yet, so there
         // is no set in force for it to leave a reserved key as it is.

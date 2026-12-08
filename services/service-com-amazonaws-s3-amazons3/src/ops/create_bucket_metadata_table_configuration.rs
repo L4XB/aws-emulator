@@ -11,6 +11,12 @@
 //! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
 //! so leaving it on an implemented operation under-reports progress.
 //!
+//! ONE answer of this operation is NOT the 501: the V1 surface is closed over a V2
+//! configuration, so a create addressed to a bucket that already carries one is refused
+//! [`crate::state::V1_METADATA_APIS_NOT_ALLOWED_CODE`] — the refusal the read and the delete of
+//! the same surface answer there, so one surface answers one way. Settling a V1 configuration
+//! on a bucket that carries none is what is still unwritten.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -183,6 +189,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
         let _ = (&input, ctx, &self.engine);
+        // The V1 surface is closed over a V2 configuration: a bucket that already carries one
+        // is reached by the V2 operations alone, which is what the read and the delete of this
+        // same subresource answer there ([`crate::state::V1_METADATA_APIS_NOT_ALLOWED_CODE`]).
+        // Every configuration this emulator holds is a V2 one — the V2 create is the only
+        // operation that settles one — so a bucket carrying a configuration carries a V2
+        // configuration, and nothing is written for this call either way.
+        if crate::state::service_state(&*self.engine).is_some_and(|state| {
+            state
+                .lock()
+                .bucket(&input.bucket)
+                .is_some_and(|bucket| bucket.metadata_configuration().is_some())
+        }) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::V1_METADATA_APIS_NOT_ALLOWED_CODE,
+                crate::state::V1_METADATA_APIS_NOT_ALLOWED_STATUS,
+                crate::state::v1_metadata_apis_not_allowed_message(
+                    "CreateBucketMetadataConfiguration",
+                ),
+            ));
+        }
         // Implement `CreateBucketMetadataTableConfiguration` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(CreateBucketMetadataTableConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.

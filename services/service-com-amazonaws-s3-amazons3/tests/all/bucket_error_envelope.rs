@@ -308,6 +308,15 @@ async fn a_bucket_scoped_refusal_names_the_bucket_it_is_about() {
             bucket: Some(SUBRESOURCE_BUCKET),
         },
         Row {
+            case: "GetBucketMetadataTableConfiguration on a bucket with no metadata \
+                   configuration",
+            method: "GET",
+            uri: "/envelope-subresources?metadataTable",
+            status: 404,
+            code: "MetadataConfigurationNotFound",
+            bucket: Some(SUBRESOURCE_BUCKET),
+        },
+        Row {
             case: "GetBucketReplication on a bucket with no replication configuration",
             method: "GET",
             uri: "/envelope-subresources?replication",
@@ -399,7 +408,7 @@ async fn a_bucket_scoped_refusal_names_the_bucket_it_is_about() {
         },
         Row {
             case: "an operation this emulator has not written",
-            method: "GET",
+            method: "POST",
             uri: "/envelope-subresources?metadataTable",
             status: 501,
             code: "NotImplemented",
@@ -423,15 +432,22 @@ async fn a_bucket_scoped_refusal_names_the_bucket_it_is_about() {
             false => vec![],
         };
         // A create's body names the Region, so a second create of the same bucket is a
-        // conflict rather than the documented legacy 200 of `us-east-1`.
-        let body = match *method == "PUT" {
-            true => format!(
+        // conflict rather than the documented legacy 200 of `us-east-1`; the one `POST` row
+        // carries the `MetadataTableConfiguration` its operation requires, so what answers it
+        // is the operation rather than the absent document.
+        let body = match *method {
+            "PUT" => format!(
                 "<CreateBucketConfiguration \
                  xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
                  <LocationConstraint>{CONFLICT_REGION}</LocationConstraint>\
                  </CreateBucketConfiguration>"
             ),
-            false => String::new(),
+            "POST" => "<MetadataTableConfiguration><S3TablesDestination>\
+                       <TableBucketArn>arn:aws:s3tables:us-east-1:000000000000:bucket/dest\
+                       </TableBucketArn><TableName>ledger_metadata</TableName>\
+                       </S3TablesDestination></MetadataTableConfiguration>"
+                .to_string(),
+            _ => String::new(),
         };
         let answer = match *method == "PUT" {
             // A create is addressed to the endpoint of the Region its constraint names, the

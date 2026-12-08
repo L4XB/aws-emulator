@@ -13,30 +13,55 @@
 //! (CreateBucketMetadataConfiguration, GetBucketMetadataConfiguration, and
 //! DeleteBucketMetadataConfiguration) instead of the V1 API operations" (each V1 operation's
 //! own documentation), and AWS refuses a call on that surface rather than serving it. What
-//! this suite pins is the part of that contract that does not depend on WHICH refusal it is:
+//! this suite pins:
 //!
 //! 1. no V1 call is SERVED — each is answered a client error, so no caller can believe a V1
 //!    configuration was created, reported or removed;
-//! 2. the three answer ALIKE — one surface, one answer, whichever of the three a client calls
-//!    and whichever bucket it addresses;
+//! 2. each address earns its own refusal: over a V2 configuration the refusal their own
+//!    documentation publishes — "if you try to use the V1
+//!    GetBucketMetadataTableConfiguration API operation with V2 configurations, you will
+//!    receive an HTTP 405 Method Not Allowed error", which is
+//!    [`V1_METADATA_APIS_NOT_ALLOWED_CODE`] at [`V1_METADATA_APIS_NOT_ALLOWED_STATUS`]; on a
+//!    bucket carrying no configuration the metadata configuration's own not-there condition,
+//!    worded where the V2 read words it; and on a name no bucket is held under the
+//!    service-wide 404 — each for the two V1 calls that are implemented, the V1 CREATE
+//!    answering the scaffold's code anywhere but over a V2 configuration, because settling a
+//!    V1 configuration is unwritten;
 //! 3. a V1 call leaves the bucket's V2 metadata configuration exactly as it was — the V2
 //!    surface (`?metadataConfiguration`) is a different subresource and the V1 address must
 //!    not touch it, whether the bucket carries a configuration or none.
-//!
-//! The ERROR CODE of that refusal is deliberately not pinned here: the recorded material for
-//! this surface asks for `V1APIsNotAllowed`, and AWS's sentence for that code is in neither
-//! the Smithy model (which declares no error shape for it) nor anything this emulator holds —
-//! so pinning a code and a sentence here would pin a wording nothing sourced. The rows above
-//! hold for every refusal the surface may be given.
 //!
 //! The rows differ along the operation (and so along the method and the payload), and along
 //! the bucket the call addresses: one this emulator holds, one it holds nothing under, and one
 //! carrying a V2 configuration of its own.
 
+use service_com_amazonaws_s3_amazons3::state::{
+    METADATA_CONFIGURATION_NOT_FOUND_CODE, METADATA_CONFIGURATION_NOT_FOUND_MESSAGE,
+    METADATA_CONFIGURATION_NOT_FOUND_STATUS, NO_SUCH_BUCKET_CODE,
+    V1_METADATA_APIS_NOT_ALLOWED_CODE, V1_METADATA_APIS_NOT_ALLOWED_STATUS,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{router, send, Answer};
 use super::object_and_tagging_roundtrip::{bucket, text};
+
+/// What the V1 surface answers at one address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    /// The bucket carries a V2 configuration: the published 405.
+    V1NotAllowed,
+    /// The bucket carries no metadata configuration at all.
+    NoConfiguration,
+    /// This emulator holds no bucket of that name.
+    NoBucket,
+}
+
+/// The V1 operation that is still a scaffold: settling a V1 configuration is unwritten, so on a
+/// bucket carrying none it answers the scaffold's code.
+const V1_CREATE: &str = "CreateBucketMetadataTableConfiguration";
+
+/// The code the scaffold channel answers an operation nobody has written yet with.
+const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
 
 /// The subresource every V1 metadata-table operation is bound at
 /// (`smithy_query(query="operation",operation="CreateBucketMetadataTableConfiguration")`
@@ -137,8 +162,8 @@ async fn v2_state(router: &MultiServiceRouter, name: &str) -> (u16, String) {
     (read.status, reported)
 }
 
-/// RULE: no call on the V1 surface is served, the three answer alike, and none of them
-/// disturbs the bucket's V2 metadata configuration.
+/// RULE: no call on the V1 surface is served, the three answer the published 405 over a V2
+/// configuration, and none of them disturbs the bucket's V2 metadata configuration.
 #[tokio::test]
 async fn no_v1_metadata_table_call_is_served_and_none_touches_the_v2_configuration() {
     let router = router();
@@ -163,16 +188,31 @@ async fn no_v1_metadata_table_call_is_served_and_none_touches_the_v2_configurati
         text(&created)
     );
 
-    let addresses: [(&str, &str); 3] = [
-        ("a bucket this emulator holds", held),
-        ("a bucket carrying a V2 configuration", configured),
-        ("a name no bucket is held under", "metadata-table-v1-absent"),
+    // (the address, the bucket name, what the V1 surface answers there). A bucket carrying a
+    // V2 configuration earns the published 405 from each of the three calls; a bucket this
+    // emulator holds that carries NO configuration earns the not-there condition of the
+    // metadata configuration from the two V1 calls that are implemented, while the V1 CREATE
+    // — settling a V1 configuration, which is unwritten — keeps the scaffold's 501 there.
+    let addresses: [(&str, &str, Answered); 3] = [
+        (
+            "a bucket this emulator holds",
+            held,
+            Answered::NoConfiguration,
+        ),
+        (
+            "a bucket carrying a V2 configuration",
+            configured,
+            Answered::V1NotAllowed,
+        ),
+        (
+            "a name no bucket is held under",
+            "metadata-table-v1-absent",
+            Answered::NoBucket,
+        ),
     ];
-    // The answer the FIRST V1 call carried, which every later one has to carry too.
-    let mut surface_answer: Option<(u16, String)> = None;
 
     for call in calls() {
-        for (addressed, name) in addresses {
+        for (addressed, name, answers) in addresses {
             let case = format!("{} against {addressed}", call.operation);
             let before = v2_state(&router, name).await;
             let answered = v1_call(&router, &call, name).await;
@@ -185,14 +225,65 @@ async fn no_v1_metadata_table_call_is_served_and_none_touches_the_v2_configurati
                 "case {case:?}: a V1 call must not be served, got {} with body {body:?}",
                 answered.status
             );
-            // 2. One surface, one answer.
-            let answer = (answered.status, answered.error_code());
-            assert_eq!(
-                answer,
-                surface_answer.get_or_insert_with(|| answer.clone()).clone(),
-                "case {case:?}: expected the answer every other V1 call carries, got {answer:?} \
-                 in body {body:?}"
-            );
+            // 2. The refusal that address earns, for every V1 call that answers it.
+            match answers {
+                // Over a V2 configuration: the published refusal, the same one whichever of
+                // the three a client calls.
+                Answered::V1NotAllowed => assert_eq!(
+                    (answered.status, answered.error_code()),
+                    (
+                        V1_METADATA_APIS_NOT_ALLOWED_STATUS,
+                        V1_METADATA_APIS_NOT_ALLOWED_CODE.to_string()
+                    ),
+                    "case {case:?}: expected the published V1 refusal, got {:?} in body \
+                     {body:?}",
+                    (answered.status, answered.error_code())
+                ),
+                // On a bucket carrying none: the metadata configuration's own not-there
+                // condition, worded where the V2 read words it — for the two V1 calls that
+                // are implemented. The V1 create is still a scaffold there.
+                Answered::NoConfiguration if call.operation != V1_CREATE => assert_eq!(
+                    (
+                        answered.status,
+                        answered.error_code(),
+                        answered.error_message()
+                    ),
+                    (
+                        METADATA_CONFIGURATION_NOT_FOUND_STATUS,
+                        METADATA_CONFIGURATION_NOT_FOUND_CODE.to_string(),
+                        METADATA_CONFIGURATION_NOT_FOUND_MESSAGE.to_string()
+                    ),
+                    "case {case:?}: expected the metadata configuration's not-there \
+                     condition, got {:?} in body {body:?}",
+                    (
+                        answered.status,
+                        answered.error_code(),
+                        answered.error_message()
+                    )
+                ),
+                Answered::NoConfiguration => assert_eq!(
+                    answered.error_code(),
+                    NOT_IMPLEMENTED_CODE,
+                    "case {case:?}: settling a V1 configuration is unwritten, so the scaffold's \
+                     {NOT_IMPLEMENTED_CODE} is what it answers, got {:?} in body {body:?}",
+                    answered.error_code()
+                ),
+                // No bucket at all: the service-wide 404, for the two V1 calls that are
+                // implemented; the V1 create is still a scaffold there too.
+                Answered::NoBucket if call.operation != V1_CREATE => assert_eq!(
+                    (answered.status, answered.error_code()),
+                    (404, NO_SUCH_BUCKET_CODE.to_string()),
+                    "case {case:?}: expected the bucket's own 404, got {:?} in body {body:?}",
+                    (answered.status, answered.error_code())
+                ),
+                Answered::NoBucket => assert_eq!(
+                    answered.error_code(),
+                    NOT_IMPLEMENTED_CODE,
+                    "case {case:?}: settling a V1 configuration is unwritten, so the scaffold's \
+                     {NOT_IMPLEMENTED_CODE} is what it answers, got {:?} in body {body:?}",
+                    answered.error_code()
+                ),
+            }
             // 3. The V2 configuration is exactly what it was.
             let after = v2_state(&router, name).await;
             assert_eq!(

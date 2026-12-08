@@ -212,6 +212,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message,
             ));
         }
+        // The tag-set write plane of a bucket under attribute-based access control is closed:
+        // "when you enable ABAC for a general purpose bucket, you can no longer use this
+        // operation for that bucket and must use the TagResource or UntagResource operations
+        // instead" (this operation's own documentation). Judged before anything is removed, so
+        // the tag set the bucket carries is left exactly as it was — the ONE reading of that
+        // rule, shared with `PutBucketTagging`.
+        if let Some((code, status, message)) =
+            crate::state::bucket_tagging_write_barred_by_abac(bucket.abac_enabled())
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                code, status, message,
+            ));
+        }
         // Idempotent: the operation "removes the entire tag set from the specified
         // bucket", so a bucket that carried none is already in the asked-for state and the
         // call still succeeds. The removal takes the mutable borrow once the decision above

@@ -267,8 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectTagging<
         match store.bucket(&input.bucket).map(|bucket| {
             (
                 bucket.addressed_object(&input.key, version_id).is_some(),
-                version_id
-                    .and_then(|named| bucket.delete_marker_version(&input.key, named))
+                bucket
+                    .addressed_delete_marker(&input.key, version_id)
                     .cloned(),
             )
         }) {
@@ -276,7 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectTagging<
             // A delete marker is no object, so no tag set can be placed on it: 405, the
             // status S3 answers an object-level call addressed to a marker with, naming the
             // marker in the refusal's two headers (see `crate::service::wire`'s
-            // delete-marker note).
+            // delete-marker note). The marker a request ADDRESSES is the version it names, or
+            // the key's current version when it names none
+            // ([`crate::state::Bucket::addressed_delete_marker`]).
             Some((_, Some(marker))) => {
                 return Err(
                     crate::scaffolded::Scaffolded::delete_marker_method_not_allowed(

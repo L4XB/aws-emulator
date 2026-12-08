@@ -623,14 +623,15 @@ fn a_notification_configuration_is_validated_against_the_published_sets() {
         ),
         (
             // The wildcard form "stands for every event of that type", so it and a literal
-            // value of its own type are both matched by that event. The two do NOT name the
-            // same value, so what they overlap in is the event type itself.
+            // value of its own type are both matched by that event. Both configurations
+            // restrict the keys they match, so what the caller has to change is those filter
+            // rules.
             "a wildcard event beside a literal one of the same type",
             queue_configuration(vec![
                 prefixed_queue_target("a", "shared/", &["s3:ObjectCreated:*"]),
                 prefixed_queue_target("b", "shared/", &["s3:ObjectCreated:Put"]),
             ]),
-            Some("cannot share a common event type"),
+            Some("ambiguously defined"),
         ),
         (
             // ...and the key filters are what tell them apart, exactly as they do for two
@@ -653,12 +654,14 @@ fn a_notification_configuration_is_validated_against_the_published_sets() {
             None,
         ),
         (
+            // Neither configuration restricts the keys it matches, so there is no filter rule
+            // to narrow: the two simply share an event type over the whole bucket.
             "two configurations naming the same event with no filter at all",
             queue_configuration(vec![
                 queue_target(Some("a"), &["s3:ObjectCreated:Put"]),
                 queue_target(Some("b"), &["s3:ObjectCreated:Put"]),
             ]),
-            Some("ambiguously defined"),
+            Some("cannot share a common event type"),
         ),
         (
             // The suffixes decide it: two configurations of one event whose prefixes

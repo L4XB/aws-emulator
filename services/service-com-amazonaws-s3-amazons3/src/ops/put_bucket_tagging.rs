@@ -281,6 +281,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message,
             ));
         }
+        // The tag-set write plane of a bucket under attribute-based access control is closed:
+        // "when you enable ABAC for a general purpose bucket, you can no longer use this
+        // operation for that bucket and must use the TagResource or UntagResource operations
+        // instead" (this operation's own documentation). Judged on the bucket as it stands,
+        // BEFORE the tag set the request carries is looked at, because what bars the call is
+        // the bucket's state and not the payload — and before anything is written, so the tag
+        // set the bucket carries (which `GetBucketTagging` keeps reporting) is left exactly as
+        // it was. The ONE reading of that rule, shared with `DeleteBucketTagging`.
+        if let Some((code, status, message)) =
+            crate::state::bucket_tagging_write_barred_by_abac(bucket.abac_enabled())
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                code, status, message,
+            ));
+        }
         // The tag set this one REPLACES: a tag in the namespace AWS keeps for itself that
         // the bucket already carries with this very value is neither added nor updated by
         // this request.

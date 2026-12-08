@@ -194,10 +194,21 @@ async fn every_refused_request_carries_its_documented_error_message() {
                 code: "NotImplemented",
                 message: "",
             },
-            // `?metadataTable` is `GetBucketMetadataTableConfiguration`, still a scaffold;
-            // `?inventory`, `?object-lock` and `?logging` are implemented now, so this row
-            // names an operation that is genuinely unwritten.
-            send(&router, "GET", "/message-bucket?metadataTable", &[], "").await,
+            // `POST /?metadataTable` is `CreateBucketMetadataTableConfiguration`, still a
+            // scaffold: settling a V1 metadata configuration is unwritten, and this bucket
+            // carries no V2 configuration — which is the one answer of that operation that is
+            // not the 501 (`V1APIsNotAllowed`, pinned by [`super::metadata_table_v1_surface`]).
+            send(
+                &router,
+                "POST",
+                "/message-bucket?metadataTable",
+                &[],
+                "<MetadataTableConfiguration><S3TablesDestination>\
+                 <TableBucketArn>arn:aws:s3tables:us-east-1:000000000000:bucket/destination\
+                 </TableBucketArn><TableName>ledger_metadata</TableName>\
+                 </S3TablesDestination></MetadataTableConfiguration>",
+            )
+            .await,
         ),
     ];
 

@@ -2287,6 +2287,29 @@ impl Bucket {
         self.stored_version(key, version_id)?.as_delete_marker()
     }
 
+    /// The DELETE MARKER a request ADDRESSES: the version `version_id` names, or the key's
+    /// CURRENT version when the request names none — and `None` when what it addresses is an
+    /// object, or nothing at all.
+    ///
+    /// The versionless counterpart of [`Self::delete_marker_version`], read the way
+    /// [`Self::addressed_object`] reads an address: "a `DELETE` request without a version ID
+    /// creates a delete marker" and that marker then IS the current version of the key, so a
+    /// call naming no version resolves to it exactly as one naming its id does. What such a
+    /// call is then refused with is the marker's own 405
+    /// ([`crate::scaffolded::Scaffolded::delete_marker_method_not_allowed`]) rather than the
+    /// 404 of a key that holds nothing: the key holds a version, and it is a version that
+    /// serves no object-level method.
+    pub fn addressed_delete_marker(
+        &self,
+        key: &str,
+        version_id: Option<&str>,
+    ) -> Option<&DeleteMarker> {
+        match version_id {
+            None => self.current_version(key)?.as_delete_marker(),
+            Some(version_id) => self.delete_marker_version(key, version_id),
+        }
+    }
+
     /// The object version a request ADDRESSES: the one `version_id` names, or the key's
     /// current object when the request names no version.
     ///

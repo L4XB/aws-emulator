@@ -47,6 +47,12 @@ const INVALID_TAG: &str = "InvalidTag";
 /// The fixed text S3's BUCKET tagging path states for a key in the reserved namespace.
 const SYSTEM_TAGS_MESSAGE: &str = "System tags cannot be added/updated by requester";
 
+/// The fixed text the CREATE's own tag set earns for that same key: the other wording S3
+/// states the reservation in, about the tag keys a USER defines.
+const CREATE_RESERVED_KEY_MESSAGE: &str = "User-defined tag keys can't start with \"aws:\". \
+     This prefix is reserved for system tags. Remove \"aws:\" from your tag keys and try \
+     again.";
+
 /// The fixed text its OBJECT tagging path states for that same key.
 const RESERVED_PREFIX_MESSAGE: &str = "Your TagKey cannot be prefixed with aws:";
 
@@ -429,7 +435,7 @@ async fn a_tag_set_carried_beside_a_write_follows_the_same_rule() {
                     (
                         400,
                         INVALID_TAG.to_string(),
-                        SYSTEM_TAGS_MESSAGE.to_string()
+                        CREATE_RESERVED_KEY_MESSAGE.to_string()
                     ),
                     "case {case:?} on {path:?}: the create must refuse the key, got {} with \
                      body {:?}",

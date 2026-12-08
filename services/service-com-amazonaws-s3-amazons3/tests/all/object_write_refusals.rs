@@ -623,15 +623,14 @@ async fn a_key_is_refused_for_the_bytes_it_carries() {
     }
 }
 
-/// The `RestoreRequest` container a restore carries: the lifetime, and the tier where the row
-/// names it.
-fn restore_payload(days: i32, tier: Option<&str>, in_glacier_parameters: bool) -> String {
-    let tier = match (tier, in_glacier_parameters) {
-        (None, _) => String::new(),
-        (Some(tier), false) => format!("<Tier>{tier}</Tier>"),
-        (Some(tier), true) => {
-            format!("<GlacierJobParameters><Tier>{tier}</Tier></GlacierJobParameters>")
-        }
+/// The `RestoreRequest` container a restore carries: the lifetime, and the tier where a
+/// regular restore of an archived object names it — `GlacierJobParameters$Tier`, the
+/// container's own `Tier` being the SELECT job's member (pinned by
+/// [`super::restore_request_member_rules`]).
+fn restore_payload(days: i32, tier: Option<&str>) -> String {
+    let tier = match tier {
+        None => String::new(),
+        Some(tier) => format!("<GlacierJobParameters><Tier>{tier}</Tier></GlacierJobParameters>"),
     };
     format!(
         "<RestoreRequest xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
@@ -663,8 +662,8 @@ async fn a_restore_is_refused_a_tier_the_objects_storage_class_does_not_offer() 
     bucket(&router, name).await;
 
     // The pairs the rule divides: every archive storage class against every tier the model
-    // publishes, with the tier named in each of the two containers that carry it. Deep
-    // Archive offers Standard and Bulk alone, so only its Expedited rows are refused.
+    // publishes. Deep Archive offers Standard and Bulk alone, so only its Expedited rows are
+    // refused.
     let offered: [(&str, &[&str]); 2] = [
         ("GLACIER", &["Expedited", "Standard", "Bulk"]),
         ("DEEP_ARCHIVE", &["Standard", "Bulk"]),
@@ -683,88 +682,72 @@ async fn a_restore_is_refused_a_tier_the_objects_storage_class_does_not_offer() 
 
     for (storage_class, tiers) in offered {
         for tier in TIER_VALUES {
-            for in_glacier_parameters in [false, true] {
-                let case = format!(
-                    "{tier} on a {storage_class} object, named in {}",
-                    match in_glacier_parameters {
-                        true => "GlacierJobParameters",
-                        false => "the container",
-                    }
-                );
-                let key = format!(
-                    "{}/{}-{}.bin",
-                    storage_class.to_ascii_lowercase(),
-                    tier.to_ascii_lowercase(),
-                    u8::from(in_glacier_parameters)
-                );
-                let written = put_object(
-                    &router,
-                    name,
-                    &key,
-                    BODY,
-                    &[("x-amz-storage-class", storage_class)],
-                )
-                .await;
-                assert_eq!(
-                    written.status, 200,
-                    "case {case:?}: the archived object must be written first, got {} with \
-                     body {:?}",
-                    written.status,
-                    text(&written)
-                );
+            let case = format!("{tier} on a {storage_class} object");
+            let key = format!(
+                "{}/{}.bin",
+                storage_class.to_ascii_lowercase(),
+                tier.to_ascii_lowercase()
+            );
+            let written = put_object(
+                &router,
+                name,
+                &key,
+                BODY,
+                &[("x-amz-storage-class", storage_class)],
+            )
+            .await;
+            assert_eq!(
+                written.status, 200,
+                "case {case:?}: the archived object must be written first, got {} with body \
+                 {:?}",
+                written.status,
+                text(&written)
+            );
 
-                let asked = restore_object(
-                    &router,
-                    name,
-                    &key,
-                    &restore_payload(1, Some(tier), in_glacier_parameters),
-                )
-                .await;
-                if tiers.contains(tier) {
-                    assert_eq!(
-                        asked.status, 202,
-                        "case {case:?}: a tier the class offers must initiate a retrieval, got \
-                         {} with body {:?}",
-                        asked.status,
-                        text(&asked)
-                    );
-                    let head = head_object(&router, name, &key, "").await;
-                    assert!(
-                        head.header("x-amz-restore").is_some(),
-                        "case {case:?}: an accepted restore must be reported as ongoing, got \
-                         {:?}",
-                        head.header("x-amz-restore")
-                    );
-                    continue;
-                }
+            let asked = restore_object(&router, name, &key, &restore_payload(1, Some(tier))).await;
+            if tiers.contains(tier) {
                 assert_eq!(
-                    asked.status, INVALID_TIER_STATUS,
-                    "case {case:?}: a tier the class does not offer must be refused \
-                     {INVALID_TIER_STATUS}, got {} with body {:?}",
+                    asked.status, 202,
+                    "case {case:?}: a tier the class offers must initiate a retrieval, got {} \
+                     with body {:?}",
                     asked.status,
                     text(&asked)
                 );
-                assert_eq!(
-                    asked.error_code(),
-                    INVALID_TIER,
-                    "case {case:?}: expected the {INVALID_TIER:?} code, got {:?}",
-                    asked.error_code()
-                );
-                assert_eq!(
-                    asked.error_message(),
-                    RETRIEVAL_OPTION_UNSUPPORTED,
-                    "case {case:?}: expected the published sentence, got {:?}",
-                    asked.error_message()
-                );
-                // The refusal recorded no retrieval: the version still reports none.
                 let head = head_object(&router, name, &key, "").await;
-                assert_eq!(
-                    head.header("x-amz-restore"),
-                    None,
-                    "case {case:?}: a refused restore must record nothing, got {:?}",
+                assert!(
+                    head.header("x-amz-restore").is_some(),
+                    "case {case:?}: an accepted restore must be reported as ongoing, got {:?}",
                     head.header("x-amz-restore")
                 );
+                continue;
             }
+            assert_eq!(
+                asked.status, INVALID_TIER_STATUS,
+                "case {case:?}: a tier the class does not offer must be refused \
+                 {INVALID_TIER_STATUS}, got {} with body {:?}",
+                asked.status,
+                text(&asked)
+            );
+            assert_eq!(
+                asked.error_code(),
+                INVALID_TIER,
+                "case {case:?}: expected the {INVALID_TIER:?} code, got {:?}",
+                asked.error_code()
+            );
+            assert_eq!(
+                asked.error_message(),
+                RETRIEVAL_OPTION_UNSUPPORTED,
+                "case {case:?}: expected the published sentence, got {:?}",
+                asked.error_message()
+            );
+            // The refusal recorded no retrieval: the version still reports none.
+            let head = head_object(&router, name, &key, "").await;
+            assert_eq!(
+                head.header("x-amz-restore"),
+                None,
+                "case {case:?}: a refused restore must record nothing, got {:?}",
+                head.header("x-amz-restore")
+            );
         }
     }
 }

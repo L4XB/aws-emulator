@@ -220,10 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A delete marker is no object, so it carries no tag set to report: 405, the status
         // S3 answers an object-level call addressed to a marker with, as every other
         // version-addressed subresource of this service answers it — naming the marker in
-        // the refusal's two headers (see `crate::service::wire`'s delete-marker note).
-        if let Some(marker) =
-            version_id.and_then(|named| bucket.delete_marker_version(&input.key, named))
-        {
+        // the refusal's two headers (see `crate::service::wire`'s delete-marker note). The
+        // marker a request ADDRESSES is the version it names, or the key's current version
+        // when it names none ([`crate::state::Bucket::addressed_delete_marker`]).
+        if let Some(marker) = bucket.addressed_delete_marker(&input.key, version_id) {
             return Err(crate::scaffolded::Scaffolded::delete_marker_method_not_allowed(
                 TAGGING_READ_METHOD,
                 marker,

@@ -69,6 +69,11 @@ const DUPLICATE_ID: &str = "Same ID used for multiple configurations. IDs must b
 const AMBIGUOUS: &str = "Configuration is ambiguously defined. Cannot have overlapping \
                          suffixes in two rules if the prefixes are overlapping for the same \
                          event type.";
+/// The `<Message>` S3 sends for two configurations that narrow no keys at all and so share an
+/// event type over the whole bucket — the other wording of that one conflict, stated about
+/// the configurations rather than about the filter rules there are none of.
+const OVERLAPPING_EVENTS: &str = "Configurations overlap. Configurations on the same bucket \
+                                  cannot share a common event type.";
 
 /// The `<Message>` S3 sends for a container carrying more configurations than one bucket may
 /// hold — FIXED text naming the cap itself, with nothing of the request in it: the count the
@@ -906,13 +911,17 @@ async fn a_refused_notification_configuration_changes_nothing() {
             AMBIGUOUS,
         ),
         (
+            // Neither configuration restricts the keys it matches, so there is no filter rule
+            // to narrow: the two share an event type over the whole bucket, which is the
+            // other wording of the conflict — and a queue and a topic are no more
+            // distinguishable than two queues are.
             "two configurations of one event neither of which filters",
             vec![
                 Configuration::new(Destination::Queue, &["s3:ObjectRestore:Post"]).with_id("one"),
                 Configuration::new(Destination::Topic, &["s3:ObjectRestore:Post"]).with_id("two"),
             ],
             "InvalidArgument",
-            AMBIGUOUS,
+            OVERLAPPING_EVENTS,
         ),
         (
             "a filter rule naming an unknown attribute",

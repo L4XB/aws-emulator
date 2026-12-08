@@ -18,24 +18,25 @@
 //! tells them apart and a list naming a type's wildcard beside an event of that type is
 //! refused by itself.
 //!
-//! WHICH sentence it is refused with follows from why the two cannot both be in force: a
-//! pair that names one event value between them is told apart by key filters alone, so a
-//! pair whose filters also overlap is ambiguous ([`AMBIGUOUS`]); a pair that does NOT name
-//! the same value and still shares an event — one names the type wildcard — overlaps in the
-//! event ([`OVERLAPPING_EVENTS`]), and that refusal names the `Event` argument and the two
-//! values.
+//! WHICH sentence it is refused with follows from whether the KEY FILTERS are part of the
+//! conflict: where either rule restricts the keys it matches, what the caller has to change
+//! is those rules, so the document is ambiguous ([`AMBIGUOUS`]) and the refusal names the
+//! `FilterRule`; where NEITHER restricts them, the two simply share an event type over the
+//! whole bucket ([`OVERLAPPING_EVENTS`]), and that refusal names the `Event` argument and the
+//! two values.
 //!
 //! Where it comes from:
 //!
 //! * `FilterRule$Name` publishes the constraint itself: "overlapping prefixes and suffixes
-//!   are not supported", and S3's own sentence for a pair that nothing in its filters tells
-//!   apart is the fixed [`AMBIGUOUS`] text.
+//!   are not supported", and S3's own sentence for a pair whose filter rules leave it
+//!   undecided is the fixed [`AMBIGUOUS`] text.
 //! * The wildcard form is the model's: `Event`
 //!   (`smithy_query(query="shape",shape="Event")`) publishes `s3:ObjectTagging:*` beside
 //!   `s3:ObjectTagging:Put` and `s3:ObjectTagging:Delete`, and the wildcard is "every event
 //!   of that type" — which is exactly how a DELIVERY is matched, so it is how an overlap
-//!   has to be judged too. S3's sentence for that pair is the fixed [`OVERLAPPING_EVENTS`]
-//!   text: two configurations of one bucket cannot share an event type.
+//!   has to be judged too. S3's sentence for a pair that narrows no keys at all is the fixed
+//!   [`OVERLAPPING_EVENTS`] text: two configurations of one bucket cannot share an event
+//!   type.
 //! * "The PUT notification is an atomic operation … If the message fails, the entire PUT
 //!   action will fail, and Amazon S3 will not add the configuration to your bucket"
 //!   (`PutBucketNotificationConfiguration`'s own documentation): a refused document changes
@@ -68,9 +69,8 @@ const FIRST_QUEUE_ARN: &str = "arn:aws:sqs:us-east-1:123456789012:object-events-
 const SECOND_QUEUE_ARN: &str = "arn:aws:sqs:us-east-1:123456789012:object-events-two";
 
 /// The fixed `<Message>` of each class a conflicting document falls in, and the `<Code>`
-/// both carry: two configurations that share an event TYPE without naming the same value
-/// (one names the `s3:<Type>:*` form), and two that name ONE event value and are told apart
-/// by nothing in their key filters.
+/// both carry: two configurations that narrow no keys at all and so share an event TYPE over
+/// the whole bucket, and two whose KEY FILTERS leave which rule an object matches undecided.
 const OVERLAPPING_EVENTS: &str = "Configurations overlap. Configurations on the same bucket \
                                   cannot share a common event type.";
 const AMBIGUOUS: &str = "Configuration is ambiguously defined. Cannot have overlapping \
@@ -99,9 +99,9 @@ struct Refused {
 }
 
 impl Refused {
-    /// The two configurations share an event type through the wildcard: the two `Event`
-    /// values they overlap in — each configuration's own, in document order — are what the
-    /// refusal reports.
+    /// Neither configuration restricts the keys it matches, so the two share an event type
+    /// over the whole bucket: the two `Event` values they overlap in — each configuration's
+    /// own, in document order — are what the refusal reports.
     fn events(first: &'static str, second: &'static str) -> Self {
         Self {
             message: OVERLAPPING_EVENTS,
@@ -110,8 +110,8 @@ impl Refused {
         }
     }
 
-    /// The two configurations name ONE event value and nothing in their key filters tells
-    /// them apart.
+    /// At least one of the two restricts the keys it matches, and the filters still admit a
+    /// common key, so what the caller has to change is those rules.
     fn filters() -> Self {
         Self {
             message: AMBIGUOUS,
@@ -257,9 +257,9 @@ fn event_type(event: &str) -> Option<&str> {
 #[tokio::test]
 async fn a_wildcard_event_and_an_event_of_its_type_cannot_both_be_configured() {
     // (case, the two configurations, what the refusal must carry — `None` for a document S3
-    // applies as given). A wildcard overlap names the `Event` of the LATER configuration
-    // that the earlier one is notified of too; a pair naming one event value names the
-    // `FilterRule` nothing tells them apart by.
+    // applies as given). A pair that narrows no keys names the `Event` values it overlaps in;
+    // a pair where either rule restricts keys names the `FilterRule` the caller has to
+    // change.
     let rows: Vec<(&str, Vec<Configuration>, Option<Refused>)> = vec![
         (
             // The class the recorded case belongs to: the tagging wildcard beside one
@@ -294,27 +294,25 @@ async fn a_wildcard_event_and_an_event_of_its_type_cannot_both_be_configured() {
         ),
         (
             // The filters do not tell these apart: one prefix contains the other, so a key
-            // under the longer one is matched by both configurations.
+            // under the longer one is matched by both configurations — and the filter rules
+            // are what the caller has to change.
             "the removal wildcard beside a delete marker over nested prefixes",
             vec![
                 Configuration::first(&["s3:ObjectRemoved:*"]).filtering(&[("prefix", "v/")]),
                 Configuration::second(&["s3:ObjectRemoved:DeleteMarkerCreated"])
                     .filtering(&[("prefix", "v/sub/")]),
             ],
-            Some(Refused::events(
-                "s3:ObjectRemoved:*",
-                "s3:ObjectRemoved:DeleteMarkerCreated",
-            )),
+            Some(Refused::filters()),
         ),
         (
-            // The two name the SAME value, so what they are not told apart by is their key
-            // filters, and that is the field this refusal names.
+            // The two name the SAME value and neither narrows a key, so they share that
+            // event over the whole bucket.
             "one type's wildcard twice",
             vec![
                 Configuration::first(&["s3:ObjectRestore:*"]),
                 Configuration::second(&["s3:ObjectRestore:*"]),
             ],
-            Some(Refused::filters()),
+            Some(Refused::events("s3:ObjectRestore:*", "s3:ObjectRestore:*")),
         ),
         (
             "one literal event twice over nested prefixes",
@@ -387,10 +385,7 @@ async fn a_wildcard_event_and_an_event_of_its_type_cannot_both_be_configured() {
                 Configuration::first(&["s3:ObjectTagging:Delete", "s3:ObjectTagging:*"])
                     .filtering(&[("prefix", "self/"), ("suffix", ".json")]),
             ],
-            Some(Refused::events(
-                "s3:ObjectTagging:Delete",
-                "s3:ObjectTagging:*",
-            )),
+            Some(Refused::filters()),
         ),
         (
             // The same list with the wildcard's own type left out: two details of one type
@@ -630,7 +625,8 @@ async fn every_published_wildcard_conflicts_with_every_event_of_its_own_type() {
 
             // ...while the same two values in ONE configuration's own list are refused
             // however that configuration filters: both entries carry its filter, so nothing
-            // tells the two rules apart.
+            // tells the two rules apart — and because that filter narrows keys, the rules are
+            // what the refusal is about.
             let in_one_list = put_notification(
                 &router,
                 &bucket,
@@ -646,10 +642,16 @@ async fn every_published_wildcard_conflicts_with_every_event_of_its_own_type() {
                 String::from_utf8_lossy(&in_one_list.body)
             );
             assert_eq!(
-                in_one_list.element("ArgumentValue"),
-                Some(format!("{wildcard}, {event}")),
-                "case {case:?}: expected the refusal to name the pair {wildcard}, {event}, \
-                 got {:?}",
+                in_one_list.error_message(),
+                AMBIGUOUS,
+                "case {case:?}: expected the refusal's message to be {AMBIGUOUS:?}, got {:?}",
+                in_one_list.error_message()
+            );
+            assert_eq!(
+                in_one_list.element("ArgumentName").as_deref(),
+                Some(FILTER_RULE_ARGUMENT),
+                "case {case:?}: expected the refusal to name the {FILTER_RULE_ARGUMENT:?} \
+                 argument, got {:?}",
                 String::from_utf8_lossy(&in_one_list.body)
             );
         }

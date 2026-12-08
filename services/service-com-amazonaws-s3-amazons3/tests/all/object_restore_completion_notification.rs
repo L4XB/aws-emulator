@@ -103,11 +103,15 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The `RestoreRequest` container a row sends.
+/// The `RestoreRequest` container a row sends. A regular restore of an archived object names
+/// its retrieval tier in `GlacierJobParameters` — "S3 Glacier related parameters pertaining to
+/// this job" — the container's own `Tier` being the SELECT job's member.
 fn restore_payload(days: i32, tier: Option<&str>) -> String {
     let mut body = format!("<RestoreRequest xmlns=\"{XMLNS}\"><Days>{days}</Days>");
     if let Some(tier) = tier {
-        body.push_str(&format!("<Tier>{tier}</Tier>"));
+        body.push_str(&format!(
+            "<GlacierJobParameters><Tier>{tier}</Tier></GlacierJobParameters>"
+        ));
     }
     body.push_str("</RestoreRequest>");
     body

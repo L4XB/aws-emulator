@@ -34,6 +34,12 @@
 //! fields as its own members) — can only be filled from the properties map, and is read
 //! off the schema by both rules like any other.
 //!
+//! Both rules are asked of the COLUMN, so they are asked about every key of the map that
+//! names it: a key and the schema field it names are two spellings of one name
+//! ([`super::names_same_field`]), and a free-form JSON map may spell one column's name more
+//! than once, so a column can have several values in one record and each of them is a value
+//! of that column.
+//!
 //! A column whose declared type this module cannot judge is not judged: the point is to
 //! refuse what certainly does not fit, never to invent a constraint the document does not
 //! state. That covers both ways a declared type can be unjudgeable — an Avro type NAME
@@ -233,6 +239,15 @@ fn declared_types(declared: Option<&Value>) -> Vec<DeclaredType> {
 /// The columns are walked in the order the document declared them, so a record breaking
 /// two rules is always reported for the same one: the first column of the dataset it does
 /// not fit.
+///
+/// EVERY value the record carries for a column is judged, not one of them. A key and the
+/// field it names are two spellings of ONE name ([`names_same_field`]), while a
+/// `properties` map is free-form JSON, so a record may write one column's name more than
+/// once (`MEMBER_SINCE` beside `memberSince`): each of those keys names that one column,
+/// so each of their values is a value OF it and each has to fit it. Judging one of them
+/// would leave the others stored — and readable, since a reader matches a stored key to a
+/// column by the same correspondence — without ever being checked against the column they
+/// name, and which one got judged would be decided by the order the map holds its keys in.
 pub fn validate_properties(
     columns: &[SchemaColumn],
     properties: Option<&Value>,
@@ -241,17 +256,27 @@ pub fn validate_properties(
         if filled_from_the_records_own_member(&column.name) {
             continue;
         }
-        match properties.and_then(|properties| property_value(properties, &column.name)) {
-            // No value for the column: the explicit JSON `null` says the same as an
-            // absent key, and both are a value the column has to admit.
-            None | Some(Value::Null) => {
-                if !column.admits_null() {
-                    return Err(missing_required_attribute_message(&column.name));
-                }
+        let values = property_values(properties, &column.name);
+        if values.is_empty() {
+            // The record carries no key naming the column: having no value at all is a
+            // value the column has to admit.
+            if !column.admits_null() {
+                return Err(missing_required_attribute_message(&column.name));
             }
-            Some(value) => {
-                if !column.admits(value) {
-                    return Err(property_type_mismatch_message(&column.name));
+            continue;
+        }
+        for value in values {
+            match value {
+                // The explicit JSON `null` says the same as an absent key.
+                Value::Null => {
+                    if !column.admits_null() {
+                        return Err(missing_required_attribute_message(&column.name));
+                    }
+                }
+                value => {
+                    if !column.admits(value) {
+                        return Err(property_type_mismatch_message(&column.name));
+                    }
                 }
             }
         }
@@ -259,14 +284,23 @@ pub fn validate_properties(
     Ok(())
 }
 
-/// The value `properties` carries for the schema column `column`, whichever of the
-/// column's two spellings the key is written in ([`names_same_field`]).
-fn property_value<'a>(properties: &'a Value, column: &str) -> Option<&'a Value> {
+/// EVERY value `properties` carries for the schema column `column`: one per key naming
+/// that column, in whichever of the column's spellings the key is written
+/// ([`names_same_field`]), in the order the map holds them.
+///
+/// Empty when the record sent no `properties` at all, when what it sent is not an object,
+/// and when no key of it names the column.
+fn property_values<'a>(properties: Option<&'a Value>, column: &str) -> Vec<&'a Value> {
     properties
-        .as_object()?
-        .iter()
-        .find(|(key, _)| names_same_field(key, column))
-        .map(|(_, value)| value)
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .filter(|(key, _)| names_same_field(key, column))
+                .map(|(_, value)| value)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the column `name` is one Amazon Personalize fills from a metadata record's OWN

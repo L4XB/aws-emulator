@@ -3815,3 +3815,184 @@ async fn a_union_of_null_and_an_unrecognised_type_name_is_an_optional_column() {
         }
     }
 }
+
+/// One row of the repeated-spelling table: the column the record's dataset declares, the
+/// `properties` the record sends for it, and the answer the rule requires.
+struct RepeatedSpellingCase {
+    /// The one judged column, declared verbatim as a field of the record's schema.
+    column: &'static str,
+    /// The record's `properties`, naming that column in more than one spelling (the last
+    /// rows name it once, as the bound of the rule).
+    properties: &'static str,
+    outcome: SchemaOutcome,
+}
+
+/// The rows, spanning what the rule generalises over: how many spellings of one column a
+/// record writes (one, two, three), which of them carries the value that does not fit
+/// (the first the map holds, the last, one in the middle), which of the two rules it
+/// breaks (a JSON type the column does not hold, an explicit `null` on a column that
+/// requires a value), and the column's declared Avro type (`string`, `long`, a union with
+/// `"null"`, and a type name this emulator judges no value by).
+///
+/// The spellings are the ones the correspondence between a `properties` key and a schema
+/// field admits — the same name with its case folded and its word separators dropped — so
+/// `MEMBER_SINCE`, `memberSince` and `member_since` are one column, and `memberSinceDate`
+/// is another column entirely.
+const REPEATED_SPELLING_CASES: &[RepeatedSpellingCase] = &[
+    // Two spellings of a `long` column, the value that does not fit written in the second
+    // one the map holds, then in the first: neither position hides it.
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":"last spring"}"#,
+        outcome: SchemaOutcome::TypeMismatch("membersince"),
+    },
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":"last spring","memberSince":1700000000}"#,
+        outcome: SchemaOutcome::TypeMismatch("membersince"),
+    },
+    // Three spellings, every one of them a value the column holds.
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":17,"member_since":1}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    // Three spellings, the one in the middle of the map's order carrying a value the
+    // column does not hold.
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":true,"member_since":1}"#,
+        outcome: SchemaOutcome::TypeMismatch("membersince"),
+    },
+    // The required-value rule, with the explicit `null` behind a spelling that does carry
+    // a value, and ahead of it.
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":1700000000,"memberSince":null}"#,
+        outcome: SchemaOutcome::MissingRequired("membersince"),
+    },
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":null,"memberSince":1700000000}"#,
+        outcome: SchemaOutcome::MissingRequired("membersince"),
+    },
+    // A `string` column, both of its rules, with the spellings of a one-word name.
+    RepeatedSpellingCase {
+        column: r#"{"name":"TIER","type":"string"}"#,
+        properties: r#"{"TIER":"gold","tier":7}"#,
+        outcome: SchemaOutcome::TypeMismatch("tier"),
+    },
+    RepeatedSpellingCase {
+        column: r#"{"name":"TIER","type":"string"}"#,
+        properties: r#"{"TIER":"gold","tier":null}"#,
+        outcome: SchemaOutcome::MissingRequired("tier"),
+    },
+    RepeatedSpellingCase {
+        column: r#"{"name":"TIER","type":"string"}"#,
+        properties: r#"{"TIER":"gold","tier":"silver"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    // An optional column: `null` is a value the union admits in every spelling, while a
+    // number is one neither branch holds.
+    RepeatedSpellingCase {
+        column: r#"{"name":"HOME_REGION","type":["null","string"]}"#,
+        properties: r#"{"HOME_REGION":null,"homeRegion":"north"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    RepeatedSpellingCase {
+        column: r#"{"name":"HOME_REGION","type":["null","string"]}"#,
+        properties: r#"{"HOME_REGION":"north","homeRegion":7}"#,
+        outcome: SchemaOutcome::TypeMismatch("homeregion"),
+    },
+    // The bound of the rule in the other direction: a column whose declared type this
+    // validator judges no VALUE by holds every one of its spellings. (Such a column still
+    // requires a value — a non-union type name admits no null — so each spelling carries
+    // one here.)
+    RepeatedSpellingCase {
+        column: r#"{"name":"TAGS","type":"bytes"}"#,
+        properties: r#"{"TAGS":7,"tags":"a|b"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    // …while the rule it DOES state — a non-union type name admits no null, so the column
+    // requires a value — is still asked of every spelling.
+    RepeatedSpellingCase {
+        column: r#"{"name":"TAGS","type":"bytes"}"#,
+        properties: r#"{"TAGS":7,"tags":null}"#,
+        outcome: SchemaOutcome::MissingRequired("tags"),
+    },
+    // And a key that is NOT a spelling of the column is not judged against it: the fold
+    // is over case and word separators only, so a longer name is a different field, left
+    // to the column it names (here, none).
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"MEMBER_SINCE":1700000000,"memberSinceDate":"last spring"}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    // One spelling, the two outcomes the single-key record already has: the rule is the
+    // same rule, applied once.
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"memberSince":1700000000}"#,
+        outcome: SchemaOutcome::Accepted,
+    },
+    RepeatedSpellingCase {
+        column: r#"{"name":"MEMBER_SINCE","type":"long"}"#,
+        properties: r#"{"memberSince":"last spring"}"#,
+        outcome: SchemaOutcome::TypeMismatch("membersince"),
+    },
+];
+
+/// A `properties` key and the schema field it names are two spellings of ONE column, and a
+/// free-form JSON map may write that one name several times — so EVERY key naming a column
+/// is a value OF it and is judged against it. A record whose second spelling of a column
+/// carries a value the column does not hold, or an explicit `null` where the column
+/// requires a value, is refused `InvalidInputException` (400) and stores nothing, whichever
+/// position that key takes in the map; a record whose every spelling fits is accepted and
+/// stored with all of them, so a later read of any of those keys reads a judged value.
+#[tokio::test]
+async fn every_properties_key_naming_a_column_is_judged_against_that_column() {
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        for row in REPEATED_SPELLING_CASES {
+            let case = format!("{route} column {} record {}", row.column, row.properties);
+            let emulator = Emulator::new();
+            seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, row.column));
+            let reply = emulator
+                .post(route, &metadata_body_carrying(route, Some(row.properties)))
+                .await;
+
+            match row.outcome.message() {
+                None => {
+                    assert_accepted(&case, &reply);
+                    let stored = emulator.stored_records(dataset, kind);
+                    let record = stored
+                        .values()
+                        .next()
+                        .unwrap_or_else(|| panic!("case {case:?}: the record is stored"));
+                    let submitted: Value = serde_json::from_str(row.properties)
+                        .expect("the row's properties are a JSON object");
+                    assert_eq!(
+                        record.properties.as_ref(),
+                        Some(&submitted),
+                        "case {case:?}: an accepted record keeps every key it sent, got {:?}",
+                        record.properties
+                    );
+                }
+                Some(expected) => {
+                    assert_refused(&case, &reply, 400, "InvalidInputException");
+                    assert_eq!(
+                        refusal_message(&reply),
+                        expected,
+                        "case {case:?}: expected the message {expected:?}, got {:?}",
+                        reply.body
+                    );
+                    assert!(
+                        emulator.stored_records(dataset, kind).is_empty(),
+                        "case {case:?}: a refused batch stores nothing, got {:?}",
+                        emulator.stored_records(dataset, kind)
+                    );
+                }
+            }
+        }
+    }
+}

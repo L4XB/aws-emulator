@@ -37,7 +37,11 @@ const OFFERINGS: &str = "/prod/offerings";
 
 /// Every member of `ReservationResourceSpecification`, by its wire name, in the
 /// one order this suite canonicalises a specification in.
-const SPECIFICATION_MEMBERS: [&str; 8] = [
+///
+/// Shared with [`crate::published_offering_catalog_entry`], which reads the
+/// members one kind of reserved resource carries off the same list, so the two
+/// suites cannot disagree about which members a specification has.
+pub(crate) const SPECIFICATION_MEMBERS: [&str; 8] = [
     "resourceType",
     "channelClass",
     "codec",
@@ -53,16 +57,23 @@ const SPECIFICATION_MEMBERS: [&str; 8] = [
 /// the specification does not carry that member.
 type Specification = [Option<String>; 8];
 
-/// The `ReservationResourceType` values the three scoped members belong to: the
-/// model documents `MaximumFramerate` and `VideoQuality` as "(Outputs only)" and
-/// `SpecialFeature` as "(Channels only)".
+/// The `ReservationResourceType` values the scoped members belong to: the model
+/// documents `MaximumFramerate` and `VideoQuality` as "(Outputs only)" and
+/// `SpecialFeature` as "(Channels only)", and a MULTIPLEX reserves the transport
+/// for a program set rather than a resource that runs at a bitrate of its own, so
+/// it carries no `MaximumBitrate` either (the recorded catalog entries of that
+/// kind report `resourceType`, `codec`, `resolution` and `channelClass` and no
+/// `maximumBitrate`).
 const OUTPUT: &str = "OUTPUT";
 const CHANNEL: &str = "CHANNEL";
+const MULTIPLEX: &str = "MULTIPLEX";
 
-/// The lease term every offering is for and the units it is in
-/// (`OfferingDurationUnits` declares MONTHS and nothing else; `Duration` is
-/// documented "Lease duration, e.g. '12'").
-const DURATION: i64 = 12;
+/// The lease terms the catalog leases every configuration for, and the units
+/// they are in (`OfferingDurationUnits` declares MONTHS and nothing else;
+/// `Duration` is documented "Lease duration, e.g. '12'"). The catalog publishes
+/// one offering per configuration and term: the recorded catalog entries carry a
+/// twelve-month and a thirty-six-month lease.
+const DURATIONS: [i64; 2] = [12, 36];
 const DURATION_UNITS: &str = "MONTHS";
 
 /// The one offering type the model declares (`OfferingType`: NO_UPFRONT), and
@@ -175,6 +186,11 @@ fn specification_of(offering: &Value) -> Specification {
     })
 }
 
+/// The lease term one reported offering is for, in [`DURATION_UNITS`].
+fn term_of(offering: &Value) -> i64 {
+    offering["duration"].as_i64().unwrap_or_default()
+}
+
 /// One member of a canonicalised specification, by its wire name.
 fn member(specification: &Specification, name: &str) -> Option<String> {
     let index = SPECIFICATION_MEMBERS
@@ -207,6 +223,11 @@ fn scoped(applies: bool, values: &[&str], optional: bool) -> Vec<Option<String>>
 fn expected_specifications() -> BTreeSet<Specification> {
     let mut expected = BTreeSet::new();
     for resource_type in RESERVATION_RESOURCE_TYPE_VALUES.iter().copied() {
+        let bitrates = scoped(
+            resource_type != MULTIPLEX,
+            RESERVATION_MAXIMUM_BITRATE_VALUES,
+            false,
+        );
         let framerates = scoped(
             resource_type == OUTPUT,
             RESERVATION_MAXIMUM_FRAMERATE_VALUES,
@@ -225,7 +246,7 @@ fn expected_specifications() -> BTreeSet<Specification> {
         for channel_class in CHANNEL_CLASS_VALUES {
             for codec in RESERVATION_CODEC_VALUES {
                 for resolution in RESERVATION_RESOLUTION_VALUES {
-                    for maximum_bitrate in RESERVATION_MAXIMUM_BITRATE_VALUES {
+                    for maximum_bitrate in &bitrates {
                         for framerate in &framerates {
                             for quality in &qualities {
                                 for feature in &features {
@@ -234,7 +255,7 @@ fn expected_specifications() -> BTreeSet<Specification> {
                                         Some(channel_class.to_string()),
                                         Some(codec.to_string()),
                                         Some(resolution.to_string()),
-                                        Some(maximum_bitrate.to_string()),
+                                        maximum_bitrate.clone(),
                                         framerate.clone(),
                                         quality.clone(),
                                         feature.clone(),
@@ -251,10 +272,11 @@ fn expected_specifications() -> BTreeSet<Specification> {
 }
 
 /// Rule: `ListOfferings` reports the service's whole offering catalog — one
-/// offering per resource configuration that can be reserved, which is the
-/// product of the `ReservationResourceSpecification` member enums with each
-/// member the model scopes to one resource type carried only by that type's
-/// offerings — each exactly once, under an id that is stable across calls.
+/// offering per resource configuration that can be reserved and term the catalog
+/// leases it for, where a configuration is the product of the
+/// `ReservationResourceSpecification` member enums with each member carried only
+/// by the offerings of the resource types it describes — each exactly once, under
+/// an id that is stable across calls.
 ///
 /// The rows differ along the PAGE SIZE the walk asks for, because that is what
 /// the cut generalises over: the default (no size at all), a size past the
@@ -277,22 +299,29 @@ async fn list_offerings_reports_every_reservable_configuration_once() {
         let offerings = every_page(&router, case, DEFAULT_REGION, "", page_size).await;
         assert_eq!(
             offerings.len(),
+            expected.len() * DURATIONS.len(),
+            "case {case:?}: expected the catalog to hold {} offerings, {} configurations for \
+             each of the {} published terms, got {}",
+            expected.len() * DURATIONS.len(),
             expected.len(),
-            "case {case:?}: expected the catalog to hold {} offerings, got {}",
-            expected.len(),
+            DURATIONS.len(),
             offerings.len()
         );
 
-        let reported: BTreeSet<Specification> =
-            offerings.iter().map(specification_of).collect();
+        let leases: BTreeSet<(Specification, i64)> = offerings
+            .iter()
+            .map(|offering| (specification_of(offering), term_of(offering)))
+            .collect();
         assert_eq!(
-            reported.len(),
+            leases.len(),
             offerings.len(),
-            "case {case:?}: expected every offering to reserve a different configuration, \
-             got {} configurations for {} offerings",
-            reported.len(),
+            "case {case:?}: expected every offering to be a different configuration and term, \
+             got {} of them for {} offerings",
+            leases.len(),
             offerings.len()
         );
+        let reported: BTreeSet<Specification> =
+            offerings.iter().map(specification_of).collect();
         let missing: Vec<&Specification> = expected.difference(&reported).take(3).collect();
         let extra: Vec<&Specification> = reported.difference(&expected).take(3).collect();
         assert!(
@@ -317,9 +346,10 @@ async fn list_offerings_reports_every_reservable_configuration_once() {
 }
 
 /// Rule: every member an offering reports is derived from the configuration it
-/// reserves and the region the request was signed for — the id names the
-/// configuration, the ARN is built from that id, the lease term and type are the
-/// ones the model declares, and the prices are stable for a configuration.
+/// reserves, the term it is leased for and the region the request was signed for
+/// — the id names the configuration and term, the ARN is built from that id, the
+/// term is one the catalog publishes, the type is the one the model declares, and
+/// the prices are stable for a configuration.
 ///
 /// Asserted over EVERY offering the catalog holds rather than over one row, so a
 /// member that is right for the cited configuration and wrong for another is
@@ -351,10 +381,10 @@ async fn every_offering_reports_the_configuration_it_reserves() {
             "case {case:?}: expected the signed region, got {:?}",
             offering["region"]
         );
-        assert_eq!(
-            offering["duration"],
-            json!(DURATION),
-            "case {case:?}: expected a {DURATION}-{DURATION_UNITS} lease, got {:?}",
+        assert!(
+            DURATIONS.contains(&term_of(offering)),
+            "case {case:?}: expected one of the published {DURATION_UNITS} terms {DURATIONS:?}, \
+             got {:?}",
             offering["duration"]
         );
         assert_eq!(
@@ -433,30 +463,40 @@ async fn every_offering_reports_the_configuration_it_reserves() {
     }
 
     // A configuration that reserves more never costs less than one that reserves
-    // less: the two channel classes differ only in their pipeline count ("A
+    // less, and a longer commitment never costs more per period than a shorter
+    // one: the two channel classes differ only in their pipeline count ("A
     // standard channel has two encoding pipelines and a single pipeline channel
     // only has one"), so the standard offering of a configuration costs more
-    // than its single-pipeline twin.
-    let prices: BTreeMap<Specification, f64> = offerings
+    // than its single-pipeline twin, and the longest published term costs no
+    // more than the shortest.
+    let prices: BTreeMap<(Specification, i64), f64> = offerings
         .iter()
         .map(|offering| {
             (
-                specification_of(offering),
+                (specification_of(offering), term_of(offering)),
                 offering["usagePrice"].as_f64().unwrap_or_default(),
             )
         })
         .collect();
-    for (specification, price) in &prices {
-        if member(specification, "channelClass").as_deref() != Some("STANDARD") {
-            continue;
+    for ((specification, term), price) in &prices {
+        if member(specification, "channelClass").as_deref() == Some("STANDARD") {
+            let mut single = specification.clone();
+            single[1] = Some("SINGLE_PIPELINE".to_string());
+            let twin = prices.get(&(single, *term)).copied().unwrap_or_default();
+            assert!(
+                *price > twin,
+                "case {specification:?}/{term}: expected a two-pipeline reservation to cost more \
+                 than its single-pipeline twin, got {price} against {twin}"
+            );
         }
-        let mut single = specification.clone();
-        single[1] = Some("SINGLE_PIPELINE".to_string());
-        let twin = prices.get(&single).copied().unwrap_or_default();
+        let shortest = prices
+            .get(&(specification.clone(), DURATIONS[0]))
+            .copied()
+            .unwrap_or_default();
         assert!(
-            *price > twin,
-            "case {specification:?}: expected a two-pipeline reservation to cost more than its \
-             single-pipeline twin, got {price} against {twin}"
+            *price <= shortest,
+            "case {specification:?}/{term}: expected a longer commitment to cost no more per \
+             period than the shortest published term, got {price} against {shortest}"
         );
     }
 }
@@ -522,25 +562,30 @@ async fn each_filter_admits_exactly_the_offerings_carrying_its_value() {
     }
 
     // Filters COMBINE: a request naming several of them admits the offerings
-    // carrying every one of those values, down to the single offering that
-    // carries all seven.
+    // carrying every one of those values, one per term the catalog leases that
+    // configuration for.
     let combined = "resourceType=OUTPUT&channelClass=STANDARD&codec=HEVC&resolution=UHD\
                     &maximumBitrate=MAX_50_MBPS&maximumFramerate=MAX_60_FPS&videoQuality=PREMIUM";
     let admitted = every_page(&router, combined, DEFAULT_REGION, combined, None).await;
     assert_eq!(
         admitted.len(),
-        1,
-        "case {combined:?}: expected the one offering carrying every named value, got {}",
+        DURATIONS.len(),
+        "case {combined:?}: expected the one offering carrying every named value for each of \
+         the {} published terms, got {}",
+        DURATIONS.len(),
         admitted.len()
     );
 
-    // A member scoped to one resource type is carried by no offering of
-    // another, so naming both admits nothing: `VideoQuality` is "(Outputs
-    // only)" and `SpecialFeature` is "(Channels only)".
+    // A member an offering of another kind does not carry is admitted by no
+    // value of it, so naming both admits nothing: `VideoQuality` is "(Outputs
+    // only)", `SpecialFeature` is "(Channels only)" and a multiplex runs at no
+    // `MaximumBitrate` of its own.
     for case in [
         "resourceType=INPUT&videoQuality=STANDARD",
         "resourceType=INPUT&maximumFramerate=MAX_30_FPS",
         "resourceType=MULTIPLEX&specialFeature=ADVANCED_AUDIO",
+        "resourceType=MULTIPLEX&maximumBitrate=MAX_10_MBPS",
+        "resourceType=MULTIPLEX&maximumBitrate=MAX_500_MBPS",
         "resourceType=OUTPUT&specialFeature=MGUHD",
         "resourceType=CHANNEL&videoQuality=PREMIUM",
     ] {
@@ -556,18 +601,20 @@ async fn each_filter_admits_exactly_the_offerings_carrying_its_value() {
 }
 
 /// Rule: the `Duration` filter admits the offerings leased for that many
-/// duration units, so the catalog's own term admits every offering and any other
-/// well-formed term admits none.
+/// duration units, so each term the catalog leases a configuration for admits
+/// the offerings of that term and a term it leases none for admits none.
 #[tokio::test]
 async fn the_duration_filter_admits_the_offerings_leased_for_that_term() {
     let router = medialive();
     let whole = every_page(&router, "unfiltered", DEFAULT_REGION, "", None).await;
+    let per_term = whole.len() / DURATIONS.len();
 
     for (case, duration, expected) in [
-        ("the catalog's own term", DURATION, whole.len()),
+        ("the shortest published term", DURATIONS[0], per_term),
+        ("the longest published term", DURATIONS[1], per_term),
         ("one month", 1, 0),
         ("six months", 6, 0),
-        ("three years", 36, 0),
+        ("five years", 60, 0),
     ] {
         let query = format!("duration={duration}");
         let admitted = every_page(&router, case, DEFAULT_REGION, &query, None).await;
@@ -791,8 +838,9 @@ async fn a_request_this_operation_cannot_serve_is_refused() {
         );
     }
 
-    // The bounds themselves: the smallest page size, the catalog's own term, the
-    // first page's own token and a channel that exists all succeed.
+    // The bounds themselves: the smallest page size, each term the catalog
+    // leases a configuration for, the first page's own token and a channel that
+    // exists all succeed.
     let id = create_channel(&router, "bounds", "STANDARD", None).await;
     let (status, first) = list(&router, DEFAULT_REGION, "?maxResults=1").await;
     assert_eq!(
@@ -806,7 +854,8 @@ async fn a_request_this_operation_cannot_serve_is_refused() {
     );
     let token = first["nextToken"].as_str().unwrap_or_default().to_string();
     for case in [
-        format!("duration={DURATION}"),
+        format!("duration={}", DURATIONS[0]),
+        format!("duration={}", DURATIONS[1]),
         format!("nextToken={token}"),
         format!("channelConfiguration={id}"),
     ] {

@@ -6,18 +6,18 @@
 //! The rule under test: `OfferingDescription` reads the reserved resource out in
 //! words the way the member's own example reads one out ("HD AVC output at 10-20
 //! Mbps, 30 fps, and standard VQ in US West (Oregon)") — that the resource is
-//! reserved, its channel class, resolution, codec, what is reserved and the band
-//! of bitrates it may run at, then the qualifiers its resource type carries, then
-//! the Region by the display name AWS publishes it under. The structured
-//! `ResourceSpecification` beside it is where a program reads the configuration
-//! from, so the description names no enum constant.
+//! reserved, the single-pipeline class where that is what is reserved, what is
+//! reserved in the words its own kind is published in, then the qualifiers its
+//! resource type carries, then the Region by the display name AWS publishes it
+//! under. The structured `ResourceSpecification` beside it is where a program
+//! reads the configuration from, so the description names no enum constant.
 //!
 //! The suites are TABLES: the rows differ along the resource type (which decides
-//! which qualifiers an offering carries), the bitrate band (every published one,
-//! including both ends), the channel class, the framerate and the video quality,
-//! and — for the Region — along the endpoint the catalog is read through,
-//! including one Region no display name is published for. The offering the issue
-//! cites is ONE row.
+//! which members an offering carries and the words its kind reads out in), the
+//! bitrate band (every published one, including both ends), the channel class,
+//! the framerate and the video quality, and — for the Region — along the endpoint
+//! the catalog is read through, including one Region no display name is published
+//! for. The offerings the issue cites are TWO rows.
 //!
 //! Every test drives the service the way a client does, through
 //! `MultiServiceRouter::dispatch` with real HTTP requests, so what is asserted is
@@ -33,19 +33,26 @@ use crate::wire::{call_in_region, medialive, DEFAULT_REGION};
 /// /prod/offerings).
 const OFFERINGS: &str = "/prod/offerings";
 
+/// The lease term every row below pins, so a query naming every member of one
+/// configuration admits exactly ONE offering: the catalog leases each
+/// configuration for each term it publishes, and the description does not name
+/// the term.
+const ONE_TERM: i64 = 12;
+
 /// The ONE offering `filters` admits, read through `region`'s endpoint.
 ///
 /// Every filter member of `ListOfferings` names one member of the reservable
 /// configuration, so a query that pins every member a configuration of that
-/// resource type carries admits exactly one offering — which is what makes the
-/// description asserted below the description OF that configuration.
+/// resource type carries, and the term it is leased for, admits exactly one
+/// offering — which is what makes the description asserted below the description
+/// OF that configuration.
 async fn only_offering(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
     filters: &str,
 ) -> Value {
-    let uri = format!("{OFFERINGS}?{filters}");
+    let uri = format!("{OFFERINGS}?{filters}&duration={ONE_TERM}");
     let (status, body) = call_in_region(router, region, "GET", &uri, None).await;
     assert_eq!(
         status, 200,
@@ -78,9 +85,9 @@ const ONE_INPUT: &str = "resourceType=INPUT&codec=AVC&resolution=UHD\
                          &maximumBitrate=MAX_10_MBPS&channelClass=SINGLE_PIPELINE";
 
 /// Rule: an offering's description reads its configuration out in prose — the
-/// channel class, resolution and codec in the catalog's own words, the resource
-/// reserved in lower case, the band of bitrates it may run at, then the
-/// qualifiers its resource type carries, then the Region's display name.
+/// single-pipeline class where that is what is reserved, what is reserved in the
+/// words its own kind is published in, then the qualifiers its resource type
+/// carries, then the Region's display name.
 ///
 /// The rows differ along the resource type, the bitrate band (all four
 /// published ones), the channel class, and the qualifiers the type carries (an
@@ -91,24 +98,32 @@ async fn a_description_reads_the_reserved_configuration_out_in_words() {
     let router = medialive();
 
     // (case, the filters that pin one configuration, the description it reads as)
-    let table: [(&str, &str, &str); 7] = [
+    let table: [(&str, &str, &str); 9] = [
         (
             "a single pipeline UHD AVC input in the lowest bitrate band",
             ONE_INPUT,
             "Reserved Single Pipeline UHD AVC input at <10mbps in US West (Oregon)",
         ),
         (
+            // The standard class is the unmarked default, so no class word
+            // stands in front of what is reserved.
+            "a standard HD AVC input in the lowest bitrate band",
+            "resourceType=INPUT&codec=AVC&resolution=HD&maximumBitrate=MAX_10_MBPS\
+             &channelClass=STANDARD",
+            "Reserved HD AVC input at <10mbps in US West (Oregon)",
+        ),
+        (
             "a standard HD HEVC output in the middle band, at 30 fps and standard VQ",
             "resourceType=OUTPUT&codec=HEVC&resolution=HD&maximumBitrate=MAX_20_MBPS\
              &channelClass=STANDARD&maximumFramerate=MAX_30_FPS&videoQuality=STANDARD",
-            "Reserved Standard HD HEVC output at 10-20mbps, 30 fps, and standard VQ \
+            "Reserved HD HEVC output at 10-20mbps, 30 fps, and standard VQ \
              in US West (Oregon)",
         ),
         (
             "a standard UHD AV1 output in the third band, at 60 fps and premium VQ",
             "resourceType=OUTPUT&codec=AV1&resolution=UHD&maximumBitrate=MAX_50_MBPS\
              &channelClass=STANDARD&maximumFramerate=MAX_60_FPS&videoQuality=PREMIUM",
-            "Reserved Standard UHD AV1 output at 20-50mbps, 60 fps, and premium VQ \
+            "Reserved UHD AV1 output at 20-50mbps, 60 fps, and premium VQ \
              in US West (Oregon)",
         ),
         (
@@ -120,21 +135,28 @@ async fn a_description_reads_the_reserved_configuration_out_in_words() {
             "a standard UHD AV1 output in the top band, at 60 fps and premium VQ",
             "resourceType=OUTPUT&codec=AV1&resolution=UHD&maximumBitrate=MAX_500_MBPS\
              &channelClass=STANDARD&maximumFramerate=MAX_60_FPS&videoQuality=PREMIUM",
-            "Reserved Standard UHD AV1 output at 50-500mbps, 60 fps, and premium VQ \
+            "Reserved UHD AV1 output at 50-500mbps, 60 fps, and premium VQ \
              in US West (Oregon)",
         ),
         (
             "a reserved channel carrying a special feature",
             "resourceType=CHANNEL&codec=MPEG2&resolution=SD&maximumBitrate=MAX_10_MBPS\
              &channelClass=STANDARD&specialFeature=ADVANCED_AUDIO",
-            "Reserved Standard SD MPEG2 channel at <10mbps, advanced audio \
-             in US West (Oregon)",
+            "Reserved SD MPEG2 channel at <10mbps, advanced audio in US West (Oregon)",
         ),
         (
-            "a reserved multiplex, which carries none of the scoped members",
-            "resourceType=MULTIPLEX&codec=LINK&resolution=FHD&maximumBitrate=MAX_20_MBPS\
-             &channelClass=SINGLE_PIPELINE",
-            "Reserved Single Pipeline FHD LINK multiplex at 10-20mbps in US West (Oregon)",
+            // The kind a recorded catalog entry reads out: a multiplex reserves
+            // the transport for a program set, so its codec and resolution are
+            // read out in that order, the multiplex output it carries is what is
+            // reserved, and no bitrate band is named.
+            "a standard multiplex, the kind a recorded catalog entry reads out",
+            "resourceType=MULTIPLEX&codec=AVC&resolution=FHD&channelClass=STANDARD",
+            "Reserved AVC FHD multiplex output in US West (Oregon)",
+        ),
+        (
+            "a single pipeline multiplex, which carries none of the scoped members",
+            "resourceType=MULTIPLEX&codec=LINK&resolution=FHD&channelClass=SINGLE_PIPELINE",
+            "Reserved Single Pipeline LINK FHD multiplex output in US West (Oregon)",
         ),
         (
             "a single pipeline SD AUDIO input in the lowest band",

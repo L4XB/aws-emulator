@@ -105,7 +105,11 @@ const OFFERING_DERIVED_MEMBERS: [&str; 10] = [
 
 /// The form `Start` and `End` are documented in ("Reservation UTC start date and
 /// time in ISO-8601 format, e.g. '2018-03-01T00:00:00'").
-const RESERVATION_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+///
+/// Shared with [`crate::published_offering_catalog_entry`], which reads a lease's
+/// end back in the same form, so the two suites cannot disagree about what form
+/// a reservation time is reported in.
+pub(crate) const RESERVATION_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
 /// The state a reservation whose lease is still running reports
 /// (`smithy_query(query="shape", shape="ReservationState")`: ACTIVE | EXPIRED |
@@ -195,8 +199,9 @@ async fn offering_rows(router: &MultiServiceRouter) -> Vec<(String, String)> {
     rows
 }
 
-/// One reservation time, parsed back out of the form it is reported in.
-fn instant(case: &str, raw: &Value) -> DateTime<Utc> {
+/// One reservation time, parsed back out of the form it is reported in. Shared
+/// for the same reason as [`RESERVATION_TIME_FORMAT`].
+pub(crate) fn instant(case: &str, raw: &Value) -> DateTime<Utc> {
     let text = raw
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a reservation time, got {raw}"));

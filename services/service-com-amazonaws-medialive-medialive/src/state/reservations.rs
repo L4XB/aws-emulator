@@ -62,8 +62,8 @@ use chrono::{DateTime, Datelike, Months, NaiveDateTime, Timelike, Utc};
 use crate::ops::types::{RenewalSettings, Reservation};
 
 use super::{
-    catalog, offering_id, ComAmazonawsMedialiveMedialiveState, OfferingFilters, OfferingSpec,
-    OFFERING_CURRENCY_CODE, OFFERING_DURATION, OFFERING_DURATION_UNITS, OFFERING_FIXED_PRICE,
+    catalog, offering_id, offering_term, ComAmazonawsMedialiveMedialiveState, OfferingFilters,
+    OfferingSpec, OFFERING_CURRENCY_CODE, OFFERING_DURATION_UNITS, OFFERING_FIXED_PRICE,
     OFFERING_TYPE,
 };
 
@@ -216,7 +216,7 @@ impl ReservationRecord {
             arn: Some(self.arn.clone()),
             count: Some(self.count),
             currency_code: Some(OFFERING_CURRENCY_CODE.to_string()),
-            duration: Some(OFFERING_DURATION),
+            duration: offering.map(|spec| spec.duration),
             duration_units: Some(OFFERING_DURATION_UNITS.to_string()),
             end: Some(reservation_time(self.end)),
             fixed_price: Some(OFFERING_FIXED_PRICE),
@@ -390,15 +390,15 @@ fn whole_seconds(at: DateTime<Utc>) -> SystemTime {
     SystemTime::from(at.with_nanosecond(0).unwrap_or(at))
 }
 
-/// The end of a lease that starts at `start`: the offering's own term, which
-/// every entry of the catalog is for ([`OFFERING_DURATION`] of
-/// [`OFFERING_DURATION_UNITS`]).
+/// The end of a lease that starts at `start` and runs for `term` of
+/// [`OFFERING_DURATION_UNITS`]: the term of the offering it was bought from,
+/// which is one of the terms the catalog publishes that configuration for.
 ///
 /// Month arithmetic rather than a span of seconds, because the term is in months
 /// and months differ in length.
-fn reservation_end(start: SystemTime) -> SystemTime {
+fn reservation_end(start: SystemTime, term: i32) -> SystemTime {
     let start_utc = DateTime::<Utc>::from(start);
-    let term = Months::new(u32::try_from(OFFERING_DURATION).unwrap_or(MONTHS_IN_A_YEAR));
+    let term = Months::new(u32::try_from(term).unwrap_or(MONTHS_IN_A_YEAR));
     SystemTime::from(start_utc.checked_add_months(term).unwrap_or(start_utc))
 }
 
@@ -452,7 +452,7 @@ impl ComAmazonawsMedialiveMedialiveState {
                 count: new.count,
                 name: new.name,
                 start: new.start,
-                end: reservation_end(new.start),
+                end: reservation_end(new.start, offering_term(new.offering_index)),
                 renewal_settings: renewal_settings(new.renewal_settings),
                 tags: new.tags,
                 deleted: false,

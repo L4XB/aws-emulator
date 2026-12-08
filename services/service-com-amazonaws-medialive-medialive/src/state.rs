@@ -542,9 +542,9 @@ pub use thumbnails::{
 pub mod offerings;
 
 pub use offerings::{
-    catalog, offering_by_id, offering_id, offering_index, offering_page,
+    catalog, offering_by_id, offering_id, offering_index, offering_page, offering_term,
     reservation_resource_type, specification_filter_refusal, ChannelOfferingConfiguration,
-    OfferingFilters, OfferingSpec, OFFERING_CURRENCY_CODE, OFFERING_DURATION,
+    OfferingFilters, OfferingSpec, OFFERING_CURRENCY_CODE, OFFERING_DURATIONS,
     OFFERING_DURATION_UNITS, OFFERING_FIXED_PRICE, OFFERING_TYPE,
 };
 

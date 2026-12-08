@@ -14,21 +14,30 @@
 //!
 //! ## What the catalog holds
 //!
-//! One offering per RESOURCE CONFIGURATION that can be reserved. A reservation's
-//! configuration is `ReservationResourceSpecification`
+//! One offering per RESOURCE CONFIGURATION that can be reserved, for each TERM
+//! the catalog leases it for. A reservation's configuration is
+//! `ReservationResourceSpecification`
 //! (`smithy_query(query="shape", shape="ReservationResourceSpecification")`), and
 //! its members are enums, so the configurations that exist are the product of
 //! those enums' values: `ReservationResourceType` x `ChannelClass` x
-//! `ReservationCodec` x `ReservationResolution` x `ReservationMaximumBitrate`,
-//! times the members the model scopes to ONE resource type —
-//! `MaximumFramerate` "(Outputs only)", `VideoQuality` "(Outputs only)" and
-//! `SpecialFeature` "(Channels only)", each carried only by the offerings of the
-//! type its own documentation names.
+//! `ReservationCodec` x `ReservationResolution`, times the members each resource
+//! type carries.
+//!
+//! A specification member is carried only by the offerings of the resource types
+//! it describes: the model scopes three of them in prose — `MaximumFramerate`
+//! "(Outputs only)", `VideoQuality` "(Outputs only)" and `SpecialFeature`
+//! "(Channels only)" — and `MaximumBitrate`, the ceiling on the bitrate the
+//! reserved resource itself runs at, is carried by the types that run at one (an
+//! input, an output, a channel) and not by a MULTIPLEX, whose own bitrate is a
+//! property of the programs inside it rather than of the reserved transport (the
+//! recorded multiplex offerings this emulator is replayed against report
+//! `resourceType`, `codec`, `resolution` and `channelClass` and no
+//! `maximumBitrate`).
 //!
 //! The value sets themselves are the model's, taken from the generated
 //! `*_VALUES` constants in `crate::ops::types`, so adding a value to the model
 //! adds the offerings that carry it instead of leaving a hand-written list
-//! behind.
+//! behind. The TERMS are [`OFFERING_DURATIONS`].
 //!
 //! ## What an offering reports
 //!
@@ -39,14 +48,16 @@
 //! entry by [`OfferingSpec::usage_price`]. Nothing is built out of the request in
 //! flight beyond the region the caller addressed.
 //!
-//! The one member AWS does not give a machine-readable rule for — the recurring
-//! price — is this EMULATOR's, not the real service's data: it is a pure function
-//! of the catalog entry (see [`OfferingSpec::usage_price`]), so a read of one
-//! offering is stable and comparable with another's, but it is not AWS's
-//! published price list and nothing should treat it as such. The description's
-//! PROSE, by contrast, follows the form `OfferingDescription` documents (see
-//! [`OfferingSpec::description`]), so what a client shows a human reads the way
-//! the service's own wording does.
+//! The two members AWS does not give a machine-readable rule for — the
+//! service-assigned opaque `OfferingId` and the recurring price — are this
+//! EMULATOR's, not the real service's data: the id names the entry's place in
+//! this catalog ([`offering_id`]) and the price is a pure function of the entry
+//! (see [`OfferingSpec::usage_price`]), so a read of one offering is stable and
+//! comparable with another's, but neither is AWS's published price list and
+//! nothing should treat them as such. The description's PROSE, by contrast,
+//! follows the form `OfferingDescription` documents and the recorded catalog
+//! entries read out (see [`OfferingSpec::description`]), so what a client shows a
+//! human reads the way the service's own wording does.
 
 use std::sync::OnceLock;
 
@@ -78,14 +89,21 @@ pub mod reservation_resource_type {
 /// and nothing else).
 pub const OFFERING_DURATION_UNITS: &str = "MONTHS";
 
-/// The lease term, in [`OFFERING_DURATION_UNITS`], every offering in this catalog
-/// is for: the one the `Duration` member documents by example ("Lease duration,
-/// e.g. '12'").
+/// The lease terms, in [`OFFERING_DURATION_UNITS`], the catalog leases every
+/// configuration for: the one the `Duration` member documents by example ("Lease
+/// duration, e.g. '12'") and the three-year term beside it.
 ///
-/// The catalog offers ONE term, so `ListOfferings`'s `Duration` filter ("Filter
-/// by offering duration, e.g. '12'") admits every offering for this term and
-/// none for any other.
-pub const OFFERING_DURATION: i32 = 12;
+/// The catalog publishes SEVERAL terms — the recorded catalog entries this
+/// emulator is replayed against carry both a twelve-month and a thirty-six-month
+/// lease of the same kind of reserved resource — which is what gives
+/// `ListOfferings`'s `Duration` filter ("Filter by offering duration, e.g. '12'")
+/// terms to select between: it admits the offerings leased for the term it names
+/// and none for a term the catalog does not lease.
+///
+/// A fixed-size array rather than a slice, so the shortest term
+/// ([`OFFERING_DURATIONS`]`[0]`, the one a reservation falls back on) is reached
+/// without an unwrap.
+pub const OFFERING_DURATIONS: [i32; 2] = [12, 36];
 
 /// The one offering type the model declares (`smithy_query(query="shape",
 /// shape="OfferingType")`: NO_UPFRONT), so every offering in this catalog is of
@@ -102,6 +120,15 @@ pub const OFFERING_CURRENCY_CODE: &str = "USD";
 /// offering" and every offering here is [`OFFERING_TYPE`], so each carries that
 /// zero.
 pub const OFFERING_FIXED_PRICE: f64 = 0.0;
+
+/// What one further published term takes off the recurring charge of a
+/// configuration, as a factor applied once per term shorter than the offering's
+/// own (see [`OfferingSpec::usage_price`]).
+///
+/// CHOSEN, like the prices it scales: the rule it keeps is that a longer
+/// commitment never costs more per period than a shorter one, so it is below one
+/// and above zero.
+const LONGER_TERM_RATE: f64 = 0.85;
 
 /// The id of the catalog's FIRST offering; the one at position `index` is this
 /// plus `index`.
@@ -124,7 +151,10 @@ pub struct OfferingSpec {
     pub resource_type: &'static str,
     pub channel_class: &'static str,
     pub codec: &'static str,
-    pub maximum_bitrate: &'static str,
+    /// `MaximumBitrate`, the ceiling on the bitrate the reserved resource runs
+    /// at: absent on every offering whose resource type does not run at one of
+    /// its own, which is a MULTIPLEX (see the module docs).
+    pub maximum_bitrate: Option<&'static str>,
     pub resolution: &'static str,
     /// `MaximumFramerate`, "(Outputs only)": absent on every offering whose
     /// resource type is not `OUTPUT`.
@@ -136,6 +166,9 @@ pub struct OfferingSpec {
     /// too, since a reserved channel either carries one of the special features
     /// or carries none.
     pub special_feature: Option<&'static str>,
+    /// The lease term this offering is for, one of [`OFFERING_DURATIONS`]: the
+    /// same configuration is offered for each term the catalog leases it for.
+    pub duration: i32,
 }
 
 /// The whole catalog, in the one order every reader walks it in.
@@ -153,11 +186,19 @@ pub fn catalog() -> &'static [OfferingSpec] {
 fn build_catalog() -> Vec<OfferingSpec> {
     let mut catalog = Vec::new();
     for resource_type in RESERVATION_RESOURCE_TYPE_VALUES.iter().copied() {
-        // The three members the model scopes to one resource type. An offering
-        // of another type carries none of them, which is the single `None` the
-        // loop below then runs once.
+        // The members each resource type carries. An offering of a type that
+        // carries none of a member is the single `None` the loop below then runs
+        // once.
         let outputs_only = resource_type == reservation_resource_type::OUTPUT;
         let channels_only = resource_type == reservation_resource_type::CHANNEL;
+        // A multiplex reserves the transport for a program set whose bitrate is
+        // set per program, so it runs at no bitrate ceiling of its own.
+        let runs_at_a_bitrate = resource_type != reservation_resource_type::MULTIPLEX;
+        let bitrates = scoped_values(
+            runs_at_a_bitrate,
+            RESERVATION_MAXIMUM_BITRATE_VALUES,
+            false,
+        );
         let framerates = scoped_values(outputs_only, RESERVATION_MAXIMUM_FRAMERATE_VALUES, false);
         let video_qualities = scoped_values(outputs_only, RESERVATION_VIDEO_QUALITY_VALUES, false);
         // A reserved channel either carries one of the special features or
@@ -168,20 +209,23 @@ fn build_catalog() -> Vec<OfferingSpec> {
         for channel_class in CHANNEL_CLASS_VALUES.iter().copied() {
             for codec in RESERVATION_CODEC_VALUES.iter().copied() {
                 for resolution in RESERVATION_RESOLUTION_VALUES.iter().copied() {
-                    for maximum_bitrate in RESERVATION_MAXIMUM_BITRATE_VALUES.iter().copied() {
+                    for maximum_bitrate in bitrates.iter().copied() {
                         for maximum_framerate in framerates.iter().copied() {
                             for video_quality in video_qualities.iter().copied() {
                                 for special_feature in special_features.iter().copied() {
-                                    catalog.push(OfferingSpec {
-                                        resource_type,
-                                        channel_class,
-                                        codec,
-                                        maximum_bitrate,
-                                        resolution,
-                                        maximum_framerate,
-                                        video_quality,
-                                        special_feature,
-                                    });
+                                    for duration in OFFERING_DURATIONS {
+                                        catalog.push(OfferingSpec {
+                                            resource_type,
+                                            channel_class,
+                                            codec,
+                                            maximum_bitrate,
+                                            resolution,
+                                            maximum_framerate,
+                                            video_quality,
+                                            special_feature,
+                                            duration,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -237,6 +281,18 @@ pub fn offering_by_id(offering_id: &str, region: &str) -> Option<Offering> {
     Some(catalog()[index].offering(index, region))
 }
 
+/// The lease term of the offering at `index`, which is the term a reservation
+/// bought from it runs for.
+///
+/// An index the catalog does not hold cannot reach a stored reservation (a
+/// purchase resolves the `OfferingId` through [`offering_index`] first), so it
+/// reads as the shortest published term rather than inventing one.
+pub fn offering_term(index: usize) -> i32 {
+    catalog()
+        .get(index)
+        .map_or(OFFERING_DURATIONS[0], |spec| spec.duration)
+}
+
 impl OfferingSpec {
     /// This entry as the modelled `Offering` a reader reports, at position
     /// `index` of the catalog and in `region`.
@@ -255,7 +311,7 @@ impl OfferingSpec {
             // keeps the account-bearing form.
             arn: Some(super::service_owned_arn(region, &format!("offering:{id}"))),
             currency_code: Some(OFFERING_CURRENCY_CODE.to_string()),
-            duration: Some(OFFERING_DURATION),
+            duration: Some(self.duration),
             duration_units: Some(OFFERING_DURATION_UNITS.to_string()),
             fixed_price: Some(OFFERING_FIXED_PRICE),
             offering_description: Some(self.description(region)),
@@ -273,7 +329,7 @@ impl OfferingSpec {
         ReservationResourceSpecification {
             channel_class: Some(self.channel_class.to_string()),
             codec: Some(self.codec.to_string()),
-            maximum_bitrate: Some(self.maximum_bitrate.to_string()),
+            maximum_bitrate: self.maximum_bitrate.map(ToString::to_string),
             maximum_framerate: self.maximum_framerate.map(ToString::to_string),
             resolution: Some(self.resolution.to_string()),
             resource_type: Some(self.resource_type.to_string()),
@@ -282,16 +338,18 @@ impl OfferingSpec {
         }
     }
 
-    /// The recurring charge for one reserved resource of this configuration.
+    /// The recurring charge for one reserved resource of this configuration,
+    /// over one period of its lease.
     ///
     /// CHOSEN, not AWS's price list: no AWS document gives a machine-readable
     /// price for a MediaLive offering, and inventing one caller's recorded
     /// number would be worse than a rule. So the price is DERIVED from the
     /// configuration — a base per resource type scaled by each member that costs
-    /// capacity — which keeps the two properties a caller can rely on: the same
-    /// configuration always costs the same (a read is stable), and a
-    /// configuration that reserves more never costs less than one that reserves
-    /// less.
+    /// capacity, then by the term — which keeps the three properties a caller can
+    /// rely on: the same configuration always costs the same (a read is stable),
+    /// a configuration that reserves more never costs less than one that reserves
+    /// less, and a longer commitment never costs more per period than a shorter
+    /// one.
     ///
     /// Rounded to whole cents, because `UsagePrice` is a charge in
     /// [`OFFERING_CURRENCY_CODE`].
@@ -329,8 +387,11 @@ impl OfferingSpec {
             _ => 4.0,
         };
         let maximum_bitrate = match self.maximum_bitrate {
-            "MAX_10_MBPS" => 1.0,
-            "MAX_20_MBPS" => 1.5,
+            Some("MAX_10_MBPS") => 1.0,
+            Some("MAX_20_MBPS") => 1.5,
+            // A resource that runs at no bitrate ceiling of its own (a
+            // multiplex) is scaled by none.
+            None => 1.0,
             _ => 2.5,
         };
         let maximum_framerate = match self.maximum_framerate {
@@ -346,6 +407,12 @@ impl OfferingSpec {
             None => 1.0,
             _ => 1.1,
         };
+        // One discount step for each published term shorter than this one, so
+        // the longer the commitment the lower the charge per period.
+        let term = OFFERING_DURATIONS
+            .iter()
+            .take_while(|duration| **duration < self.duration)
+            .fold(1.0, |rate, _| rate * LONGER_TERM_RATE);
         let price: f64 = base
             * channel_class
             * codec
@@ -353,36 +420,40 @@ impl OfferingSpec {
             * maximum_bitrate
             * maximum_framerate
             * video_quality
-            * special_feature;
+            * special_feature
+            * term;
         (price * 100.0).round() / 100.0
     }
 
     /// The sentence `OfferingDescription` carries: the reserved resource this
     /// offering is for, read out in PROSE the way the member's own example reads
     /// one out ("HD AVC output at 10-20 Mbps, 30 fps, and standard VQ in US West
-    /// (Oregon)") — what is reserved, with its channel class, resolution, codec
-    /// and bitrate band, then the qualifiers its resource type carries, then the
-    /// Region by its published display name.
+    /// (Oregon)") — what is reserved, with the single-pipeline class where that
+    /// is what is reserved, then the qualifiers its resource type carries, then
+    /// the Region by its published display name.
     ///
     /// PROSE, not the enum constants: `OfferingDescription` is the member a
     /// client shows a human ("Reserved Single Pipeline UHD AVC input at <10mbps
     /// in US West (Oregon)"), so every component is the WORD for the value it
-    /// reports — [`channel_class_phrase`], [`resource_phrase`],
-    /// [`bitrate_phrase`], [`framerate_phrase`], [`video_quality_phrase`],
+    /// reports — [`channel_class_phrase`], [`Self::reserved_resource_phrase`],
+    /// [`framerate_phrase`], [`video_quality_phrase`],
     /// [`special_feature_phrase`] and [`region_display_name`] — and none of them
     /// is an enum token. The structured `ResourceSpecification` beside it is
     /// where a program reads the configuration from.
     ///
+    /// The CLASS is named only when the resource reserved is a single-pipeline
+    /// one ([`channel_class_phrase`]), and WHAT is reserved is read out in the
+    /// words that resource's own kind is published in
+    /// ([`Self::reserved_resource_phrase`]).
+    ///
     /// Built from the entry and the region, never from a request.
     pub fn description(&self, region: &str) -> String {
-        let mut description = format!(
-            "Reserved {class} {resolution} {codec} {resource} at {bitrate}",
-            class = channel_class_phrase(self.channel_class),
-            resolution = self.resolution,
-            codec = self.codec,
-            resource = resource_phrase(self.resource_type),
-            bitrate = bitrate_phrase(self.maximum_bitrate),
-        );
+        let mut description = String::from("Reserved ");
+        if let Some(class) = channel_class_phrase(self.channel_class) {
+            description.push_str(&class);
+            description.push(' ');
+        }
+        description.push_str(&self.reserved_resource_phrase());
         // The qualifiers the reserved resource's own type carries, in the order
         // the member's example lists them, joined as that example joins them: a
         // comma before each, and `and` before the last of several.
@@ -406,20 +477,51 @@ impl OfferingSpec {
         description
     }
 
+    /// WHAT this offering reserves, in the words the published catalog reads that
+    /// kind of reserved resource out in.
+    ///
+    /// The kinds read differently because they reserve different things: an
+    /// input, an output or a channel runs at a bitrate of its own, so it reads as
+    /// its resolution, its codec, what it is, and the band of bitrates it may run
+    /// at ("UHD AVC input at <10mbps"), while a MULTIPLEX reserves the transport
+    /// for a program set, so it reads as the codec and resolution of the multiplex
+    /// output it carries and no bitrate band ("AVC FHD multiplex output") — the
+    /// two forms the recorded catalog entries of each kind read out.
+    fn reserved_resource_phrase(&self) -> String {
+        if self.resource_type == reservation_resource_type::MULTIPLEX {
+            return format!(
+                "{codec} {resolution} {resource} output",
+                codec = self.codec,
+                resolution = self.resolution,
+                resource = resource_phrase(self.resource_type),
+            );
+        }
+        let mut phrase = format!(
+            "{resolution} {codec} {resource}",
+            resolution = self.resolution,
+            codec = self.codec,
+            resource = resource_phrase(self.resource_type),
+        );
+        if let Some(maximum_bitrate) = self.maximum_bitrate {
+            phrase.push_str(&format!(" at {}", bitrate_phrase(maximum_bitrate)));
+        }
+        phrase
+    }
+
     /// Whether this offering is one `filters` asks for: it matches only when
     /// EVERY filter the request named holds of it.
     pub fn matches(&self, filters: &OfferingFilters<'_>) -> bool {
         member_matches(filters.resource_type, Some(self.resource_type))
             && member_matches(filters.channel_class, Some(self.channel_class))
             && member_matches(filters.codec, Some(self.codec))
-            && member_matches(filters.maximum_bitrate, Some(self.maximum_bitrate))
+            && member_matches(filters.maximum_bitrate, self.maximum_bitrate)
             && member_matches(filters.resolution, Some(self.resolution))
             && member_matches(filters.maximum_framerate, self.maximum_framerate)
             && member_matches(filters.video_quality, self.video_quality)
             && member_matches(filters.special_feature, self.special_feature)
             && filters
                 .duration
-                .is_none_or(|duration| duration == OFFERING_DURATION)
+                .is_none_or(|duration| duration == self.duration)
             && filters
                 .channel_configuration
                 .as_ref()
@@ -443,18 +545,24 @@ impl OfferingSpec {
         ) && member_matches(configuration.codec.as_deref(), Some(self.codec))
             && member_matches(
                 configuration.maximum_bitrate.as_deref(),
-                Some(self.maximum_bitrate),
+                self.maximum_bitrate,
             )
             && member_matches(configuration.resolution.as_deref(), Some(self.resolution))
     }
 }
 
-/// How a `ChannelClass` reads in an offering's description: a reserved resource
-/// is for the standard or the single-pipeline form of the channel ("A standard
-/// channel has two encoding pipelines and a single pipeline channel only has
-/// one").
-fn channel_class_phrase(channel_class: &str) -> String {
-    title_case_words(channel_class)
+/// How a `ChannelClass` reads in an offering's description: the SINGLE-pipeline
+/// class is named, and the standard class is the unmarked default, so `None`
+/// leaves the description naming no class at all.
+///
+/// The two classes differ in their pipeline count ("A standard channel has two
+/// encoding pipelines and a single pipeline channel only has one"), so the
+/// single-pipeline form is the qualified one — which is how the recorded catalog
+/// entries read: a single-pipeline input reads "Reserved Single Pipeline UHD AVC
+/// input at <10mbps …" while a standard multiplex reads "Reserved AVC FHD
+/// multiplex output …" with no class word.
+fn channel_class_phrase(channel_class: &str) -> Option<String> {
+    (channel_class != super::channel_class::STANDARD).then(|| title_case_words(channel_class))
 }
 
 /// How a `ReservationResourceType` reads in an offering's description: the

@@ -2734,10 +2734,17 @@ fn idc_instance_id(instance_arn: &str) -> &str {
         .map_or(instance_arn, |(_, id)| id)
 }
 
-/// The DNS suffix hostnames take in the partition an ARN names: `amazonaws.com`, except
-/// in the China partition, where every AWS hostname ends in `amazonaws.com.cn`.
-fn partition_dns_suffix(arn: &str) -> &'static str {
-    match arn.split(':').nth(1) {
+/// The DNS suffix hostnames take in `partition`: `amazonaws.com`, except in the China
+/// partition (`aws-cn`), where every AWS hostname ends in `amazonaws.com.cn`.
+///
+/// It takes the PARTITION, never the ARN it was read from: which partition an ARN names is
+/// decided by the grammar that accepted that ARN, because an ARN whose pattern puts an
+/// ANY-CHARACTER class in the partition position cannot be read by splitting on colons
+/// ([`is_any_character_partition`]) — a fragment of such a partition is not the partition.
+/// A value no partition could be read out of names no China partition either, so it takes
+/// the suffix every other partition takes.
+fn partition_dns_suffix(partition: Option<&str>) -> &'static str {
+    match partition {
         Some("aws-cn") => "amazonaws.com.cn",
         _ => "amazonaws.com",
     }
@@ -2768,6 +2775,11 @@ fn instance_host_label(instance_arn: &str) -> String {
 /// hostname (`mpa.<region>.<partition dns suffix>`, the host this service's endpoint
 /// rules resolve to), which keeps one portal per instance per region and stays inside
 /// the DNS namespace this service owns.
+///
+/// The partition whose DNS suffix that host ends in is the one `IdcInstanceArn`'s own
+/// grammar reads off the ARN ([`addressed_arn::idc_instance_partition`]) — the whole
+/// any-character partition field, colons included — so the portal of an instance is never
+/// decided by a fragment of its partition.
 #[must_use]
 pub fn approval_portal_url(instance_arn: &str, instance_region: &str) -> String {
     // `IamIdentityCenter$Region` carries no modelled pattern, so a region segment is
@@ -2781,7 +2793,7 @@ pub fn approval_portal_url(instance_arn: &str, instance_region: &str) -> String 
     format!(
         "https://{}.mpa.{region}{}",
         instance_host_label(instance_arn),
-        partition_dns_suffix(instance_arn)
+        partition_dns_suffix(addressed_arn::idc_instance_partition(instance_arn))
     )
 }
 

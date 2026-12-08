@@ -201,37 +201,59 @@ pub fn is_unqualified_policy_arn(arn: &str) -> bool {
     arn.chars().count() <= MAX_POLICY_REFERENCE && is_policy_arn(arn)
 }
 
-/// Whether `arn` is an IAM Identity Center instance's ARN in the whole grammar
-/// `IdcInstanceArn` declares: `^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$`
-/// within `@length(max: 2048)`.
+/// The PARTITION and the instance-id field of an IAM Identity Center instance's ARN, each
+/// read exactly as `IdcInstanceArn`'s pattern writes it
+/// (`^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$`), or `None` when `arn` is not
+/// one at all.
 ///
 /// The partition field is `.+` — any non-empty text a line terminator aside, colons
-/// included ([`is_any_character_partition`]) — so the resource is located from the LAST
-/// occurrence of the `sso` instance infix, which is what that greedy expression matches.
-/// The instance is AWS-owned and global, so its region and account fields are empty and
-/// there is no account boundary to read off it.
-#[must_use]
-pub fn is_idc_instance_arn(arn: &str) -> bool {
+/// included ([`is_any_character_partition`]) — so the partition is not a colon-delimited
+/// field and this ARN cannot be read by splitting on colons: the resource is located from
+/// the LAST occurrence of the `sso` instance infix, which is what that greedy expression
+/// matches, and the partition is EVERYTHING in front of it. The instance is AWS-owned and
+/// global, so its region and account fields are empty and there is no account boundary to
+/// read off it.
+///
+/// The ONE reading of this ARN form, so whoever DERIVES a value from a field of it
+/// ([`super::approval_portal_url`], from the partition) cannot read that field differently
+/// from the grammar that accepted the ARN.
+fn idc_instance_fields(arn: &str) -> Option<(&str, &str)> {
     if arn.chars().count() > MAX_IDC_INSTANCE_ARN {
-        return false;
+        return None;
     }
-    let Some(rest) = arn.strip_prefix("arn:") else {
-        return false;
-    };
-    let Some((partition, id)) = rest.rsplit_once(IDC_INSTANCE_INFIX) else {
-        return false;
-    };
+    let rest = arn.strip_prefix("arn:")?;
+    let (partition, id) = rest.rsplit_once(IDC_INSTANCE_INFIX)?;
     // `.+` bounds the partition only by the member's own `@length`, read above.
     if !is_any_character_partition(partition, MAX_IDC_INSTANCE_ARN) {
-        return false;
+        return None;
     }
-    let id = id.strip_prefix(IDC_INSTANCE_ID_ALIAS).unwrap_or(id);
-    id.strip_prefix(IDC_INSTANCE_ID_PREFIX).is_some_and(|body| {
-        body.len() == IDC_INSTANCE_ID_BODY
-            && body
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
-    })
+    let body = id
+        .strip_prefix(IDC_INSTANCE_ID_ALIAS)
+        .unwrap_or(id)
+        .strip_prefix(IDC_INSTANCE_ID_PREFIX)?;
+    if body.len() != IDC_INSTANCE_ID_BODY
+        || !body
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
+    {
+        return None;
+    }
+    Some((partition, id))
+}
+
+/// Whether `arn` is an IAM Identity Center instance's ARN in the whole grammar
+/// `IdcInstanceArn` declares: `^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$`
+/// within `@length(max: 2048)`, read field by field by [`idc_instance_fields`].
+#[must_use]
+pub fn is_idc_instance_arn(arn: &str) -> bool {
+    idc_instance_fields(arn).is_some()
+}
+
+/// The partition an IAM Identity Center instance's ARN names — the whole any-character
+/// partition field, colons included — or `None` when `arn` is not such an ARN
+/// ([`idc_instance_fields`]).
+pub(super) fn idc_instance_partition(arn: &str) -> Option<&str> {
+    idc_instance_fields(arn).map(|(partition, _)| partition)
 }
 
 /// Whether an operation ADDRESSED BY one of this service's own resource ARNs may act on

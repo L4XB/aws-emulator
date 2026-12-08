@@ -14,16 +14,29 @@
 //! another partition). Where it names a published bound a comment names the modelled
 //! member it comes from.
 //!
+//! The second rule under test, on the one field of that ARN a reported value is DERIVED
+//! from: the partition field of an instance ARN is the WHOLE text between the `arn:`
+//! prefix and the last occurrence of the literal that follows that field — the modelled
+//! pattern puts the any-character class `.+` in the partition position, so the partition
+//! is not a colon-delimited field and no fragment of it is the partition — and the
+//! portal's DNS suffix follows that whole field: `amazonaws.com.cn` when the partition IS
+//! the China partition, `amazonaws.com` otherwise. Its table spans how many colons the
+//! partition carries and where, whether a colon-delimited fragment of it spells the China
+//! partition, whether the partition itself carries the instance infix, the width of its
+//! characters and its letter case.
+//!
 //! Every row's Region names an Amazon Web Services Region, which is what
 //! `CreateIdentitySource` accepts: `identity_source_region.rs` spans the values it
 //! refuses.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 
 use crate::approval_team_lifecycle::{text, Harness};
+use crate::identity_source_detail::get_source;
+use crate::identity_source_in_use_by_pending_update::{CLOCK_DEADLINE, POLL_INTERVAL};
 
 /// Slack over [`state::IDENTITY_SOURCE_ACTIVATION_DELAY`] before the clock-owed
 /// activation is expected to have been materialised.
@@ -353,5 +366,214 @@ async fn a_creating_identity_source_reports_no_portal() {
         tokio::time::sleep(state::IDENTITY_SOURCE_ACTIVATION_DELAY + CLOCK_SLACK).await;
         let page = list(&harness, "").await;
         assert_portal(&case, &entry_for(&page, &arn));
+    }
+}
+
+/// The literal the resource field of an instance ARN starts with, from `IdcInstanceArn`'s
+/// pattern `^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$`: everything in front of
+/// its LAST occurrence is what that pattern's greedy `.+` leaves in the partition field.
+const INSTANCE_INFIX: &str = ":sso:::instance/";
+
+/// The China partition's own name. Its hostnames are the AWS hostnames that do not end in
+/// `amazonaws.com`.
+const CHINA_PARTITION: &str = "aws-cn";
+
+/// Rows whose instance ARN carries a COLON inside its partition field, which the `.+` in
+/// the partition position of `IdcInstanceArn`'s pattern admits: they differ along how many
+/// colons the partition carries and where, whether a colon-delimited fragment of it spells
+/// the China partition, whether the partition itself carries the instance infix, the width
+/// of its characters and its letter case.
+///
+/// `dns_suffix` is the suffix of the partition the WHOLE field holds, which is the China
+/// partition in none of these rows.
+fn colon_bearing_partition_cases() -> Vec<PortalCase> {
+    vec![
+        PortalCase {
+            case: "a partition whose last colon-delimited fragment spells the China one",
+            instance_arn: "arn:x:aws-cn:sso:::instance/ssoins-0123456789abcdef",
+            instance_region: "cn-north-1",
+            dns_suffix: "amazonaws.com",
+        },
+        PortalCase {
+            case: "a partition whose first colon-delimited fragment spells the China one",
+            instance_arn: "arn:aws-cn:x:sso:::instance/ins-0123456789abcdef",
+            instance_region: "cn-north-1",
+            dns_suffix: "amazonaws.com",
+        },
+        PortalCase {
+            case: "a partition of several colon-delimited fragments",
+            instance_arn: "arn:aws:aws-cn:aws-cn:sso:::instance/ins-abcdef1234567890",
+            instance_region: "eu-west-1",
+            dns_suffix: "amazonaws.com",
+        },
+        PortalCase {
+            case: "a partition that ends in a colon",
+            instance_arn: "arn:aws-cn::sso:::instance/ins-a.b-c.d-12345678",
+            instance_region: "cn-northwest-1",
+            dns_suffix: "amazonaws.com",
+        },
+        PortalCase {
+            // The pattern's `.+` is greedy, so the resource is located from the LAST
+            // instance infix and everything in front of it is the partition.
+            case: "a partition that itself carries the instance infix",
+            instance_arn: "arn:aws-cn:sso:::instance/ins-0000000000000000:sso:::instance/\
+                           ins-1111111111111111",
+            instance_region: "cn-north-1",
+            dns_suffix: "amazonaws.com",
+        },
+        PortalCase {
+            // `.` matches any character, so a partition field is not limited to ASCII.
+            case: "a partition with a character outside ASCII",
+            instance_arn: "arn:aws-c\u{f1}:sso:::instance/ins-99887766554433aa",
+            instance_region: "ap-northeast-3",
+            dns_suffix: "amazonaws.com",
+        },
+        PortalCase {
+            // A partition's own name is lowercase, so an uppercased one names none.
+            case: "an uppercased partition",
+            instance_arn: "arn:AWS-CN:sso:::instance/ssoins-AbCdEf0123456789",
+            instance_region: "ap-southeast-2",
+            dns_suffix: "amazonaws.com",
+        },
+    ]
+}
+
+/// The whole table the partition rule is read over: the colon-free partitions
+/// [`portal_cases`] already spans, and the colon-bearing ones the same class admits.
+fn partition_reading_cases() -> Vec<PortalCase> {
+    let mut cases = portal_cases();
+    cases.extend(colon_bearing_partition_cases());
+    cases
+}
+
+/// The partition field of an instance ARN as its own pattern writes it: everything between
+/// the `arn:` prefix and the LAST occurrence of [`INSTANCE_INFIX`].
+fn read_partition(instance_arn: &str) -> &str {
+    instance_arn
+        .strip_prefix("arn:")
+        .and_then(|rest| rest.rsplit_once(INSTANCE_INFIX))
+        .unwrap_or_else(|| panic!("{instance_arn:?} is not an instance ARN"))
+        .0
+}
+
+/// The whole portal URL a row must report: the instance's id as one hostname label, this
+/// service's regional hostname for the instance's Region, and the DNS suffix of the
+/// partition the ARN's whole partition field holds.
+fn expected_portal(case: &PortalCase) -> String {
+    format!(
+        "https://{}.mpa.{}.{}",
+        expected_host_label(case.instance_arn),
+        case.instance_region,
+        case.dns_suffix
+    )
+}
+
+/// Look again until `GetIdentitySource` reports the source `ACTIVE` — the transition the
+/// clock owes once the source's activation falls due, which is when the portal is recorded
+/// — and answer that read.
+///
+/// The CONDITION is what this waits for, never a span of time: the span is the service's
+/// own ([`state::IDENTITY_SOURCE_ACTIVATION_DELAY`]) and a clock-owed transition is
+/// materialised by the next call, so how fast the host runs decides only how many times
+/// this looks.
+async fn wait_until_active(harness: &Harness, case: &str, arn: &str) -> Value {
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let (status, read) = get_source(harness, arn).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetIdentitySource for {arn} returned {status} with {read:?}"
+        );
+        if text(&read, "Status") == state::IdentitySourceStatus::Active.as_wire() {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the identity source {arn} is still not ACTIVE: {read:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The portal `GetIdentitySource` reports is derived from the WHOLE partition field of the
+/// stored instance ARN — so a partition that carries a colon is never read as one of its
+/// own fragments — and `ListIdentitySources` reports the same portal for that source.
+#[tokio::test]
+async fn the_reported_portal_follows_the_whole_partition_field() {
+    let cases = partition_reading_cases();
+    let harness = Harness::new();
+
+    let mut arns: Vec<String> = Vec::new();
+    for case in &cases {
+        arns.push(create(&harness, case).await);
+    }
+
+    for (case, arn) in cases.iter().zip(arns.iter()) {
+        let read = wait_until_active(&harness, case.case, arn).await;
+        let reported = reported_portal(&read).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: an active identity source must report an ApprovalPortalUrl, got \
+                 {read:?}",
+                case.case
+            )
+        });
+        let partition = read_partition(case.instance_arn);
+        let expected = expected_portal(case);
+        assert_eq!(
+            reported, expected,
+            "case {:?}: expected the portal {expected:?} for the partition {partition:?}, got \
+             {reported:?}",
+            case.case
+        );
+
+        // Only the China partition ITSELF takes the China DNS suffix: a partition that
+        // merely carries its name in a fragment is another partition.
+        assert_eq!(
+            reported.ends_with(".amazonaws.com.cn"),
+            partition == CHINA_PARTITION,
+            "case {:?}: the partition this ARN names is {partition:?}, yet the portal is \
+             {reported:?}",
+            case.case
+        );
+        assert!(
+            reported.len() <= MAX_APPROVAL_PORTAL_URL,
+            "case {:?}: ApprovalPortalUrl is length(max: {MAX_APPROVAL_PORTAL_URL}), got {} \
+             characters: {reported:?}",
+            case.case,
+            reported.len()
+        );
+
+        // The portal is recorded on the stored source, so what the read reports is the
+        // store's own rather than a value computed for this request.
+        let store = state::service_state(&*harness.engine).expect("the service store");
+        let guard = store.lock();
+        let stored = guard
+            .identity_source(arn)
+            .unwrap_or_else(|| panic!("case {:?}: nothing is stored under {arn:?}", case.case));
+        assert_eq!(
+            stored.approval_portal_url.as_deref(),
+            Some(reported.as_str()),
+            "case {:?}: expected the stored portal {:?}, got {reported:?}",
+            case.case,
+            stored.approval_portal_url
+        );
+        assert_eq!(
+            text(parameters(&read), "InstanceArn"),
+            case.instance_arn,
+            "case {:?}: the instance ARN must be reported exactly as it was stored: {read:?}",
+            case.case
+        );
+    }
+
+    // The listing reports the same portal as the read, so the two cannot disagree about
+    // which partition one source's portal is in.
+    let page = list(&harness, "").await;
+    for (case, arn) in cases.iter().zip(arns.iter()) {
+        assert_eq!(
+            reported_portal(&entry_for(&page, arn)).as_deref(),
+            Some(expected_portal(case).as_str()),
+            "case {:?}: the listing must report the portal the read did: {page:?}",
+            case.case
+        );
     }
 }

@@ -180,6 +180,18 @@ pub fn data_provider_absent_message(identifier: &str) -> String {
     format!("Data Provider '{identifier}' does not exist.")
 }
 
+/// DMS's sentence for a `MigrationProjectIdentifier` that names no migration project the
+/// account holds, naming the value as the CALLER sent it.
+///
+/// One wording for the one fact, in the form this service already reports a named resource
+/// that does not exist in — an instance profile's ([`instance_profile_absent_message`]), a
+/// data provider's ([`data_provider_absent_message`]) and a subnet group's
+/// ([`super::subnet_group_absent_message`]) — so every operation that resolves a migration
+/// project identifier reports it identically.
+pub fn migration_project_absent_message(identifier: &str) -> String {
+    format!("Migration Project '{identifier}' does not exist.")
+}
+
 /// What DMS answers a `ModifyDataProvider` or a `DeleteDataProvider` for a provider a
 /// migration project of the account still names.
 ///

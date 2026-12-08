@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataMigration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataMigration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataMigration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the migration project the request names against the ones the
+//! account holds, mints the data migration's ARN, and persists the migration in
+//! [`crate::state`] so `DescribeDataMigrations` reports the same record. The notes below are
+//! the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +160,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataMigration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataMigrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataMigration"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A migration's name is one of the two handles a `DataMigrationIdentifier` resolves
+        // ("the identifier (name or ARN) of the data migration"), and the member publishes
+        // the grammar it has to be written in: "Must begin with a letter, and can only
+        // contain ASCII letters, digits, and hyphens. Can't end with a hyphen or contain two
+        // consecutive hyphens. Length must be from 1 to 255 characters"
+        // (`DataMigrationName` doc) — the identifier grammar every DMS name follows.
+        if let Some(name) = &input.data_migration_name {
+            if let Some(refusal) = crate::state::identifier_refusal(
+                "DataMigrationName",
+                name,
+                Some(crate::state::DATA_MIGRATION_NAME_MAX_LEN),
+            ) {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A data migration moves the data of ONE migration project, so the project the
+        // request names is resolved against the ones the account HOLDS and an identifier
+        // that resolves to nothing is the absent resource this operation models. The member
+        // is "an identifier for the migration project", which everywhere else in this
+        // service is that project's name or ARN, so either handle resolves.
+        let Some(project) = store.migration_project_named(&input.migration_project_identifier)
+        else {
+            return Err(absent(crate::state::migration_project_absent_message(
+                &input.migration_project_identifier,
+            )));
+        };
+        let migration_project_arn = project.arn.clone();
+
+        // A name names ONE data migration of the account — it is what a later
+        // `DataMigrationIdentifier` resolves — so a second migration cannot take one another
+        // already holds.
+        if let Some(name) = &input.data_migration_name {
+            if let Some(existing) = store.data_migration_named(name) {
+                return Err(CreateDataMigrationErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(crate::state::data_migration_name_in_use_message(
+                            name,
+                            &existing.arn,
+                        )),
+                        resource_arn: Some(existing.arn.clone()),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The emulator keeps every migration in memory for the life of the process and this
+        // is the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.data_migrations.len() >= crate::state::MAX_DATA_MIGRATIONS {
+            return Err(CreateDataMigrationErrorModeled::ResourceQuotaExceededFault(
+                ResourceQuotaExceededFault {
+                    message: Some(format!(
+                        "this emulator already holds the maximum of {} data migrations",
+                        crate::state::MAX_DATA_MIGRATIONS
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let resource_id = store.mint_resource_id(crate::state::DATA_MIGRATION_RESOURCE_TYPE);
+        let arn = crate::state::dms_arn(
+            &region,
+            crate::state::DATA_MIGRATION_RESOURCE_TYPE,
+            &resource_id,
+        );
+        let sequence = store.next_sequence();
+
+        let record = crate::state::DataMigrationRecord {
+            arn: arn.clone(),
+            name: input.data_migration_name,
+            migration_project_arn,
+            service_access_role_arn: input.service_access_role_arn,
+            migration_type: input.data_migration_type,
+            number_of_jobs: input.number_of_jobs,
+            cloudwatch_logs_enabled: input.enable_cloudwatch_logs,
+            selection_rules: input.selection_rules,
+            source_data_settings: input.source_data_settings,
+            target_data_settings: input.target_data_settings,
+            // The create allocates nothing that runs: a data migration moves data only
+            // while `StartDataMigration` has it running, so the migration is complete from
+            // this call and no transition is owed it.
+            status: crate::state::DATA_MIGRATION_STOPPED.to_string(),
+            create_time: now,
+            // A tag reports the ARN of the resource it was attached to (`Tag$ResourceArn`),
+            // which for these is the migration's own.
+            tags: crate::state::tags_for(&arn, input.tags),
+            sequence,
+        };
+
+        // The answer goes through the SAME projection every later reading does, so a create
+        // and a describe report one record. A create asks for nothing to be left out, so it
+        // reports the settings it resolved.
+        let data_migration = record.to_shape(false);
+        store.data_migrations.insert(arn, record);
+
+        Ok(CreateDataMigrationOutput {
+            data_migration: Some(data_migration),
+        })
     }
 }
+
+/// A resource the request named that the account does not hold, as the error this operation
+/// models for it.
+fn absent(message: String) -> CreateDataMigrationError {
+    CreateDataMigrationErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the dependency
+/// error the operation does model rather than a 501, which would claim the operation is
+/// unimplemented.
+fn store_unavailable() -> CreateDataMigrationError {
+    CreateDataMigrationErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
+}
+

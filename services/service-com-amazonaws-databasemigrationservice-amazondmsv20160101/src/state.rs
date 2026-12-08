@@ -29,6 +29,10 @@ pub mod filters;
 /// `ReplicationTaskAssessmentRun` goes through.
 pub mod assessment_runs;
 
+/// The data migrations the account holds: the record `CreateDataMigration` persists and
+/// `DescribeDataMigrations` reports, which moves the data of ONE migration project.
+pub mod data_migrations;
+
 /// The data providers the account holds: the data store a schema-conversion workload reads
 /// or writes, which `CreateDataProvider` persists and `DescribeDataProviders` reports.
 pub mod data_providers;
@@ -72,6 +76,11 @@ pub use assessment_runs::{
     INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE, INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS,
     RESULT_ENCRYPTION_MODES, RESULT_ENCRYPTION_SSE_KMS,
 };
+pub use data_migrations::{
+    data_migration_name_in_use_message, DataMigrationRecord, DATA_MIGRATION_NAME_MAX_LEN,
+    DATA_MIGRATION_RESOURCE_TYPE, DATA_MIGRATION_STOPPED, MAX_DATA_MIGRATIONS,
+    NO_DATA_MIGRATION_MATCHES_MESSAGE,
+};
 pub use data_providers::{
     data_provider_engine_refusal, data_provider_identifier_in_use_message,
     data_provider_not_found_message, data_provider_settings_folded,
@@ -87,9 +96,10 @@ pub use instance_profiles::{
 };
 pub use migration_projects::{
     data_provider_absent_message, data_provider_in_use_message, instance_profile_absent_message,
-    migration_project_name_in_use_message, DataProviderDescriptorRecord, MigrationProjectRecord,
-    INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE, INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE,
-    MAX_MIGRATION_PROJECTS, MIGRATION_PROJECT_RESOURCE_TYPE, NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
+    migration_project_absent_message, migration_project_name_in_use_message,
+    DataProviderDescriptorRecord, MigrationProjectRecord, INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE,
+    INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE, MAX_MIGRATION_PROJECTS,
+    MIGRATION_PROJECT_RESOURCE_TYPE, NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
 };
 pub use replication_configs::{
     compute_config_refusal, replication_config_not_found_message, resolve_compute_config,
@@ -1198,6 +1208,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// reports them, so every operation that resolves a `MigrationProjectIdentifier` reads
     /// the one place projects are held.
     pub migration_projects: BTreeMap<String, MigrationProjectRecord>,
+    /// Every data migration this emulator holds, keyed by ARN. `CreateDataMigration` is the
+    /// operation that persists one and `DescribeDataMigrations` the one that reports them,
+    /// so every operation that resolves a `DataMigrationIdentifier` reads the one place
+    /// migrations are held.
+    pub data_migrations: BTreeMap<String, DataMigrationRecord>,
     /// Every replication task this emulator holds, keyed by ARN.
     pub replication_tasks: BTreeMap<String, ReplicationTaskRecord>,
     /// `ReplicationTaskIdentifier` -> ARN, so a duplicate create is refused.

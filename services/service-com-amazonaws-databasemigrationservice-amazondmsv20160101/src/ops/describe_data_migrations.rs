@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDataMigrations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDataMigrations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDataMigrations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the data migrations [`crate::state`] holds — the records
+//! `CreateDataMigration` persists — narrowed by `Filters` and paged by `MaxRecords` and
+//! `Marker`. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +150,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDataMigrations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDataMigrationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDataMigrations"))
+        // Reporting only: every answer comes from the store, so `ctx` carries nothing this
+        // operation needs. A data migration runs only while something has it running and
+        // the create starts nothing, so there is no transition the clock owes one and this
+        // read settles nothing.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeDataMigrationsErrorModeled::FailedDependencyFault(
+                FailedDependencyFault {
+                    message: Some(
+                        "the dms emulator is mounted on an engine that holds no state for it"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        // "To use this option, choose true; otherwise, choose false (the default)"
+        // (`WithoutSettings` doc), so a request that names neither option asks for the
+        // whole record. `WithoutStatistics` asks to leave out the accounting of a RUN,
+        // which a migration nothing has run does not have either way.
+        let without_settings = input.without_settings.unwrap_or(false);
+
+        let store = state.lock();
+        let matching: Vec<&crate::state::DataMigrationRecord> = store
+            .ordered_data_migrations()
+            .into_iter()
+            .filter(|record| matches_filters(&store, record, &filters))
+            .collect();
+
+        // A filtered describe that narrows to nothing is a data migration DMS could not
+        // find, not an empty answer: it raises the one error this operation models for it
+        // rather than reporting an empty list, the way every other filtered DMS report of a
+        // schema-conversion resource answers. An UNFILTERED describe reports what the
+        // account holds, which may legitimately be nothing.
+        if !filters.is_empty() && matching.is_empty() {
+            return Err(DescribeDataMigrationsErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::NO_DATA_MIGRATION_MATCHES_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.arn.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeDataMigrationsOutput {
+            data_migrations: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| record.to_shape(without_settings))
+                    .collect(),
+            ),
+            marker,
+        })
     }
+}
+
+/// The filter names this report narrows by.
+///
+/// This report's own `Filters` member doc publishes no "Valid filter names" list — it says
+/// only "Filters applied to the data migrations" — so the names are the ones this service's
+/// reports of the same two resources publish for the same attributes:
+/// `migration-project-identifier`, "the migration project name or ARN"
+/// (`DescribeMigrationProjects$Filters`), and the same `-identifier` form for the handle a
+/// `DataMigrationIdentifier` resolves, "the identifier (name or ARN) of the data migration"
+/// (`DeleteDataMigration$DataMigrationIdentifier`). Any other name selects nothing this
+/// report knows how to narrow by and is refused rather than ignored
+/// ([`crate::state::check_filter_names`]).
+const DOCUMENTED_FILTERS: &[&str] = &["data-migration-identifier", "migration-project-identifier"];
+
+/// Whether `record` satisfies every filter the request carries: each filter narrows the
+/// answer to the migrations whose matching attribute is one of that filter's values.
+///
+/// Both names select on a "name or ARN", and a migration holds its project by ARN, so a
+/// value that is a NAME is resolved through the store that owns that resource first — the
+/// same reading those identifiers have everywhere else
+/// ([`crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State::migration_project_named`]).
+fn matches_filters(
+    store: &crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State,
+    record: &crate::state::DataMigrationRecord,
+    filters: &[Filter],
+) -> bool {
+    filters.iter().all(|filter| match filter.name.as_str() {
+        "data-migration-identifier" => filter.values.iter().any(|value| record.named_by(value)),
+        "migration-project-identifier" => filter.values.iter().any(|value| {
+            store
+                .migration_project_named(value)
+                .is_some_and(|project| project.arn == record.migration_project_arn)
+        }),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => true,
+    })
 }

@@ -187,6 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = crate::state::caller_arn(&*self.engine, ctx);
         let tags: ::std::collections::BTreeMap<String, String> =
             input.tags.clone().unwrap_or_default().into_iter().collect();
+        // A `Map_all` task names no field, so AppFlow expands it against the schema it
+        // discovers at the source before the definition is stored — which is what makes the
+        // flow's mapping readable at all. Read BEFORE this service's own guard is taken,
+        // because what it reads is sized by what a caller put at that source.
+        let mut tasks = input.tasks;
+        crate::state::expand_map_all_tasks(&*self.engine, &input.source_flow_config, &mut tasks);
         let mut store = state.lock();
 
         // Every connector profile the definition names has to EXIST: "You must create a
@@ -239,7 +245,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carrying the same body renders the same definition the first call stored.
         let mut trigger_config = input.trigger_config;
         let mut destination_flow_config_list = input.destination_flow_config_list;
-        let mut tasks = input.tasks;
         let mut metadata_catalog_config = input.metadata_catalog_config;
         crate::state::materialize_definition_containers(
             &mut trigger_config,

@@ -19,6 +19,10 @@
 //! [`super::ExecutionOutcome`]), so a later read materialises the outcome of work already
 //! done rather than performing any.
 //!
+//! The same read of the source answers what a DEFINITION needs of it: which fields its
+//! records carry ([`discovered_source_fields`]), which is the schema a `Map_all` task is
+//! expanded against before a flow is stored ([`expand_map_all_tasks`]).
+//!
 //! # What one run may consume
 //!
 //! Every part of a run is sized by what a caller put in the source bucket, so each is
@@ -172,8 +176,9 @@ const TASK_TYPE_MAP: &str = "Map";
 const TASK_TYPE_MAP_ALL: &str = "Map_all";
 
 /// The task property of a `Map_all` task that names the fields it does NOT map, as one
-/// comma-separated list (`smithy_query(query="shape", shape="OperatorPropertiesKeys")` —
-/// `EXCLUDE_SOURCE_FIELDS_LIST`).
+/// list in a string (`smithy_query(query="shape", shape="OperatorPropertiesKeys")` —
+/// `EXCLUDE_SOURCE_FIELDS_LIST`; see [`excluded_source_fields`] for the forms that list is
+/// written in).
 const EXCLUDE_SOURCE_FIELDS_PROPERTY: &str = "EXCLUDE_SOURCE_FIELDS_LIST";
 
 /// The most source objects one run reads, the most source bytes it reads, the most
@@ -1419,19 +1424,7 @@ impl FieldMapping {
                     }
                 }
                 TASK_TYPE_MAP_ALL => {
-                    let excluded = task
-                        .task_properties
-                        .as_ref()
-                        .and_then(|properties| properties.get(EXCLUDE_SOURCE_FIELDS_PROPERTY));
-                    if let Some(excluded) = excluded {
-                        mapping.excluded.extend(
-                            excluded
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|field| !field.is_empty())
-                                .map(::std::string::ToString::to_string),
-                        );
-                    }
+                    mapping.excluded.extend(excluded_source_fields(task));
                 }
                 // Every other task type transforms a VALUE rather than deciding which
                 // field is written where, so it is not part of the mapping.
@@ -1465,4 +1458,263 @@ impl FieldMapping {
         }
         written
     }
+}
+
+/// The fields a `Map_all` task does NOT map, as its `EXCLUDE_SOURCE_FIELDS_LIST` property
+/// states them.
+///
+/// The property carries a LIST inside one string, and a client writes that list either as
+/// the bracketed form a console emits (`["a","b"]`, and `[]` for the empty list) or as the
+/// bare names on their own (`a,b`) — so both are read here, by taking the brackets and the
+/// quotes off each element and dropping the empties. One reading of the property for
+/// everything that asks what a `Map_all` excludes: the mapping a run applies
+/// ([`FieldMapping::of`]) and the expansion a stored definition gets
+/// ([`expand_map_all_tasks`]) cannot disagree about which fields a task leaves out.
+fn excluded_source_fields(task: &Task) -> Vec<String> {
+    let Some(stated) = task
+        .task_properties
+        .as_ref()
+        .and_then(|properties| properties.get(EXCLUDE_SOURCE_FIELDS_PROPERTY))
+    else {
+        return Vec::new();
+    };
+    stated
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|field| field.trim().trim_matches('"').trim())
+        .filter(|field| !field.is_empty())
+        .map(::std::string::ToString::to_string)
+        .collect()
+}
+
+/// The most source objects ONE schema discovery reads, and the most bytes it reads in all.
+///
+/// CHOSEN, not documented: AppFlow publishes no bound on what it reads to learn a source's
+/// schema. They are far tighter than the ceilings on a RUN ([`MAX_SOURCE_OBJECTS_PER_RUN`],
+/// [`MAX_SOURCE_BYTES_PER_RUN`]) because a discovery happens on the request that DEFINES or
+/// READS a flow rather than on one that transfers data, and only the field NAMES of the
+/// source come out of it, which the first files under the prefix already carry. A source
+/// holding more than this is read as far as the bound and the definition is stored either
+/// way: a discovery is not a refusal path.
+const MAX_SCHEMA_SOURCE_OBJECTS: usize = 16;
+const MAX_SCHEMA_SOURCE_BYTES: usize = 1024 * 1024;
+
+/// The fields the records at a flow's SOURCE location carry — the schema AppFlow discovers
+/// for the source connector a definition names — in the order the source presents them,
+/// each field once.
+///
+/// Discovered from the source ITSELF, which is the only place the field names exist: for an
+/// Amazon S3 source that is the files under the configured `bucketPrefix` in this emulator's
+/// own object store, read as the `s3InputFileType` the definition declares — the HEADER ROW
+/// of a tabular file names its fields, and a document file names them on its records. Every
+/// other connector is an application endpoint this emulator makes no outbound connection to,
+/// so NO schema is discovered for one and nothing about such a flow is invented: the answer
+/// is empty, exactly as it is for a source that holds nothing yet.
+///
+/// Bounded by [`MAX_SCHEMA_SOURCE_OBJECTS`], [`MAX_SCHEMA_SOURCE_BYTES`] and
+/// [`MAX_FIELDS_PER_RUN`], and the object store's guard is held only to copy the bodies out
+/// — the parse happens after it is dropped, exactly as a run's does.
+pub fn discovered_source_fields<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    source_flow_config: &crate::ops::types::SourceFlowConfig,
+) -> Vec<String> {
+    let Some(source) = &source_flow_config.source_connector_properties.s3 else {
+        return Vec::new();
+    };
+    let Some(object_store) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)
+    else {
+        return Vec::new();
+    };
+    let bodies = {
+        let store = object_store.lock();
+        let Some(bucket) = store.bucket(&source.bucket_name) else {
+            return Vec::new();
+        };
+        let prefix = source.bucket_prefix.clone().unwrap_or_default();
+        let mut keyed: Vec<(&str, &::service_com_amazonaws_s3_amazons3::state::StoredBytes)> =
+            bucket
+                .objects()
+                .filter(|(key, _)| key.starts_with(&prefix))
+                .map(|(key, object)| (key, &object.body))
+                .collect();
+        // The files are taken in key order, so the schema a definition is expanded against
+        // is the same one whichever order the objects were written in.
+        keyed.sort_by(|left, right| left.0.cmp(right.0));
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        let mut bytes = 0usize;
+        for (_, body) in keyed.into_iter().take(MAX_SCHEMA_SOURCE_OBJECTS) {
+            bytes += body.len();
+            if bytes > MAX_SCHEMA_SOURCE_BYTES {
+                break;
+            }
+            if let Some(whole) = body.read_whole() {
+                bodies.push(whole);
+            }
+        }
+        bodies
+    };
+
+    let file_type = input_file_type(source);
+    let mut discovered: IndexSet<String> = IndexSet::new();
+    let mut names = FieldNames::default();
+    let mut budget = Budget::new();
+    for body in &bodies {
+        if source_fields_in(body, file_type, &mut discovered, &mut names, &mut budget).is_err() {
+            // A file this emulator could not read as the declared type, or one past what a
+            // discovery spends, names no further fields: what the files before it named is
+            // the schema discovered.
+            break;
+        }
+        if discovered.len() >= MAX_FIELDS_PER_RUN {
+            break;
+        }
+    }
+    discovered.into_iter().take(MAX_FIELDS_PER_RUN).collect()
+}
+
+/// Add the fields ONE source file names to `discovered`, in the order that file presents
+/// them.
+///
+/// Read as the input file type the definition declares, and — for a file that is not of that
+/// type at all — as the OTHER type `S3InputFileType` names
+/// (`smithy_query(query="shape", shape="S3InputFileType")` declares exactly two), because a
+/// file still names its fields whatever the definition said it would hold, and a schema
+/// discovery that gave up on it would report a flow that maps nothing. A file neither reader
+/// can read names no fields: that is the `Err`.
+fn source_fields_in(
+    body: &[u8],
+    file_type: &str,
+    discovered: &mut IndexSet<String>,
+    names: &mut FieldNames,
+    budget: &mut Budget,
+) -> Result<(), &'static str> {
+    match fields_read_as(body, file_type, discovered, names, budget) {
+        Ok(()) => Ok(()),
+        Err(_) => fields_read_as(
+            body,
+            if file_type == FILE_TYPE_CSV {
+                DEFAULT_FILE_TYPE
+            } else {
+                FILE_TYPE_CSV
+            },
+            discovered,
+            names,
+            budget,
+        ),
+    }
+}
+
+/// The fields one source file names when it is read as `file_type`.
+///
+/// A tabular file names its fields in its HEADER ROW, so only that row is read for one —
+/// which is what lets a schema be discovered from a file that holds no records yet. A
+/// document file names its fields on its records, so its records are read, through the same
+/// parse a run reads them with. Nothing is added for a file this reader cannot read.
+fn fields_read_as(
+    body: &[u8],
+    file_type: &str,
+    discovered: &mut IndexSet<String>,
+    names: &mut FieldNames,
+    budget: &mut Budget,
+) -> Result<(), &'static str> {
+    if file_type == FILE_TYPE_CSV {
+        let mut reader = ::csv::Reader::from_reader(body);
+        for field in reader.headers().map_err(|_| UNREADABLE_SOURCE)?.iter() {
+            discovered.insert(field.to_string());
+        }
+        return Ok(());
+    }
+    for record in parse_records(body, file_type, names, budget)? {
+        for field in record.keys() {
+            discovered.insert(field.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Expand a `Map_all` task against the schema discovered at the flow's source, which is the
+/// mapping AppFlow reports for a definition that carries one.
+///
+/// A `Map_all` task says "map every source field" without naming one, so the definition a
+/// client reads back states which fields the flow actually transfers and to which
+/// destination field: beside the declared task, the stored definition carries one `Map` task
+/// per discovered field — that field as its `sourceFields` and the same name as its
+/// `destinationField`, since a whole-record map renames nothing — and one trailing `Filter`
+/// task projecting those fields. A field the task's `EXCLUDE_SOURCE_FIELDS_LIST` names is
+/// not transferred at all, so it is not in the expansion either.
+///
+/// Only what the definition does not already state is added: a field a declared `Map` task
+/// already maps keeps that mapping rather than being mapped onto its own name twice, and a
+/// definition that declares a projection of its own keeps it rather than having a second one
+/// appended. The expansion is therefore the same whether a client sends the declaration or
+/// sends a definition it read back, which is what lets `DescribeFlow` output be handed to
+/// `UpdateFlow`.
+///
+/// Where NO schema can be discovered — a source whose records this emulator cannot read, or
+/// a connector it reaches no endpoint of ([`discovered_source_fields`]) — nothing is added:
+/// a flow reports the task it was given rather than a mapping of fields nobody found.
+///
+/// Shared by every operation that stores a definition (`CreateFlow`, `UpdateFlow`), so the
+/// two cannot store two different shapes of one flow — and by the read that REPORTS one
+/// (`DescribeFlow`), so a flow defined before its source carried anything still reports the
+/// fields it moves. Adding only what is missing is what makes the two agree: applying it to a
+/// definition that already carries its expansion changes nothing, so the read is a read.
+pub fn expand_map_all_tasks<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    source_flow_config: &crate::ops::types::SourceFlowConfig,
+    tasks: &mut Vec<Task>,
+) {
+    if !tasks
+        .iter()
+        .any(|task| task.task_type == TASK_TYPE_MAP_ALL)
+    {
+        return;
+    }
+    let excluded: BTreeSet<String> = tasks
+        .iter()
+        .filter(|task| task.task_type == TASK_TYPE_MAP_ALL)
+        .flat_map(excluded_source_fields)
+        .collect();
+    let mapped: Vec<String> = discovered_source_fields(engine, source_flow_config)
+        .into_iter()
+        .filter(|field| !excluded.contains(field))
+        .collect();
+    if mapped.is_empty() {
+        return;
+    }
+    let already_mapped: BTreeSet<&str> = tasks
+        .iter()
+        .filter(|task| task.task_type == TASK_TYPE_MAP)
+        .filter_map(|task| task.source_fields.first().map(String::as_str))
+        .collect();
+    let already_projected = tasks
+        .iter()
+        .any(|task| task.task_type == TASK_TYPE_FILTER);
+    let mut expanded: Vec<Task> = mapped
+        .iter()
+        .filter(|field| !already_mapped.contains(field.as_str()))
+        .map(|field| Task {
+            source_fields: vec![field.clone()],
+            // A task AppFlow materialised carries the properties container every stored
+            // task carries, with nothing inside it: the expansion configures nothing.
+            task_properties: Some(::std::collections::HashMap::new()),
+            connector_operator: None,
+            destination_field: Some(field.clone()),
+            task_type: TASK_TYPE_MAP.to_string(),
+        })
+        .collect();
+    if !already_projected {
+        expanded.push(Task {
+            source_fields: mapped,
+            task_properties: Some(::std::collections::HashMap::new()),
+            connector_operator: None,
+            // A projection names no destination field: it decides WHICH fields are
+            // transferred, not what they are written as.
+            destination_field: None,
+            task_type: TASK_TYPE_FILTER.to_string(),
+        });
+    }
+    tasks.append(&mut expanded);
 }

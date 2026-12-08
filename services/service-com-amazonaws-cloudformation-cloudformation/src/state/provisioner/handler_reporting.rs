@@ -23,7 +23,9 @@ impl Provisioner {
     /// of the message rather than only of the envelope: an `InvalidRequest` refusal reaches
     /// the reason as `Invalid request provided: <the service's message>`, which is what an
     /// `AWS::OpenSearchService::Domain` whose cluster its service will not provision is
-    /// reported with.
+    /// reported with. A provider that raises that same exception around the TYPE it manages
+    /// carries that type inside the message as well, between the class's opener and the
+    /// service's message, with whatever separator that provider states it with.
     ///
     /// Which of the two a type is, is that type's provider's and cannot be derived from the
     /// type's name, so it is stated per type here — the same per-type half of provisioning
@@ -74,6 +76,27 @@ impl Provisioner {
         );
         if plugin_worded && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST {
             return format!("{INVALID_REQUEST_PROVIDED}{message}");
+        }
+        // The `AWS::AppFlow::Flow` provider is written against that plugin too, and raises its
+        // invalid-request exception around the TYPE IT MANAGES as well as the service's
+        // message: the type stands between the class's opener and that message, with no
+        // separator of its own, so an invalid-request refusal of Amazon AppFlow's reaches the
+        // reason as `Invalid request provided: AWS::AppFlow::Flow<the service's message>`. That
+        // is the recorded `ResourceStatusReason` of a flow whose declared Amazon S3 source
+        // bucket grants that service none of the actions a run of it takes (in the behavioral
+        // corpus `simparity-behavioral-aws-v1`, check `appflow__cloudformation__s3.deploy-\
+        // appflow-flow-missing-bucket-policy-rejected-and-rolled-back`, whose reason reads
+        // `Resource handler returned message: "Invalid request provided: AWS::AppFlow::Flow<the
+        // service's sentence> (Service: Appflow, Status Code: 400, Request ID: …) (SDK Attempt
+        // Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every refusal of
+        // this type that falls in that class is worded this way, whichever call made it, and a
+        // refusal of any other class is reported as it came. The CONNECTOR PROFILE's provider is
+        // not one of these — its recorded reason carries the service's message alone — which is
+        // what makes this per type rather than per service.
+        if matches!(self, Self::AppFlowFlow)
+            && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST
+        {
+            return format!("{INVALID_REQUEST_PROVIDED}{APPFLOW_FLOW}{message}");
         }
         // Every Amazon MSK type's provider opens its message with the resource request's own
         // token, whatever class the refusal falls in: it is how that provider reports a

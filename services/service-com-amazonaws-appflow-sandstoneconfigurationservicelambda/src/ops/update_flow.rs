@@ -175,6 +175,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let caller = crate::state::caller_arn(&*self.engine, ctx);
+        // The same expansion `CreateFlow` applies to a definition it stores: a `Map_all`
+        // task names no field, so it is expanded against the schema discovered at the
+        // source the new definition names — so a re-defined flow reports the mapping a
+        // created one reports.
+        crate::state::expand_map_all_tasks(
+            &*self.engine,
+            &input.source_flow_config,
+            &mut input.tasks,
+        );
         // The same containers `CreateFlow` materialises on a definition it stores, so a
         // re-defined flow is shaped exactly like a created one and a read of it answers
         // with the same members.

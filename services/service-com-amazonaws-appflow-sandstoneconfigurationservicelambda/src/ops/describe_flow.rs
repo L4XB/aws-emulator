@@ -168,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // had already made due, so the answer is the state at this instant.
         flow.settle_due_executions(::std::time::SystemTime::now());
 
-        Ok(DescribeFlowOutput {
+        let mut answer = DescribeFlowOutput {
             flow_arn: Some(flow.flow_arn.clone()),
             description: flow.description.clone(),
             flow_name: Some(flow.flow_name.clone()),
@@ -195,6 +195,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // because no run transfers data.
             last_run_metadata_catalog_details: None,
             schema_version: Some(flow.schema_version),
-        })
+        };
+        // This service's own guard is released before the source is read, so the read of
+        // another service's store — which is sized by what a caller put at that source —
+        // holds no lock of this one.
+        drop(store);
+
+        // A `Map_all` task names no field, so the mapping a flow REPORTS is its stored
+        // definition expanded against the schema its source carries — which is what a flow
+        // stored while that source held nothing still reports the transferred fields of.
+        // Computed for this answer only: the expansion adds nothing that is already stored
+        // (see `crate::state::expand_map_all_tasks`), so this read leaves the flow exactly
+        // as the next caller finds it.
+        if let (Some(source_flow_config), Some(tasks)) = (
+            answer.source_flow_config.clone(),
+            answer.tasks.as_mut(),
+        ) {
+            crate::state::expand_map_all_tasks(&*self.engine, &source_flow_config, tasks);
+        }
+        Ok(answer)
     }
 }

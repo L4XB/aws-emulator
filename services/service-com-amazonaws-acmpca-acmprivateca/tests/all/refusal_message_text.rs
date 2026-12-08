@@ -18,7 +18,9 @@
 //!   listing's tokens — not the error shape's API-reference description, and never the
 //!   rejected token echoed back; a listing that pages over the items of one private CA is
 //!   the pair (operation, CA), so a cursor the same operation minted over another CA's
-//!   items is one of those tokens too;
+//!   items is one of those tokens too — refused wherever its resume key happens to sort
+//!   among the items of the CA it was handed to, rather than cutting that CA's page at a
+//!   key that came from somewhere else;
 //! * a CRL configuration that both omits the CRL Distribution Point extension and names
 //!   the alias that extension would publish is refused by the request-validation stage
 //!   with ONE sentence of its own, whichever call carried the configuration and whatever
@@ -816,6 +818,254 @@ async fn a_next_token_resumes_only_the_listing_of_the_ca_it_was_minted_over() {
             "case {case:?}: the first page and its continuation must be the whole listing \
              {every:?}, got {walked:?}"
         );
+    }
+}
+
+/// A cursor another CA's listing minted is refused WHEREVER its resume key sorts among the
+/// items of the CA it is handed to, so no such cursor ever cuts that CA's page.
+///
+/// The refusal is the whole guarantee: a cursor read as this CA's own would select the items
+/// sorting after its key, which is a short page, an empty one or the whole listing depending
+/// only on where that foreign key landed — all of them HTTP 200, and the shorter ones
+/// indistinguishable from a CA holding fewer items. The table crosses every paginated listing
+/// of this service that pages over one CA's items with the three places a real cursor of
+/// another CA's listing of the SAME operation can sort: below every key the CA holds, inside
+/// them, and above every one of them. Each cursor is a token the service itself minted (the
+/// source CA holds four items straddling the target's two, so how far its page ran decides
+/// where its cursor sorts), each row expects the service's own sentence, and after each
+/// refusal the CA's own listing still reports every item it holds.
+#[tokio::test]
+async fn a_cursor_of_another_cas_listing_cuts_no_page_wherever_its_key_sorts() {
+    let emulator = Emulator::new();
+    let case = "cursor-position";
+
+    // Two ACTIVE CAs for the listings whose items a CA holds directly, and two
+    // service-affiliated CAs for the listing of the resources associated with one.
+    let (source, _) = active_ca(&emulator, "cursor-position-source").await;
+    let (target, _) = active_ca(&emulator, "cursor-position-target").await;
+
+    // Replicas, keyed by Region: the source's four Regions straddle the target's two, so a
+    // cursor of the source's listing sorts below, inside or above the target's Regions
+    // according to where the source's page stopped.
+    for (label, arn, regions) in [
+        (
+            "source",
+            &source,
+            ["ap-south-1", "eu-north-1", "us-east-1", "us-west-2"].as_slice(),
+        ),
+        ("target", &target, ["eu-central-1", "eu-west-3"].as_slice()),
+    ] {
+        let replicas: Vec<Value> = regions
+            .iter()
+            .map(|region| {
+                json!({
+                    "ReplicaRegion": region,
+                    "IdempotencyToken": format!("cursor-position-{label}-{region}"),
+                })
+            })
+            .collect();
+        emulator
+            .ok(
+                case,
+                "BatchCreateCertificateAuthorityReplica",
+                &json!({"CertificateAuthorityArn": arn, "Replicas": replicas}),
+            )
+            .await;
+    }
+    replicas_once_settled(&emulator, case, &source).await;
+    replicas_once_settled(&emulator, case, &target).await;
+
+    // Tags, keyed by Key, straddling the same way.
+    for (arn, keys) in [
+        (
+            &source,
+            ["alpha", "milk", "zulu", "zz-top"].as_slice(),
+        ),
+        (&target, ["mango", "mint"].as_slice()),
+    ] {
+        let tags: Vec<Value> = keys
+            .iter()
+            .map(|key| json!({"Key": key, "Value": key}))
+            .collect();
+        emulator
+            .ok(
+                case,
+                "TagCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn, "Tags": tags}),
+            )
+            .await;
+    }
+
+    // Grants, keyed by the (principal, source account) pair a cursor of that listing
+    // carries: one principal throughout, so the account ids are what order them.
+    for (arn, accounts) in [
+        (
+            &source,
+            [
+                "000000000001",
+                "000000000007",
+                "000000000009",
+                "000000000011",
+            ]
+            .as_slice(),
+        ),
+        (&target, ["000000000006", "000000000008"].as_slice()),
+    ] {
+        for source_account in accounts {
+            emulator
+                .ok(
+                    case,
+                    "CreatePermission",
+                    &json!({
+                        "CertificateAuthorityArn": arn,
+                        "Principal": "acm.amazonaws.com",
+                        "SourceAccount": source_account,
+                        "Actions": ["IssueCertificate", "GetCertificate", "ListPermissions"],
+                    }),
+                )
+                .await;
+        }
+    }
+
+    // Associated resources, keyed by the resource ARN: one prefix throughout, so the
+    // resource names are what order them.
+    let affiliated_source =
+        service_affiliated_ca(&emulator, "cursor-position-affiliated-source", "ACM").await;
+    let affiliated_target =
+        service_affiliated_ca(&emulator, "cursor-position-affiliated-target", "ACM").await;
+    for (arn, names) in [
+        (
+            &affiliated_source,
+            ["alpha", "milk", "zulu", "zz-top"].as_slice(),
+        ),
+        (&affiliated_target, ["mango", "mint"].as_slice()),
+    ] {
+        for name in names {
+            emulator
+                .ok(
+                    case,
+                    "CreateCertificateAuthorityAssociation",
+                    &json!({
+                        "CertificateAuthorityArn": arn,
+                        "AssociatedResourceArn":
+                            format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}"),
+                    }),
+                )
+                .await;
+        }
+    }
+
+    // Every paginated listing of this service that pages over the items of ONE CA, beside
+    // the keys the CA under test holds: what its own listing has to keep reporting however
+    // many foreign cursors it is handed.
+    let listings: [(CaListing, Vec<String>); 4] = [
+        (
+            CaListing {
+                operation: "ListCertificateAuthorityReplicas",
+                items_member: "Replicas",
+                key_member: "Region",
+                minted_over: source.clone(),
+                other: target.clone(),
+            },
+            vec!["eu-central-1".to_string(), "eu-west-3".to_string()],
+        ),
+        (
+            CaListing {
+                operation: "ListTags",
+                items_member: "Tags",
+                key_member: "Key",
+                minted_over: source.clone(),
+                other: target.clone(),
+            },
+            vec!["mango".to_string(), "mint".to_string()],
+        ),
+        (
+            CaListing {
+                operation: "ListPermissions",
+                items_member: "Permissions",
+                key_member: "SourceAccount",
+                minted_over: source.clone(),
+                other: target.clone(),
+            },
+            vec!["000000000006".to_string(), "000000000008".to_string()],
+        ),
+        (
+            CaListing {
+                operation: "ListCertificateAuthorityAssociations",
+                items_member: "Associations",
+                key_member: "AssociatedResourceArn",
+                minted_over: affiliated_source.clone(),
+                other: affiliated_target.clone(),
+            },
+            ["mango", "mint"]
+                .iter()
+                .map(|name| format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}"))
+                .collect(),
+        ),
+    ];
+
+    // The rows differ along where the foreign cursor's resume key sorts among the keys of
+    // the CA it is handed to, which is the page a listing that read it would answer: the
+    // whole listing, its tail only, or nothing at all.
+    let positions: [(&str, usize); 3] = [
+        ("below every key the CA holds", 1),
+        ("inside the keys the CA holds", 2),
+        ("above every key the CA holds", 3),
+    ];
+
+    for (listing, held) in &listings {
+        let expected = invalid_next_token_message(listing.operation);
+        for (position, stopped_after) in positions {
+            let case = format!("{} with a cursor sorting {position}", listing.operation);
+            // A cursor the SERVICE minted, over the source CA's items: asking that listing
+            // for a page of `stopped_after` items stops it at the key of that position.
+            let page = emulator
+                .ok(
+                    &case,
+                    listing.operation,
+                    &json!({
+                        "CertificateAuthorityArn": listing.minted_over,
+                        "MaxResults": stopped_after,
+                    }),
+                )
+                .await;
+            let foreign = string(&page, "NextToken", &case);
+
+            let answer = emulator
+                .refused(
+                    &case,
+                    listing.operation,
+                    &json!({"CertificateAuthorityArn": listing.other, "NextToken": foreign}),
+                    "InvalidNextTokenException",
+                )
+                .await;
+            let message = error_message(&answer, &case);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            for member in ["Associations", "Replicas", "Permissions", "Tags", "NextToken"] {
+                assert!(
+                    answer.get(member).is_none(),
+                    "case {case:?}: a refusal must report no page, got {answer:?}"
+                );
+            }
+
+            // The CA the cursor was handed to lost nothing to it: its own listing still
+            // reports every item it holds, in its own order.
+            let whole = emulator
+                .ok(
+                    &case,
+                    listing.operation,
+                    &json!({"CertificateAuthorityArn": listing.other}),
+                )
+                .await;
+            let keys = page_keys(&whole, listing, &case);
+            assert_eq!(
+                &keys, held,
+                "case {case:?}: expected the whole listing {held:?}, got {keys:?}"
+            );
+        }
     }
 }
 

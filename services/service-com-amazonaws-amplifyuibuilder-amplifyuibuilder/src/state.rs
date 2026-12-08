@@ -643,7 +643,11 @@ impl StoredCodegenJob {
 /// `Form` models no timestamps (`smithy_query(query="shape", shape="Form")`
 /// lists appId, environmentName, id, name, formActionType, style, dataType,
 /// fields, sectionalElements, schemaVersion, tags, cta and labelDecorator), so
-/// none is held: every field below is one the model reports.
+/// none is held: every member of that list is a field below, and
+/// [`StoredForm::to_form`] reports those members and nothing else. Beside them
+/// the record carries the store's own page bookkeeping,
+/// [`StoredForm::cursor`] — no member of the shape, and reported by no reader —
+/// as every record of this store does.
 #[derive(Debug, Clone)]
 pub struct StoredForm {
     pub app_id: String,

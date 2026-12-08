@@ -89,10 +89,14 @@ const FAMILIES: [Family; 3] = [
 
 /// One documented item of a source file: the doc lines above it joined into one sentence
 /// stream, and the line that opens the item itself.
+///
+/// This is the file's one doc-block scanner: the sibling `stored_record_bookkeeping` suite
+/// reads the records' struct docs through it rather than scanning the file a second time,
+/// so the two readings cannot drift apart.
 #[derive(Debug)]
-struct Documented {
-    signature: String,
-    doc: String,
+pub(crate) struct Documented {
+    pub(crate) signature: String,
+    pub(crate) doc: String,
 }
 
 /// Every item of `source` that carries a `///` doc, in file order.
@@ -100,7 +104,7 @@ struct Documented {
 /// A doc block ends at the first line that is neither another doc line nor an attribute
 /// nor blank; that line is the item the block documents. Module docs (`//!`) and ordinary
 /// comments carry no item, so they are skipped.
-fn documented_items(source: &str) -> Vec<Documented> {
+pub(crate) fn documented_items(source: &str) -> Vec<Documented> {
     let mut doc: Vec<&str> = Vec::new();
     let mut items: Vec<Documented> = Vec::new();
     for line in source.lines() {

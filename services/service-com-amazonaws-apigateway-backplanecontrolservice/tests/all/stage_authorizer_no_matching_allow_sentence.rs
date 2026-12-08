@@ -4,15 +4,14 @@
 //! policy the authorizer returned simply does NOT COVER the invoked method, end to end.
 //!
 //! THE RULE UNDER TEST: **the refusal of a call an authorizer's returned policy does not admit
-//! states IAM's whole published sentence for the outcome the evaluation of that policy reached —
-//! the opening "User is not authorized to access this resource" closed by `because no
-//! identity-based policy allows the <action> action` where no statement allowed the invoke, and
-//! by `with an explicit deny in an identity-based policy` where a `Deny` statement matched — so
-//! the closing clause is what tells the two apart.** An `Authorizer` of type `TOKEN` or
+//! states the gateway's own sentence for the outcome the evaluation of that policy reached —
+//! "User is not authorized to access this resource" alone where no statement allowed the invoke,
+//! and that same sentence closed by `with an explicit deny` where a `Deny` statement matched —
+//! so the closing clause is what tells the two apart.** An `Authorizer` of type `TOKEN` or
 //! `REQUEST` "returns an IAM policy" and the data plane asks it about `execute-api:Invoke` on
 //! the ARN of the method the request addressed, so a document that names other methods, other
-//! stages, other apis or another action allows this invoke nowhere, and that is IAM's default
-//! deny rather than an explicit one.
+//! stages, other apis or another action allows this invoke nowhere, and the refusal reports no
+//! stated deny because none was stated.
 //!
 //! The rows differ along what the rule generalises over: WHY the document fails to allow the
 //! invoke — the resource it names (another method of the same stage, another stage of the same
@@ -23,7 +22,7 @@
 //!
 //! Why it matters: a client or an operator reads the body to tell "a `Deny` matched" from "no
 //! `Allow` matched", and the two outcomes need opposite fixes to the returned policy — a
-//! sentence that stops at the opening clause diagnoses neither.
+//! sentence that reports a stated deny for a document that stated none diagnoses neither.
 //!
 //! Only a cross-service suite can pin this: the authorizer's function is AWS Lambda's, and the
 //! api, the authorizer record, the method and the stage are API Gateway's.
@@ -68,17 +67,16 @@ const IDENTITY_HEADER: &str = "authorization";
 /// The body the MOCK integration behind the method answers an admitted call with.
 const ADMITTED_BODY: &str = r#"{"report":"ready"}"#;
 
-/// The sentence a call NO statement of the returned policy allows is refused with: IAM's
-/// published no-matching-allow wording, closed by the action the evaluation asked about —
-/// `execute-api:Invoke`, the action `execute-api` publishes for calling a deployed method and
-/// the one an authorizer's returned policy is written over.
-const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource because no \
-                                 identity-based policy allows the execute-api:Invoke action";
+/// The sentence a call NO statement of the returned policy allows is refused with: the
+/// gateway's own, with nothing after it — the evaluation matched no deny to report, and the
+/// refusal of a caller an authorizer identified names neither the action it asked about nor any
+/// document.
+const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource";
 
 /// The sentence a call an explicit `Deny` in the returned policy refuses is worded with: the
-/// same opening, closed by the clause naming the document the deny is in.
+/// same sentence, closed by the clause reporting that a deny was stated.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny in an identity-based policy";
+                             deny";
 
 /// The status API Gateway refuses an authorized-but-not-admitted call at.
 const REFUSED_STATUS: u16 = 403;
@@ -583,11 +581,10 @@ async fn deployed(router: &MultiServiceRouter) -> String {
 }
 
 /// RULE: every document that fails to ALLOW the invoked method earns the same `403` sentence —
-/// IAM's whole published one, naming the action no identity-based policy allowed — while a
-/// `Deny` naming that method earns the clause that names the deny and an `Allow` naming it runs
-/// the integration.
+/// the gateway's own, with no clause after it — while a `Deny` naming that method earns the
+/// clause reporting the deny and an `Allow` naming it runs the integration.
 #[tokio::test]
-async fn a_policy_that_allows_nothing_here_is_refused_with_iams_no_matching_allow_sentence() {
+async fn a_policy_that_allows_nothing_here_is_refused_with_the_gateways_bare_sentence() {
     let router = emulator();
     let api = deployed(&router).await;
 

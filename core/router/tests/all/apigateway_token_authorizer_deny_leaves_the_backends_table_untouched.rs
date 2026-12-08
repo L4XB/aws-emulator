@@ -119,13 +119,11 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The sentences a refusal carries: the one API Gateway answers a call the returned policy
 /// explicitly DENIES, and the one it answers a call no statement of that policy allows. Both
-/// are fixed text apart from the ACTION the second names, and the clause naming why the
-/// document withheld the grant is what tells them apart — which is the half of the rule these
-/// two rows are here for.
+/// are fixed text, and the clause reporting that a deny was stated is what tells them apart —
+/// which is the half of the rule these two rows are here for.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny in an identity-based policy";
-const NOT_AUTHORIZED: &str = "User is not authorized to access this resource because no \
-                              identity-based policy allows the execute-api:Invoke action";
+                             deny";
+const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
 
 /// The class a refused call names in `x-amzn-errortype`, and the header it names it in.
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";

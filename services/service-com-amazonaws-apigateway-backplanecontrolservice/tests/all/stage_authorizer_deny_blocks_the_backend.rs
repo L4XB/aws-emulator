@@ -107,15 +107,13 @@ pub(crate) const BACKEND_MARKER: &str = "BACKEND-INVOKED";
 
 /// The sentence a call the returned policy explicitly DENIES is refused with.
 pub(crate) const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an \
-                                       explicit deny in an identity-based policy";
+                                       explicit deny";
 
-/// The sentence a call no statement of the returned policy allows is refused with: IAM's
-/// published no-matching-allow wording, which names the action the evaluation asked about.
+/// The sentence a call no statement of the returned policy allows is refused with: the
+/// gateway's own, with nothing after it.
 ///
 /// `pub(crate)` for the reason [`REGION`] states.
-pub(crate) const NOT_AUTHORIZED: &str = "User is not authorized to access this resource because \
-                                         no identity-based policy allows the \
-                                         execute-api:Invoke action";
+pub(crate) const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
 
 /// The body an uncustomized `UNAUTHORIZED` gateway response carries.
 pub(crate) const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";

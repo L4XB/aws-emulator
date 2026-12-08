@@ -4,13 +4,14 @@
 //! end: what a client reads in the `403` body when the policy a Lambda authorizer returned
 //! does not admit the invoked method.
 //!
-//! THE RULE UNDER TEST: **a call an authorizer policy EXPLICITLY DENIES is refused with IAM's
-//! whole published sentence for that outcome — "User is not authorized to access this resource
-//! with an explicit deny in an identity-based policy" — whose every word is fixed text, so the
-//! clause naming the document that decided it is what tells this refusal from the one a policy
-//! that merely fails to allow the invoke earns.** An authorizer "returns an IAM policy", so a
-//! `Deny` in it is an explicit deny in an identity-based policy however that statement is
-//! written.
+//! THE RULE UNDER TEST: **a call an explicit `Deny` of the authorizer's policy matched is
+//! refused with the gateway's own sentence for that outcome — "User is not authorized to access
+//! this resource with an explicit deny" — whose every word is fixed text, so the clause
+//! reporting that a deny was stated is what tells this refusal from the one a policy that
+//! merely fails to allow the invoke earns.** The sentence names neither a principal, nor the action, nor a document: a
+//! caller an authorizer identified is named by the `principalId` that authorizer returned, and
+//! the policy evaluated is its return value, so none of what IAM's own request-authorization
+//! sentence carries is available to this refusal.
 //!
 //! The rows differ along what the rule generalises over: HOW the denying statement is written —
 //! the invoked method's own ARN, every resource, the api's own wildcard, a `Deny` beside an
@@ -65,17 +66,16 @@ const IDENTITY_HEADER: &str = "authorization";
 /// The body the MOCK integration behind the method answers an admitted call with.
 const ADMITTED_BODY: &str = r#"{"pong":true}"#;
 
-/// The sentence IAM publishes for a call an identity-based policy explicitly DENIES, which is
-/// what the gateway refuses such an invoke with. Every word of it is fixed text.
+/// The sentence the gateway refuses a call an explicit `Deny` matched with. Every word of it is
+/// fixed text.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny in an identity-based policy";
+                             deny";
 
 /// The sentence a call NO statement of the returned policy allows is refused with — the
-/// outcome the clause above is what distinguishes from an explicit deny. IAM's published
-/// no-matching-allow wording, which names the action the evaluation asked about; the class it
-/// belongs to is spanned in `tests/all/stage_authorizer_no_matching_allow_sentence.rs`.
-const NOT_AUTHORIZED: &str = "User is not authorized to access this resource because no \
-                              identity-based policy allows the execute-api:Invoke action";
+/// outcome the clause above is what distinguishes from an explicit deny: the opening sentence
+/// alone, with nothing after it; the class it belongs to is spanned in
+/// `tests/all/stage_authorizer_no_matching_allow_sentence.rs`.
+const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
 
 /// The status API Gateway refuses an authorized-but-not-admitted call at.
 const REFUSED_STATUS: u16 = 403;
@@ -532,11 +532,10 @@ async fn deployed(router: &MultiServiceRouter) -> String {
 }
 
 /// RULE: every shape of explicit `Deny` in the returned policy earns the SAME `403` sentence —
-/// IAM's whole published one, naming the identity-based policy the deny is in — while an
-/// `Allow` of the invoked method runs the integration and an `Allow` of another method earns
-/// the refusal that names no deny.
+/// the gateway's own, reporting that a deny was stated — while an `Allow` of the invoked method
+/// runs the integration and an `Allow` of another method earns the refusal that reports no deny.
 #[tokio::test]
-async fn an_explicit_deny_is_refused_with_iams_whole_published_sentence() {
+async fn an_explicit_deny_is_refused_with_the_gateways_whole_sentence() {
     let router = emulator();
     let api = deployed(&router).await;
 

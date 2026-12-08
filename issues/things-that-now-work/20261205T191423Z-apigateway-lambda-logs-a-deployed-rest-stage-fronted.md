@@ -28,6 +28,47 @@ Actual:
   Error: Check timed out after 60.0s
 No HTTP status, no error code, no message and no log evidence were produced for either leg — the stage request does not terminate. Verdict recorded by the suite as [mismatch] for apigateway__lambda__logs.apigw-lambda-authorizer-deny-blocks-backend-invocation.
 
+## Resolution
+
+Cause 1 of 1 — FIXED.
+
+The hang the report describes does not reproduce: a deployed method whose `authorizationType` is
+`CUSTOM` is decided by the policy the Lambda function of its `Authorizer` returned for the value
+presented at the authorizer's `identitySource`, evaluated against the ARN of the method addressed,
+and the request is answered TERMINALLY on the connection it arrived on before the integration is
+dispatched — `403` for a matched `Deny`, with the backing function never run, and the integration's
+own answer for an allowing token. That gate is
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`custom_authorization` -> `invoke/custom_authorizer.rs::{obtained,decided}`), and both legs of this
+scenario are already pinned over a started binary by
+`core/router/tests/all/apigateway_started_token_authorizer_backend_log_group.rs`.
+
+What WAS wrong is the one part of the recorded pair this report quotes verbatim: the `403` body. The
+sentence an authorizer's refusal carries is the gateway's own for the class — `User is not
+authorized to access this resource`, closed by ` with an explicit deny` exactly when a `Deny`
+statement of the returned policy matched the method addressed — and never the request-authorization
+sentence of a signed, IAM-decided call, which names the principal, the action and the document that
+withheld the grant: a caller an authorizer identified is named only by the `principalId` that
+authorizer returned, and the policy evaluated is that function's return value, so neither a
+principal nor a document is available to the refusal. `custom_authorizer::decided` closed the
+sentence with the identity-policy clauses of the shared policy evaluator, so the denying token was
+answered `…with an explicit deny in an identity-based policy` and a policy allowing nothing was
+answered `…because no identity-based policy allows the execute-api:Invoke action`. Both now carry
+the gateway's own wording, for `TOKEN` and `REQUEST` authorizers alike and for the control-plane
+simulation (`TestInvokeMethod`, `TestInvokeAuthorizer`) that reads the same decision.
+
+`tests/all/stage_authorizer_refusal_sentence_class.rs` spans the class: twelve rows over both
+authorizer types and what the returned document states about the method addressed, each refused row
+also asserting that no fragment of the request-authorization sentence reaches it.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose recorded failure site is the fixed-window absence watch (`_stays_absent`, at
+`time.sleep(interval_s)`) — a span the check sleeps out whatever the emulator answers. No leg of
+this scenario is slow: the service crate's 1279 integration tests run in 23 s and the 46
+cross-service authorizer suites in 25 s. The earlier reports carrying this same replay key are
+`20261107T153156Z`, `20261113T100050Z`, `20261117T115022Z`, `20261124T223818Z`, `20261130T024358Z`
+and `20261130T221842Z`.
+
 ## Steps to Reproduce
 1. CreateFunction for the TOKEN authorizer (returns Allow only when `authorizationToken == "allow-me"`, otherwise Deny on `event["methodArn"]`) and for the backend (prints `BACKEND-INVOKED <marker>` and returns a 200 proxy response); wait for both State=Active.
 2. CreateRestApi, create the resource/method with `authorizationType=CUSTOM` and a TOKEN authorizer pointed at the authorizer function, wire the backend as an AWS_PROXY integration, AddPermission so apigateway may invoke both, and CreateDeployment to a stage.

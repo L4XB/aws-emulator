@@ -135,15 +135,14 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The sentences a refusal carries: the one API Gateway answers a call the returned policy
 /// explicitly DENIES, and the one it answers a call no statement of that policy allows. Both are
-/// fixed text for their class, and the clause naming the document that decided it is what tells
+/// fixed text for their class, and the clause reporting that a deny was stated is what tells
 /// them apart — the same two sentences the sibling suites assert, asserted here so a gate reached
 /// under narrow grants is shown to answer with them and not with some other refusal.
 ///
 /// `EXPLICIT_DENY` is `pub(crate)` for the reason the stage's own names are; see [`STAGE`].
 pub(crate) const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an \
-                                        explicit deny in an identity-based policy";
-const NOT_AUTHORIZED: &str = "User is not authorized to access this resource because no \
-                              identity-based policy allows the execute-api:Invoke action";
+                                        explicit deny";
+const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
 
 /// The member an authorization refusal states its sentence under, the class it names, and the
 /// header that class travels in.

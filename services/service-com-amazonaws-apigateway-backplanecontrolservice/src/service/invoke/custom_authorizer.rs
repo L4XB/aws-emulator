@@ -261,20 +261,31 @@ pub(super) enum Judged {
     Refused(String),
 }
 
-/// The sentence every refusal of an authorized-but-not-admitted call OPENS with.
+/// The WHOLE sentence an authorizer's refusal of a call carries, and the opening of the one
+/// outcome that closes it with a clause ([`EXPLICIT_DENY_CLAUSE`]).
+///
+/// This is the gateway's OWN wording for the class, not IAM's request-authorization sentence: a
+/// caller an authorizer identified is named by the `principalId` that authorizer returned rather
+/// than by a principal ARN, and the document evaluated is the authorizer's return value rather
+/// than anything the account holds, so the refusal names neither a principal, nor the action,
+/// nor the document a decision came from — all of which IAM's own sentence carries, and which is
+/// what a request authorized by `AWS_IAM` or by the api's resource policy is refused with
+/// instead ([`super::execute_api_authorization`], [`super::super::resource_policy`]).
 ///
 /// `pub(super)` because it is the sentence an AUTHORIZER's refusal of a call carries whichever
 /// kind of authorizer took the decision: a `COGNITO_USER_POOLS` authorizer that evaluated the
-/// presented token and does not accept it refuses the call with this sentence alone
-/// ([`super::cognito_refusal`]) — nothing evaluated a policy there, so there is no document for
-/// a closing clause to name — rather than holding a second copy of it.
+/// presented token and does not accept it refuses the call with this sentence
+/// ([`super::cognito_refusal`]) rather than holding a second copy of it.
 pub(super) const NOT_AUTHORIZED_MESSAGE: &str = "User is not authorized to access this resource";
 
-/// [`NOT_AUTHORIZED_MESSAGE`] closed by the clause IAM publishes for the outcome the policy
-/// evaluation reached, which is what tells one refusal from the other: a `Deny` statement of
-/// the returned document matched, or no statement of it allowed the invoke. The clauses
-/// themselves are IAM's, taken from the one place this tree words them
-/// ([`::service_common::iam_authorization`]) rather than spelled again here.
+/// The clause [`NOT_AUTHORIZED_MESSAGE`] is closed by for the ONE outcome the gateway words
+/// beyond that bare sentence: a `Deny` statement of the returned document matched the method
+/// addressed. It states the FACT the evaluation reached — a deny was stated — and nothing about
+/// where it was stated, which is what tells this refusal from the one a document that merely
+/// fails to allow the invoke earns.
+const EXPLICIT_DENY_CLAUSE: &str = "with an explicit deny";
+
+/// [`NOT_AUTHORIZED_MESSAGE`] closed by `clause`.
 fn refused_with(clause: &str) -> String {
     format!("{NOT_AUTHORIZED_MESSAGE} {clause}")
 }
@@ -291,14 +302,11 @@ pub(super) fn decided(held: &CachedAuthorizerResult, method_arn: &str) -> Judged
     let documents = [held.policy_document.clone()];
     match iam::identity_decision(&documents, &request) {
         Decision::Allowed => Judged::Published(published(held)),
-        // An authorizer "returns an IAM policy" with no `Principal` of its own, so a `Deny` in
-        // it is an explicit deny in an identity-based policy, and a document that merely names
-        // other methods allows the invoke nowhere: each outcome is refused with IAM's whole
-        // published sentence for it, the second naming the action the evaluation asked about.
-        Decision::Denied => Judged::Refused(refused_with(iam::IDENTITY_POLICY_EXPLICIT_DENY)),
-        Decision::NotStated => {
-            Judged::Refused(refused_with(&iam::no_identity_policy_allows(INVOKE_ACTION)))
-        }
+        // A `Deny` the evaluation matched is the one outcome the refusal says more about than
+        // that the call was not authorized; a document that merely names other methods allows
+        // the invoke nowhere, and carries the bare sentence.
+        Decision::Denied => Judged::Refused(refused_with(EXPLICIT_DENY_CLAUSE)),
+        Decision::NotStated => Judged::Refused(NOT_AUTHORIZED_MESSAGE.to_string()),
     }
 }
 
@@ -660,8 +668,8 @@ mod tests {
             )
         };
         // Rows differ along what the returned document states about this method.
-        let no_allow = refused_with(&iam::no_identity_policy_allows(INVOKE_ACTION));
-        let explicit_deny = refused_with(iam::IDENTITY_POLICY_EXPLICIT_DENY);
+        let no_allow = NOT_AUTHORIZED_MESSAGE.to_string();
+        let explicit_deny = refused_with(EXPLICIT_DENY_CLAUSE);
         let rows: &[(&str, String, Option<&str>)] = &[
             ("the method itself", statement("Allow", arn), None),
             ("every method", statement("Allow", "*"), None),

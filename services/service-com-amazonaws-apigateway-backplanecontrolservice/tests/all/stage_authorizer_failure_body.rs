@@ -87,8 +87,7 @@ const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
 /// The sentence a call the returned policy explicitly DENIES is refused with, and its status.
 const EXPLICIT_DENY: (u16, &str) = (
     403,
-    "User is not authorized to access this resource with an explicit deny in an identity-based \
-     policy",
+    "User is not authorized to access this resource with an explicit deny",
 );
 
 /// The body the gated methods' `MOCK` integration answers an admitted call with: the

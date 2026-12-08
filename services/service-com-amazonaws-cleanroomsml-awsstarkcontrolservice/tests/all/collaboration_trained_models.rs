@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ListCollaborationTrainedModels`, end to end over HTTP.
+//! `ListCollaborationTrainedModels`, `StartTrainedModelExportJob` and
+//! `ListCollaborationTrainedModelExportJobs`, end to end over HTTP.
 //!
 //! The rule under test: the call reports exactly the persisted trained models whose
 //! collaboration is the one the request names and whose region is the endpoint the
@@ -15,9 +16,23 @@
 //! records each case reports on are written into the SAME store the handler reads through
 //! `crate::state::service_state`: this crate's state module, reached from the one shared
 //! engine the router was built over.
+//!
+//! The rule under test for the EXPORT (at the end of this file): a start hands one version
+//! of a trained model's artifacts to the members it names only when the collaboration the
+//! addressed membership belongs to grants each of those members the ML ability that admits
+//! receiving model output, and only when the model it names resolves to one of that
+//! collaboration's models this regional endpoint holds — either question answered no is the
+//! modelled `AccessDeniedException` (403), stating what was not granted or what did not
+//! resolve and closed by the clause every authorization refusal of this service ends in,
+//! with nothing persisted. The job a start does accept carries the transient
+//! `TrainedModelExportJobStatus` until the span the start began has passed, and
+//! `ListCollaborationTrainedModelExportJobs` is the read it is reported back through. Those
+//! cases live beside the list's because both turn on the one persisted trained-model record
+//! this suite owns the seeding of, and this crate still declares its suites by hand in
+//! `tests/all.rs`, which a fix may not edit.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::ops::types::IncrementalTrainingDataChannelOutput;
@@ -30,7 +45,14 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The HTTP harness every suite in this crate drives the router through, defined once in
 // the sibling suite rather than copied here.
-use crate::training_dataset_audience_model_lifecycle::{signed_call, timestamp_seconds, Answer};
+use crate::training_dataset_audience_model_lifecycle::{
+    is_timestamp, label, signed_call, timestamp_seconds, Answer,
+};
+// The Clean Rooms harness, defined once in the suite that owns the membership-scoped cases
+// rather than copied here: an export's abilities are granted by a Clean Rooms
+// collaboration, so the export cases read the collaboration that service's own create
+// persisted.
+use crate::configured_model_algorithm_associations::cleanrooms_call;
 
 /// The region the requests in this suite are signed for, unless a case signs for another.
 const REGION: &str = "us-east-2";
@@ -775,4 +797,1018 @@ async fn the_reported_status_is_the_one_the_clock_owes() {
             );
         }
     }
+}
+
+// `StartTrainedModelExportJob` and `ListCollaborationTrainedModelExportJobs` below. An
+// export hands a trained model's artifacts to collaboration members, so these cases drive
+// Clean Rooms as well: the abilities that decide the start are granted by the collaboration
+// that service persists.
+
+/// An account the collaboration declares as a member beside its creator — twelve digits, as
+/// `AccountId` declares.
+const MEMBER_ACCOUNT: &str = "333344445555";
+
+/// An account the collaboration holds no grant for at all, so it holds none of its
+/// abilities either.
+const OUTSIDE_ACCOUNT: &str = "999988887777";
+
+/// The two values of the Clean Rooms model's `CustomMLMemberAbility` catalog: the one that
+/// admits receiving a trained model's artifacts, and the other one, which does not.
+const ML_ABILITY_MODEL_OUTPUT: &str = "CAN_RECEIVE_MODEL_OUTPUT";
+/// See [`ML_ABILITY_MODEL_OUTPUT`].
+const ML_ABILITY_INFERENCE_OUTPUT: &str = "CAN_RECEIVE_INFERENCE_OUTPUT";
+
+/// How long a case waits for the status the clock owes an accepted export before it gives
+/// up. Far longer than the span the start begins: the loop waits for the CONDITION, so a
+/// loaded host takes longer to answer rather than failing.
+const SETTLING_DEADLINE: Duration = Duration::from_secs(60);
+
+/// One emulator carrying Clean Rooms ML AND Clean Rooms over one shared engine, plus the
+/// handle to that engine.
+///
+/// Both services are registered because the ML ability an export turns on is granted by a
+/// Clean Rooms collaboration: the collaboration and the membership each case exports under
+/// are the ones Clean Rooms' own creates persisted, not records written behind the
+/// handler's back. The trained model itself is still seeded, because `CreateTrainedModel`
+/// is a scaffold stub with its own issue.
+fn emulator_with_cleanrooms() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    (router, engine)
+}
+
+/// A declared collaboration member (`MemberSpecification`) granted `ml_abilities` and no
+/// member ability at all: what decides an export is the ML abilities.
+fn declared_member(account: &str, ml_abilities: &[&str]) -> Value {
+    let mut member = json!({
+        "accountId": account,
+        "memberAbilities": [],
+        "displayName": "partner",
+    });
+    if !ml_abilities.is_empty() {
+        member["mlMemberAbilities"] = json!({ "customMLMemberAbilities": ml_abilities });
+    }
+    member
+}
+
+/// A collaboration whose creator is granted `creator_ml_abilities` and which declares
+/// `members`, plus a membership in it — both created through Clean Rooms in `region`.
+/// Answers `(collaboration identifier, membership identifier)`.
+async fn collaboration_granting(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+    creator_ml_abilities: &[&str],
+    members: Value,
+) -> (String, String) {
+    let mut request = json!({
+        "name": name,
+        "creatorDisplayName": "creator",
+        "creatorMemberAbilities": ["CAN_QUERY"],
+        "members": members,
+        "queryLogStatus": "ENABLED",
+    });
+    if !creator_ml_abilities.is_empty() {
+        request["creatorMLMemberAbilities"] =
+            json!({ "customMLMemberAbilities": creator_ml_abilities });
+    }
+    let created = cleanrooms_call(router, region, "POST", "/collaborations", Some(request)).await;
+    assert_eq!(
+        created.status, 200,
+        "CreateCollaboration {name:?} failed: {:?}",
+        created.body
+    );
+    let collaboration = created
+        .at("collaboration/id")
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateCollaboration {name:?} reported no id: {:?}", created.body))
+        .to_string();
+
+    let joined = cleanrooms_call(
+        router,
+        region,
+        "POST",
+        "/memberships",
+        Some(json!({
+            "collaborationIdentifier": collaboration,
+            "queryLogStatus": "ENABLED",
+        })),
+    )
+    .await;
+    assert_eq!(
+        joined.status, 200,
+        "CreateMembership in {collaboration} failed: {:?}",
+        joined.body
+    );
+    let membership = joined
+        .at("membership/id")
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateMembership reported no id: {:?}", joined.body))
+        .to_string();
+
+    (collaboration, membership)
+}
+
+/// `StartTrainedModelExportJob` for `trained_model_arn` under `membership`, through
+/// `region`'s endpoint.
+async fn start_export(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+    trained_model_arn: &str,
+    request: Value,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "POST",
+        &format!(
+            "/memberships/{membership}/trained-models/{}/export-jobs",
+            label(trained_model_arn)
+        ),
+        Some(request),
+    )
+    .await
+}
+
+/// `ListCollaborationTrainedModelExportJobs` on `collaboration` for `trained_model_arn`,
+/// through `region`'s endpoint, with `query` appended verbatim.
+async fn list_exports(
+    router: &MultiServiceRouter,
+    region: &str,
+    collaboration: &str,
+    trained_model_arn: &str,
+    query: &str,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "GET",
+        &format!(
+            "/collaborations/{collaboration}/trained-models/{}/export-jobs{query}",
+            label(trained_model_arn)
+        ),
+        None,
+    )
+    .await
+}
+
+/// The export job summaries the call reported, in the order it reported them.
+fn export_jobs(answer: &Answer) -> Vec<Value> {
+    answer.body["collaborationTrainedModelExportJobs"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "ListCollaborationTrainedModelExportJobs must return a \
+                 collaborationTrainedModelExportJobs list: {:?}",
+                answer.body
+            )
+        })
+        .clone()
+}
+
+/// The `name` of each reported export job, in the reported order.
+fn exported_names(answer: &Answer) -> Vec<String> {
+    export_jobs(answer)
+        .iter()
+        .map(|job| job["name"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The one reported job named `name`, or a panic naming what was reported instead.
+fn exported_named(case: &str, answer: &Answer, name: &str) -> Value {
+    export_jobs(answer)
+        .into_iter()
+        .find(|job| job["name"].as_str() == Some(name))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: no export job named {name:?} was reported: {:?}",
+                answer.body
+            )
+        })
+}
+
+/// Assert `observed` reports exactly what `expected` describes, plus the two instants every
+/// export job summary carries.
+///
+/// `createTime` and `updateTime` come from the start's own clock, so they are checked for
+/// being timestamps and for being the ONE instant the start stamped, rather than against a
+/// value a case could spell out.
+fn assert_export_summary(case: &str, expected: &Value, observed: &Value) {
+    let expected_members = expected
+        .as_object()
+        .expect("a case describes a summary as a JSON object");
+    let observed_members = observed
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a summary object, got {observed:?}"));
+    for (member, value) in expected_members {
+        let reported = observed_members.get(member).unwrap_or_else(|| {
+            panic!("case {case:?}: member {member:?} is missing from {observed:?}")
+        });
+        assert_eq!(
+            reported, value,
+            "case {case:?}: member {member:?} was started as {value:?} but is reported as \
+             {reported:?}"
+        );
+    }
+    for instant in ["createTime", "updateTime"] {
+        let reported = observed_members.get(instant).unwrap_or_else(|| {
+            panic!("case {case:?}: member {instant:?} is missing from {observed:?}")
+        });
+        assert!(
+            is_timestamp(reported),
+            "case {case:?}: member {instant:?} must be a timestamp, got {reported:?}"
+        );
+    }
+    let created = timestamp_seconds(&observed["createTime"]);
+    let updated = timestamp_seconds(&observed["updateTime"]);
+    assert!(
+        (created - updated).abs() < 0.001,
+        "case {case:?}: a job nothing has changed since the start reports that one instant \
+         twice, got {observed:?}"
+    );
+    let extra: Vec<&String> = observed_members
+        .keys()
+        .filter(|member| {
+            !expected_members.contains_key(*member)
+                && *member != "createTime"
+                && *member != "updateTime"
+        })
+        .collect();
+    assert!(
+        extra.is_empty(),
+        "case {case:?}: the summary reports {extra:?}, which the stored job does not hold: \
+         {observed:?}"
+    );
+}
+
+/// The sentence a refusal decided from a grant states: the one the modelled error states
+/// about itself, with nothing of the collaboration's own configuration in it. Spelled out
+/// here rather than built from the crate's constant, so a changed sentence fails the case
+/// that reads it.
+fn grant_refusal() -> String {
+    "You do not have sufficient access to perform this action.".to_string()
+}
+
+/// The sentence a refusal states for a trained model the request named that the
+/// collaboration does not hold — spelled out for the same reason.
+fn reference_refusal(trained_model_arn: &str, collaboration: &str) -> String {
+    format!(
+        "TRAINED_MODEL: {trained_model_arn} not found in the collaboration: {collaboration}. \
+         Please ensure the arn is correct and that it exists in the collaboration. because no \
+         resource-based policy allows the cleanrooms-ml:StartTrainedModelExportJob action"
+    )
+}
+
+/// The message the answer carries, or the empty string when it carries none.
+fn message_of(answer: &Answer) -> String {
+    answer
+        .at("message")
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A start the collaboration admits persists one export job and nothing else, and the
+/// collaboration-scoped read reports it with exactly what the start carried: the members it
+/// hands the artifacts to, the model and the version, the membership it was started under
+/// and the collaboration it is visible in, in the transient status the start began.
+///
+/// The rows differ along what the start varies: whether the model carries a version,
+/// whether the request names that version, whether a description is carried, and which
+/// granted member receives the artifacts — the creator or a declared member.
+#[tokio::test]
+async fn an_accepted_export_is_reported_by_the_collaboration_list() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, membership) = collaboration_granting(
+        &router,
+        REGION,
+        "export-round-trip",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([declared_member(MEMBER_ACCOUNT, &[ML_ABILITY_MODEL_OUTPUT])]),
+    )
+    .await;
+
+    let unversioned = seed(
+        &engine,
+        trained_model(&collaboration, &membership, REGION, "unversioned"),
+    );
+    let version = uuid(77);
+    let mut versioned_record = trained_model(&collaboration, &membership, REGION, "versioned");
+    versioned_record.version_identifier = Some(version.clone());
+    let versioned = seed(&engine, versioned_record);
+
+    // (case, the model exported, the start's body)
+    let cases: Vec<(&str, &String, Value)> = vec![
+        (
+            "an unversioned model, every optional member absent",
+            &unversioned,
+            json!({
+                "name": "export-creator",
+                "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+            }),
+        ),
+        (
+            "a versioned model, the version and a description named",
+            &versioned,
+            json!({
+                "name": "export-versioned",
+                "description": "hand the artifacts over",
+                "trainedModelVersionIdentifier": version,
+                "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+            }),
+        ),
+        (
+            "a declared member granted the ability receives the artifacts",
+            &unversioned,
+            json!({
+                "name": "export-member",
+                "outputConfiguration": { "members": [{ "accountId": MEMBER_ACCOUNT }] },
+            }),
+        ),
+        (
+            "a versioned model exported without naming the version",
+            &versioned,
+            json!({
+                "name": "export-unnamed-version",
+                "outputConfiguration": { "members": [{ "accountId": MEMBER_ACCOUNT }] },
+            }),
+        ),
+    ];
+
+    for (case, model, request) in cases {
+        let started = start_export(&router, REGION, &membership, model, request.clone()).await;
+        assert_eq!(
+            started.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            started.status, started.body
+        );
+        assert_eq!(
+            started.error_code(),
+            "",
+            "case {case:?}: StartTrainedModelExportJob must answer no error, got {:?}",
+            started.body
+        );
+
+        let listed = list_exports(&router, REGION, &collaboration, model, "").await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case:?}: expected HTTP 200 from the list, got {} with {:?}",
+            listed.status, listed.body
+        );
+        let name = request["name"].as_str().expect("a case names its job");
+        let reported = exported_named(case, &listed, name);
+
+        let mut expected = json!({
+            "name": name,
+            "outputConfiguration": request["outputConfiguration"],
+            // The status the start began, which the clock owes `ACTIVE` once the span the
+            // sibling case drives has passed.
+            "status": "CREATE_PENDING",
+            "creatorAccountId": ACCOUNT,
+            "trainedModelArn": model,
+            "membershipIdentifier": membership,
+            "collaborationIdentifier": collaboration,
+        });
+        if let Some(description) = request.get("description") {
+            expected["description"] = description.clone();
+        }
+        if let Some(named) = request.get("trainedModelVersionIdentifier") {
+            expected["trainedModelVersionIdentifier"] = named.clone();
+        }
+        assert_export_summary(case, &expected, &reported);
+    }
+}
+
+/// The artifacts are handed over asynchronously: an accepted job carries the transient
+/// `TrainedModelExportJobStatus` the start began and reaches `ACTIVE` only once the span
+/// has passed — and then stays there, because the settled status is persisted rather than
+/// recomputed per call.
+#[tokio::test]
+async fn an_accepted_export_settles_to_active() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, membership) = collaboration_granting(
+        &router,
+        REGION,
+        "export-settling",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([]),
+    )
+    .await;
+    let model = seed(
+        &engine,
+        trained_model(&collaboration, &membership, REGION, "settling"),
+    );
+
+    let started = start_export(
+        &router,
+        REGION,
+        &membership,
+        &model,
+        json!({
+            "name": "export-settling",
+            "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        started.status, 200,
+        "expected HTTP 200, got {} with {:?}",
+        started.status, started.body
+    );
+
+    // Look again until the status the clock owes is there, or a deadline far past the span
+    // passes: the case waits for the condition rather than for a fixed time.
+    let deadline = Instant::now() + SETTLING_DEADLINE;
+    loop {
+        let listed = list_exports(&router, REGION, &collaboration, &model, "").await;
+        let reported = exported_named("settling", &listed, "export-settling");
+        let status = reported["status"].as_str().unwrap_or_default().to_string();
+        if status == "ACTIVE" {
+            break;
+        }
+        assert_eq!(
+            status, "CREATE_PENDING",
+            "before it is ACTIVE a job carries the status the start began, got {reported:?}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the job never reached ACTIVE: {:?}",
+            listed.body
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // And it stays there.
+    let again = list_exports(&router, REGION, &collaboration, &model, "").await;
+    let reported = exported_named("settled", &again, "export-settling");
+    assert_eq!(
+        reported["status"].as_str(),
+        Some("ACTIVE"),
+        "a settled job stays ACTIVE, got {reported:?}"
+    );
+}
+
+/// A member the collaboration has not granted the ability that admits receiving a model's
+/// artifacts may not be handed them: the start is refused `AccessDeniedException` (403),
+/// stating only that the call is not allowed — a member the collaboration has granted
+/// nothing is told nothing about its grants — and nothing is persisted.
+///
+/// The rows differ along why the receiving member holds the ability in neither place it
+/// could be granted: no ML ability at all, the other ability of the catalog, a declared
+/// member granted none, and an account the collaboration holds no grant for.
+#[tokio::test]
+async fn a_start_is_refused_for_a_member_without_the_model_output_ability() {
+    let (router, engine) = emulator_with_cleanrooms();
+
+    // (case, the creator's ML abilities, the declared members, the receiving account)
+    let cases: Vec<(&str, &[&str], Value, &str)> = vec![
+        (
+            "the creator is granted no ML ability at all",
+            &[],
+            json!([]),
+            ACCOUNT,
+        ),
+        (
+            "the creator is granted only the other ability of the catalog",
+            &[ML_ABILITY_INFERENCE_OUTPUT],
+            json!([]),
+            ACCOUNT,
+        ),
+        (
+            "the receiving member is declared with no ML ability",
+            &[ML_ABILITY_MODEL_OUTPUT],
+            json!([declared_member(MEMBER_ACCOUNT, &[])]),
+            MEMBER_ACCOUNT,
+        ),
+        (
+            "the receiving account is not a member of the collaboration",
+            &[ML_ABILITY_MODEL_OUTPUT],
+            json!([declared_member(MEMBER_ACCOUNT, &[ML_ABILITY_MODEL_OUTPUT])]),
+            OUTSIDE_ACCOUNT,
+        ),
+    ];
+
+    for (index, (case, creator_abilities, members, receiver)) in cases.into_iter().enumerate() {
+        let (collaboration, membership) = collaboration_granting(
+            &router,
+            REGION,
+            &format!("export-denied-{index}"),
+            creator_abilities,
+            members,
+        )
+        .await;
+        let model = seed(
+            &engine,
+            trained_model(&collaboration, &membership, REGION, &format!("denied-{index}")),
+        );
+
+        let answer = start_export(
+            &router,
+            REGION,
+            &membership,
+            &model,
+            json!({
+                "name": "export-denied",
+                "outputConfiguration": { "members": [{ "accountId": receiver }] },
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 403,
+            "case {case:?}: expected HTTP 403, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {:?}",
+            answer.body
+        );
+        let expected = grant_refusal();
+        let message = message_of(&answer);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+        );
+
+        // Nothing was started: the collaboration-scoped read reports no job.
+        let listed = list_exports(&router, REGION, &collaboration, &model, "").await;
+        assert_eq!(
+            exported_names(&listed),
+            Vec::<String>::new(),
+            "case {case:?}: a refused start persisted a job: {:?}",
+            listed.body
+        );
+    }
+}
+
+/// A trained model the request names that does not resolve to one of the membership's
+/// collaboration in the endpoint's own region is refused `AccessDeniedException` (403),
+/// stating the resource type, the ARN the request carried and that collaboration — the one
+/// wording every unresolved collaboration-scoped reference of this service is refused with
+/// — and nothing is persisted.
+///
+/// The rows differ along why the reference does not resolve: the endpoint holds no such
+/// model, it holds one but in another collaboration, it holds one of this collaboration in
+/// another region, and it holds the model but not the version the request asked for.
+#[tokio::test]
+async fn a_start_is_refused_for_a_trained_model_the_collaboration_does_not_hold() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, membership) = collaboration_granting(
+        &router,
+        REGION,
+        "export-unresolved",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([]),
+    )
+    .await;
+
+    let never_minted = trained_model_arn(&membership, "never-trained", REGION);
+    let in_another_collaboration = seed(
+        &engine,
+        trained_model(&uuid(91), &membership, REGION, "foreign-collaboration"),
+    );
+    let in_another_region = seed(
+        &engine,
+        trained_model(&collaboration, &membership, OTHER_REGION, "foreign-region"),
+    );
+    let version = uuid(92);
+    let mut versioned_record = trained_model(&collaboration, &membership, REGION, "one-version");
+    versioned_record.version_identifier = Some(version.clone());
+    let versioned = seed(&engine, versioned_record);
+    let other_version = uuid(93);
+
+    // (case, the model the start names, the version it names)
+    let cases: Vec<(&str, &String, Option<&String>)> = vec![
+        ("the endpoint holds no such model", &never_minted, None),
+        (
+            "the model it holds is in another collaboration",
+            &in_another_collaboration,
+            None,
+        ),
+        (
+            "the model it holds is in another region",
+            &in_another_region,
+            None,
+        ),
+        (
+            "the model is held but carries another version",
+            &versioned,
+            Some(&other_version),
+        ),
+    ];
+
+    for (case, model, named_version) in cases {
+        let mut request = json!({
+            "name": "export-unresolved",
+            "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+        });
+        if let Some(named) = named_version {
+            request["trainedModelVersionIdentifier"] = json!(named);
+        }
+        let answer = start_export(&router, REGION, &membership, model, request).await;
+        assert_eq!(
+            answer.status, 403,
+            "case {case:?}: expected HTTP 403, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {:?}",
+            answer.body
+        );
+        let expected = reference_refusal(model, &collaboration);
+        let message = message_of(&answer);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+        );
+
+        let listed = list_exports(&router, REGION, &collaboration, model, "").await;
+        assert_eq!(
+            exported_names(&listed),
+            Vec::<String>::new(),
+            "case {case:?}: a refused start persisted a job: {:?}",
+            listed.body
+        );
+    }
+
+    // The other half of the same rule: the model and the version the endpoint DOES hold in
+    // this collaboration are accepted.
+    let accepted = start_export(
+        &router,
+        REGION,
+        &membership,
+        &versioned,
+        json!({
+            "name": "export-resolved",
+            "trainedModelVersionIdentifier": version,
+            "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "the model and version this collaboration holds must be accepted, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+
+    // And when BOTH questions would refuse — the collaboration grants nobody the ability
+    // AND holds no such model — the grant is what the refusal is decided from, because that
+    // question turns on resolving nothing and is answered first.
+    let (_ungranted, ungranted_membership) =
+        collaboration_granting(&router, REGION, "export-neither", &[], json!([])).await;
+    let absent = trained_model_arn(&ungranted_membership, "never-trained", REGION);
+    let answer = start_export(
+        &router,
+        REGION,
+        &ungranted_membership,
+        &absent,
+        json!({
+            "name": "export-neither",
+            "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 403,
+        "a start that fails both questions is still HTTP 403, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let expected = grant_refusal();
+    let message = message_of(&answer);
+    assert_eq!(
+        message, expected,
+        "the grant is answered first, so the refusal discloses nothing: expected \
+         {expected:?}, got {message:?}"
+    );
+}
+
+/// The membership an export is started under is Clean Rooms', so one that service does not
+/// hold in this region names no scope to export in: the start is the modelled
+/// `ResourceNotFoundException` (404), stating the kind and the identifier the request
+/// carried.
+///
+/// The rows differ along why the membership does not resolve: none was ever created, and
+/// one was created through another region's endpoint.
+#[tokio::test]
+async fn a_start_under_a_membership_this_endpoint_does_not_hold_is_not_found() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, elsewhere) = collaboration_granting(
+        &router,
+        OTHER_REGION,
+        "export-elsewhere",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([]),
+    )
+    .await;
+    seed(
+        &engine,
+        trained_model(&collaboration, &elsewhere, REGION, "elsewhere"),
+    );
+    let never_created = uuid(94);
+
+    for (case, membership) in [
+        ("no membership was ever created", &never_created),
+        ("the membership belongs to another region", &elsewhere),
+    ] {
+        let answer = start_export(
+            &router,
+            REGION,
+            membership,
+            &trained_model_arn(membership, "any", REGION),
+            json!({
+                "name": "export-not-found",
+                "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 404,
+            "case {case:?}: expected HTTP 404, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            answer.body
+        );
+        let expected = format!("Membership {membership} does not exist.");
+        let message = message_of(&answer);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// `StartTrainedModelExportJob` is modelled `@idempotent`: a repeat — the same job name for
+/// the same model and version — is the job the first call started, not a second one beside
+/// it. A start that differs in what identifies it is a job of its own.
+///
+/// The rows differ along what the second start varies: nothing, the name, and the version
+/// named for the same model.
+#[tokio::test]
+async fn a_repeated_start_leaves_the_one_job_it_started() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, membership) = collaboration_granting(
+        &router,
+        REGION,
+        "export-idempotent",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([]),
+    )
+    .await;
+    let version = uuid(95);
+    let mut record = trained_model(&collaboration, &membership, REGION, "idempotent");
+    record.version_identifier = Some(version.clone());
+    let model = seed(&engine, record);
+
+    let receiver = json!({ "members": [{ "accountId": ACCOUNT }] });
+    // (case, the second start's body, the names the collaboration then reports)
+    let cases: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "the same start, repeated",
+            json!({ "name": "export-once", "outputConfiguration": receiver.clone() }),
+            vec!["export-once"],
+        ),
+        (
+            "another name for the same model",
+            json!({ "name": "export-twice", "outputConfiguration": receiver.clone() }),
+            vec!["export-once", "export-twice"],
+        ),
+        (
+            "the same name, now naming the model's version",
+            json!({
+                "name": "export-once",
+                "trainedModelVersionIdentifier": version,
+                "outputConfiguration": receiver.clone(),
+            }),
+            vec!["export-once", "export-once", "export-twice"],
+        ),
+    ];
+
+    let first = start_export(
+        &router,
+        REGION,
+        &membership,
+        &model,
+        json!({ "name": "export-once", "outputConfiguration": receiver }),
+    )
+    .await;
+    assert_eq!(
+        first.status, 200,
+        "the first start must be accepted, got {} with {:?}",
+        first.status, first.body
+    );
+
+    for (case, request, expected) in cases {
+        let answer = start_export(&router, REGION, &membership, &model, request).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let listed = list_exports(&router, REGION, &collaboration, &model, "").await;
+        let mut reported = exported_names(&listed);
+        reported.sort();
+        let mut want: Vec<String> = expected.iter().map(|name| (*name).to_string()).collect();
+        want.sort();
+        assert_eq!(
+            reported, want,
+            "case {case:?}: expected the collaboration to report {want:?}, got {:?}",
+            listed.body
+        );
+    }
+}
+
+/// The collaboration-scoped read reports the export jobs of ONE model in one collaboration
+/// and one region: in the stable order the store's keys give, narrowed by the version the
+/// request filters on, one page at a time with `nextToken` resuming — and a token it never
+/// issued is refused rather than served as page one.
+#[tokio::test]
+async fn the_collaboration_list_pages_and_filters_the_export_jobs_of_one_model() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, membership) = collaboration_granting(
+        &router,
+        REGION,
+        "export-paging",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([]),
+    )
+    .await;
+    let version = uuid(96);
+    let mut record = trained_model(&collaboration, &membership, REGION, "paged");
+    record.version_identifier = Some(version.clone());
+    let model = seed(&engine, record);
+    let other_model = seed(
+        &engine,
+        trained_model(&collaboration, &membership, REGION, "unpaged"),
+    );
+
+    let receiver = json!({ "members": [{ "accountId": ACCOUNT }] });
+    // Three jobs on one model, the middle one naming the model's version, and one job on
+    // another model of the same collaboration.
+    for (name, named_version) in [
+        ("export-a", None),
+        ("export-b", Some(version.clone())),
+        ("export-c", None),
+    ] {
+        let mut request = json!({ "name": name, "outputConfiguration": receiver.clone() });
+        if let Some(named) = named_version {
+            request["trainedModelVersionIdentifier"] = json!(named);
+        }
+        let answer = start_export(&router, REGION, &membership, &model, request).await;
+        assert_eq!(
+            answer.status, 200,
+            "the start of {name:?} must be accepted, got {} with {:?}",
+            answer.status, answer.body
+        );
+    }
+    let answer = start_export(
+        &router,
+        REGION,
+        &membership,
+        &other_model,
+        json!({ "name": "export-other", "outputConfiguration": receiver.clone() }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "the start on the other model must be accepted, got {} with {:?}",
+        answer.status, answer.body
+    );
+
+    // One page at a time, in the order the jobs were started.
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    let mut token: Option<String> = None;
+    for page in 0..3 {
+        let mut query = "?maxResults=1".to_string();
+        if let Some(resume) = token.as_deref() {
+            query.push_str(&format!("&nextToken={resume}"));
+        }
+        let answer = list_exports(&router, REGION, &collaboration, &model, &query).await;
+        assert_eq!(
+            answer.status, 200,
+            "page {page}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        pages.push(exported_names(&answer));
+        token = answer.at("nextToken").as_str().map(ToString::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        pages,
+        vec![
+            vec!["export-a".to_string()],
+            vec!["export-b".to_string()],
+            vec!["export-c".to_string()],
+        ],
+        "a maxResults=1 walk reports every job of the model once, in order"
+    );
+    assert_eq!(
+        token, None,
+        "the page that ends the list carries no nextToken, got {token:?}"
+    );
+
+    // The version filter narrows the same walk, and the other model's job is reported only
+    // through that model.
+    let filtered = list_exports(
+        &router,
+        REGION,
+        &collaboration,
+        &model,
+        &format!("?trainedModelVersionIdentifier={version}"),
+    )
+    .await;
+    assert_eq!(
+        exported_names(&filtered),
+        vec!["export-b".to_string()],
+        "the version filter reports only the job that named it, got {:?}",
+        filtered.body
+    );
+    let other = list_exports(&router, REGION, &collaboration, &other_model, "").await;
+    assert_eq!(
+        exported_names(&other),
+        vec!["export-other".to_string()],
+        "a model's list reports its own jobs only, got {:?}",
+        other.body
+    );
+
+    // Another collaboration, and another region's endpoint, hold none of these jobs.
+    let elsewhere = list_exports(&router, REGION, &uuid(97), &model, "").await;
+    assert_eq!(
+        exported_names(&elsewhere),
+        Vec::<String>::new(),
+        "another collaboration reports none of this collaboration's jobs, got {:?}",
+        elsewhere.body
+    );
+    let other_region = list_exports(&router, OTHER_REGION, &collaboration, &model, "").await;
+    assert_eq!(
+        exported_names(&other_region),
+        Vec::<String>::new(),
+        "another region's endpoint reports none of this region's jobs, got {:?}",
+        other_region.body
+    );
+
+    // A token this operation never issued is refused; one it did issue the shape of, past
+    // every stored job, is honoured and reports the empty tail.
+    for (case, bad) in [
+        ("a trained model ARN with no job segment", model.clone()),
+        ("a job key under no trained model", format!("{membership}/export-job/x")),
+        ("a value that is no key at all", "page-2".to_string()),
+    ] {
+        let answer = list_exports(
+            &router,
+            REGION,
+            &collaboration,
+            &model,
+            &format!("?nextToken={bad}"),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: an unissued nextToken must be refused with HTTP 400, got {} with \
+             {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+    }
+    let tail = format!("{model}/export-job/zzzz");
+    let answer = list_exports(
+        &router,
+        REGION,
+        &collaboration,
+        &model,
+        &format!("?nextToken={tail}"),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "a well-formed token past the last job must be honoured, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        exported_names(&answer),
+        Vec::<String>::new(),
+        "the tail past every stored job is empty, got {:?}",
+        answer.body
+    );
 }

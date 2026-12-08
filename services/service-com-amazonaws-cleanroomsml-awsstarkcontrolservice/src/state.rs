@@ -64,12 +64,14 @@ use ::service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::stat
 
 use crate::ops::types::{
     CollaborationConfiguredModelAlgorithmAssociationSummary, CollaborationMLInputChannelSummary,
-    CollaborationTrainedModelInferenceJobSummary, CollaborationTrainedModelSummary,
+    CollaborationTrainedModelExportJobSummary, CollaborationTrainedModelInferenceJobSummary,
+    CollaborationTrainedModelSummary,
     ConfiguredModelAlgorithmAssociationSummary, ConfiguredModelAlgorithmSummary,
     ConflictException, ContainerConfig, Dataset,
     IncrementalTrainingDataChannelOutput, InferenceContainerConfig, InferenceOutputConfiguration,
     MLOutputConfiguration, PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException,
-    TrainedModelInferenceJobSummary, TrainingDatasetSummary, ValidationException,
+    TrainedModelExportOutputConfiguration, TrainedModelInferenceJobSummary, TrainingDatasetSummary,
+    ValidationException,
 };
 
 /// The region a minted ARN names when the request carries no SigV4 credential
@@ -175,6 +177,41 @@ pub const TRAINED_MODEL_PAGE_LIMIT: i32 = 100;
 /// `ListCollaborationTrainedModelInferenceJobsRequest$maxResults` is modelled
 /// `@range(min: 1, max: 100)`.
 pub const TRAINED_MODEL_INFERENCE_JOB_PAGE_LIMIT: i32 = 100;
+
+/// The largest page `ListCollaborationTrainedModelExportJobs` serves, and the
+/// page size it uses when the request names no `maxResults`:
+/// `ListCollaborationTrainedModelExportJobsRequest$maxResults` is modelled
+/// `@range(min: 1, max: 100)`.
+pub const TRAINED_MODEL_EXPORT_JOB_PAGE_LIMIT: i32 = 100;
+
+/// How long a trained model export job stays in the status
+/// `StartTrainedModelExportJob` accepted it in before the clock owes it
+/// [`STATUS_ACTIVE`].
+///
+/// Clean Rooms ML hands the artifacts to the receiving member asynchronously, so
+/// `TrainedModelExportJobStatus` carries `CREATE_PENDING` /
+/// `CREATE_IN_PROGRESS` before `ACTIVE`; a real export takes as long as the
+/// artifacts take to copy, and the emulator chooses this span. It is
+/// deliberately NOT zero, so a caller reading the job straight after the start
+/// still observes the transient status. The instant is stored on the record and
+/// materialised by whichever later call reads it — nothing sleeps.
+pub const EXPORT_JOB_EXPORTING_SPAN: Duration = Duration::from_secs(3);
+
+/// The status a trained model export job carries from the moment
+/// `StartTrainedModelExportJob` accepted it until [`EXPORT_JOB_EXPORTING_SPAN`]
+/// has passed, one of `TrainedModelExportJobStatus`'s values (`CREATE_PENDING` |
+/// `CREATE_IN_PROGRESS` | `CREATE_FAILED` | `ACTIVE`).
+pub const EXPORT_JOB_EXPORTING: &str = "CREATE_PENDING";
+
+/// The `CustomMLMemberAbility` a collaboration grants a member so that member may
+/// receive a trained model's exported artifacts.
+///
+/// Clean Rooms owns the grant — a member's
+/// `mlMemberAbilities.customMLMemberAbilities` carries one or both of that
+/// catalog's values (`CAN_RECEIVE_INFERENCE_OUTPUT` | `CAN_RECEIVE_MODEL_OUTPUT`)
+/// — and handing a trained model's artifacts to a member is what the model-output
+/// one admits.
+pub const ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT: &str = "CAN_RECEIVE_MODEL_OUTPUT";
 
 /// The largest page `ListCollaborationConfiguredModelAlgorithmAssociations`
 /// serves, and the page size it uses when the request names no `maxResults`:
@@ -611,6 +648,84 @@ impl TrainedModelInferenceJob {
     }
 }
 
+/// One Clean Rooms ML trained model export job, as this emulator persists it.
+///
+/// The job hands one version of a trained model's artifacts to the members the
+/// start named. It is started under a membership, and every member of the
+/// collaboration that membership belongs to sees it through the
+/// collaboration-scoped read — so the collaboration is held on the record beside
+/// the membership, exactly as [`TrainedModelInferenceJob`] holds it. The model
+/// whose artifacts are handed over, and the version of that model, are held too:
+/// they are what the collaboration-scoped list reports on.
+#[derive(Debug, Clone)]
+pub struct TrainedModelExportJob {
+    /// The key this record is held under, which
+    /// [`trained_model_export_job_key`] mints and the collaboration-scoped list
+    /// carries in its pagination token.
+    pub key: String,
+    /// The region the job was started in. A regional endpoint reports only its
+    /// own region's resources, so this is the scope every read of this record is
+    /// checked against.
+    pub region: String,
+    /// The membership the job was started under, which
+    /// `CollaborationTrainedModelExportJobSummary$membershipIdentifier` reports.
+    pub membership_identifier: String,
+    /// The collaboration that membership belongs to. It is the scope
+    /// `ListCollaborationTrainedModelExportJobs` reports in: a job is visible to
+    /// that call only through the collaboration the model was trained in.
+    pub collaboration_identifier: String,
+    pub name: String,
+    /// The trained model whose artifacts the job hands over, which
+    /// `CollaborationTrainedModelExportJobSummary$trainedModelArn` requires.
+    pub trained_model_arn: String,
+    /// The version of that model the job exported, when the model carries
+    /// versions: the summary's `trainedModelVersionIdentifier` is optional, so a
+    /// job that exported an unversioned model reports none.
+    pub trained_model_version_identifier: Option<String>,
+    /// The members receiving the artifacts, held as the start named them so the
+    /// read reports exactly what was stored.
+    pub output_configuration: TrainedModelExportOutputConfiguration,
+    pub description: Option<String>,
+    /// The account of the member that started the job.
+    pub creator_account_id: String,
+    /// One of `TrainedModelExportJobStatus`'s values.
+    pub status: String,
+    /// The status change the clock owes this job, if any.
+    pub pending: Option<PendingTransition>,
+    pub create_time: SystemTime,
+    pub update_time: SystemTime,
+}
+
+impl TrainedModelExportJob {
+    /// Materialise the status change the clock owes this job, if `now` is past
+    /// its due instant.
+    pub fn settle(&mut self, now: SystemTime) {
+        settle_pending(&mut self.status, &mut self.pending, now);
+    }
+
+    /// The `CollaborationTrainedModelExportJobSummary` projection
+    /// `ListCollaborationTrainedModelExportJobs` returns.
+    pub fn to_collaboration_summary(&self) -> CollaborationTrainedModelExportJobSummary {
+        CollaborationTrainedModelExportJobSummary {
+            create_time: ::aws_smithy_types::DateTime::from(self.create_time),
+            update_time: ::aws_smithy_types::DateTime::from(self.update_time),
+            name: self.name.clone(),
+            output_configuration: self.output_configuration.clone(),
+            status: self.status.clone(),
+            // `statusDetails` reports the status code and message of a job that
+            // FAILED, and nothing fails an export this emulator accepted, so a
+            // reported job carries none.
+            status_details: None,
+            description: self.description.clone(),
+            creator_account_id: self.creator_account_id.clone(),
+            trained_model_arn: self.trained_model_arn.clone(),
+            trained_model_version_identifier: self.trained_model_version_identifier.clone(),
+            membership_identifier: self.membership_identifier.clone(),
+            collaboration_identifier: self.collaboration_identifier.clone(),
+        }
+    }
+}
+
 /// A record one of this service's collaboration-scoped lists pages over.
 ///
 /// `ListCollaborationMLInputChannels`, `ListCollaborationTrainedModels` and
@@ -664,6 +779,30 @@ impl CollaborationScoped for TrainedModelInferenceJob {
 
     fn page_key(&self) -> &str {
         &self.arn
+    }
+
+    fn scope_region(&self) -> &str {
+        &self.region
+    }
+
+    fn scope_collaboration(&self) -> &str {
+        &self.collaboration_identifier
+    }
+
+    fn settle_now(&mut self, now: SystemTime) {
+        self.settle(now);
+    }
+
+    fn summary(&self) -> Self::Summary {
+        self.to_collaboration_summary()
+    }
+}
+
+impl CollaborationScoped for TrainedModelExportJob {
+    type Summary = CollaborationTrainedModelExportJobSummary;
+
+    fn page_key(&self) -> &str {
+        &self.key
     }
 
     fn scope_region(&self) -> &str {
@@ -1171,6 +1310,11 @@ pub struct ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
     /// the collaboration- and membership-scoped lists that page over the jobs
     /// carry that ARN in their pagination token.
     pub trained_model_inference_jobs: BTreeMap<String, TrainedModelInferenceJob>,
+    /// Every trained model export job, keyed by
+    /// [`trained_model_export_job_key`]: a job carries no ARN of its own, and
+    /// that key is both what addresses one and the stable total order the
+    /// collaboration-scoped list's pagination token indexes into.
+    pub trained_model_export_jobs: BTreeMap<String, TrainedModelExportJob>,
     /// Every membership's ML configuration, keyed by the endpoint region and the
     /// membership it belongs to — the pair that addresses one, since a
     /// configuration carries no ARN of its own and a membership has at most one
@@ -1762,6 +1906,32 @@ pub fn is_configured_model_algorithm_association_arn(value: &str) -> bool {
     is_membership_nested_arn(value, "configured-model-algorithm-association")
 }
 
+/// The key one trained model export job is held under: the trained model whose
+/// artifacts it hands over, then the id this store minted for the job.
+///
+/// A trained model export job carries no ARN of its own — the model declares none
+/// and `CollaborationTrainedModelExportJobSummary` reports none — so this pair is
+/// what addresses one: it is unique, it keeps the jobs of one model together and
+/// in the order they were started, and it is what the collaboration-scoped list
+/// carries in its pagination token.
+pub fn trained_model_export_job_key(trained_model_arn: &str, id: &str) -> String {
+    format!("{trained_model_arn}/export-job/{id}")
+}
+
+/// True when `value` is shaped like a key [`trained_model_export_job_key`] mints
+/// — a trained model ARN this service could have minted, then a job id.
+///
+/// `ListCollaborationTrainedModelExportJobsRequest$nextToken` is modelled only as
+/// a 1..10240 string, so this is how that list tells a token it issued from one
+/// it never did.
+pub fn is_trained_model_export_job_key(value: &str) -> bool {
+    value
+        .rsplit_once("/export-job/")
+        .is_some_and(|(trained_model_arn, id)| {
+            is_trained_model_arn(trained_model_arn) && !id.is_empty()
+        })
+}
+
 /// The region this request was signed for — what a minted ARN names.
 pub fn request_region(parts: &::http::request::Parts) -> String {
     signed_region(&parts.headers)
@@ -1799,6 +1969,38 @@ pub fn membership_collaboration<Eng: Send + Sync + 'static>(
     let membership = store.memberships.get(membership_identifier)?;
     (membership.arn == cleanrooms::membership_arn(region, membership_identifier))
         .then(|| membership.collaboration_id.clone())
+}
+
+/// Whether the collaboration `collaboration_identifier` grants the account
+/// `account_id` the `CustomMLMemberAbility` `ability`.
+///
+/// Clean Rooms owns the grant: an account's abilities in a collaboration are part
+/// of the member record that service persisted, so they are READ from it rather
+/// than assumed from the account making the call or kept in a second copy here.
+/// `false` for an account the collaboration holds no grant for — an account that
+/// is not a member of it holds none of its abilities — and for a collaboration
+/// this engine's Clean Rooms store does not hold.
+pub fn member_holds_ml_ability<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    collaboration_identifier: &str,
+    account_id: &str,
+    ability: &str,
+) -> bool {
+    let Some(state) = cleanrooms::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    store
+        .collaborations
+        .get(collaboration_identifier)
+        .and_then(|collaboration| collaboration.grant_for(account_id))
+        .and_then(|grant| grant.ml_member_abilities)
+        .is_some_and(|abilities| {
+            abilities
+                .custom_ml_member_abilities
+                .iter()
+                .any(|held| held == ability)
+        })
 }
 
 /// The name Clean Rooms ML gives each kind of resource in the refusal

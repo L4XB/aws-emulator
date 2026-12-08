@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCollaborationTrainedModelExportJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCollaborationTrainedModelExportJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the persisted trained model export jobs of ONE collaboration that handed over
+//! the trained model the request names: each projected from the stored record
+//! ([`crate::state::TrainedModelExportJob`]) as a
+//! `CollaborationTrainedModelExportJobSummary`, in the one stable order the store's keys
+//! give, paged by `maxResults` with `nextToken` resuming — so a collaboration holding none
+//! for that model is reported as an empty list rather than refused.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCollaborationTrainedModelExportJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! It is the read `StartTrainedModelExportJob` is read back through, and the walk — resume
+//! at the token, report one collaboration's records in the endpoint's own region, settle
+//! what the clock owes each one — is the shared
+//! [`crate::state::collaboration_page_where`] every collaboration-scoped list of this
+//! service pages with.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +162,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCollaborationTrainedModelExportJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCollaborationTrainedModelExportJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCollaborationTrainedModelExportJobs"))
+        // This operation reports on the store; the region the request was signed for is
+        // the endpoint it reached, and a Clean Rooms ML endpoint is regional.
+        let region = crate::state::request_region(ctx.parts());
+        // See `CreateTrainingDataset` for why an engine with no store for this service
+        // answers the scaffold's 501.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        // The token is the store key the next page starts at. `NextToken` is modelled only
+        // as a 1..10240 string, so a token this operation never issued is refused with the
+        // modelled `ValidationException` rather than silently serving page one.
+        if let Some(token) = input.next_token.as_deref() {
+            if !crate::state::is_trained_model_export_job_key(token) {
+                return Err(
+                    ListCollaborationTrainedModelExportJobsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!(
+                                "nextToken {token:?} is not a token returned by \
+                                 ListCollaborationTrainedModelExportJobs"
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // `maxResults` is modelled `@range(min: 1, max: 100)`; `page_bound` is the one
+        // place this service resolves a bound the request may not carry.
+        let page_size = crate::state::page_bound(
+            input.max_results,
+            crate::state::TRAINED_MODEL_EXPORT_JOB_PAGE_LIMIT,
+        );
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The walk is the shared one every collaboration-scoped list of this service pages
+        // with; this list narrows it to the trained model the request addresses, which is
+        // `@required` here, and to the version of that model when the request filters on
+        // one.
+        let (collaboration_trained_model_export_jobs, next_token) =
+            crate::state::collaboration_page_where(
+                store.trained_model_export_jobs.values_mut(),
+                &input.collaboration_identifier,
+                &region,
+                page_size,
+                input.next_token.as_deref(),
+                now,
+                |job| {
+                    job.trained_model_arn == input.trained_model_arn
+                        && input
+                            .trained_model_version_identifier
+                            .as_deref()
+                            .is_none_or(|version| {
+                                job.trained_model_version_identifier.as_deref() == Some(version)
+                            })
+                },
+            );
+
+        Ok(ListCollaborationTrainedModelExportJobsOutput {
+            next_token,
+            collaboration_trained_model_export_jobs,
+        })
     }
 }

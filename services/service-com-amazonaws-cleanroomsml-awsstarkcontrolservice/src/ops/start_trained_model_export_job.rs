@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTrainedModelExportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTrainedModelExportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Starts the hand-over of one version of a persisted trained model's artifacts to the
+//! members the request names: the record this operation writes into [`crate::state`] is
+//! what `ListCollaborationTrainedModelExportJobs` reports, and the job carries
+//! [`crate::state::EXPORT_JOB_EXPORTING`] from this call on, with the clock owing it
+//! `ACTIVE` once [`crate::state::EXPORT_JOB_EXPORTING_SPAN`] has passed.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTrainedModelExportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Two things are decided before anything is written, and both are read from the
+//! collaboration the membership in the path belongs to
+//! ([`crate::state::membership_collaboration`], the membership being a Clean Rooms resource
+//! rather than one of this service's), in this order:
+//!
+//! * whether the collaboration grants each member the request would hand the artifacts to
+//!   the ML ability that admits receiving them
+//!   ([`crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT`]) — a question about the grant
+//!   alone, which turns on resolving nothing, so it is answered first, and answered without
+//!   disclosing anything about the collaboration's grants to a member it has granted nothing:
+//!   the refusal carries the sentence the modelled error states about itself
+//!   ([`crate::state::resource_authorization::INSUFFICIENT_ACCESS`]);
+//! * whether the `trainedModelArn` the request supplied resolves to a model of that
+//!   collaboration which this regional endpoint holds, at the version the request named — a
+//!   reference the CALLER supplied, so the refusal states it: the resource type, the ARN the
+//!   request carried and that collaboration
+//!   ([`crate::state::resource_authorization::not_found_in_collaboration_message`]), closed
+//!   by the clause every refusal of that class ends in.
+//!
+//! Either answered no is the modelled `AccessDeniedException` (403), and nothing is
+//! persisted.
+//!
+//! The operation is modelled `@idempotent`, so a repeat — the same job name under the same
+//! trained model and version — leaves the job the first call started exactly as it was,
+//! due instant included, rather than starting a second one beside it.
 //!
 //! ## Shape of an operation
 //!
@@ -183,18 +205,171 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTrainedModelExportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTrainedModelExportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTrainedModelExportJob"))
+        // See `CreateTrainingDataset` for why an engine with no store for this service
+        // answers the scaffold's 501.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        // The export is scoped to the collaboration the addressed membership belongs to:
+        // that is where the abilities are granted and where the trained model is visible.
+        // The membership is Clean Rooms', so the collaboration is read from the record that
+        // service persisted — and a membership it does not hold in this region names no
+        // scope to export in. Read before this service's store is locked, so only one
+        // store is ever held at a time.
+        let Some(collaboration_identifier) = crate::state::membership_collaboration(
+            &*self.engine,
+            &input.membership_identifier,
+            &region,
+        ) else {
+            return Err(
+                StartTrainedModelExportJobErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::KIND_MEMBERSHIP,
+                        &input.membership_identifier,
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        // The ability first: handing a model's artifacts to a member is what the
+        // collaboration's model-output ML ability admits, and that question is answered from
+        // the grant alone — it does not turn on resolving any resource — so a request naming
+        // a member the collaboration has not granted it, an account it holds no grant for
+        // included, is refused here. The refusal discloses nothing about the collaboration's
+        // grants: it carries the sentence the modelled error states about itself.
+        for member in &input.output_configuration.members {
+            if !crate::state::member_holds_ml_ability(
+                &*self.engine,
+                &collaboration_identifier,
+                &member.account_id,
+                crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT,
+            ) {
+                return Err(StartTrainedModelExportJobErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::resource_authorization::INSUFFICIENT_ACCESS
+                            .to_string(),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Then the reference the request supplied, stated as every refusal this service words
+        // about a job start's referenced resource states one: the model has to be one this
+        // regional endpoint holds in that collaboration, and the version has to be the
+        // version it holds — a version the model does not carry names no artifacts to hand
+        // over. The store is read and released here, so only one service's store is ever held
+        // at a time.
+        let resolved = {
+            let store = state.lock();
+            store
+                .trained_model(&input.trained_model_arn, &region)
+                .filter(|model| model.collaboration_identifier == collaboration_identifier)
+                .filter(|model| {
+                    input
+                        .trained_model_version_identifier
+                        .as_deref()
+                        .is_none_or(|version| {
+                            model.version_identifier.as_deref() == Some(version)
+                        })
+                })
+                .is_some()
+        };
+        if !resolved {
+            return Err(denied(
+                &crate::state::resource_authorization::not_found_in_collaboration_message(
+                    crate::state::resource_authorization::TYPE_TOKEN_TRAINED_MODEL,
+                    &input.trained_model_arn,
+                    &collaboration_identifier,
+                ),
+                Self::NAME,
+            ));
+        }
+
+        let mut store = state.lock();
+
+        // `@idempotent`: a repeat of the same start — the same job name for the same model
+        // and version — is the job the first call started, left exactly as it was.
+        let repeat = store.trained_model_export_jobs.values().any(|job| {
+            job.region == region
+                && job.trained_model_arn == input.trained_model_arn
+                && job.trained_model_version_identifier
+                    == input.trained_model_version_identifier
+                && job.name == input.name
+        });
+        if repeat {
+            return Ok(StartTrainedModelExportJobOutput);
+        }
+
+        // The store is bounded: past its quota a start is refused rather than adding
+        // another record. This operation models no `ServiceQuotaExceededException`, so the
+        // refusal is the modelled `ConflictException` — the start cannot be completed in
+        // the state the store is in — and it reports what the bound is.
+        if store.trained_model_export_jobs.len() >= crate::state::RESOURCE_QUOTA {
+            return Err(StartTrainedModelExportJobErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "this account already holds the maximum of {} trained model export \
+                         jobs",
+                        crate::state::RESOURCE_QUOTA
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let id = store.mint_resource_id();
+        let key = crate::state::trained_model_export_job_key(&input.trained_model_arn, &id);
+        store.trained_model_export_jobs.insert(
+            key.clone(),
+            crate::state::TrainedModelExportJob {
+                key,
+                region,
+                membership_identifier: input.membership_identifier,
+                collaboration_identifier,
+                name: input.name,
+                trained_model_arn: input.trained_model_arn,
+                trained_model_version_identifier: input.trained_model_version_identifier,
+                output_configuration: input.output_configuration,
+                description: input.description,
+                // The member that started the job is the one account this emulator
+                // authenticates every caller as.
+                creator_account_id: ::engine::emulator_account_id().to_string(),
+                status: crate::state::EXPORT_JOB_EXPORTING.to_string(),
+                // The hand-over the clock owes this job: nothing sleeps, the instant is
+                // stored and whichever later read reaches it materialises the status.
+                pending: Some(crate::state::PendingTransition {
+                    due: now + crate::state::EXPORT_JOB_EXPORTING_SPAN,
+                    status: crate::state::STATUS_ACTIVE.to_string(),
+                }),
+                create_time: now,
+                update_time: now,
+            },
+        );
+
+        Ok(StartTrainedModelExportJobOutput)
     }
+}
+
+/// The modelled `AccessDeniedException` (403) for a call the collaboration does not admit,
+/// carrying `stated` closed by the one clause every authorization refusal of this service ends
+/// in — so a refusal this handler words and one the pre-validation gate beside it words cannot
+/// disagree about why a call was not allowed. `operation` is the operation the refused call
+/// asked for, which is the IAM action that clause names.
+fn denied(stated: &str, operation: &str) -> StartTrainedModelExportJobError {
+    StartTrainedModelExportJobErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: crate::state::resource_authorization::denied_by_no_resource_based_policy(
+            stated,
+            &crate::state::resource_authorization::iam_action(
+                crate::state::ARN_SERVICE,
+                operation,
+            ),
+        ),
+    })
+    .into()
 }

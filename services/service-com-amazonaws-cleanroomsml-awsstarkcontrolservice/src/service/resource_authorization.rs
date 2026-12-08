@@ -68,9 +68,14 @@ use crate::state::resource_authorization::{
 pub(super) const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 pub(super) const ACCESS_DENIED_STATUS: u16 = 403;
 
-/// The sentence the modelled error states about itself, answered only in the unreachable case
-/// where a denial is reached for a request whose refusal cannot be read out of it any more.
-pub(super) const INSUFFICIENT_ACCESS: &str = "You do not have sufficient access to perform this action.";
+/// The sentence the modelled error states about itself, answered for a refusal decided from a
+/// grant rather than from a reference the caller supplied, and in the unreachable case where a
+/// denial is reached for a request whose refusal cannot be read out of it any more.
+///
+/// Held once in [`crate::state::resource_authorization`], so the pre-validation gates here and
+/// the handlers that refuse the same class state it identically.
+pub(super) const INSUFFICIENT_ACCESS: &str =
+    crate::state::resource_authorization::INSUFFICIENT_ACCESS;
 
 /// The namespace the read-only schemas below name themselves in. They stand for the READ this
 /// gate performs, not for a shape of the model — the model's own input shapes carry every

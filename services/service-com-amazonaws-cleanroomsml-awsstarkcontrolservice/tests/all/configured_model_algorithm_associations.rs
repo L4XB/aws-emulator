@@ -100,7 +100,11 @@ fn emulator() -> MultiServiceRouter {
 /// One request to CLEAN ROOMS (not Clean Rooms ML): the SigV4 credential scope is the
 /// routing key, so this one names `cleanrooms` where the sibling harness names
 /// `cleanrooms-ml`.
-async fn cleanrooms_call(
+///
+/// `pub(crate)` because the sibling suite that drives the trained model export reads the
+/// collaboration Clean Rooms persisted, and creates it through this one harness rather than
+/// copying it.
+pub(crate) async fn cleanrooms_call(
     router: &MultiServiceRouter,
     region: &str,
     method: &str,

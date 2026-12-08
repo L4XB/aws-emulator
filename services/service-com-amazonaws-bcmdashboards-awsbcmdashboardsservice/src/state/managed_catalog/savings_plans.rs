@@ -17,7 +17,9 @@
 //! to its own `WidgetId`: the SageMaker utilization panel in full (its published title,
 //! description and the plan kind it is narrowed to) and the SageMaker coverage panel in full
 //! (its published title, description and the one `SERVICE` value it is narrowed to), with the
-//! EC2-Instance utilization and EC2 coverage panels published under the other id of each pair.
+//! EC2-Instance utilization and EC2-Instance coverage panels published under the other id of
+//! each pair, the coverage one under its published title. Recorded too are the published
+//! title and description of the panel that reads the bill purchase option by purchase option.
 //! Two of its panels are the commitment-utilization panels the
 //! catalog also publishes on the dashboard of the spend they cover, so they are defined once
 //! in [`super::shared_panels`].
@@ -39,17 +41,19 @@ use super::scopes::{
     EC2_COMPUTE_SERVICE, PURCHASE_TYPE_ON_DEMAND, SAGEMAKER_SERVICE,
     SAVINGS_PLANS_TYPE_EC2_INSTANCE, SAVINGS_PLANS_TYPE_SAGEMAKER,
 };
-use super::shared_panels::{compute_savings_plans_utilization, database_savings_plans_utilization};
+use super::shared_panels::{
+    compute_commitment_utilization_on_savings_plans_entry, database_savings_plans_utilization,
+};
 
 /// The published `WidgetId`s of this entry's own panels, from its recorded detail read.
 const WIDGET_ID_TOTAL_COST: &str = "340ae1c358c30fe9d9971a29113bff00";
 const WIDGET_ID_ON_DEMAND_PER_SERVICE: &str = "40d727374c54df419fc4b162a03cfbe7";
 const WIDGET_ID_SAGEMAKER_COVERAGE: &str = "0e672c5eb0cd76722126002798c54ba7";
-const WIDGET_ID_COMMITMENT_TABLE: &str = "347680899500e906f573587c8bc9a9c6";
+const WIDGET_ID_COST_PER_PURCHASE_OPTION: &str = "347680899500e906f573587c8bc9a9c6";
 const WIDGET_ID_EC2_INSTANCE_UTILIZATION: &str = "394418214c2967dbb8adc2e0974ea42a";
 const WIDGET_ID_SAGEMAKER_UTILIZATION: &str = "3c990530b4b45ba456c93ccf6c0258aa";
 const WIDGET_ID_COVERAGE: &str = "cd071457df17c5708f88c46d16a30bca";
-const WIDGET_ID_EC2_COVERAGE: &str = "e856e20f051f124e39b20bd7982f5c83";
+const WIDGET_ID_EC2_INSTANCE_COVERAGE: &str = "e856e20f051f124e39b20bd7982f5c83";
 const WIDGET_ID_UTILIZATION: &str = "fb6d2f8cf6a44118f898249f8b55c962";
 
 /// The eleven panels this entry publishes.
@@ -74,12 +78,12 @@ pub(super) fn widgets() -> Vec<Widget> {
             ),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_STACK),
         ),
-        // The cost of each purchase type side by side, as a table: committed spend beside
+        // The cost of each purchase option side by side, as a table: committed spend beside
         // the on-demand spend a Savings Plan would cover.
         wide_panel(
-            WIDGET_ID_COMMITMENT_TABLE,
-            "Commitment Cost Breakdown",
-            "Monthly amortized cost of each purchase type, as a table.",
+            WIDGET_ID_COST_PER_PURCHASE_OPTION,
+            "Cost By Purchase Option",
+            "Monthly amortized cost by purchase option.",
             PANEL_WIDTH_WIDE,
             monthly_cost(METRIC_AMORTIZED_COST, &[DIMENSION_PURCHASE_TYPE], None),
             table_display(),
@@ -135,8 +139,8 @@ pub(super) fn widgets() -> Vec<Widget> {
             table_display(),
         ),
         wide_panel(
-            WIDGET_ID_EC2_COVERAGE,
-            "EC2 Savings Plans Coverage",
+            WIDGET_ID_EC2_INSTANCE_COVERAGE,
+            "EC2 Instance Savings Plans Coverage",
             "Shows percentage of eligible EC2 on-demand usage covered by Savings Plans.",
             PANEL_WIDTH_WIDE,
             savings_plans_coverage(
@@ -158,7 +162,7 @@ pub(super) fn widgets() -> Vec<Widget> {
         ),
         // The utilization panels this entry shares with the dashboards of the spend the
         // Savings Plans cover.
-        compute_savings_plans_utilization(),
+        compute_commitment_utilization_on_savings_plans_entry(),
         database_savings_plans_utilization(),
     ]
 }

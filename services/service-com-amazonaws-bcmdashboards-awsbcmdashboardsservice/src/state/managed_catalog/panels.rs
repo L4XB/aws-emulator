@@ -67,12 +67,11 @@ pub(super) const DIMENSION_REGION: &str = "REGION";
 pub(super) const DIMENSION_PURCHASE_TYPE: &str = "PURCHASE_TYPE";
 pub(super) const DIMENSION_RECORD_TYPE: &str = "RECORD_TYPE";
 pub(super) const DIMENSION_OPERATION: &str = "OPERATION";
-pub(super) const DIMENSION_INSTANCE_TYPE_FAMILY: &str = "INSTANCE_TYPE_FAMILY";
 pub(super) const DIMENSION_INSTANCE_TYPE: &str = "INSTANCE_TYPE";
+pub(super) const DIMENSION_AZ: &str = "AZ";
 pub(super) const DIMENSION_USAGE_TYPE: &str = "USAGE_TYPE";
 pub(super) const DIMENSION_USAGE_TYPE_GROUP: &str = "USAGE_TYPE_GROUP";
 pub(super) const DIMENSION_PLATFORM: &str = "PLATFORM";
-pub(super) const DIMENSION_TENANCY: &str = "TENANCY";
 pub(super) const DIMENSION_DATABASE_ENGINE: &str = "DATABASE_ENGINE";
 pub(super) const DIMENSION_SAVINGS_PLANS_TYPE: &str = "SAVINGS_PLANS_TYPE";
 

@@ -381,8 +381,14 @@ async fn every_entry_serves_exactly_its_published_widget_ids() {
 }
 
 /// A panel the catalog publishes on two entries is ONE panel: both reads answer the same
-/// widget, member for member, so a client that followed the id from either dashboard sees
-/// the same panel.
+/// widget — the same title, the same layout and the same query drawn the same way — so a
+/// client that followed the id from either dashboard sees the same panel.
+///
+/// The one exception the record states is [`SCOPED_PER_ENTRY`]: that panel keeps its id,
+/// title and layout on both entries and is narrowed on each to what THAT dashboard reports,
+/// so it is held to agreeing everywhere except in the scope its description and filter state.
+const SCOPED_PER_ENTRY: [&str; 1] = ["434a31f03b942d9ce04a675c01c0a6f3"];
+
 #[tokio::test]
 async fn a_panel_published_on_two_entries_reads_back_identically() {
     let router = router();
@@ -418,6 +424,34 @@ async fn a_panel_published_on_two_entries_reads_back_identically() {
         let places = &by_id[*id];
         let (first_entry, first) = &places[0];
         for (entry, panel) in &places[1..] {
+            if SCOPED_PER_ENTRY.contains(id) {
+                // The whole panel but the scope: everything outside the query's `filter` and
+                // the `description` that states it — the id, the title, the layout, the query
+                // member it runs with its metrics, grouping, granularity and range, and the
+                // way it is drawn — must still read alike, so this exception cannot widen
+                // into one. Both descriptions and both filters are pinned exactly by
+                // [`RECORDED_PANELS`], one row per entry.
+                assert_eq!(
+                    without_scope(panel),
+                    without_scope(first),
+                    "case panel {id}: entry {entry} and entry {first_entry} publish the same \
+                     panel, so everything but its scope must read alike: {panel} vs {first}"
+                );
+                // And the scopes are the per-entry ones the record states, so the two reads
+                // differ in the scope and nowhere else.
+                let scopes: BTreeSet<String> = [panel, first]
+                    .into_iter()
+                    .filter_map(|read| filter_values(&configs_of(entry, read).1[0]
+                        ["queryParameters"]["savingsPlansUtilization"]))
+                    .map(|(key, values)| format!("{key}:{}", values.join(",")))
+                    .collect();
+                assert_eq!(
+                    scopes.len(),
+                    2,
+                    "case panel {id}: expected the two entries' own scopes, got {scopes:?}"
+                );
+                continue;
+            }
             assert_eq!(
                 panel, first,
                 "case panel {id}: entry {entry} and entry {first_entry} publish the same id, \
@@ -425,6 +459,26 @@ async fn a_panel_published_on_two_entries_reads_back_identically() {
             );
         }
     }
+}
+
+/// `panel` with the scope it is published with on one entry removed — the `filter` of every
+/// query it carries and the `description` that states that scope: the whole widget but its
+/// scope, which is what the two reads of a per-entry-scoped panel must agree on.
+fn without_scope(panel: &Value) -> Value {
+    let mut stripped = panel.clone();
+    if let Some(members) = stripped.as_object_mut() {
+        members.remove("description");
+    }
+    let configs = stripped["configs"].as_array_mut().into_iter().flatten();
+    for config in configs {
+        let queries = config["queryParameters"].as_object_mut().into_iter().flatten();
+        for (_, query) in queries {
+            if let Some(members) = query.as_object_mut() {
+                members.remove("filter");
+            }
+        }
+    }
+    stripped
 }
 
 /// The three published panels of the overview entry whose configuration the record spells
@@ -613,10 +667,12 @@ const EC2_SERVICES: [&str; 3] = [
 ];
 const EC2_COMPUTE_SERVICE: [&str; 1] = ["Amazon Elastic Compute Cloud - Compute"];
 
-/// The one `SERVICE` dimension value the recorded relational-database panels narrow to, and
-/// the one the recorded in-memory-cache panels narrow to.
+/// The one `SERVICE` dimension value the recorded relational-database panels narrow to, the
+/// one the recorded in-memory-cache panels narrow to, and the one the recorded managed-Redis
+/// panels of the reservation entry narrow to.
 const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"];
 const ELASTICACHE_SERVICE: [&str; 1] = ["Amazon ElastiCache"];
+const MEMORYDB_SERVICE: [&str; 1] = ["Amazon MemoryDB"];
 
 /// The `SERVICE` dimension values the recorded compute Savings-Plans-coverage panel narrows
 /// to, in the order that panel's own filter lists them: the compute services a Savings Plan
@@ -647,18 +703,28 @@ const SAVINGS_PLANS_DATABASE_SERVICES: [&str; 10] = [
 ];
 
 /// The one `SERVICE` dimension value the recorded Redshift panels of the reservation entry
-/// narrow to, and the one the recorded SageMaker coverage panel narrows to.
+/// narrow to, the one the recorded OpenSearch panels of that entry narrow to, and the one the
+/// recorded SageMaker coverage panel narrows to.
 const REDSHIFT_SERVICE: [&str; 1] = ["Amazon Redshift"];
+const OPENSEARCH_SERVICE: [&str; 1] = ["Amazon OpenSearch Service"];
 const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
 
 /// The one `SAVINGS_PLANS_TYPE` dimension value each kind of Savings Plan is filed under, as
-/// the recorded utilization panels of the compute and database commitments carry it, and as
-/// the recorded SageMaker and EC2-Instance utilization panels of the Savings Plans entry
-/// carry theirs.
+/// the recorded database utilization panel carries it, and as the recorded SageMaker and
+/// EC2-Instance utilization panels of the Savings Plans entry carry theirs. The compute
+/// commitment panel is published with the scope of the entry carrying it: both kinds of plan
+/// sold for compute usage on the compute entry, in the order its own filter lists them, and
+/// the compute kind alone on the Savings Plans entry.
 const COMPUTE_SAVINGS_PLANS_TYPE: [&str; 1] = ["ComputeSavingsPlans"];
+const COMPUTE_AND_EC2_INSTANCE_SAVINGS_PLANS_TYPES: [&str; 2] =
+    ["ComputeSavingsPlans", "EC2InstanceSavingsPlans"];
 const DATABASE_SAVINGS_PLANS_TYPE: [&str; 1] = ["DatabaseSavingsPlans"];
 const SAGEMAKER_SAVINGS_PLANS_TYPE: [&str; 1] = ["SageMakerSavingsPlans"];
 const EC2_INSTANCE_SAVINGS_PLANS_TYPE: [&str; 1] = ["EC2InstanceSavingsPlans"];
+
+/// The one `USAGE_TYPE_GROUP` dimension value the recorded EC2 running-hours panels of the
+/// compute entry narrow to, as their own filter spells it.
+const EC2_RUNNING_HOURS_USAGE_TYPE_GROUP: [&str; 1] = ["EC2: Running Hours"];
 
 /// The `PURCHASE_TYPE` dimension value the recorded on-demand panel narrows to.
 const ON_DEMAND_PURCHASE_TYPE: [&str; 1] = ["On Demand Instances"];
@@ -717,9 +783,14 @@ struct RecordedPanel {
 /// panels of the database entry, the compute and database Savings Plans utilization panels,
 /// the total-cost, on-demand, utilization and coverage panels of the Savings Plans entry, the
 /// Savings-Plans-coverage panels of the compute and database entries, the Redshift cost and
-/// reservation-coverage panels of the reservation entry beside its reserved-cost panel, and
-/// the SageMaker and EC2-Instance commitment panels of the Savings Plans entry.
-const RECORDED_PANELS: [RecordedPanel; 46] = [
+/// reservation-coverage panels of the reservation entry beside its MemoryDB and ElastiCache
+/// ones, and
+/// the SageMaker and EC2-Instance commitment panels of the Savings Plans entry, the
+/// OpenSearch cost and reservation-coverage panels of the reservation entry, the EC2
+/// running-hours cost and by-Availability-Zone panels of the compute entry, the
+/// purchase-option panel of the Savings Plans entry, and the MemoryDB and ElastiCache cost
+/// panels of the reservation entry beside its MemoryDB coverage panel.
+const RECORDED_PANELS: [RecordedPanel; 54] = [
     RecordedPanel {
         label: "the overview forecast panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
@@ -1253,14 +1324,40 @@ const RECORDED_PANELS: [RecordedPanel; 46] = [
         graph: None,
     },
     RecordedPanel {
-        // The two commitment-utilization panels the record shows narrowed to the KIND of
-        // plan they report, by the SAVINGS_PLANS_TYPE dimension, each read on the entry of
-        // the spend that plan covers.
+        // The two commitment-utilization panels the record shows narrowed by the
+        // SAVINGS_PLANS_TYPE dimension to the KINDS of plan they report, each read on the
+        // entry of the spend those plans cover. The compute one reports two kinds at once,
+        // and the record states its published description.
         label: "the compute Savings Plans utilization panel",
         entry: "b0e4f3ab71454cf48a7d148287222f9d",
         id: "434a31f03b942d9ce04a675c01c0a6f3",
         title: None,
-        description: None,
+        description: Some(
+            "Shows whether purchased Compute and EC2 Instance Savings Plans are being fully \
+             used.",
+        ),
+        width: Some(4),
+        query_member: "savingsPlansUtilization",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: None,
+        range: Some(("-P12M", "P0M")),
+        filter: Some((
+            "SAVINGS_PLANS_TYPE",
+            &COMPUTE_AND_EC2_INSTANCE_SAVINGS_PLANS_TYPES,
+        )),
+        absent: &["metrics"],
+        graph: None,
+    },
+    RecordedPanel {
+        // The same panel as the Savings Plans entry publishes it: the record shows it there
+        // narrowed to the compute kind of plan alone, with the description that names it, so
+        // the two entries' reads of this id carry each dashboard's own scope.
+        label: "the compute Savings Plans utilization panel on the Savings Plans entry",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "434a31f03b942d9ce04a675c01c0a6f3",
+        title: None,
+        description: Some("Shows whether purchased Compute Savings Plans are being fully used."),
         width: Some(4),
         query_member: "savingsPlansUtilization",
         metrics: None,
@@ -1418,6 +1515,60 @@ const RECORDED_PANELS: [RecordedPanel; 46] = [
         graph: Some(("UnblendedCost", Some("BAR"))),
     },
     RecordedPanel {
+        // The reservation entry's remaining cost pair, each narrowed to the one charge its
+        // reservations are sold for and read instance type by instance type like the EC2,
+        // RDS, Redshift and OpenSearch panels beside them.
+        label: "the reservation entry's MemoryDB cost panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "539c389259acdcf07bec62ac4161446e",
+        title: Some("MemoryDB Cost By Instance Type"),
+        description: Some("Monthly unblended MemoryDB cost by instance type."),
+        width: Some(4),
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["INSTANCE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &MEMORYDB_SERVICE)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        label: "the reservation entry's ElastiCache cost panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "cea32ea06a810136bfe98f419c077616",
+        title: Some("ElastiCache Cost By Instance Type"),
+        description: Some("Monthly unblended ElastiCache cost by instance type."),
+        width: Some(4),
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["INSTANCE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &ELASTICACHE_SERVICE)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The sixth coverage panel of that entry, grouped by nothing like the five beside it.
+        label: "the reservation entry's MemoryDB coverage panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "ad7743135629887f412539aba11687a7",
+        title: Some("MemoryDB Reservation Coverage"),
+        description: Some(
+            "Shows percentage of eligible MemoryDB usage covered by Reserved Instances.",
+        ),
+        width: Some(4),
+        query_member: "reservationCoverage",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &MEMORYDB_SERVICE)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
         // The data-warehouse coverage panel of the same entry: a reservation is sold for one
         // charge, so this one is narrowed to that charge alone.
         label: "the Redshift reservation-coverage panel",
@@ -1438,23 +1589,100 @@ const RECORDED_PANELS: [RecordedPanel; 46] = [
         graph: None,
     },
     RecordedPanel {
-        // The panel reporting what the reservations themselves cost: the record discloses
-        // that it is drawn as a BAR graph of unblended cost and that it states its scope as a
-        // `SERVICE` filter, so the values it names are not asserted here.
-        label: "the reservation entry's reserved-cost panel",
+        // The OpenSearch panels of the reservation entry, each under the id the catalog
+        // publishes it as: the cost of the usage those reservations apply to, instance type
+        // by instance type, and the share of it they cover.
+        label: "the reservation entry's OpenSearch cost panel",
         entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
         id: "c1cf6a66575e56af84757e176f34bf0e",
-        title: None,
-        description: None,
+        title: Some("OpenSearch Cost By Instance Type"),
+        description: Some("Monthly unblended OpenSearch cost by instance type."),
         width: Some(4),
         query_member: "costAndUsage",
         metrics: Some(&["UnblendedCost"]),
         granularity: Some("MONTHLY"),
-        group_by: None,
+        group_by: Some(&["INSTANCE_TYPE"]),
         range: Some(("-P12M", "P0M")),
-        filter: None,
+        filter: Some(("SERVICE", &OPENSEARCH_SERVICE)),
         absent: &[],
         graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The record shows this coverage panel grouped by NOTHING: it reports the covered
+        // share of the whole eligible charge rather than a breakdown of it.
+        label: "the reservation entry's OpenSearch coverage panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "dbd67a9ddce0bf151bc13d92f6d64170",
+        title: Some("OpenSearch Reservation Coverage"),
+        description: Some(
+            "Shows percentage of eligible OpenSearch usage covered by Reserved Instances.",
+        ),
+        width: Some(4),
+        query_member: "reservationCoverage",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &OPENSEARCH_SERVICE)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        // The compute entry's two EC2 running-hours panels, selected by the usage-type group
+        // a bill files those hours under rather than by service: the hours themselves, and
+        // what they cost under each purchase option.
+        label: "the compute entry's EC2 running-hours cost panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "f8b45d4e6069b5b3ba5ff44dfb5394b0",
+        title: Some("EC2 Running Hours Cost By Purchase Option"),
+        description: Some(
+            "Monthly amortized EC2 running-hours cost split by purchase option.",
+        ),
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["AmortizedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["PURCHASE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("USAGE_TYPE_GROUP", &EC2_RUNNING_HOURS_USAGE_TYPE_GROUP)),
+        absent: &[],
+        graph: Some(("AmortizedCost", Some("STACK"))),
+    },
+    RecordedPanel {
+        // The compute panel the record shows grouped by Availability Zone, under its published
+        // title and description.
+        label: "the compute entry's by-Availability-Zone panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "0874d882ac0b7b8d1343d6f54245ce8f",
+        title: Some("Compute Cost By Availability Zone"),
+        description: Some("Monthly unblended compute cost by availability zone."),
+        width: None,
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["AZ"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &COMPUTE_SERVICES)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The Savings Plans entry's purchase-option table: the record states its published
+        // title and description.
+        label: "the Savings Plans entry's by-purchase-option panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "347680899500e906f573587c8bc9a9c6",
+        title: Some("Cost By Purchase Option"),
+        description: Some("Monthly amortized cost by purchase option."),
+        width: Some(4),
+        query_member: "costAndUsage",
+        metrics: Some(&["AmortizedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["PURCHASE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: None,
+        absent: &["filter"],
+        graph: None,
     },
     RecordedPanel {
         // The SageMaker commitment panels of the Savings Plans entry, each under the id the
@@ -1512,12 +1740,12 @@ const RECORDED_PANELS: [RecordedPanel; 46] = [
         graph: None,
     },
     RecordedPanel {
-        // The EC2 coverage panel is published under the other id of that pair, narrowed to
-        // the EC2 compute charge.
-        label: "the EC2 Savings Plans coverage panel",
+        // The EC2-Instance coverage panel is published under the other id of that pair,
+        // narrowed to the EC2 compute charge its plans apply to, under its published title.
+        label: "the EC2-Instance Savings Plans coverage panel",
         entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
         id: "e856e20f051f124e39b20bd7982f5c83",
-        title: Some("EC2 Savings Plans Coverage"),
+        title: Some("EC2 Instance Savings Plans Coverage"),
         description: None,
         width: Some(4),
         query_member: "savingsPlansCoverage",
@@ -1876,7 +2104,7 @@ async fn every_savings_plans_coverage_panel_reports_the_covered_share_itself() {
 
 /// A commitment panel is scoped to the COMMITMENT it reports, not to the service family of
 /// the dashboard publishing it: a `savingsPlansUtilization` panel is narrowed by the
-/// `SAVINGS_PLANS_TYPE` dimension to the one kind of plan it reports (or carries no filter at
+/// `SAVINGS_PLANS_TYPE` dimension to the kinds of plan it reports (or carries no filter at
 /// all, for the panel that reports every plan the account holds), and a reservation panel is
 /// narrowed by `SERVICE` to the single charge its reservations are sold for.
 #[tokio::test]
@@ -1903,18 +2131,38 @@ async fn every_commitment_panel_is_scoped_to_the_commitment_it_reports() {
                             "case {case}: a utilization panel is narrowed to a kind of plan, \
                              got a {key} filter"
                         );
-                        assert_eq!(
-                            values.len(),
-                            1,
-                            "case {case}: a utilization panel reports ONE kind of plan, got \
-                             {values:?}"
-                        );
+                        // A panel names the kinds of plan it reports and no others, each
+                        // once, and ONE kind unless it is the panel the record shows
+                        // published with the scope of the entry carrying it
+                        // ([`SCOPED_PER_ENTRY`]), which names the two kinds sold for compute
+                        // usage on the compute entry.
                         assert!(
-                            PUBLISHED_SAVINGS_PLANS_TYPES.contains(&values[0].as_str()),
-                            "case {case}: expected one of the published plan kinds \
-                             {PUBLISHED_SAVINGS_PLANS_TYPES:?}, got {:?}",
-                            values[0]
+                            !values.is_empty(),
+                            "case {case}: a utilization panel reports the kinds of plan it \
+                             names, got an empty filter"
                         );
+                        let distinct: BTreeSet<&str> =
+                            values.iter().map(String::as_str).collect();
+                        assert_eq!(
+                            distinct.len(),
+                            values.len(),
+                            "case {case}: a utilization panel names each kind of plan once, \
+                             got {values:?}"
+                        );
+                        let id = panel["id"].as_str().unwrap_or_default();
+                        assert!(
+                            values.len() == 1 || SCOPED_PER_ENTRY.contains(&id),
+                            "case {case}: only the per-entry-scoped panel reports more than \
+                             one kind of plan, got {values:?}"
+                        );
+                        for value in &values {
+                            assert!(
+                                PUBLISHED_SAVINGS_PLANS_TYPES.contains(&value.as_str()),
+                                "case {case}: expected one of the published plan kinds \
+                                 {PUBLISHED_SAVINGS_PLANS_TYPES:?}, got {value:?} in \
+                                 {values:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -2071,10 +2319,60 @@ async fn every_cost_panel_of_the_reservation_entry_is_scoped_by_service() {
             );
         }
     }
-    // The entry publishes its EC2, RDS and Redshift cost panels beside its by-Region,
-    // by-tenancy and reserved-cost ones, so this walk spans every kind of cost panel it has.
+    // The entry publishes one cost panel per charge its reservations are sold for — EC2,
+    // RDS, Redshift, OpenSearch, MemoryDB and ElastiCache — so this walk spans them all.
     assert!(
         cost_panels >= 6,
         "case the reservation entry: expected its published cost panels, got {cost_panels}"
+    );
+}
+
+/// A published `WidgetId` identifies the PANEL: the reading the catalog publishes under one id
+/// is that panel's own, so no two panels of an entry carry the same reading — the same query
+/// (its member, metrics, granularity, grouping, range and filter) drawn the same way — and no
+/// two carry the same title either.
+///
+/// This is the invariant an id bound to another panel's content breaks: a client that resolves
+/// a panel by its published id (a scheduled report names the widgets it reports by id) would
+/// otherwise be handed a measurement already published under a different id, with nothing in
+/// the answer to signal it. The walk spans every panel of every published entry, so it holds
+/// of the panels whose configuration the record spells out and of the rest alike.
+#[tokio::test]
+async fn no_two_panels_of_an_entry_publish_the_same_reading() {
+    let router = router();
+
+    let mut panels = 0_usize;
+    for (resource_id, _) in PUBLISHED_WIDGET_IDS {
+        let mut readings: BTreeMap<String, String> = BTreeMap::new();
+        let mut titles: BTreeMap<String, String> = BTreeMap::new();
+        for panel in widgets_of(&router, resource_id).await {
+            let id = panel["id"].as_str().unwrap_or("<none>").to_string();
+            let case = format!("entry {resource_id} panel {id}");
+            panels += 1;
+
+            let reading = panel["configs"].to_string();
+            if let Some(other) = readings.insert(reading.clone(), id.clone()) {
+                panic!(
+                    "case {case}: a published id carries its own reading, but this one is \
+                     already published as {other}: {reading}"
+                );
+            }
+            let title = panel["title"].as_str().unwrap_or("<none>").to_string();
+            if let Some(other) = titles.insert(title.clone(), id.clone()) {
+                panic!(
+                    "case {case}: expected a title of its own, got {title:?}, already \
+                     published as {other}"
+                );
+            }
+        }
+    }
+    // Every panel of the catalog, so no entry is skipped by a read that answered nothing.
+    let published: usize = PUBLISHED_WIDGET_IDS
+        .iter()
+        .map(|(_, ids)| ids.len())
+        .sum();
+    assert_eq!(
+        panels, published,
+        "case the whole catalog: expected one panel per published id ({published}), got {panels}"
     );
 }

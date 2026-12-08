@@ -10,11 +10,17 @@
 //! cover and on the Savings Plans one. Each of those panels is therefore defined HERE once
 //! and listed by both entries, so the two reads of it cannot drift apart.
 //!
+//! One of them the record shows published with the SCOPE of the dashboard carrying it: the
+//! compute commitment-utilization panel reports both kinds of plan sold for compute usage on
+//! the compute entry, and the compute kind alone on the Savings Plans entry, where the panel
+//! for each other kind reads beside it. Its id, title and layout are the same on both, so the
+//! one definition below takes that scope from the entry publishing it.
+//!
 //! Every panel here reports a COMMITMENT rather than a bill, so each runs the
 //! `QueryParameters` member for that reading — `reservationCoverage`,
 //! `reservationUtilization` or `savingsPlansUtilization` — narrowed to the commitment it
 //! reports: a reservation panel to the ONE service charge the reservation is sold for, and a
-//! Savings Plans utilization panel to the KIND of plan by the `SAVINGS_PLANS_TYPE` dimension.
+//! Savings Plans utilization panel to the KINDS of plan by the `SAVINGS_PLANS_TYPE` dimension.
 //! Each is drawn as a table, across twice the narrow span. The recorded descriptions, the
 //! one-value EC2 filter and the recorded plan-type filters below are the record's; see the
 //! entry modules for which of each panel's members the record spells out.
@@ -28,7 +34,7 @@ use super::panels::{
 };
 use super::scopes::{
     EC2_COMPUTE_SERVICE, ELASTICACHE_SERVICE, RDS_SERVICE, SAVINGS_PLANS_TYPE_COMPUTE,
-    SAVINGS_PLANS_TYPE_DATABASE,
+    SAVINGS_PLANS_TYPE_COMPUTE_AND_EC2_INSTANCE, SAVINGS_PLANS_TYPE_DATABASE,
 };
 
 /// The published `WidgetId` of each panel this module defines, carried by every entry that
@@ -118,23 +124,38 @@ pub(super) fn elasticache_reservation_coverage() -> Widget {
     )
 }
 
-/// How far the compute Savings Plans the account holds are used, as a table.
-///
-/// The record shows this panel narrowed to the KIND of plan it reports, by the
-/// `SAVINGS_PLANS_TYPE` dimension: a utilization reading is about the commitment itself, so
-/// the plans of that kind are what it selects.
-pub(super) fn compute_savings_plans_utilization() -> Widget {
+/// How far the Savings Plans that cover compute usage are used, as a table, as the SAVINGS
+/// PLANS entry publishes that panel: narrowed to the compute kind of plan by the
+/// `SAVINGS_PLANS_TYPE` dimension, beside that entry's panel for each other kind.
+pub(super) fn compute_commitment_utilization_on_savings_plans_entry() -> Widget {
+    compute_commitment_utilization_panel(
+        "Shows whether purchased Compute Savings Plans are being fully used.",
+        &SAVINGS_PLANS_TYPE_COMPUTE,
+    )
+}
+
+/// The same panel as the COMPUTE entry publishes it: that dashboard reports the commitments
+/// against the compute bill as a whole, so the record shows its panel narrowed to BOTH kinds
+/// of plan sold for compute usage, and its description naming both.
+pub(super) fn compute_commitment_utilization_on_compute_entry() -> Widget {
+    compute_commitment_utilization_panel(
+        "Shows whether purchased Compute and EC2 Instance Savings Plans are being fully used.",
+        &SAVINGS_PLANS_TYPE_COMPUTE_AND_EC2_INSTANCE,
+    )
+}
+
+/// The compute commitment-utilization panel, as the entry publishing it scopes it: the record
+/// shows the same `WidgetId`, title and layout on both entries that publish it, each narrowed
+/// to the kinds of plan THAT dashboard reports.
+fn compute_commitment_utilization_panel(description: &str, plan_kinds: &[&str]) -> Widget {
     wide_panel(
         WIDGET_ID_COMPUTE_SAVINGS_PLANS_UTILIZATION,
         "Compute Savings Plans Utilization",
-        "Shows whether purchased Compute Savings Plans are being fully used.",
+        description,
         PANEL_WIDTH_WIDE,
         savings_plans_utilization(
             trailing_year(),
-            Some(dimension_filter(
-                DIMENSION_SAVINGS_PLANS_TYPE,
-                &SAVINGS_PLANS_TYPE_COMPUTE,
-            )),
+            Some(dimension_filter(DIMENSION_SAVINGS_PLANS_TYPE, plan_kinds)),
         ),
         table_display(),
     )

@@ -14,33 +14,38 @@
 //! drawn as a `STACK` graph of `UsageQuantity` grouped by `USAGE_TYPE` and is published as
 //! the EC2 running-hours panel, under that title and description; the published title,
 //! description and `PLATFORM` grouping of the panel that splits the compute bill by
-//! operating platform; and the published title and description of the on-demand panel.
+//! operating platform; the published title and description of the on-demand panel; the
+//! published title, description and `AZ` grouping of the panel that reads the compute bill
+//! Availability Zone by Availability Zone; and the running-hours COST panel in full — its
+//! published title and description, its `USAGE_TYPE_GROUP` scope and its `PURCHASE_TYPE`
+//! grouping.
 //! Three of its panels are the EC2 and commitment panels the catalog also publishes on
 //! another entry, so they are defined once in [`super::shared_panels`].
 //!
-//! The remaining panels are this emulator's reading of the compute bill under the ids the
-//! catalog publishes for them: the record does not disclose their title, description or
-//! query, and the model only bounds that text. What the record DOES state for them is which
-//! `QueryParameters` member each runs, how it is drawn, the span it is published across, and
-//! whether its scope is one `dimensions` filter or a compound `and` of two — which is what
-//! the rows below carry.
+//! The one panel left is this emulator's reading of the compute bill under the id the catalog
+//! publishes for it: the record does not disclose its title, description or the values of
+//! either part of its scope, and the model only bounds that text. What the record DOES state
+//! for it is which `QueryParameters` member it runs, what it groups by, how it is drawn, the
+//! span it is published across, and that its scope is a compound `and` of a `SERVICE` and a
+//! `PURCHASE_TYPE` filter — which is what the row below carries.
 
 use crate::ops::types::Widget;
 
 use super::panels::{
     all_of, cost_and_usage, dimension_filter, graph_display, monthly_cost, panel,
-    savings_plans_coverage, table_display, trailing_year, wide_panel, DIMENSION_INSTANCE_TYPE,
-    DIMENSION_INSTANCE_TYPE_FAMILY, DIMENSION_LINKED_ACCOUNT, DIMENSION_PLATFORM,
+    savings_plans_coverage, table_display, trailing_year, wide_panel, DIMENSION_AZ,
+    DIMENSION_INSTANCE_TYPE, DIMENSION_LINKED_ACCOUNT, DIMENSION_PLATFORM,
     DIMENSION_PURCHASE_TYPE, DIMENSION_SERVICE, DIMENSION_USAGE_TYPE, DIMENSION_USAGE_TYPE_GROUP,
     GRANULARITY_MONTHLY, METRIC_AMORTIZED_COST, METRIC_UNBLENDED_COST, METRIC_USAGE_QUANTITY,
     PANEL_WIDTH_WIDE, VISUAL_TYPE_BAR, VISUAL_TYPE_STACK,
 };
 use super::scopes::{
     COMPUTE_SERVICES, EC2_RUNNING_HOURS_USAGE_TYPE_GROUP, PURCHASE_TYPE_COMMITTED,
-    PURCHASE_TYPE_ON_DEMAND, PURCHASE_TYPE_SAVINGS_PLANS, SAVINGS_PLANS_COMPUTE_SERVICES,
+    PURCHASE_TYPE_ON_DEMAND, SAVINGS_PLANS_COMPUTE_SERVICES,
 };
 use super::shared_panels::{
-    compute_savings_plans_utilization, ec2_reservation_coverage, ec2_reservation_utilization,
+    compute_commitment_utilization_on_compute_entry, ec2_reservation_coverage,
+    ec2_reservation_utilization,
 };
 
 /// The published `WidgetId`s of this entry's own panels, from its recorded detail read.
@@ -48,11 +53,11 @@ const WIDGET_ID_COST_PER_SERVICE: &str = "5b409f68aa9093525bfe5195b04cb975";
 const WIDGET_ID_COMMITTED_VS_FLEXIBLE: &str = "548b95216f045ec2f5da23067f8e3768";
 const WIDGET_ID_COST_PER_PLATFORM: &str = "0241f9abbdbd20e3d93b196f40678f0f";
 const WIDGET_ID_COST_PER_ACCOUNT: &str = "064adb1bb9690bf0fa1c85e9876c9ae4";
-const WIDGET_ID_COST_PER_INSTANCE_FAMILY: &str = "0874d882ac0b7b8d1343d6f54245ce8f";
+const WIDGET_ID_COST_PER_AVAILABILITY_ZONE: &str = "0874d882ac0b7b8d1343d6f54245ce8f";
 const WIDGET_ID_SAVINGS_PLANS_COVERAGE: &str = "16d66087316cf44454a2efdc86c0e2cf";
 const WIDGET_ID_USAGE_PER_USAGE_TYPE: &str = "176354389adbb656d157b533fd239069";
 const WIDGET_ID_COST_PER_INSTANCE_TYPE: &str = "31d834ccdeedda0007ee07a0c2f5e811";
-const WIDGET_ID_SAVINGS_PLANS_SPEND: &str = "f8b45d4e6069b5b3ba5ff44dfb5394b0";
+const WIDGET_ID_EC2_RUNNING_HOURS_COST: &str = "f8b45d4e6069b5b3ba5ff44dfb5394b0";
 const WIDGET_ID_ON_DEMAND_SPEND: &str = "da7ad4ebb647e09f893b338b1cf42ad4";
 
 /// The thirteen panels this entry publishes.
@@ -103,19 +108,17 @@ pub(super) fn widgets() -> Vec<Widget> {
             ),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
+        // The compute bill read Availability Zone by Availability Zone.
         panel(
-            WIDGET_ID_COST_PER_INSTANCE_FAMILY,
-            "Compute Cost By Instance Family",
-            "Monthly unblended compute cost by instance type family.",
-            monthly_cost(
-                METRIC_UNBLENDED_COST,
-                &[DIMENSION_INSTANCE_TYPE_FAMILY],
-                Some(compute()),
-            ),
+            WIDGET_ID_COST_PER_AVAILABILITY_ZONE,
+            "Compute Cost By Availability Zone",
+            "Monthly unblended compute cost by availability zone.",
+            monthly_cost(METRIC_UNBLENDED_COST, &[DIMENSION_AZ], Some(compute())),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
-        // The instance hours behind the cost above, selected by the usage-type group a bill
-        // files them under rather than by service.
+        // The EC2 instance hours themselves, selected by the usage-type group a bill files
+        // them under rather than by service — the quantity whose cost the running-hours cost
+        // panel below reports.
         panel(
             WIDGET_ID_USAGE_PER_USAGE_TYPE,
             "EC2 Running Hours",
@@ -148,6 +151,10 @@ pub(super) fn widgets() -> Vec<Widget> {
             ),
             graph_display(METRIC_UNBLENDED_COST, VISUAL_TYPE_BAR),
         ),
+        // The record shows this panel's reading — amortized cost by linked account, as a
+        // table, scoped by a compound `and` of a SERVICE and a PURCHASE_TYPE filter — but
+        // discloses neither its prose nor the values of either part of that scope, so both
+        // are this emulator's reading of the committed compute bill under the published id.
         wide_panel(
             WIDGET_ID_COST_PER_ACCOUNT,
             "Amortized Compute Cost By Account",
@@ -163,19 +170,19 @@ pub(super) fn widgets() -> Vec<Widget> {
             ),
             table_display(),
         ),
+        // What those instance hours COST, split by the purchase option they were bought
+        // under: the same usage-type-group scope as the hours panel above, reported as
+        // amortized cost rather than as a quantity.
         panel(
-            WIDGET_ID_SAVINGS_PLANS_SPEND,
-            "Compute Savings Plans Spend",
-            "Monthly amortized compute spend covered by your Savings Plans.",
-            // The record shows this panel's scope as ONE `dimensions` filter, not the
-            // compound `and` the two panels above carry, so the Savings Plans spend it
-            // reports is the account's rather than the compute bill's alone.
+            WIDGET_ID_EC2_RUNNING_HOURS_COST,
+            "EC2 Running Hours Cost By Purchase Option",
+            "Monthly amortized EC2 running-hours cost split by purchase option.",
             monthly_cost(
                 METRIC_AMORTIZED_COST,
-                &[DIMENSION_SERVICE],
+                &[DIMENSION_PURCHASE_TYPE],
                 Some(dimension_filter(
-                    DIMENSION_PURCHASE_TYPE,
-                    &PURCHASE_TYPE_SAVINGS_PLANS,
+                    DIMENSION_USAGE_TYPE_GROUP,
+                    &EC2_RUNNING_HOURS_USAGE_TYPE_GROUP,
                 )),
             ),
             graph_display(METRIC_AMORTIZED_COST, VISUAL_TYPE_STACK),
@@ -202,6 +209,6 @@ pub(super) fn widgets() -> Vec<Widget> {
         // commitments themselves.
         ec2_reservation_utilization(),
         ec2_reservation_coverage(),
-        compute_savings_plans_utilization(),
+        compute_commitment_utilization_on_compute_entry(),
     ]
 }

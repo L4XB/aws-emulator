@@ -97,20 +97,21 @@ pub(super) const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"]
 /// well, so the catalog reports its coverage and utilization beside the relational one.
 pub(super) const ELASTICACHE_SERVICE: [&str; 1] = ["Amazon ElastiCache"];
 
+/// The managed-Redis charge the reservation entry's sixth pair of panels narrows to, named as
+/// a bill spells it: a reservation (a reserved node) is sold for this charge too, so the
+/// catalog reports its cost and its coverage beside the other five.
+pub(super) const MEMORYDB_SERVICE: [&str; 1] = ["Amazon MemoryDB"];
+
 /// The data-warehouse charge the recorded Redshift panels of the reservation entry narrow to,
 /// named as a bill spells it: a reservation (a reserved node) is sold for this charge, so the
 /// catalog reports its cost and its coverage beside the EC2 and relational ones.
 pub(super) const REDSHIFT_SERVICE: [&str; 1] = ["Amazon Redshift"];
 
-/// The charges a Reserved Instance is sold for, each named as a bill spells it: the services
-/// the reservation entry publishes a cost or a coverage panel for, which is the scope of its
-/// panel reporting what the reservations themselves cost.
-pub(super) const RESERVABLE_SERVICES: [&str; 4] = [
-    "Amazon Elastic Compute Cloud - Compute",
-    "Amazon Relational Database Service",
-    "Amazon ElastiCache",
-    "Amazon Redshift",
-];
+/// The search-and-analytics charge the recorded OpenSearch panels of the reservation entry
+/// narrow to, as their own filter names it: a reservation (a reserved instance) is sold for
+/// this charge, so the catalog reports its cost and its coverage beside the EC2, relational
+/// and data-warehouse ones.
+pub(super) const OPENSEARCH_SERVICE: [&str; 1] = ["Amazon OpenSearch Service"];
 
 /// The machine-learning service whose own Savings Plans the catalog reports beside the
 /// compute ones, named as a bill spells it.
@@ -122,20 +123,23 @@ pub(super) const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
 pub(super) const EC2_RUNNING_HOURS_USAGE_TYPE_GROUP: [&str; 1] = ["EC2: Running Hours"];
 
 /// The `PURCHASE_TYPE` dimension values the commitment panels narrow to, as a bill spells
-/// them — on-demand usage as the recorded on-demand panel's own filter carries it, the
-/// commitment beside it, and both commitments together for a panel reporting committed spend.
+/// them — on-demand usage as the recorded on-demand panel's own filter carries it, and both
+/// commitments together for a panel reporting committed spend.
 pub(super) const PURCHASE_TYPE_ON_DEMAND: [&str; 1] = ["On Demand Instances"];
-pub(super) const PURCHASE_TYPE_SAVINGS_PLANS: [&str; 1] = ["Savings Plans"];
 pub(super) const PURCHASE_TYPE_COMMITTED: [&str; 2] = ["Reserved Instances", "Savings Plans"];
 
 /// The `SAVINGS_PLANS_TYPE` dimension value each kind of Savings Plan is filed under, as the
-/// recorded utilization panels of the compute and database commitments carry it.
+/// recorded utilization panels of the commitments carry it.
 ///
-/// A utilization panel reports how far ONE commitment is used, so it is narrowed to the kind
-/// of plan it reports rather than to the services that plan happens to cover: a plan of this
-/// kind is the thing being used up, and the usage it applies to is the coverage reading's
-/// subject instead.
+/// A utilization panel reports how far the commitments it names are used, so it is narrowed to
+/// the kinds of plan it reports rather than to the services those plans happen to cover: a
+/// plan of such a kind is the thing being used up, and the usage it applies to is the coverage
+/// reading's subject instead. The panel the COMPUTE entry publishes for the compute
+/// commitments names BOTH kinds of plan sold for compute usage, in the order its own filter
+/// lists them, while the Savings Plans entry publishes it narrowed to the compute kind alone.
 pub(super) const SAVINGS_PLANS_TYPE_COMPUTE: [&str; 1] = ["ComputeSavingsPlans"];
+pub(super) const SAVINGS_PLANS_TYPE_COMPUTE_AND_EC2_INSTANCE: [&str; 2] =
+    ["ComputeSavingsPlans", "EC2InstanceSavingsPlans"];
 pub(super) const SAVINGS_PLANS_TYPE_EC2_INSTANCE: [&str; 1] = ["EC2InstanceSavingsPlans"];
 pub(super) const SAVINGS_PLANS_TYPE_SAGEMAKER: [&str; 1] = ["SageMakerSavingsPlans"];
 pub(super) const SAVINGS_PLANS_TYPE_DATABASE: [&str; 1] = ["DatabaseSavingsPlans"];

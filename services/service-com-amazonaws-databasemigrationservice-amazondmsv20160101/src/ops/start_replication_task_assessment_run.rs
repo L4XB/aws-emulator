@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartReplicationTaskAssessmentRun
-//! IMPLEMENTED: resolves the service access role against IAM, then the result location
-//! against Amazon S3 and the result encryption key against KMS, then mints a premigration
+//! IMPLEMENTED: resolves the service access role against IAM, then the result location by
+//! writing DMS's own access probe into it through Amazon S3 and the result encryption key
+//! against KMS, then mints a premigration
 //! assessment run for the replication task the request names and persists it in
 //! [`crate::state`], so `DescribeReplicationTaskAssessmentRuns` reads the same record. The
 //! notes below are the scaffold's, kept for the next reader.
@@ -284,14 +285,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself. Nothing is persisted either way. An emulator with no Amazon S3 or no KMS
         // to ask, and an answer that could not be read, ground no refusal: each reading is
         // silent unless the owning service ANSWERED.
-        if ::service_common::s3_client::bucket_is_absent(
-            ctx,
-            &region,
-            &input.result_location_bucket,
-        )
-        .await
-        {
-            return Err(bucket_not_found(&input.result_location_bucket));
+        //
+        // The Amazon S3 half is resolved by PERFORMING the write — the access probe
+        // ([`crate::state::probe_s3_access`]), under the one key DMS probes a location with
+        // — rather than by asking whether the bucket exists: what the run needs is a
+        // location that takes its results, and the probe object the write leaves behind is
+        // an ordinary object of the bucket, which is how the account sees that DMS reached
+        // the location at all.
+        match crate::state::probe_s3_access(ctx, &region, &input.result_location_bucket).await {
+            crate::state::ProbedLocation::BucketAbsent => {
+                return Err(bucket_not_found(&input.result_location_bucket))
+            }
+            crate::state::ProbedLocation::Denied => {
+                return Err(result_location_denied(
+                    &input.service_access_role_arn,
+                    &input.result_location_bucket,
+                ))
+            }
+            crate::state::ProbedLocation::Writable | crate::state::ProbedLocation::Unestablished => {
+            }
         }
         if let Some(key_arn) = &encryption_key {
             if ::service_common::kms_key::key_is_absent(ctx, &region, key_arn).await {

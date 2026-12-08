@@ -35,7 +35,8 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # The AWS SDK for Amazon S3, driven over the same in-process callback: a replication task
 # whose endpoints are Amazon S3 buckets performs its full load through the object store's
 # OWN operations — it lists the source bucket for the tables the task's mappings select and
-# writes each table's rows as a full-load object at the target.
+# writes each table's rows as a full-load object at the target — and a premigration
+# assessment run resolves its result location by writing DMS's own access probe into it.
 aws-sdk-s3 = { version = "1", default-features = false }
 # `iam_role::role_is_unassumable`: the ONE reading of a caller-supplied role ARN against
 # the account's IAM records, which `CreateEndpoint` resolves `ServiceAccessRoleArn`

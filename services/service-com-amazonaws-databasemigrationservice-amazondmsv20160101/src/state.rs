@@ -56,6 +56,11 @@ pub mod migration_projects;
 /// one projection every operation that answers with a `ReplicationConfig` goes through.
 pub mod replication_configs;
 
+/// The write DMS makes into an Amazon S3 location it has been pointed at, to establish
+/// that it can store there what it is being asked to store: the access probe, and what the
+/// object store's answer to it established.
+pub mod result_location;
+
 /// The RUN of a replication task: the full load it performs between the endpoints' own
 /// data planes, the per-task and per-table accounting that load records, and the stop a
 /// task with no phase after it arrives at.
@@ -107,6 +112,7 @@ pub use replication_configs::{
     ComputeConfigRefusal, ReplicationConfigRecord, CAPACITY_UNITS, DEFAULT_MIN_CAPACITY_UNITS,
     MAX_REPLICATION_CONFIGS, REPLICATION_CONFIG_ARN_MEMBER,
 };
+pub use result_location::{probe_s3_access, ProbedLocation, S3_ACCESS_PROBE_KEY};
 pub use task_run::{advance_task_runs, TaskRun, FULL_LOAD_ONLY_FINISHED, STOPPED_NORMALLY};
 pub use task_settings::{
     default_task_settings, resolve_task_settings, validation_enabled, LOG_COMPONENTS,

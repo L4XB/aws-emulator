@@ -35,7 +35,12 @@
 //! * the START resolves the service access role it would act as BEFORE any resource it would
 //!   reach as that role, so a role DMS cannot assume is an `AccessDeniedFault` naming that
 //!   role whatever else the request gets wrong, and the result location's own refusal and the
-//!   absent task's are only reached by a request whose role DMS can take on.
+//!   absent task's are only reached by a request whose role DMS can take on;
+//! * the START resolves the result location by PERFORMING the write it would make there —
+//!   DMS's access probe, an empty object under one fixed key at the root of the location's
+//!   bucket — so the bucket then holds that object and Amazon S3's own listing and read
+//!   report it like any other, whatever the start goes on to answer, while a start refused
+//!   before the location is reached leaves the bucket holding nothing.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -179,6 +184,16 @@ impl Harness {
             response.status()
         );
         name.to_string()
+    }
+
+    /// An Amazon S3 client over this router's own in-process callback — the SAME seam DMS
+    /// reaches the object store through — so a suite reads a bucket through Amazon S3's own
+    /// operations rather than by reaching into its store.
+    fn s3(&self) -> ::aws_sdk_s3::Client {
+        ::service_common::s3_client::s3_client(
+            &EmbeddedEmulator::from_router(self.router.clone()),
+            REGION,
+        )
     }
 
     /// An IAM role of this account whose trust policy admits DMS, as IAM answered for it.
@@ -1220,4 +1235,319 @@ async fn the_start_resolves_the_role_before_what_it_would_reach_as_that_role() {
             }
         }
     }
+}
+
+/// The key DMS writes its Amazon S3 access probe under, spelled out here rather than imported
+/// so a probe written under another key fails these rows: one fixed name, at the root of the
+/// location's bucket, as the recorded listing of a probed bucket carries it.
+const PROBE_KEY: &str = "dms-s3-role-access-test-file";
+
+/// One result location the access probe is asserted over.
+struct ProbeRow {
+    /// What this row varies.
+    case: &'static str,
+    /// The folder within the bucket the run would store its results under, when the row
+    /// names one.
+    folder: Option<&'static str>,
+    /// The `ResultEncryptionMode`, when the row names one.
+    mode: Option<&'static str>,
+    /// How many starts are made against this location: the probe is a write under ONE key,
+    /// so a location probed twice still holds one object.
+    starts: usize,
+    /// Whether the row's `ReplicationTaskArn` names a task of the account — so the run
+    /// starts — or names none, so the start is refused AFTER the location has been probed.
+    task_is_held: bool,
+}
+
+/// Every location the probe rule is asserted over.
+fn probe_rows() -> Vec<ProbeRow> {
+    vec![
+        ProbeRow {
+            case: "no folder and no result encryption, for a task of the account",
+            folder: None,
+            mode: None,
+            starts: 1,
+            task_is_held: true,
+        },
+        ProbeRow {
+            case: "a folder within the bucket, with SSE_S3",
+            folder: Some("assessments"),
+            mode: Some("SSE_S3"),
+            starts: 1,
+            task_is_held: true,
+        },
+        ProbeRow {
+            case: "a nested folder, probed by two starts",
+            folder: Some("assessments/nested"),
+            mode: None,
+            starts: 2,
+            task_is_held: true,
+        },
+        ProbeRow {
+            case: "an ARN naming no replication task, so the start is refused",
+            folder: None,
+            mode: None,
+            starts: 1,
+            task_is_held: false,
+        },
+        ProbeRow {
+            case: "a folder and an ARN naming no replication task, probed by two starts",
+            folder: Some("results"),
+            mode: Some("SSE_S3"),
+            starts: 2,
+            task_is_held: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn the_result_location_is_probed_by_writing_an_object_the_bucket_then_holds() {
+    let harness = Harness::new();
+    let role = harness.role("dms-premigration-assessment").await;
+    let task = harness.task("setup", "probed-task", "full-load").await;
+    // A well-formed DMS replication-task ARN of this account that holds no task: the probe
+    // is made BEFORE the task is resolved, so such a start probes the location too.
+    let absent_task = format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:{}", "A".repeat(26));
+    let s3 = harness.s3();
+
+    for (index, row) in probe_rows().into_iter().enumerate() {
+        // One bucket per row, so what the row's own starts wrote is all the bucket holds.
+        let bucket = harness
+            .bucket(row.case, &format!("dms-probe-location-{index}"))
+            .await;
+        let addressed = if row.task_is_held {
+            task.clone()
+        } else {
+            absent_task.clone()
+        };
+
+        for attempt in 0..row.starts {
+            let mut request = json!({
+                "ReplicationTaskArn": addressed,
+                "ServiceAccessRoleArn": role,
+                "ResultLocationBucket": bucket,
+                "AssessmentRunName": format!("probe-{index}-{attempt}"),
+            });
+            if let Some(folder) = row.folder {
+                request["ResultLocationFolder"] = json!(folder);
+            }
+            if let Some(mode) = row.mode {
+                request["ResultEncryptionMode"] = json!(mode);
+            }
+            let (status, response) = harness
+                .dms("StartReplicationTaskAssessmentRun", &request)
+                .await;
+            let expected = if row.task_is_held { 200 } else { 400 };
+            assert_eq!(
+                status, expected,
+                "case {:?}: expected start {attempt} to answer {expected}, got {status} \
+                 {response}",
+                row.case
+            );
+            if !row.task_is_held {
+                let code = error_code(&response);
+                assert_eq!(
+                    code, RESOURCE_NOT_FOUND,
+                    "case {:?}: expected the task lookup to be what refused start {attempt}, \
+                     got {response}",
+                    row.case
+                );
+            }
+        }
+
+        // What the bucket holds now, read through Amazon S3's own listing.
+        let listed = s3
+            .list_objects_v2()
+            .bucket(&bucket)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {:?}: Amazon S3 must list {bucket}: {error:?}",
+                    row.case
+                )
+            });
+        let keys: Vec<String> = listed
+            .contents()
+            .iter()
+            .map(|object| object.key().unwrap_or("<no key>").to_string())
+            .collect();
+        assert_eq!(
+            keys,
+            vec![PROBE_KEY.to_string()],
+            "case {:?}: expected the probed bucket to hold the probe key at its root, got \
+             {keys:?}",
+            row.case
+        );
+        assert_eq!(
+            listed.key_count(),
+            Some(1),
+            "case {:?}: expected the listing to count the one key it returned, got {:?}",
+            row.case,
+            listed.key_count()
+        );
+        let entry = listed
+            .contents()
+            .first()
+            .unwrap_or_else(|| panic!("case {:?}: the listing has an entry", row.case));
+        assert_eq!(
+            entry.size(),
+            Some(0),
+            "case {:?}: the probe stores no content, got {:?}",
+            row.case,
+            entry.size()
+        );
+        // The properties Amazon S3 applies to a write that named none of them: the storage
+        // class of an object stored without one, and the default checksum "CRC64NVME" S3
+        // "added to the uploaded object", which "is always a full object checksum"
+        // (`PutObjectOutput$ChecksumCRC64NVME`, `PutObjectRequest$ChecksumType`).
+        assert_eq!(
+            entry.storage_class().map(|class| class.as_str()),
+            Some("STANDARD"),
+            "case {:?}: expected the default storage class, got {:?}",
+            row.case,
+            entry.storage_class()
+        );
+        let algorithms: Vec<&str> = entry
+            .checksum_algorithm()
+            .iter()
+            .map(::aws_sdk_s3::types::ChecksumAlgorithm::as_str)
+            .collect();
+        assert_eq!(
+            algorithms,
+            vec!["CRC64NVME"],
+            "case {:?}: expected the default checksum algorithm, got {algorithms:?}",
+            row.case
+        );
+        assert_eq!(
+            entry.checksum_type().map(|kind| kind.as_str()),
+            Some("FULL_OBJECT"),
+            "case {:?}: expected the default checksum's type, got {:?}",
+            row.case,
+            entry.checksum_type()
+        );
+        assert!(
+            entry.last_modified().is_some(),
+            "case {:?}: a listed object carries the instant it was written, got {entry:?}",
+            row.case
+        );
+
+        // Read back through Amazon S3's own reader: the listing and the read of the same
+        // object agree, and the probe object really is empty.
+        let read = s3
+            .head_object()
+            .bucket(&bucket)
+            .key(PROBE_KEY)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {:?}: Amazon S3 must serve the probe object of {bucket}: {error:?}",
+                    row.case
+                )
+            });
+        assert_eq!(
+            read.content_length(),
+            Some(0),
+            "case {:?}: expected the probe object to be empty, got {:?}",
+            row.case,
+            read.content_length()
+        );
+        assert_eq!(
+            entry.e_tag(),
+            read.e_tag(),
+            "case {:?}: expected the listing and the read to report one ETag, got {:?} and \
+             {:?}",
+            row.case,
+            entry.e_tag(),
+            read.e_tag()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_start_refused_before_the_probe_writes_nothing_into_the_location() {
+    let harness = Harness::new();
+    let role = harness.role("dms-premigration-assessment").await;
+    // A well-formed role ARN of this account that IAM holds nothing under, so DMS cannot
+    // take it on and never reaches the location.
+    let absent_role = format!("arn:aws:iam::{ACCOUNT}:role/dms-probe-no-such-role");
+    let absent_task = format!("arn:aws:dms:{REGION}:{ACCOUNT}:task:{}", "A".repeat(26));
+    let s3 = harness.s3();
+
+    // The role is resolved BEFORE the location, so a start DMS cannot act for leaves the
+    // location untouched.
+    let case = "a role IAM holds nothing under";
+    let bucket = harness.bucket(case, "dms-probe-unreached").await;
+    let (status, response) = harness
+        .dms(
+            "StartReplicationTaskAssessmentRun",
+            &json!({
+                "ReplicationTaskArn": absent_task,
+                "ServiceAccessRoleArn": absent_role,
+                "ResultLocationBucket": bucket,
+                "AssessmentRunName": "unreached",
+            }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, ACCESS_DENIED),
+        "case {case:?}: expected the role to be what refused the start, got {status} {response}"
+    );
+    let listed = s3
+        .list_objects_v2()
+        .bucket(&bucket)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: Amazon S3 must list {bucket}: {error:?}"));
+    assert_eq!(
+        (listed.key_count(), listed.contents().len()),
+        (Some(0), 0),
+        "case {case:?}: expected the location to hold nothing, got {listed:?}"
+    );
+
+    // A bucket the object store holds nothing under takes no write at all, and the probe
+    // reports that as the absent resource it is.
+    let case = "a bucket Amazon S3 holds nothing under";
+    let absent_bucket = "dms-probe-absent-bucket";
+    let (status, response) = harness
+        .dms(
+            "StartReplicationTaskAssessmentRun",
+            &json!({
+                "ReplicationTaskArn": absent_task,
+                "ServiceAccessRoleArn": role,
+                "ResultLocationBucket": absent_bucket,
+                "AssessmentRunName": "absent-location",
+            }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, S3_RESOURCE_NOT_FOUND),
+        "case {case:?}: expected the absent bucket to be what refused the start, got {status} \
+         {response}"
+    );
+    assert_eq!(
+        text(&response, "/message"),
+        format!("Bucket '{absent_bucket}' not found"),
+        "case {case:?}: expected the fault's own sentence, got {response}"
+    );
+    let refused = s3
+        .list_objects_v2()
+        .bucket(absent_bucket)
+        .send()
+        .await
+        .err()
+        .map(|error| {
+            ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error)
+                .unwrap_or("<no code>")
+                .to_string()
+        });
+    assert_eq!(
+        refused.as_deref(),
+        Some("NoSuchBucket"),
+        "case {case:?}: expected Amazon S3 to hold no such bucket after the refused start, \
+         got {refused:?}"
+    );
 }

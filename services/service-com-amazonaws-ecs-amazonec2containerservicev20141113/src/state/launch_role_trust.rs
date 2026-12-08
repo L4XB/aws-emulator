@@ -72,6 +72,13 @@ pub fn settle_task_launches<Eng: Send + Sync + 'static>(engine: &Eng) {
     super::settle_managed_ebs_volumes(engine);
     evaluate_launch_role_assumptions(engine);
     evaluate_image_pulls(engine);
+    // And the task's VOLUMES, which Amazon ECS mounts before it starts any container of the
+    // task: a volume it cannot mount — one an IAM-authorized mount's task role may not make
+    // the mount call for — is a launch that never runs
+    // ([`super::container_volumes::evaluate_efs_volume_setups`]). Last of the steps, because
+    // the mount is made as the role the step above assumed and into the task whose images it
+    // has fetched.
+    super::evaluate_efs_volume_setups(engine);
 }
 
 /// Materialise everything the clock owes, as of `now`, with the launch steps outstanding

@@ -22,10 +22,11 @@
 //! An ACCESS POINT is "an application-specific view into an EFS file system": it "applies an
 //! operating system user and group, and a file system path, to any file system request made
 //! through the access point", so a client mounting through one has that path as its root
-//! rather than the file system's own ([`access_point_root`]) and acts as the access point's
-//! `PosixUser` where it names one ([`access_point_owner`]). Both are read off the stored
-//! access point, so the view a client is given is the one this service's own
-//! `DescribeAccessPoints` reports.
+//! rather than the file system's own and acts as the access point's `PosixUser` where it names
+//! one. Both are read off the stored access point and handed over together with the files
+//! behind it ([`mount_access_point`]), so the view a client is given is the one this service's
+//! own `DescribeAccessPoints` reports and every component that mounts an access point resolves
+//! it the one way.
 //!
 //! # What a metering of a file system finds
 //!
@@ -235,57 +236,6 @@ pub fn mount_file_system<Eng: Send + Sync + 'static>(
     mounted
 }
 
-/// The path an access point enforces as the root of every request made through it —
-/// `RootDirectory$Path`, "the path on the EFS file system to expose as the root directory to
-/// NFS clients using the access point to access the EFS file system" — and `None` when this
-/// account holds no such access point, or when that access point belongs to another file
-/// system than `file_system_id`.
-///
-/// The root defaults to the file system's own root, which is what an access point created
-/// with no `RootDirectory` exposes.
-///
-/// LOCK ORDER: as [`mount_file_system`].
-pub fn access_point_root<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    file_system_id: &str,
-    access_point_id: &str,
-) -> Option<String> {
-    let state = service_state(engine)?;
-    let store = state.lock();
-    let access_point = store.access_points.get(access_point_id)?;
-    if access_point.file_system_id != file_system_id {
-        return None;
-    }
-    Some(
-        access_point
-            .root_directory
-            .path
-            .clone()
-            .unwrap_or_else(|| ROOT_DIRECTORY.to_string()),
-    )
-}
-
-/// The operating-system user an access point applies to every request made through it —
-/// `PosixUser`, "the full POSIX identity, including the user ID, group ID, and any secondary
-/// group IDs, on the access point that is used for all file system operations performed by
-/// NFS clients using the access point" — as `(uid, gid)`, and `None` for an access point
-/// that enforces none (the client's own identity is then what reaches the file system).
-///
-/// LOCK ORDER: as [`mount_file_system`].
-pub fn access_point_owner<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    access_point_id: &str,
-) -> Option<(i64, i64)> {
-    let state = service_state(engine)?;
-    let store = state.lock();
-    let posix_user = store
-        .access_points
-        .get(access_point_id)?
-        .posix_user
-        .as_ref()?;
-    Some((posix_user.uid, posix_user.gid))
-}
-
 /// The root of a file system, which is the path a mount that names no directory is rooted at:
 /// "if this parameter is omitted, the root of the Amazon EFS volume will be used"
 /// (`EFSVolumeConfiguration$rootDirectory`).
@@ -303,13 +253,16 @@ pub const ROOT_DIRECTORY: &str = "/";
 pub struct MountedAccessPoint {
     /// `AccessPointDescription$AccessPointId`.
     pub access_point_id: String,
+    /// `AccessPointDescription$AccessPointArn`, which is how a policy statement — and another
+    /// service's configuration — names the access point a request is made through.
+    pub access_point_arn: String,
     /// The file system the access point is a view into.
     pub file_system_id: String,
     /// `RootDirectory$Path`, defaulted to the file system's own root for an access point
-    /// created with no `RootDirectory` ([`access_point_root`]).
+    /// created with no `RootDirectory`.
     pub root_directory: String,
-    /// `PosixUser`, as `(uid, gid, secondary gids)`, and `None` for an access point that
-    /// enforces no identity ([`access_point_owner`]).
+    /// `PosixUser`, as `(uid, gid)`, and `None` for an access point that enforces no identity
+    /// (the client's own is then what reaches the file system).
     pub posix_user: Option<(i64, i64)>,
     /// `PosixUser$SecondaryGids`.
     pub secondary_gids: Vec<i64>,
@@ -356,6 +309,7 @@ pub fn mount_access_point<Eng: Send + Sync + 'static>(
     let files = store.mounted_file_system(&access_point.file_system_id)?;
     Some(MountedAccessPoint {
         access_point_id: access_point.access_point_id.clone(),
+        access_point_arn: access_point.access_point_arn.clone(),
         file_system_id: access_point.file_system_id.clone(),
         root_directory: access_point
             .root_directory

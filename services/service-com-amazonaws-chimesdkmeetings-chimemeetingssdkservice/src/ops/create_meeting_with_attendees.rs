@@ -8,7 +8,9 @@
 //! capabilities from the request or the meeting's documented defaults). A request item
 //! the MEETING cannot admit — capabilities its features forbid — is reported in `Errors`
 //! rather than failing the whole call, while anything the REQUEST itself gets wrong (a
-//! documented rule on an item's `ExternalUserId`, a list naming one attendee twice, more
+//! documented rule on an item's `ExternalUserId`, a documented rule on the meeting's own
+//! `ExternalMeetingId`, a `MediaRegion` outside the documented list of Regions a meeting
+//! is available in, a list naming one attendee twice, more
 //! attendees than the meeting it creates would admit) refuses the whole call and stores
 //! neither the meeting nor an attendee. The response is projected from the STORED record,
 //! so `GetMeeting` / `ListAttendees` read back exactly what it returned. A replayed `ClientRequestToken` of THIS operation
@@ -224,6 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::external_identifier_refusal(
             crate::state::EXTERNAL_MEETING_ID_MEMBER,
             &input.external_meeting_id,
+        ) {
+            return Err(
+                CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
+            );
+        }
+        // And the closed list of Regions the model documents on `MediaRegion`, from the one
+        // place it is stated for both creates, before the Region is resolved or stored.
+        if let Some(refusal) = crate::state::media_region_refusal(
+            crate::state::MEDIA_REGION_MEMBER,
+            &input.media_region,
         ) {
             return Err(
                 CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),

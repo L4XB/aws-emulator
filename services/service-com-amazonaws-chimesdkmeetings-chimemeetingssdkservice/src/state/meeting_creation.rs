@@ -29,7 +29,9 @@ pub struct MeetingCreate {
     pub client_request_token: String,
     /// `ExternalMeetingId`, already judged against its documented rules by the caller.
     pub external_meeting_id: String,
-    /// `MediaRegion`: the Region the meeting's media is placed in.
+    /// `MediaRegion`: the Region the meeting's media is placed in, already judged against
+    /// the documented list of available Regions by the caller
+    /// ([`media_region_refusal`]).
     pub media_region: String,
     /// `MeetingHostId`.
     pub meeting_host_id: Option<String>,

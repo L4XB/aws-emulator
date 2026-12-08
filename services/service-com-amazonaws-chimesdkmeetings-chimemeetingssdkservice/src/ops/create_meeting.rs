@@ -4,8 +4,13 @@
 //! Mints a meeting and PERSISTS it: the `MeetingId` is a fresh `GuidString`, the
 //! `MediaPlacement` and the `MeetingArn` are derived from that id (so every later read
 //! reports the same values), and the record the response carries is the one read back out
-//! of the store. A replayed `ClientRequestToken` of THIS operation returns the meeting the
-//! first call created rather than minting a second one.
+//! of the store. The rules the model documents on the two caller-supplied members it takes
+//! but states in no Smithy trait are applied here, before anything is minted: the character
+//! pattern and reserved prefix of `ExternalMeetingId`, and the closed list of Regions a
+//! meeting is available in for `MediaRegion`
+//! ([`crate::state::media_region_refusal`]), each refused with the modelled
+//! `BadRequestException`. A replayed `ClientRequestToken` of THIS operation returns the
+//! meeting the first call created rather than minting a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -213,6 +218,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::external_identifier_refusal(
             crate::state::EXTERNAL_MEETING_ID_MEMBER,
             &input.external_meeting_id,
+        ) {
+            return Err(CreateMeetingErrorModeled::BadRequestException(refusal).into());
+        }
+        // And the closed list of Regions the model documents on `MediaRegion` — the other
+        // caller-supplied member this operation's own summary calls out — from the one
+        // place it is stated for both creates, before the Region is resolved or stored.
+        if let Some(refusal) = crate::state::media_region_refusal(
+            crate::state::MEDIA_REGION_MEMBER,
+            &input.media_region,
         ) {
             return Err(CreateMeetingErrorModeled::BadRequestException(refusal).into());
         }

@@ -72,6 +72,11 @@ pub use attendee_admission::*;
 mod meeting_creation;
 pub use meeting_creation::*;
 
+/// WHICH Regions a meeting may be created in — the closed list the model documents on
+/// `MediaRegion`, which the two operations that create a meeting share.
+mod media_region;
+pub use media_region::*;
+
 /// WHICH refusal a request pairing one `AttendeeId` with one `MeetingId` earns, and in
 /// which order the two facts behind it are read, for the three operations that address a
 /// single attendee inside a meeting.

@@ -6,23 +6,23 @@
 //! party can dereference.
 //!
 //! RULE: **the `iss` claim a user-pool authorizer publishes to its integration is the minting
-//! pool's own stored issuer, passed through verbatim, and that issuer is a URL this emulator
-//! ANSWERS on: its authority is the `host[:port]` of the endpoint the creating request reached
-//! when that endpoint is the emulator's own and otherwise the address this emulator is served
-//! at, its whole path is the minting pool's id, and `/.well-known/openid-configuration` and the
-//! `/.well-known/jwks.json` that document locates are both served under it, the key set holding
-//! the key the presented token names.**
+//! pool's own stored issuer, passed through verbatim: the documented
+//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` of the pool's Region with the
+//! pool's id as its whole path, whichever endpoint the create or the sign-in reached. The
+//! documents a relying party then dereferences —
+//! `/.well-known/openid-configuration` and the `/.well-known/jwks.json` that document
+//! locates — are served under the pool's id on the address the creating request reached, the
+//! key set holding the key the presented token names.**
 //!
 //! The issuer is token content, which no model describes. What states its FORM is API
 //! Gateway V2's `JWTConfiguration$Issuer` — "the base domain of the identity provider that
 //! issues JSON Web Tokens. For example, an Amazon Cognito user pool has the following format:
-//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`" — and what makes it a URL that
-//! has to lead back HERE is that every OIDC relying party dereferences it: a verifier reads
-//! the key set from `<iss>/.well-known/jwks.json` (Amazon Cognito Developer Guide, "Verifying
-//! a JSON web token"), and a handler reading the claim to tell two providers apart fetches the
-//! discovery document under it. A host in a zone AWS serves resolves nowhere near this
-//! process, and neither does a name this emulator invents under any other zone, so an emulator
-//! served on a port publishes the address it is reached at.
+//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`" — which is the pool's own
+//! provider name, the value a relying party registers and pins. What a verifier DEREFERENCES
+//! is the key set and the discovery document (Amazon Cognito Developer Guide, "Verifying
+//! a JSON web token"), and those have to lead back HERE: a host in a zone AWS serves resolves
+//! nowhere near this process, so an emulator served on a port publishes them at the address
+//! it is reached at.
 //!
 //! Five crates have to agree for that to hold — Amazon Cognito user pools mint the token,
 //! store the issuer and serve the two documents under it, IAM holds the execution role,
@@ -377,8 +377,8 @@ fn header_and_claims(what: &str, token: &str) -> (Value, Value) {
     (decoded(segments[0]), decoded(segments[1]))
 }
 
-/// One row: where the pool was created, where its tokens are minted, and the authority its
-/// issuer therefore names.
+/// One row: where the pool was created, where its tokens are minted, and the authority the
+/// documents it publishes therefore sit on.
 struct Row {
     case: &'static str,
     /// The endpoint the CREATE is addressed at — `None` for this service's published regional
@@ -386,7 +386,7 @@ struct Row {
     create_host: Option<&'static str>,
     /// The endpoint the SIGN-IN is addressed at, which is never the one the create reached.
     sign_in_host: Option<&'static str>,
-    /// The `host[:port]` the pool's issuer must name.
+    /// The `host[:port]` the pool's published documents must sit on.
     expected_authority: &'static str,
 }
 
@@ -422,6 +422,8 @@ struct Pool {
     client_id: String,
     sign_in_host: String,
     expected_issuer: String,
+    /// The base the pool's own well-known documents are served under.
+    served_base: String,
 }
 
 /// Create the pool a row asks for, through the endpoint that row names, with an app client and
@@ -479,7 +481,8 @@ async fn pool(router: &MultiServiceRouter, row: &Row, index: usize) -> Pool {
         }),
     )
     .await;
-    let expected_issuer = format!("https://{}/{id}", row.expected_authority);
+    let expected_issuer = format!("https://{}/{id}", published_host());
+    let served_base = format!("https://{}/{id}", row.expected_authority);
     Pool {
         case: row.case,
         id,
@@ -487,6 +490,7 @@ async fn pool(router: &MultiServiceRouter, row: &Row, index: usize) -> Pool {
         client_id,
         sign_in_host,
         expected_issuer,
+        served_base,
     }
 }
 
@@ -806,10 +810,11 @@ async fn suite() {
             );
             published.push(issuer.clone());
 
-            // And that claim is a locator this emulator ANSWERS: the discovery document
-            // fetched from it names it and locates the key set under it, and that key set
-            // holds the key the presented token's `kid` names.
-            let discovery_url = format!("{issuer}{OPENID_CONFIGURATION}");
+            // And the pool's documents are served by this emulator: the discovery document
+            // fetched where the pool publishes it states the issuer the handler read and
+            // locates the key set beside itself, and that key set holds the key the
+            // presented token's `kid` names.
+            let discovery_url = format!("{}{OPENID_CONFIGURATION}", pool.served_base);
             let discovered = fetch(&router, &what, &discovery_url).await;
             assert_eq!(
                 discovered.status,
@@ -825,9 +830,9 @@ async fn suite() {
             let jwks_uri = as_str(&what, &discovered.json(), "jwks_uri");
             assert_eq!(
                 jwks_uri,
-                format!("{issuer}{JWKS}"),
-                "{what}: the discovery document must locate the key set under the issuer, got \
-                 {jwks_uri:?}"
+                format!("{}{JWKS}", pool.served_base),
+                "{what}: the discovery document must locate the key set where this emulator \
+                 serves it, got {jwks_uri:?}"
             );
             let key_set = fetch(&router, &what, &jwks_uri).await;
             assert_eq!(

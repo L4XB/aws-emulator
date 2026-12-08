@@ -15,11 +15,11 @@
 //! Cognito, the ID token comes from a real sign-in, the provider is registered through
 //! `iam:CreateOpenIDConnectProvider` and the role's trust policy is the document
 //! `iam:CreateRole` stored. The rows differ along what the rule generalises over — which
-//! issuer the token names, in each part the identifier is built from: the HOST (a pool
-//! publishes its issuer at the endpoint it was created through — the documented regional
-//! host for a pool created at the service's regional endpoint on an emulator served on no
-//! port, and this emulator's own address for one created there), the PORT that address
-//! carries, and the PATH, which is the pool's own id.
+//! issuer the token names, in each part the identifier is built from: the HOST (the
+//! documented regional host a pool publishes its issuer on, whichever endpoint the creating
+//! client reached — that service's regional endpoint, this emulator's own address, and that
+//! address on another port) and the PATH, which is the pool's own id. No part of the
+//! identifier comes from the address a call reached, which is asserted on its own below.
 //!
 //! The issuer that carries NO scheme to drop — `cognito-identity.amazonaws.com`, which
 //! every identity pool's own tokens name — is reported unchanged by the same derivation;
@@ -37,24 +37,17 @@ use super::web_identity_verification::{
 };
 
 /// The regional endpoint of the user-pool service, the host a client that resolves AWS's
-/// own hostnames reaches a pool at — and, for a pool created through it on an emulator
-/// served on no port, the authority that pool publishes its issuer on.
+/// own hostnames reaches a pool at — and the authority every pool of that Region publishes
+/// its token issuer on, whichever endpoint its creator dialled.
 const REGIONAL_COGNITO_HOST: &str = "cognito-idp.us-east-1.amazonaws.com";
 
-/// This emulator's own address, which names no service: a pool created through it publishes
-/// its token issuer AT that address, so its issuer carries a
-/// PORT — the shape an issuer has for every client pointed at a locally served emulator.
+/// This emulator's own address, which names no service: a client pointed at a locally served
+/// emulator creates its pools through it, and the pool it creates still publishes the issuer
+/// that names the POOL rather than this address.
 const EMULATOR_AUTHORITY: &str = "127.0.0.1:9297";
-
-/// The authority such a pool announces for [`EMULATOR_AUTHORITY`]: that address itself,
-/// which is the one address a relying party on this machine resolves.
-const EMULATOR_ISSUER_AUTHORITY: &str = EMULATOR_AUTHORITY;
 
 /// The same emulator bound on another port, so nothing is keyed to one of them.
 const OTHER_EMULATOR_AUTHORITY: &str = "127.0.0.1:18443";
-
-/// The authority a pool created through [`OTHER_EMULATOR_AUTHORITY`] announces.
-const OTHER_EMULATOR_ISSUER_AUTHORITY: &str = OTHER_EMULATOR_AUTHORITY;
 
 /// The scheme an OpenID Connect issuer URL carries, and the one thing the provider
 /// identifier never has: "The URL must begin with https://"
@@ -138,18 +131,19 @@ async fn the_exchange_reports_the_issuer_without_its_scheme() {
             REGIONAL_COGNITO_HOST,
         ),
         (
-            // The shape a client pointed at a locally served emulator sees: the authority
-            // carries a port, which is part of the identifier.
-            "a pool at this emulator's own address, which carries a port",
+            // The deployment a client pointed at a locally served emulator meets: the create
+            // reaches this emulator's own address, and the pool still publishes the issuer
+            // that names the pool.
+            "a pool created through this emulator's own address",
             "provider-loopback",
             EMULATOR_AUTHORITY,
-            EMULATOR_ISSUER_AUTHORITY,
+            REGIONAL_COGNITO_HOST,
         ),
         (
-            "a pool at the same address on another port",
+            "a pool created through the same address on another port",
             "provider-loopback-other-port",
             OTHER_EMULATOR_AUTHORITY,
-            OTHER_EMULATOR_ISSUER_AUTHORITY,
+            REGIONAL_COGNITO_HOST,
         ),
     ];
 
@@ -162,6 +156,14 @@ async fn the_exchange_reports_the_issuer_without_its_scheme() {
                 && expected.starts_with(&format!("{issuer_authority}/")),
             "case {case:?}: expected the pool created at {host:?} to publish an issuer on \
              {issuer_authority:?}, got {issuer:?}"
+        );
+        // No part of the identifier is the address the create reached: a client correlates
+        // the exchange with the provider it registered, and that value cannot move with a
+        // listener.
+        assert!(
+            !expected.contains(host) || host == issuer_authority,
+            "case {case:?}: the identifier must carry no address of this emulator ({host}), \
+             got {expected:?}"
         );
         let (status, body) = exchange(
             &router,

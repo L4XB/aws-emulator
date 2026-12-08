@@ -1,29 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a user pool publishes its token issuer on when this emulator IS served on a
-//! port — the deployment every client of the emulator meets.
+//! The ADDRESS a user pool publishes the documents under its token issuer on when this
+//! emulator IS served on a port — the deployment every client of the emulator meets.
 //!
-//! The RULE the rows assert, one level above the recorded case (a pool whose tokens
-//! announced an issuer on a real-AWS host no client of this emulator can fetch anything
-//! from):
+//! The RULE the rows assert, one level above the recorded case (a pool whose key set was
+//! located on a real-AWS host no client of this emulator can fetch anything from):
 //!
-//! > A pool's token issuer is a URL its relying parties DEREFERENCE — every token it mints
-//! > carries it as `iss`, and a verifier reads `<iss>/.well-known/openid-configuration` and
-//! > `<iss>/.well-known/jwks.json` from it — so its authority is one THIS emulator answers
-//! > on: the `host[:port]` of the endpoint the creating request reached when that endpoint is
-//! > the emulator's own, and otherwise of the address this emulator is served at. Its whole
-//! > path is the pool's id, and both documents are served there.
+//! > A pool's token ISSUER names the pool — the provider name AWS gives it, carrying no
+//! > address of this process — while the two documents a relying party DEREFERENCES under
+//! > it, `/.well-known/openid-configuration` and `/.well-known/jwks.json`, are located on
+//! > an authority THIS emulator answers on: the `host[:port]` of the endpoint the creating
+//! > request reached when that endpoint is the emulator's own, and otherwise of the address
+//! > this emulator is served at, with the pool's id as the path they sit under.
 //!
 //! The issuer is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
 //! (`smithy_query(query="shape",shape="IssuerConfigurationType")`) is the only place the
-//! model states an issuer at all, and it states the regional form a client that resolves
-//! AWS's own hostnames is given — "the issuer URL is hosted in the user pool's region …
-//! Original issuers have the format of
-//! `https://cognito-idp.[region].amazonaws.com/[userPoolId]`". An emulator that is served on
-//! a port has an address of its OWN to publish instead, and publishes it: a host under a
-//! zone AWS serves its endpoints in answers nowhere near this process, and so does a name
-//! this emulator invents under any other zone.
+//! model states an issuer at all, and it states the regional form a verifier is configured
+//! with — "the issuer URL is hosted in the user pool's region … Original issuers have the
+//! format of `https://cognito-idp.[region].amazonaws.com/[userPoolId]`". That form resolves
+//! nowhere near this process, so a pool served on a port hands out its own address for the
+//! documents a client FETCHES, and only for those.
 //!
 //! The rows span what the rule generalises over: WHICH host the creating request addressed
 //! (an address of this emulator — the served data port, another local port, a bracketed IPv6
@@ -50,8 +47,8 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 // The sign-in fixture's shared parts, held by the suite that pins the unserved half of this
 // rule (`crate::pool_issuer_address`).
 use crate::pool_issuer_address::{
-    authorization, fetch, header_and_claims, member, GOOD_PASSWORD, JWKS, OPENID_CONFIGURATION,
-    TARGET_PREFIX, TOKEN_MEMBERS, USERNAME,
+    authorization, documented_issuer, fetch, header_and_claims, member, GOOD_PASSWORD, JWKS,
+    OPENID_CONFIGURATION, TARGET_PREFIX, TOKEN_MEMBERS, USERNAME,
 };
 
 /// The base URL this emulator is SERVED at in this suite — the data port a client of the
@@ -60,7 +57,7 @@ use crate::pool_issuer_address::{
 const SERVED_BASE: &str = "https://127.0.0.1:9297";
 
 /// The `host[:port]` of [`SERVED_BASE`], which is the address every pool created by a
-/// request that addressed no endpoint of this emulator publishes its issuer on.
+/// request that addressed no endpoint of this emulator publishes its documents on.
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The DNS zone an endpoint of this emulator addressed as an ADDRESS is announced in: RFC
@@ -69,7 +66,7 @@ const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 const LOOPBACK_ZONE: &str = "localhost";
 
 /// One row: the host the creating request addressed, the Region it is signed for, the issuer
-/// type it configures, and the authority the pool therefore publishes its issuer on.
+/// type it configures, and the authority the pool therefore publishes its documents on.
 struct Row {
     case: &'static str,
     /// The `Host` the creating request carries — `None` for a request naming no host.
@@ -78,9 +75,9 @@ struct Row {
     /// The `IssuerConfiguration.Type` the create asks for, or `None` for a pool that
     /// configures none.
     issuer_type: Option<&'static str>,
-    /// The authority the issuer must name: the `host[:port]` of the endpoint the create
-    /// reached when that is an endpoint of this emulator, and of the served address
-    /// otherwise.
+    /// The authority the pool's published documents must sit on: the `host[:port]` of the
+    /// endpoint the create reached when that is an endpoint of this emulator, and of the
+    /// served address otherwise.
     expected_authority: &'static str,
 }
 
@@ -254,16 +251,17 @@ async fn signed_in(router: &MultiServiceRouter, row: &Row, index: usize) -> (Str
     (user_pool_id, authenticated["AuthenticationResult"].clone())
 }
 
-/// Every token a pool of a SERVED emulator mints announces an issuer on an address this
-/// emulator answers on, and the two documents a verifier dereferences are served there.
+/// Every token a pool of a SERVED emulator mints announces the pool's own issuer, and the
+/// two documents a verifier dereferences are served on an address this emulator answers on.
 #[tokio::test]
-async fn a_served_pool_publishes_an_issuer_this_emulator_answers_on() {
+async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
     let router = router();
 
     for (index, row) in rows().iter().enumerate() {
         let case = row.case;
         let (user_pool_id, result) = signed_in(&router, row, index).await;
-        let expected = format!("https://{}/{user_pool_id}", row.expected_authority);
+        let expected = documented_issuer(row.region, row.issuer_type, &user_pool_id);
+        let served_base = format!("https://{}/{user_pool_id}", row.expected_authority);
 
         // Both signed tokens of one sign-in announce that issuer.
         for token_member in TOKEN_MEMBERS {
@@ -277,9 +275,9 @@ async fn a_served_pool_publishes_an_issuer_this_emulator_answers_on() {
             );
         }
 
-        // The discovery document, fetched FROM the issuer the tokens announce, names that
-        // same issuer and locates the key set under it.
-        let discovery_url = format!("{expected}{OPENID_CONFIGURATION}");
+        // The discovery document, fetched where this emulator serves it, names that issuer
+        // and locates the key set on the address it was itself fetched from.
+        let discovery_url = format!("{served_base}{OPENID_CONFIGURATION}");
         let (status, document) = fetch(&router, case, &discovery_url).await;
         assert_eq!(
             status, 200,
@@ -294,9 +292,9 @@ async fn a_served_pool_publishes_an_issuer_this_emulator_answers_on() {
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(
             jwks_uri,
-            format!("{expected}{JWKS}"),
-            "case {case:?}: the discovery document must locate the key set under the issuer, got \
-             {jwks_uri:?}"
+            format!("{served_base}{JWKS}"),
+            "case {case:?}: the discovery document must locate the key set where this emulator \
+             serves it, got {jwks_uri:?}"
         );
 
         // The key set, fetched from the locator that document published, verifies each
@@ -328,51 +326,57 @@ async fn a_served_pool_publishes_an_issuer_this_emulator_answers_on() {
     }
 }
 
-/// No pool of a served emulator announces an issuer under a zone AWS publishes its own
+/// No pool of a served emulator locates its key set under a zone AWS publishes its own
 /// endpoints in: such a host answers nowhere near this process, so nothing a client of this
-/// emulator holds could ever fetch the issuer's documents. What it announces instead is a
-/// name a resolver answers with the interface this emulator binds on, on a port it answers.
+/// emulator holds could ever fetch it. What the locator carries instead is a name a resolver
+/// answers with the interface this emulator binds on, on a port it answers.
 ///
 /// The zone list and the loopback reading are the workspace's own
 /// (`service_common::data_plane_addressing`), read through the predicates every announced
 /// address is judged by, rather than spelled out again here.
 #[tokio::test]
-async fn a_served_pool_announces_no_aws_endpoint_host() {
+async fn a_served_pool_locates_its_key_set_on_no_aws_endpoint_host() {
     let router = router();
 
     for (index, row) in rows().iter().enumerate() {
         let case = row.case;
-        let (user_pool_id, result) = signed_in(&router, row, 100 + index).await;
-        let token = result["IdToken"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: a sign-in returns an IdToken"));
-        let announced = member(case, &header_and_claims(case, token).1, "iss");
+        let (user_pool_id, _result) = signed_in(&router, row, 100 + index).await;
+        let served_base = format!("https://{}/{user_pool_id}", row.expected_authority);
+        let (status, document) =
+            fetch(&router, case, &format!("{served_base}{OPENID_CONFIGURATION}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the pool's discovery document must be served, got {status} with \
+             {document}"
+        );
+        let announced = member(case, &document, "jwks_uri");
 
         let rest = announced.strip_prefix("https://").unwrap_or_else(|| {
-            panic!("case {case:?}: expected an https issuer, got {announced:?}")
+            panic!("case {case:?}: expected an https key-set locator, got {announced:?}")
         });
         let (authority, path) = rest
             .split_once('/')
             .unwrap_or_else(|| panic!("case {case:?}: expected a path, got {announced:?}"));
         assert!(
             !service_common::data_plane_addressing::addresses_an_aws_endpoint(authority),
-            "case {case:?}: a served emulator must publish an issuer on an address it answers \
+            "case {case:?}: a served emulator must locate its key set on an address it answers \
              on, got {announced:?}"
         );
         assert!(
             service_common::data_plane_addressing::names_the_loopback_interface(authority),
-            "case {case:?}: the issuer's host must be a name the {LOOPBACK_ZONE} zone resolves \
+            "case {case:?}: the locator's host must be a name the {LOOPBACK_ZONE} zone resolves \
              to the interface this emulator binds on, got {announced:?}"
         );
         assert_eq!(
             service_common::data_plane_addressing::addressed_port(Some(authority)),
             service_common::data_plane_addressing::addressed_port(Some(row.expected_authority)),
-            "case {case:?}: the issuer must carry the port the endpoint it publishes is \
+            "case {case:?}: the locator must carry the port the endpoint it publishes is \
              served on, got {announced:?}"
         );
         assert_eq!(
-            path, user_pool_id,
-            "case {case:?}: the issuer's whole path must be the pool's id, got {announced:?}"
+            path,
+            format!("{user_pool_id}{JWKS}"),
+            "case {case:?}: the key set must sit under the pool's id, got {announced:?}"
         );
     }
 }

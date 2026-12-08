@@ -3,30 +3,33 @@
 //! Every LOCATOR a user pool publishes for a relying party to dereference, over the
 //! deployments a pool can be created through.
 //!
-//! The rule the rows assert, one level above the recorded case (a pool whose tokens announced
-//! an issuer on `cognito-idp.<region>.localhost:<port>`, a name no client of this emulator
-//! resolves to it, so nothing could fetch the key set the `iss` claim led it to):
+//! The rule the rows assert, one level above the recorded case (a pool whose key set was
+//! located on `cognito-idp.<region>.localhost:<port>`, a name no client of this emulator
+//! resolves to it, so nothing could fetch the keys that verify its tokens):
 //!
-//! > A URL this service publishes for a client to dereference LATER — a pool's token issuer,
-//! > the discovery document and key set under it, and the hosted authorization server's
-//! > endpoints that document names — carries the AUTHORITY of an endpoint this emulator
-//! > answers on, as that endpoint was addressed: the `host[:port]` the creating request
-//! > reached when it reached an endpoint of this emulator, and otherwise the address this
-//! > process is served at. No label is inserted in front of it, because a client resolves
-//! > the authority it is handed and dials it, and the only authority it resolves to this
-//! > process is one this emulator is reached at. Only a deployment with no address of its own
-//! > — an emulator served on no port, reached by a client that resolves AWS's own hostnames —
-//! > publishes the host its model documents (`cognito-idp.<region>.amazonaws.com`). The
-//! > hosted server's endpoints are the PATHS under that authority AWS serves them at under
-//! > the domain's own host, so no path carries the domain name either.
+//! > A URL this service publishes for a client to dereference LATER — the discovery document
+//! > and key set published for a pool, and the hosted authorization server's endpoints that
+//! > document names — carries the AUTHORITY of an endpoint this emulator answers on, as that
+//! > endpoint was addressed: the `host[:port]` the creating request reached when it reached
+//! > an endpoint of this emulator, and otherwise the address this process is served at. No
+//! > label is inserted in front of it, because a client resolves the authority it is handed
+//! > and dials it, and the only authority it resolves to this process is one this emulator is
+//! > reached at. Only a deployment with no address of its own — an emulator served on no
+//! > port, reached by a client that resolves AWS's own hostnames — publishes the host its
+//! > model documents (`cognito-idp.<region>.amazonaws.com`). The hosted server's endpoints
+//! > are the PATHS under that authority AWS serves them at under the domain's own host, so no
+//! > path carries the domain name either. The pool's ISSUER is not such a locator: it NAMES
+//! > the pool — the provider name AWS gives it — and a client dereferences the documents
+//! > published for the pool rather than the issuer itself.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
 //! (`smithy_query(query="shape",shape="IssuerConfigurationType")`) is the only place the model
-//! states an issuer, and it states the regional host a client that resolves AWS's own
-//! hostnames is given — "Original issuers have the format of
+//! states an issuer, and it states the regional host form every verifier is configured with —
+//! "Original issuers have the format of
 //! `https://cognito-idp.[region].amazonaws.com/[userPoolId]`". That host answers nowhere near
-//! this process, so an emulator with an address of its own publishes that address instead.
+//! this process, so what an emulator with an address of its own publishes that address for is
+//! every locator a client FETCHES.
 //!
 //! The rows span what the rule generalises over: WHICH address the creating request reached
 //! (the served data port, another local address, a bracketed IPv6 literal, a name an operator
@@ -38,7 +41,7 @@
 //!
 //! `pool_issuer_address`, `pool_issuer_is_reachable_when_served` and `token_issuer_host_form`
 //! hold the same member's rule for the `iss` claim alone; this suite is about every locator
-//! published under it, including the hosted authorization server's.
+//! published for the pool, including the hosted authorization server's.
 
 use std::sync::Arc;
 
@@ -52,19 +55,19 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 // the JOSE reading — are `crate::pool_issuer_address`'s own, imported rather than written
 // again here.
 use crate::pool_issuer_address::{
-    authorization, fetch, header_and_claims, member, GOOD_PASSWORD, JWKS, OPENID_CONFIGURATION,
-    TARGET_PREFIX, TOKEN_MEMBERS,
+    authorization, documented_issuer, fetch, header_and_claims, member, GOOD_PASSWORD, JWKS,
+    OPENID_CONFIGURATION, TARGET_PREFIX, TOKEN_MEMBERS,
 };
 
 /// The user every row signs in.
 const USERNAME: &str = "dialled";
 
 /// The members of the discovery document that carry a URL a client then dereferences: the
-/// issuer itself, the key set, and the four endpoints the hosted authorization server serves
+/// key set, and the four endpoints the hosted authorization server serves
 /// (RFC 8414 §2, and `smithy_query(query="operation",operation="CreateUserPoolDomain")` for
-/// the server that hosts them).
-const PUBLISHED_LOCATORS: [&str; 7] = [
-    "issuer",
+/// the server that hosts them). The document's `issuer` is not one of them: it names the
+/// pool, and is asserted on its own below.
+const PUBLISHED_LOCATORS: [&str; 6] = [
     "jwks_uri",
     "authorization_endpoint",
     "token_endpoint",
@@ -310,10 +313,10 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
         let case = row.case;
         let router = router(row);
         let pool = signed_in(&router, row, index).await;
-        let issuer = format!("https://{}/{}", row.expected_authority, pool.user_pool_id);
+        let served_base = format!("https://{}/{}", row.expected_authority, pool.user_pool_id);
+        let issuer = documented_issuer(row.region, row.issuer_type, &pool.user_pool_id);
 
-        // Both signed tokens of one sign-in announce that issuer as the discovery root a
-        // verifier reads the key set from.
+        // Both signed tokens of one sign-in announce the pool's own issuer.
         for token_member in TOKEN_MEMBERS {
             let token = pool.tokens[token_member]
                 .as_str()
@@ -325,13 +328,19 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
             );
         }
 
-        // The discovery document, fetched FROM the issuer at the authority it names.
-        let (status, document) = fetch(&router, case, &format!("{issuer}{OPENID_CONFIGURATION}"))
-            .await;
+        // The discovery document, fetched at the authority this emulator serves it on.
+        let (status, document) =
+            fetch(&router, case, &format!("{served_base}{OPENID_CONFIGURATION}")).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: the discovery document under {issuer} must be served, got {status} \
-             with {document}"
+            "case {case:?}: the discovery document under {served_base} must be served, got \
+             {status} with {document}"
+        );
+        // It states the pool's own issuer, which names the pool rather than an address.
+        let stated = member(case, &document, "issuer");
+        assert_eq!(
+            stated, issuer,
+            "case {case:?}: the document must state the pool's issuer {issuer:?}, got {stated:?}"
         );
 
         // Every locator it publishes carries the SAME authority — the one this emulator
@@ -374,8 +383,9 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(
             jwks_uri,
-            format!("{issuer}{JWKS}"),
-            "case {case:?}: the key set must sit under the issuer, got {jwks_uri:?}"
+            format!("{served_base}{JWKS}"),
+            "case {case:?}: the key set must sit under the base this emulator serves the pool's \
+             documents at, got {jwks_uri:?}"
         );
         let token_endpoint = member(case, &document, "token_endpoint");
         assert_eq!(
@@ -414,9 +424,10 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
     }
 }
 
-/// The authority a pool publishes is the one the CREATE reached, so it does not move when a
-/// later caller addresses this emulator somewhere else: the `iss` claim is what a verifier
-/// compares against the issuer it was configured with, and one pool announces one issuer.
+/// The authority a pool publishes its documents on is the one the CREATE reached, so it does
+/// not move when a later caller addresses this emulator somewhere else — and neither does the
+/// issuer its tokens announce, which is what a verifier compares against the issuer it was
+/// configured with.
 #[tokio::test]
 async fn a_later_caller_elsewhere_does_not_move_the_authority_a_pool_published() {
     // The deployment of the recorded case, with the sign-ins sent to every OTHER address the
@@ -424,9 +435,14 @@ async fn a_later_caller_elsewhere_does_not_move_the_authority_a_pool_published()
     let created_through = &ROWS[0];
     let router = router(created_through);
     let pool = signed_in(&router, created_through, 100).await;
-    let issuer = format!(
+    let served_base = format!(
         "https://{}/{}",
         created_through.expected_authority, pool.user_pool_id
+    );
+    let issuer = documented_issuer(
+        created_through.region,
+        created_through.issuer_type,
+        &pool.user_pool_id,
     );
 
     for elsewhere in ROWS.iter().skip(1) {
@@ -476,14 +492,21 @@ async fn a_later_caller_elsewhere_does_not_move_the_authority_a_pool_published()
             "case {case:?}: the pool must keep announcing {issuer:?} whatever endpoint a \
              later caller reaches, got {announced:?}"
         );
-        // ...and the document fetched from it still states it.
+        // ...and the document served where the create published it still states it.
         let (status, document) =
-            fetch(&router, case, &format!("{announced}{OPENID_CONFIGURATION}")).await;
+            fetch(&router, case, &format!("{served_base}{OPENID_CONFIGURATION}")).await;
         assert_eq!(
             (status, member(case, &document, "issuer")),
             (200, issuer.clone()),
             "case {case:?}: the discovery document must state {issuer:?}, got {status} with \
              {document}"
+        );
+        let jwks_uri = member(case, &document, "jwks_uri");
+        assert_eq!(
+            jwks_uri,
+            format!("{served_base}{JWKS}"),
+            "case {case:?}: the key set must stay on the authority the create reached, got \
+             {jwks_uri:?}"
         );
     }
 }

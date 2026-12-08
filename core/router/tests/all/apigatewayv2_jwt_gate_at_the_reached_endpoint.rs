@@ -11,13 +11,12 @@
 //!
 //! The rule the rows assert, one level above the recorded case:
 //!
-//! > A user pool announces its token issuer at the endpoint it was CREATED through, so the
-//! > issuer a relying party composes from the endpoint it dialled and the pool's id — the
-//! > documented `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` for a caller that
-//! > resolves AWS's own hostnames, and `https://<that endpoint>/{userPoolId}` for a caller
-//! > that resolves only this emulator — is the `iss` claim that pool's tokens carry, and the
-//! > verification material (the OpenID Connect discovery document and the key set) is
-//! > published under
+//! > A user pool announces its token issuer as the name AWS gives the pool — the documented
+//! > `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` (`JWTConfiguration$Issuer`),
+//! > whatever endpoint the pool was CREATED through or the token minted on — and that value
+//! > is the `iss` claim its tokens carry, while the verification material (the OpenID
+//! > Connect discovery document and the key set) is published at the endpoint of this
+//! > emulator the create reached, so a verifier can fetch
 //! > it. A route whose `AuthorizationType` is `JWT` therefore admits a request to its
 //! > integration exactly when the token at the authorizer's identity source is a signed JWT
 //! > whose `iss` is that authorizer's `Issuer` (compared as a base URI, so a trailing `/`
@@ -103,10 +102,15 @@ struct Addressing {
     /// The authority the API Gateway V2 control plane is dialled at.
     control_host: &'static str,
     /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] announces:
-    /// the endpoint of this emulator that create reached — the one address a client of this
-    /// emulator resolves — and the documented regional host for a client that resolves AWS's
-    /// own hostnames on an emulator served on no port.
+    /// the documented regional host of the pool's Region, which is the pool's own provider
+    /// name and the value `JWTConfiguration$Issuer` records, whatever endpoint the create
+    /// reached.
     issuer_authority: &'static str,
+    /// The AUTHORITY the pool's well-known documents are served on: the endpoint of this
+    /// emulator that create reached — the one address a client of this emulator resolves —
+    /// and the documented regional host for a client that resolves AWS's own hostnames on an
+    /// emulator served on no port.
+    documents_authority: &'static str,
 }
 
 /// The addresses the rows run at, each named so the test that drives it says which one it
@@ -116,19 +120,22 @@ const LOOPBACK_ENDPOINT: Addressing = Addressing {
     case: "a loopback address with a port, which is how this emulator is reached",
     cognito_host: "127.0.0.1:9297",
     control_host: "127.0.0.1:9297",
-    issuer_authority: "127.0.0.1:9297",
+    issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
+    documents_authority: "127.0.0.1:9297",
 };
 const NAMED_LOCAL_ENDPOINT: Addressing = Addressing {
     case: "a named local endpoint with a port",
     cognito_host: "localhost:4566",
     control_host: "localhost:4566",
-    issuer_authority: "localhost:4566",
+    issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
+    documents_authority: "localhost:4566",
 };
 const PUBLISHED_REGIONAL_HOSTS: Addressing = Addressing {
     case: "each service's own published regional host",
     cognito_host: "cognito-idp.us-west-2.amazonaws.com",
     control_host: "apigateway.us-west-2.amazonaws.com",
     issuer_authority: "cognito-idp.us-west-2.amazonaws.com",
+    documents_authority: "cognito-idp.us-west-2.amazonaws.com",
 };
 
 /// One request dispatched through the router, and what came back.
@@ -455,21 +462,24 @@ struct Row {
     expected: Expected,
 }
 
-/// The verification material a relying party bootstraps from `issuer` must be served under
-/// it, and the key set must hold the key the minted token's header names: an issuer that
-/// leads nowhere is an issuer no verifier can use.
+/// The verification material a relying party bootstraps for a pool must be served where the
+/// pool publishes it, and the key set must hold the key the minted token's header names: a
+/// pool whose documents lead nowhere is a pool no verifier can use.
 async fn assert_issuer_publishes_its_keys(
     router: &MultiServiceRouter,
     case: &str,
     host: &str,
     issuer: &str,
+    served_base: &str,
     token: &str,
 ) {
-    let path = issuer
+    let path = served_base
         .strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
         .map(|(_authority, path)| format!("/{path}"))
-        .unwrap_or_else(|| panic!("case {case:?}: an issuer carries a path, got {issuer:?}"));
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a published base carries a path, got {served_base:?}")
+        });
 
     let discovery = dispatch(
         router,
@@ -483,7 +493,7 @@ async fn assert_issuer_publishes_its_keys(
     assert_eq!(
         discovery.status,
         200,
-        "case {case:?}: the discovery document under the issuer must be served, got {}",
+        "case {case:?}: the pool's discovery document must be served, got {}",
         discovery.summary()
     );
     assert_eq!(
@@ -493,11 +503,11 @@ async fn assert_issuer_publishes_its_keys(
          ({issuer:?}), got {}",
         discovery.text
     );
-    let key_set_uri = format!("{issuer}{KEY_SET_PATH}");
+    let key_set_uri = format!("{served_base}{KEY_SET_PATH}");
     assert_eq!(
         discovery.body.get("jwks_uri").and_then(Value::as_str),
         Some(key_set_uri.as_str()),
-        "case {case:?}: the key set must sit under the issuer, got {}",
+        "case {case:?}: the key set must sit where the pool's documents are served, got {}",
         discovery.text
     );
 
@@ -513,7 +523,7 @@ async fn assert_issuer_publishes_its_keys(
     assert_eq!(
         key_set.status,
         200,
-        "case {case:?}: the key set under the issuer must be served, got {}",
+        "case {case:?}: the key set the pool publishes must be served, got {}",
         key_set.summary()
     );
     let (header, _claims) = parts_of(token);
@@ -533,7 +543,7 @@ async fn assert_issuer_publishes_its_keys(
         .unwrap_or_default();
     assert!(
         published.contains(&kid),
-        "case {case:?}: the key set under the issuer must hold the key the token names \
+        "case {case:?}: the key set the pool publishes must hold the key the token names \
          ({kid:?}), got {published:?}"
     );
 }
@@ -573,18 +583,19 @@ async fn the_gate_at(addressing: &Addressing) {
         let admitted_token = access_tokens[0].clone();
         let second_client_token = access_tokens[1].clone();
 
-        // The issuer the pool announces, which is what a relying party composes from the
-        // endpoint it dialled and the pool's id: the documented
+        // The issuer the pool announces, which names the POOL: the documented
         // `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`
-        // (`JWTConfiguration$Issuer`) for a caller that resolves AWS's own hostnames, and
-        // the endpoint itself for a client of this emulator, which resolves nothing else.
+        // (`JWTConfiguration$Issuer`), the value a relying party registers, whatever
+        // endpoint the create reached. The documents under it are served where that create
+        // reached this emulator.
         let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
+        let served_base = format!("https://{}/{pool_id}", addressing.documents_authority);
         let (header, claims) = parts_of(&admitted_token);
         assert_eq!(
             claims.get("iss").and_then(Value::as_str),
             Some(issuer.as_str()),
-            "case {case:?}: the pool's access token must name the issuer the pool announces \
-             for the endpoint it was created through, got {claims}"
+            "case {case:?}: the pool's access token must name the issuer the pool announces, \
+             got {claims}"
         );
         // An ACCESS token names its client in `client_id` rather than in `aud`, which is
         // the audience a JWT authorizer of a user pool matches.
@@ -610,13 +621,14 @@ async fn the_gate_at(addressing: &Addressing) {
             "case {case:?}: the unmatched route scope must be one the token does not claim"
         );
 
-        // The issuer is a URL a verifier FETCHES, so it has to lead back to the material
-        // that verifies these tokens.
+        // The documents a verifier FETCHES have to lead back to the material that verifies
+        // these tokens.
         assert_issuer_publishes_its_keys(
             &router,
             case,
             addressing.cognito_host,
             &issuer,
+            &served_base,
             &admitted_token,
         )
         .await;

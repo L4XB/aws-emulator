@@ -371,13 +371,10 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
         } else {
             published_host()
         };
-        // A pool created on an emulator that IS served publishes the address that emulator
-        // answers on; one created on an emulator served on no port has no endpoint of this
-        // emulator to publish and names the documented regional host.
-        let authority = match deployment.served_base {
-            Some(_) => SERVED_AUTHORITY.to_string(),
-            None => published_host(),
-        };
+        // A pool's issuer names the POOL: the documented regional host of its Region with
+        // the pool's id as the path, whatever endpoint the create reached and whatever
+        // address this emulator is served at.
+        let authority = published_host();
 
         let pools = [
             seed_pool(&router, &host, "ledger-pool-one").await,

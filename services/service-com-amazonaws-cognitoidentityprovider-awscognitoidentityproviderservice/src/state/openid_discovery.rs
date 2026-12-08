@@ -4,9 +4,11 @@
 //! Connect discovery document, and the paths the two documents a relying party
 //! bootstraps from are published at.
 //!
-//! A pool's `iss` claim is the discovery root ([`UserPool::issuer`]), so the
-//! documents here and the routes that serve them read the same paths: a locator
-//! this pool announces and the route that answers it cannot drift.
+//! A pool's `iss` claim names the pool ([`UserPool::issuer`]) and the documents under it
+//! are served at the address the pool publishes them on
+//! ([`UserPool::served_document_base`]), so the documents here and the routes that serve
+//! them read the same paths: a locator this pool announces and the route that answers it
+//! cannot drift.
 
 use super::*;
 
@@ -57,46 +59,49 @@ impl UserPool {
     /// `/oauth2/revoke` and `/logout`, with the domain name nowhere in the path. A client
     /// that follows this document builds exactly those paths and supplies no prefix of its
     /// own, so the base is an ORIGIN — and it is the origin of THIS emulator, the one the
-    /// pool publishes its issuer under ([`UserPool::issuer`]): a URL this service hands a
-    /// caller to fetch later has to lead back to the emulator that caller reached, and a
-    /// name under the pool's own domain is not an address this emulator answers at. WHICH
+    /// pool publishes its documents under ([`UserPool::served_document_base`]): a URL this
+    /// service hands a caller to fetch later has to lead back to the emulator that caller
+    /// reached, and a name under the pool's own domain is not an address this emulator
+    /// answers at. WHICH
     /// pool's server a request there is for is read from the request itself — the domain its
     /// `Host` carries, else the app client it names (`crate::service::oauth2`), which is
     /// where those paths are answered.
     pub fn hosted_ui_base(&self) -> Option<String> {
         self.custom_domain.as_ref().or(self.domain.as_ref())?;
-        let issuer = self.issuer();
-        Some(match issuer.rsplit_once('/') {
+        let base = self.served_document_base();
+        Some(match base.rsplit_once('/') {
             Some((origin, _pool_id)) => origin.to_string(),
-            None => issuer,
+            None => base,
         })
     }
 
     /// This pool's OpenID Connect discovery document, as served at
-    /// `<issuer>/.well-known/openid-configuration`.
+    /// `/.well-known/openid-configuration` under the base its documents are published on
+    /// ([`UserPool::served_document_base`]).
     ///
-    /// The `issuer` it names and the key set it points at are the pool's own
-    /// ([`UserPool::issuer`]), the issuer this pool's tokens announce: a relying
-    /// party that bootstraps from this document therefore checks the `iss` claim
-    /// of a token against the issuer the pool itself states, and the key set it
-    /// finds is the one that verifies the tokens that issuer mints. The signing
-    /// algorithm it advertises is read from the token signer itself, so the
-    /// document cannot announce an algorithm the pool does not sign with.
+    /// The `issuer` it names is the pool's own ([`UserPool::issuer`]), the issuer this
+    /// pool's tokens announce: a relying party that bootstraps from this document therefore
+    /// checks the `iss` claim of a token against the issuer the pool itself states, and the
+    /// key set the document points it at is the one that verifies the tokens that issuer
+    /// mints. The signing algorithm it advertises is read from the token signer itself, so
+    /// the document cannot announce an algorithm the pool does not sign with.
     ///
-    /// The four endpoints a CLIENT drives — the authorization, token, user-info and
-    /// revocation endpoints — are served by the pool's hosted authorization server, so the
-    /// document names them under the domain that server is reached on
-    /// ([`UserPool::hosted_ui_base`]), which is where this emulator answers them. A pool that
-    /// holds no domain hosts no such server, and names them under its own issuer as the
-    /// locators it has.
+    /// Every LOCATOR in it is an address this emulator answers on, because a relying party
+    /// fetches each of them: the key set at [`UserPool::jwks_uri`], and the four endpoints a
+    /// CLIENT drives — the authorization, token, user-info and revocation endpoints — which
+    /// are served by the pool's hosted authorization server, so the document names them
+    /// under the domain that server is reached on ([`UserPool::hosted_ui_base`]). A pool
+    /// that holds no domain hosts no such server, and names them under the base its own
+    /// documents are served at as the locators it has.
     ///
     /// A pure read: it renders stored state and changes nothing.
     pub fn openid_configuration(&self) -> serde_json::Value {
         let issuer = self.issuer();
+        let served = self.served_document_base();
         let hosted = self.hosted_ui_base();
-        let endpoint = |hosted_path: &str, issuer_path: &str| match hosted.as_deref() {
+        let endpoint = |hosted_path: &str, served_path: &str| match hosted.as_deref() {
             Some(base) => format!("{base}{hosted_path}"),
-            None => format!("{issuer}{issuer_path}"),
+            None => format!("{served}{served_path}"),
         };
         serde_json::json!({
             "authorization_endpoint": endpoint("/oauth2/authorize", "/authorize"),

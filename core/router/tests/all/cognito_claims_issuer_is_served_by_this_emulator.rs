@@ -8,16 +8,16 @@
 //! them is API Gateway's own `execute-api` data plane.
 //!
 //! The RULE the rows assert, one level above the recorded case (a Lambda proxy integration
-//! reading `event.requestContext.authorizer.claims.iss` and finding a real-AWS host nothing
-//! in the emulated environment answers on):
+//! reading `event.requestContext.authorizer.claims.iss` and finding the emulator's own
+//! listener address rather than a name of the pool):
 //!
-//! > A pool's token issuer is a URL its relying parties DEREFERENCE — the `iss` claim the
-//! > authorizer publishes to the integration is the discovery root a verifier reads
-//! > `<iss>/.well-known/openid-configuration` and `<iss>/.well-known/jwks.json` from — so on
-//! > an emulator that is served on a port its authority is the `host[:port]` that emulator
-//! > answers on, its whole path is the minting pool's id, and both documents
-//! > are served there. One authorizer over several pools therefore tells them apart by that
-//! > issuer.
+//! > A pool's token issuer NAMES THE POOL: the `iss` claim the authorizer publishes to the
+//! > integration is the documented user-pool issuer of the pool's Region
+//! > (`https://cognito-idp.<region>.amazonaws.com/<UserPoolId>`), which is the pool's own
+//! > provider name, whatever endpoint the pool was created through or the token minted on.
+//! > The documents a verifier then DEREFERENCES — `/.well-known/openid-configuration` and
+//! > `/.well-known/jwks.json` under the pool's id — are served on the `host[:port]` this
+//! > emulator answers on. One authorizer over several pools tells them apart by that issuer.
 //!
 //! The rows span what the rule generalises over: WHICH endpoint the pool was created through
 //! (the emulator's served address, which is the only authority a client on this machine
@@ -53,11 +53,12 @@ const SERVED_BASE: &str = "https://127.0.0.1:9297";
 /// The `host[:port]` of [`SERVED_BASE`].
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
-/// The ISSUER AUTHORITY every pool of [`REGION`] created through this served emulator
-/// announces: [`SERVED_AUTHORITY`] itself, the one address a client on this machine
-/// resolves to the interface the core binds on.
+/// The ISSUER AUTHORITY every pool of [`REGION`] announces: the documented user-pool issuer
+/// host of that Region (`IssuerConfigurationType.Type`: "Original issuers have the format of
+/// `https://cognito-idp.[region].amazonaws.com/[userPoolId]`"), which names the pool rather
+/// than an address of this process.
 fn issuer_authority() -> String {
-    SERVED_AUTHORITY.to_string()
+    published_host()
 }
 
 /// This service's published endpoint host in [`REGION`] — the address a client that resolves
@@ -298,7 +299,7 @@ async fn pool(
 }
 
 #[test]
-fn a_cognito_gate_publishes_an_issuer_this_served_emulator_answers_on() {
+fn a_cognito_gate_publishes_the_minting_pools_own_issuer() {
     std::thread::Builder::new()
         .name("cognito-claims-issuer-served".to_string())
         .stack_size(BOOT_STACK_SIZE)
@@ -457,10 +458,12 @@ fn a_cognito_gate_publishes_an_issuer_this_served_emulator_answers_on() {
                     )
                     .await;
                     let result = &signed_in["AuthenticationResult"];
-                    // A served emulator has an endpoint of its own to publish, so the
-                    // issuer is that endpoint's authority, with the pool's id as the whole
-                    // path.
+                    // The issuer names the POOL, with the pool's id as the whole path,
+                    // whichever endpoint the create or the sign-in reached.
                     let expected_issuer = format!("https://{}/{}", issuer_authority(), pool.id);
+                    // The documents under it are served on the address this emulator answers
+                    // on, under the same path.
+                    let served_base = format!("https://{SERVED_AUTHORITY}/{}", pool.id);
 
                     for member in ["IdToken", "AccessToken"] {
                         let token = result[member]
@@ -509,10 +512,11 @@ fn a_cognito_gate_publishes_an_issuer_this_served_emulator_answers_on() {
                         );
                         announced_issuers.push(published_claim.to_string());
 
-                        // And that claim is a locator this emulator answers: the discovery
-                        // document fetched from it names it and locates the key set under
-                        // it, and that key set holds the key the token's `kid` names.
-                        let discovery_url = format!("{published_claim}{OPENID_CONFIGURATION}");
+                        // And the pool's documents are served by this emulator: the
+                        // discovery document fetched where it publishes them names that
+                        // issuer and locates the key set beside itself, and that key set
+                        // holds the key the token's `kid` names.
+                        let discovery_url = format!("{served_base}{OPENID_CONFIGURATION}");
                         let discovered = fetch(&router, &what, &discovery_url).await;
                         assert_eq!(
                             discovered.status, 200,
@@ -528,9 +532,9 @@ fn a_cognito_gate_publishes_an_issuer_this_served_emulator_answers_on() {
                         let jwks_uri = as_str(&what, &discovered.body, "jwks_uri");
                         assert_eq!(
                             jwks_uri,
-                            format!("{issuer}{JWKS}"),
-                            "{what}: the discovery document must locate the key set under the \
-                             issuer, got {jwks_uri:?}"
+                            format!("{served_base}{JWKS}"),
+                            "{what}: the discovery document must locate the key set where this \
+                             emulator serves it, got {jwks_uri:?}"
                         );
                         let key_set = fetch(&router, &what, &jwks_uri).await;
                         assert_eq!(

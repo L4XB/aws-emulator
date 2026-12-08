@@ -25,9 +25,10 @@
 //! `http_api_jwt_scope_gate`, `http_api_jwt_issuer_addressing` and
 //! `http_api_jwt_claims_reach_the_integration` drive the gate IN PROCESS, and
 //! `published_endpoint_jwt_authorizer` drives the published socket with tokens written in the
-//! suite. The recorded deployment is BOTH at once: the pool mints its tokens under the address
-//! this emulator is served on while a relying party composes `Issuer` the way
-//! `JWTConfiguration$Issuer` documents it ("https://cognito-idp.{region}.amazonaws.com/{userPoolId}"),
+//! suite. The recorded deployment is BOTH at once: the pool mints its tokens under the issuer
+//! `JWTConfiguration$Issuer` documents
+//! ("https://cognito-idp.{region}.amazonaws.com/{userPoolId}"), which is the name a relying
+//! party composes `Issuer` from,
 //! and the client reaches the route only at the address the control plane published. So every
 //! row here is sent over a real TCP connection to that published address, holding a token
 //! `GetClientToken` minted for an app client of a pool created in this same engine.
@@ -381,15 +382,14 @@ async fn the_published_route_serves_a_pool_minted_token_and_tells_its_refusals_a
     let unlisted_audience_token = granted_token(&emulator, &unlisted_client, &one_scope).await;
     let foreign_issuer_token = granted_token(&emulator, &foreign.client_id, &one_scope).await;
 
-    // The condition every row is about: the pool mints under the address this emulator is served
-    // on, which is NOT the documented form the api's authorizer is configured from — so a gate
-    // that compared the two values as strings could never serve this deployment at all.
+    // The condition every row is about: the pool mints under the issuer AWS documents for it,
+    // which is the name the api's authorizer is configured from — and each pool mints under
+    // an issuer of its own, so the gate tells the two providers apart.
     let issued_by_home = minted_issuer(&read_token);
-    assert_ne!(
+    assert_eq!(
         issued_by_home,
         home.documented_issuer(),
-        "a pool created on a served emulator publishes its issuer at that address, got \
-         {issued_by_home:?}"
+        "a pool mints under the issuer AWS documents for it, got {issued_by_home:?}"
     );
     assert_ne!(
         minted_issuer(&foreign_issuer_token),

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! An IAM OIDC provider reports the issuer it was REGISTERED with, and a provider registered
-//! from the issuer this emulator announces for a user pool therefore reports an address this
-//! emulator answers OIDC discovery on — driven through the whole assembled router.
+//! from the address this emulator publishes a user pool's documents on therefore reports an
+//! address this emulator answers OIDC discovery on — driven through the whole assembled
+//! router.
 //!
 //! Two services and one engine, so this is a router suite: the identity provider is a user
 //! pool of the Amazon Cognito user pools service (signing name `cognito-idp`), which serves
@@ -17,14 +18,14 @@
 //! > does not carry and its path are the registered issuer's, whichever host that is and
 //! > whatever address of this emulator served the call. A relying party DEREFERENCES the
 //! > value — it fetches `<Url>/.well-known/openid-configuration` and then the key set that
-//! > document locates — so a provider registered from the issuer this emulator announces for
-//! > a pool reports a value those documents are served at here.
+//! > document locates — so a provider registered from the address this emulator publishes a
+//! > pool's documents on reports a value those documents are served at here.
 //!
 //! The rows span what the rule generalises over: whether the registered issuer's host is one
-//! AWS publishes an endpoint at, and which form of a user pool's issuer was registered (the
-//! documented regional host, which is what a client configured from AWS's documentation
-//! submits, and the address this emulator announced for the same pool, which is what a client
-//! reading the pool's own record submits).
+//! AWS publishes an endpoint at, and which form of a user pool's locator was registered (the
+//! documented regional host, which is the pool's own issuer and what a client configured from
+//! AWS's documentation submits, and the address this emulator serves the same pool's
+//! documents on, which is what a client reading the pool's own published locator submits).
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason `boot_serve.rs` does.
@@ -236,7 +237,7 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                 );
 
                 // 1. The identity provider: a user pool created through this emulator's
-                //    served address, which is where it publishes its own token issuer.
+                //    served address, which is where it publishes its well-known documents.
                 let created = cognito(
                     &router,
                     SERVED_AUTHORITY,
@@ -246,9 +247,9 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                 .await;
                 let pool_id = as_str("CreateUserPool", &created["UserPool"], "Id");
 
-                // 2. The registrations: the pool's issuer in the form AWS documents for it,
-                //    the same pool's issuer as this emulator announced it, and a third-party
-                //    identity provider nothing here hosts.
+                // 2. The registrations: the pool's own issuer in the form AWS documents for
+                //    it, the address this emulator serves the same pool's documents on, and a
+                //    third-party identity provider nothing here hosts.
                 let rows: [(&str, String, String); 3] = [
                     (
                         "the pool's issuer in AWS's own documented form",
@@ -256,7 +257,7 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                         format!("cognito-idp.{REGION}.amazonaws.com/{pool_id}"),
                     ),
                     (
-                        "the same pool's issuer as this emulator announces it",
+                        "the address this emulator serves the same pool's documents on",
                         format!("https://{SERVED_AUTHORITY}/{pool_id}"),
                         format!("{SERVED_AUTHORITY}/{pool_id}"),
                     ),
@@ -294,10 +295,11 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                     );
                 }
 
-                // 3. The issuer this emulator announces for the pool is an address it
+                // 3. The address this emulator publishes the pool's documents on is one it
                 //    SERVES, so a provider registered from it reports a value a relying party
-                //    dereferences here: the discovery document fetched under it names it and
-                //    locates a key set that is served too.
+                //    dereferences here: the discovery document fetched under it states the
+                //    POOL's own issuer — the documented form, which names the pool rather
+                //    than this process — and locates a key set that is served too.
                 for (case, _issuer, expected) in rows.iter().skip(1).take(1) {
                     let announced = format!("https://{expected}");
                     let discovered =
@@ -308,11 +310,12 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                          this emulator, got {} {}",
                         discovered.status, discovered.text
                     );
+                    let documented = format!("https://cognito-idp.{REGION}.amazonaws.com/{pool_id}");
                     let stated = as_str(case, &discovered.body, "issuer");
                     assert_eq!(
-                        stated, announced,
-                        "case {case:?}: the discovery document must state issuer \
-                         {announced:?}, got {stated:?}"
+                        stated, documented,
+                        "case {case:?}: the discovery document must state the pool's own \
+                         issuer {documented:?}, got {stated:?}"
                     );
                     let jwks_uri = as_str(case, &discovered.body, "jwks_uri");
                     let key_set = fetch(&router, case, &jwks_uri).await;

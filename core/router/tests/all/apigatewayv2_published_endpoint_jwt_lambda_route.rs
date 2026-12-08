@@ -177,9 +177,9 @@ struct Addressing {
     /// the form of the address the minted api announces.
     reaches_only_the_emulator: bool,
     /// The AUTHORITY of the issuer a pool created at [`Addressing::cognito_host`] announces:
-    /// the endpoint of this emulator that create reached, for a client that resolves nothing
-    /// else, and the documented regional host for a client that resolves AWS's own hostnames
-    /// on an emulator served on no port.
+    /// the documented regional host of the pool's Region, which is the pool's own provider
+    /// name and the value `JWTConfiguration$Issuer` records, whatever endpoint the create
+    /// reached.
     issuer_authority: &'static str,
 }
 
@@ -188,14 +188,14 @@ const LOOPBACK_ENDPOINT: Addressing = Addressing {
     cognito_host: "127.0.0.1:45923",
     control_host: "127.0.0.1:45923",
     reaches_only_the_emulator: true,
-    issuer_authority: "127.0.0.1:45923",
+    issuer_authority: "cognito-idp.us-east-1.amazonaws.com",
 };
 const NAMED_LOCAL_ENDPOINT: Addressing = Addressing {
     case: "the same endpoint named by its loopback NAME, on another port",
     cognito_host: "localhost:9297",
     control_host: "localhost:9297",
     reaches_only_the_emulator: true,
-    issuer_authority: "localhost:9297",
+    issuer_authority: "cognito-idp.us-east-1.amazonaws.com",
 };
 const PUBLISHED_REGIONAL_HOSTS: Addressing = Addressing {
     case: "a client that resolves AWS's own hosts: each service's own regional host",
@@ -845,18 +845,16 @@ async fn the_jwt_surface_at(addressing: &Addressing) {
     let admitted_token = access_tokens[0].clone();
     let second_client_token = access_tokens[1].clone();
 
-    // The issuer the pool announces, which is what a relying party composes from the endpoint
-    // it dialled and the pool's id — the documented
-    // `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` (`JWTConfiguration$Issuer`) for
-    // a caller that resolves AWS's own hostnames, and the endpoint itself for a client of this
-    // emulator, which resolves nothing else.
+    // The issuer the pool announces, which names the POOL: the documented
+    // `https://cognito-idp.{region}.amazonaws.com/{userPoolId}` (`JWTConfiguration$Issuer`),
+    // the value a relying party registers, whatever endpoint the create reached.
     let issuer = format!("https://{}/{pool_id}", addressing.issuer_authority);
     let (header, claims) = parts_of(&admitted_token);
     assert_eq!(
         claims.get("iss").and_then(Value::as_str),
         Some(issuer.as_str()),
-        "case {case:?}: the pool's access token must name the issuer the pool announces for \
-         the endpoint it was created through, got {claims}"
+        "case {case:?}: the pool's access token must name the issuer the pool announces, got \
+         {claims}"
     );
     // An ACCESS token names its client in `client_id` rather than in `aud`, which is the
     // audience a JWT authorizer of a user pool matches.

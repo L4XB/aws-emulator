@@ -1046,7 +1046,7 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// Collapse a listing's `Filters` into one entry per filter NAME, holding the values
 /// given for it: a name's values are ORed and the names are ANDed, as `Filters`
 /// documents, so a later match is one pass over the collapsed list rather than a re-scan
-/// of the request per item per name.
+/// of the request per item per name. That match is [`matches_grouped_filters`].
 ///
 /// `allowed_names` is the operation's own filter-name enum (`*_FILTER_NAME_VALUES`).
 /// `Err` carries the reason a request is refused — too many entries, or a name the enum
@@ -1072,6 +1072,28 @@ pub fn grouped_filters<'a>(
         }
     }
     Ok(grouped)
+}
+
+/// Does one listed item match a request's collapsed `Filters`?
+///
+/// `grouped` is what [`grouped_filters`] collapsed the request's `Filters` into, and
+/// `satisfies` is the listing's own table from one filter NAME and one of the values
+/// given for it to whether the item carries that value. The match is the other half of
+/// the rule `grouped_filters` collapses for: an item matches when EVERY name the request
+/// carried is satisfied by AT LEAST ONE of the values given for that name — the values
+/// of one name are ORed and the names are ANDed, as `Filters` documents — so a request
+/// carrying no filter matches every item.
+///
+/// ONE match for every paginated operation, whatever each one pages over and whatever
+/// its own filter-name enum addresses: a listing supplies only its per-item table, so no
+/// two of them can disagree about how a filter list combines.
+pub fn matches_grouped_filters(
+    grouped: &[(&str, Vec<&str>)],
+    mut satisfies: impl FnMut(&str, &str) -> bool,
+) -> bool {
+    grouped
+        .iter()
+        .all(|(name, values)| values.iter().any(|value| satisfies(name, value)))
 }
 
 /// Now, as a modelled timestamp.

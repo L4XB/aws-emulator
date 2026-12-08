@@ -11,7 +11,11 @@
 //! * `MaxResults` bounds one page and `NextToken` resumes exactly where the previous page
 //!   stopped, so the pages of any page size concatenate to the unpaged answer;
 //! * a token this service did not mint is refused as `InvalidNextTokenException`, and a
-//!   filter name outside the modelled enum as `ValidationException`.
+//!   filter name outside the modelled enum as `ValidationException`;
+//! * the one match `crate::state` holds for every paginated listing combines a request's
+//!   filters the same way whatever the listing pages over, so `ListEventTypes`,
+//!   `ListNotificationRules` and `ListTargets` answer the same set for the same request
+//!   shape.
 //!
 //! The harness (`Emulator`, `error_code`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
@@ -419,6 +423,288 @@ async fn an_unmintable_token_or_an_unmodelled_parameter_is_refused() {
             !page.is_empty() && page.len() <= page_size,
             "case \"MaxResults {page_size}\": a bound page size is served, got {body}"
         );
+    }
+}
+
+/// One paginated listing of this service, as this suite drives it: the request path, the
+/// output member its summaries are listed under, and the summary member that identifies
+/// one of them.
+struct Listing {
+    label: &'static str,
+    path: &'static str,
+    member: &'static str,
+    key: &'static str,
+}
+
+/// One row of a listing's filter table: the `Filters` a request carries, and the keys the
+/// listing must select for them, as a SET.
+struct MatchCase {
+    label: &'static str,
+    filters: Value,
+    expected: Vec<String>,
+}
+
+/// The keys one page of `listing` reports for `filters`, sorted so a row names a set
+/// rather than an order (every suite that pins an order does so on its own).
+async fn selected_keys(emulator: &Emulator, listing: &Listing, case: &MatchCase) -> Vec<String> {
+    let label = format!("{} / {}", listing.label, case.label);
+    let body = emulator
+        .ok(
+            &label,
+            listing.path,
+            &json!({ "Filters": case.filters, "MaxResults": 100 }),
+        )
+        .await;
+    assert!(
+        body.get("NextToken").is_none(),
+        "case {label:?}: this suite's listings fit one page of 100, got {body}"
+    );
+    let mut keys: Vec<String> = body
+        .get(listing.member)
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|summary| string(summary, listing.key))
+                .collect()
+        })
+        .unwrap_or_default();
+    keys.sort();
+    keys
+}
+
+/// The catalogued event type ids whose entry satisfies `predicate`, sorted.
+fn catalog_ids_where(
+    predicate: impl Fn(&codestar::state::EventTypeCatalogEntry) -> bool,
+) -> Vec<String> {
+    let mut ids: Vec<String> = codestar::state::EVENT_TYPE_CATALOG
+        .iter()
+        .filter(|entry| predicate(entry))
+        .map(|entry| entry.event_type_id.to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Create one notification rule carrying `event_type_id` and one target, and return its
+/// ARN.
+async fn seed_rule(
+    emulator: &Emulator,
+    label: &str,
+    resource: &str,
+    event_type_id: &str,
+    target_type: &str,
+    target_address: &str,
+) -> String {
+    let created = emulator
+        .ok(
+            label,
+            "/createNotificationRule",
+            &json!({
+                "Name": format!("shared-match-{label}"),
+                "Resource": resource,
+                "DetailType": "BASIC",
+                "EventTypeIds": [event_type_id],
+                "Targets": [{ "TargetType": target_type, "TargetAddress": target_address }],
+            }),
+        )
+        .await;
+    let arn = string(&created, "Arn");
+    assert!(
+        !arn.is_empty(),
+        "case {label:?}: a created rule reports its ARN, got {created}"
+    );
+    arn
+}
+
+/// RULE: a listing combines the `Filters` a request carries the same way whatever it
+/// pages over — the values given for ONE filter name are ORed, DIFFERENT names are ANDed,
+/// and a request carrying no filter selects everything — so one request shape answers the
+/// same set whether it names event types, notification rules or targets.
+///
+/// The rows differ along what the rule generalises over: how many values one name carries,
+/// how many names one request carries, whether the names agree on an item or exclude each
+/// other, and whether the per-item member a name addresses is a scalar of the item or one
+/// of a collection it holds. Each of the three paginated listings is driven over the same
+/// rows, each with the filter names its own enum lists.
+#[tokio::test]
+async fn every_listing_ors_one_names_values_and_ands_different_names() {
+    let emulator = Emulator::new();
+
+    // Two rules, each with its own resource, event type and target, so the rule and
+    // target listings have something for a filter to select from.
+    let repo_a = "arn:aws:codecommit:us-east-1:123456789012:SharedMatchRepoA";
+    let repo_b = "arn:aws:codecommit:us-east-1:123456789012:SharedMatchRepoB";
+    let event_a = "codecommit-repository-pull-request-created";
+    let event_b = "codecommit-repository-comments-on-commits";
+    let topic_a = "arn:aws:sns:us-east-1:123456789012:shared-match-a";
+    let slack_b = "arn:aws:chatbot::123456789012:chat-configuration/awschatbotslack/shared-match-b";
+    let rule_a = seed_rule(&emulator, "a", repo_a, event_a, "SNS", topic_a).await;
+    let rule_b = seed_rule(&emulator, "b", repo_b, event_b, "AWSChatbotSlack", slack_b).await;
+    let both_rules = {
+        let mut arns = vec![rule_a.clone(), rule_b.clone()];
+        arns.sort();
+        arns
+    };
+    let both_targets = {
+        let mut addresses = vec![topic_a.to_string(), slack_b.to_string()];
+        addresses.sort();
+        addresses
+    };
+
+    // `ListEventTypesFilterName` addresses the catalogued service name and resource type,
+    // so a row's expectation is the catalog's own answer for that predicate.
+    let event_types = Listing {
+        label: "ListEventTypes",
+        path: "/listEventTypes",
+        member: "EventTypes",
+        key: "EventTypeId",
+    };
+    let event_type_cases = vec![
+        MatchCase {
+            label: "no filter selects everything",
+            filters: json!([]),
+            expected: catalog_ids_where(|_| true),
+        },
+        MatchCase {
+            label: "one value of one name",
+            filters: json!([{ "Name": "SERVICE_NAME", "Value": "CodeDeploy" }]),
+            expected: catalog_ids_where(|entry| entry.service_name == "CodeDeploy"),
+        },
+        MatchCase {
+            label: "two values of one name are ORed",
+            filters: json!([
+                { "Name": "SERVICE_NAME", "Value": "CodeDeploy" },
+                { "Name": "SERVICE_NAME", "Value": "CodeBuild" },
+            ]),
+            expected: catalog_ids_where(|entry| {
+                entry.service_name == "CodeDeploy" || entry.service_name == "CodeBuild"
+            }),
+        },
+        MatchCase {
+            label: "two names that agree are ANDed",
+            filters: json!([
+                { "Name": "SERVICE_NAME", "Value": "CodeBuild" },
+                { "Name": "RESOURCE_TYPE", "Value": "Project" },
+            ]),
+            expected: catalog_ids_where(|entry| {
+                entry.service_name == "CodeBuild" && entry.resource_type == "Project"
+            }),
+        },
+        MatchCase {
+            // The conjunction the catalog itself answers, so the row stays honest if the
+            // published catalog ever gains an entry both names select.
+            label: "two names that exclude each other select nothing",
+            filters: json!([
+                { "Name": "SERVICE_NAME", "Value": "CodeDeploy" },
+                { "Name": "RESOURCE_TYPE", "Value": "Project" },
+            ]),
+            expected: catalog_ids_where(|entry| {
+                entry.service_name == "CodeDeploy" && entry.resource_type == "Project"
+            }),
+        },
+    ];
+
+    let rules = Listing {
+        label: "ListNotificationRules",
+        path: "/listNotificationRules",
+        member: "NotificationRules",
+        key: "Arn",
+    };
+    let rule_cases = vec![
+        MatchCase {
+            label: "no filter selects everything",
+            filters: json!([]),
+            expected: both_rules.clone(),
+        },
+        MatchCase {
+            label: "one value of one name",
+            filters: json!([{ "Name": "RESOURCE", "Value": repo_a }]),
+            expected: vec![rule_a.clone()],
+        },
+        MatchCase {
+            label: "two values of one name are ORed",
+            filters: json!([
+                { "Name": "RESOURCE", "Value": repo_a },
+                { "Name": "RESOURCE", "Value": repo_b },
+            ]),
+            expected: both_rules.clone(),
+        },
+        MatchCase {
+            // `EVENT_TYPE_ID` addresses one id of the collection the rule holds, where
+            // `RESOURCE` addresses a scalar of it.
+            label: "two names that agree are ANDed",
+            filters: json!([
+                { "Name": "RESOURCE", "Value": repo_a },
+                { "Name": "EVENT_TYPE_ID", "Value": event_a },
+            ]),
+            expected: vec![rule_a.clone()],
+        },
+        MatchCase {
+            label: "two names that exclude each other select nothing",
+            filters: json!([
+                { "Name": "RESOURCE", "Value": repo_a },
+                { "Name": "EVENT_TYPE_ID", "Value": event_b },
+            ]),
+            expected: Vec::new(),
+        },
+    ];
+
+    let targets = Listing {
+        label: "ListTargets",
+        path: "/listTargets",
+        member: "Targets",
+        key: "TargetAddress",
+    };
+    let target_cases = vec![
+        MatchCase {
+            label: "no filter selects everything",
+            filters: json!([]),
+            expected: both_targets.clone(),
+        },
+        MatchCase {
+            label: "one value of one name",
+            filters: json!([{ "Name": "TARGET_TYPE", "Value": "SNS" }]),
+            expected: vec![topic_a.to_string()],
+        },
+        MatchCase {
+            label: "two values of one name are ORed",
+            filters: json!([
+                { "Name": "TARGET_TYPE", "Value": "SNS" },
+                { "Name": "TARGET_TYPE", "Value": "AWSChatbotSlack" },
+            ]),
+            expected: both_targets.clone(),
+        },
+        MatchCase {
+            label: "two names that agree are ANDed",
+            filters: json!([
+                { "Name": "TARGET_TYPE", "Value": "SNS" },
+                { "Name": "TARGET_ADDRESS", "Value": topic_a },
+            ]),
+            expected: vec![topic_a.to_string()],
+        },
+        MatchCase {
+            label: "two names that exclude each other select nothing",
+            filters: json!([
+                { "Name": "TARGET_TYPE", "Value": "SNS" },
+                { "Name": "TARGET_ADDRESS", "Value": slack_b },
+            ]),
+            expected: Vec::new(),
+        },
+    ];
+
+    for (listing, cases) in [
+        (&event_types, &event_type_cases),
+        (&rules, &rule_cases),
+        (&targets, &target_cases),
+    ] {
+        for case in cases {
+            let selected = selected_keys(&emulator, listing, case).await;
+            assert_eq!(
+                selected, case.expected,
+                "case {:?} / {:?}: expected {:?}, got {selected:?}",
+                listing.label, case.label, case.expected
+            );
+        }
     }
 }
 

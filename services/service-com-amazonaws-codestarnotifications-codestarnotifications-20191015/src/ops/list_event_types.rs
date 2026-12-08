@@ -163,7 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Check and collapse the request's filters ONCE: the bound on how many a request
         // may carry, the filter names this operation's own enum lists, and the
         // OR-within-a-name / AND-across-names grouping are the same for every listing
-        // this service serves, so they live in `crate::state`.
+        // this service serves, so they live in `crate::state` — the grouping here and the
+        // match over it below.
         let pairs: Vec<(&str, &str)> = filters
             .iter()
             .map(|filter| (filter.name.as_str(), filter.value.as_str()))
@@ -190,11 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .enumerate()
             .map(|(position, entry)| (position as u64, entry))
             .filter(|(position, _)| *position >= start)
+            // How a collapsed filter list combines — OR within one name, AND across
+            // names — is `crate::state`'s; this operation supplies only the table that
+            // says whether one catalogued entry carries one value of one filter name.
             .filter(|(_, entry)| {
-                grouped.iter().all(|(name, values)| {
-                    values
-                        .iter()
-                        .any(|value| entry_satisfies(entry, name, value))
+                st::matches_grouped_filters(&grouped, |name, value| {
+                    entry_satisfies(entry, name, value)
                 })
             })
             .map(|(position, entry)| {

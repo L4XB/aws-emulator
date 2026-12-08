@@ -100,10 +100,10 @@ pub const DEPLOYMENT_READ_INTERVAL: Duration = Duration::from_secs(15);
 ///
 /// It is NOT what keeps the verdict observable beyond it: the rollout the breaker failed goes
 /// on being REPORTED, with its terminal `rolloutState` and the reason it carries, while the
-/// rollback puts the previous revision back and for one [`DEPLOYMENT_READ_INTERVAL`] after
-/// that replacement is done ([`SupersededDeployment::replaced_due_at`]) — so a client reading
-/// the service at the cadence AWS's own waiter uses still finds the rollout that failed and
-/// why. Stored and compared, never slept on.
+/// rollback puts the previous revision back and for one [`DEPLOYMENT_READ_INTERVAL`] after the
+/// tasks that rollout held are gone ([`SupersededDeployment::replaced_due_at`]) — so a client
+/// reading the service at the cadence AWS's own waiter uses still finds the rollout that failed
+/// and why. Stored and compared, never slept on.
 pub const CIRCUIT_BREAKER_ROLLBACK_SPAN: Duration = Duration::from_secs(3);
 
 /// WHICH failure-detection method a deployment configuration turned on failed a rollout.

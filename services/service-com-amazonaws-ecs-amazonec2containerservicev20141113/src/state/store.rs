@@ -7,6 +7,7 @@
 use super::*;
 mod service_deployment_rollback;
 mod started_rollouts;
+mod superseded_deployments;
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Materialise every lifecycle transition the clock has already made due, as of
@@ -605,38 +606,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .map(|deployment| deployment.arn.clone())
             });
             // A superseded deployment is reported while it is "in the process of being
-            // replaced"; it "has been completely replaced" once it holds no task of its own
-            // AND the rollout that replaced it has either put the task set the service wants
-            // in place or itself reached a terminal rollout state — which is when the
-            // replacement is done rather than a fixed instant after it started
-            // ([`SupersededDeployment::replaced_due_at`]). The pass that first finds that
-            // stamps the instant the entry falls due, so this applies what the clock already
-            // owed whether or not anybody called.
-            let replacement_in_place =
-                rollout.running == service.desired_count && rollout.pending == 0;
-            let rollout_finished = settled.is_some()
-                || rollout_was_completed
-                || service.deployment_rollout_failure.is_some();
-            let completely_replaced: Vec<String> = service
-                .superseded_deployments
-                .iter()
-                .filter(|superseded| {
-                    let tally = self.deployment_tally(&key.0, &superseded.id);
-                    superseded.replaced_due_at.is_none()
-                        && (replacement_in_place || rollout_finished)
-                        && tally.running == 0
-                        && tally.pending == 0
-                })
-                .map(|superseded| superseded.id.clone())
-                .collect();
-            let replaced: Vec<String> = service
-                .superseded_deployments
-                .iter()
-                .filter(|superseded| {
-                    superseded.replaced_due_at.is_some_and(|due| due <= now)
-                })
-                .map(|superseded| superseded.id.clone())
-                .collect();
+            // replaced" and retired once it "has been completely replaced", which is the
+            // instant it holds no task of its own — whatever the rollout replacing it goes
+            // on to do ([`super::superseded_deployments`]).
+            let completely_replaced = self.completely_replaced_deployments(service);
+            let replaced = self.replaced_deployments_due(service, now);
 
             let events = match settled {
                 // The two events the scheduler writes when a rollout reaches its steady
@@ -2763,7 +2737,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // The current rollout, then the deployments it is replacing — which are
                 // reported for as long as they still hold a task of their own
                 // (`Deployment$status`: "ACTIVE: A service deployment that still has
-                // running tasks, but are in the process of being replaced").
+                // running tasks, but are in the process of being replaced"), and are retired
+                // once they hold none ([`SupersededDeployment::replaced_due_at`]).
                 let mut deployments = vec![deployment];
                 deployments.extend(service.superseded_deployments.iter().map(|superseded| {
                     self.superseded_deployment_view(
@@ -2804,7 +2779,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // client diffing the service's revisions across a rollout reads both. Every
                 // count is the one its own deployment holds: the scheduler's committed
                 // count ([`ServiceRecord::scheduled_count`]) and the tasks that deployment
-                // actually has.
+                // actually has. A deployment that has been completely replaced is none of
+                // the service's any more ([`SupersededDeployment::replaced_due_at`]), so the
+                // revision it rolled out stops being reported with it.
                 let mut revisions = vec![ServiceCurrentRevisionSummary {
                     arn: Some(service.service_revision_arn.clone()),
                     requested_task_count: service.scheduled_count,

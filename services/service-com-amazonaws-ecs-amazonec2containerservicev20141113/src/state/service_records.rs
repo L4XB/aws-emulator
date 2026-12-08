@@ -289,16 +289,17 @@ pub struct SupersededDeployment {
     /// "a service deployment that still has running tasks, but are in the process of being
     /// replaced with a new `PRIMARY` deployment", and `INACTIVE` "a deployment that has been
     /// completely replaced" — so the deployment the service reports as replaced is reported
-    /// until the replacement is DONE: it holds no task of its own and the rollout replacing
-    /// it has put the task set the service wants in place (or has itself ended, for one that
-    /// never will). That is what makes the reading this entry exists for observable at all:
-    /// a client watching a rolling update reads the deployment being replaced beside the one
-    /// replacing it for as long as it still holds tasks, and the terminal `rolloutState` a
-    /// replaced rollout ended in — the account of whether it completed or a monitor failed
-    /// it — stays readable until the rollout that took over has the service's tasks, rather
-    /// than for the instant one scheduler pass ran in. The pass that first finds the
-    /// replacement done stamps the instant here, [`Self::reporting_span`] out, so the drop is
-    /// a clock-owed transition like every other: stored and compared, never slept on.
+    /// until the replacement is DONE, which for THIS deployment is the instant it holds no
+    /// task of its own: the tasks that were being replaced are gone, whatever the rollout
+    /// replacing it goes on to do. That is what makes the reading this entry exists for
+    /// observable at all: a client watching a rolling update reads the deployment being
+    /// replaced beside the one replacing it for as long as it still holds tasks, and the
+    /// terminal `rolloutState` a replaced rollout ended in — the account of whether it
+    /// completed or a monitor failed it — stays readable for the span that kind of entry is
+    /// read at ([`Self::reporting_span`]) rather than for the instant one scheduler pass ran
+    /// in. The pass that first finds those tasks gone stamps the instant here, that span out,
+    /// so the drop is a clock-owed transition like every other: stored and compared, never
+    /// slept on.
     pub replaced_due_at: Option<SystemTime>,
 }
 

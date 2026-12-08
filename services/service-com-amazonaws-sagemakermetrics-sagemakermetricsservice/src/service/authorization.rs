@@ -167,7 +167,9 @@ const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
 /// same action on the same resources. So which submitted member carries them is stated here,
 /// per operation, and each is handed to the one reading of it above:
 /// [`trial_component_addressed`] for the component an ingest names, [`referenced_resources`]
-/// for the references a read's queries carry.
+/// for the references a read's queries carry. Nothing of HOW a submitted member is read is
+/// stated here: which key names a member comes from the envelope layer ([`submitted`]), and so
+/// does which shape an element of a batch member is read against ([`submitted_item_text`]).
 ///
 /// A request that addresses no resource of its own — a batch carrying no item at all — is
 /// judged against [`ANY_RESOURCE`], as a query carrying no reference is, so every request this
@@ -202,17 +204,7 @@ pub(crate) fn resources_submitted(
                 .iter()
                 .take(crate::state::MAX_ITEMS_PER_REQUEST)
                 .map(|query| {
-                    // A query that is not an object carries no reference, exactly as one
-                    // leaving the member out does.
-                    if query.is_object() {
-                        submitted_text(
-                            crate::ops::types::METRIC_QUERY_SCHEMA,
-                            query,
-                            RESOURCE_ARN_MEMBER,
-                        )
-                    } else {
-                        ""
-                    }
+                    submitted_item_text(METRIC_QUERIES_MEMBER, query, RESOURCE_ARN_MEMBER)
                 }),
         ),
         // Unreachable while the mapping above names the keys this service serves, and a key it
@@ -233,6 +225,30 @@ fn submitted_text<'a>(
     submitted(shape, members, member_name)
         .and_then(::service_common::ordered_json::Document::text)
         .unwrap_or_default()
+}
+
+/// The text one ELEMENT of the submitted batch member spelled `member_name` carries for the
+/// member of its ITEM shape spelled `item_member_name`, and no text at all when it carries
+/// none there — which [`referenced_resources`] reads as the element naming no resource.
+///
+/// Which shape an element is read against is the envelope layer's one pairing of a batch
+/// member to its item shape (`crate::service::envelope::item_schema`), for the same reason the
+/// other half of this reading goes through that layer ([`submitted`]): this decision has to be
+/// taken on the values the layer that answers the request judges and the operation receives,
+/// so a renamed member or a remodelled item moves both readings or neither.
+///
+/// An element that is not an object carries no member's value, exactly as one leaving the
+/// member out does — and so does an element of a member no item shape is paired to.
+fn submitted_item_text<'a>(
+    member_name: &str,
+    element: &'a ::service_common::ordered_json::Document,
+    item_member_name: &str,
+) -> &'a str {
+    if !element.is_object() {
+        return "";
+    }
+    super::envelope::item_schema(member_name)
+        .map_or("", |item| submitted_text(item, element, item_member_name))
 }
 
 /// The value the request carried for the member of `shape` spelled `member_name`, read

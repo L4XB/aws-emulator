@@ -192,7 +192,15 @@ enum Refusal {
 /// A member `Schema` carries its target's KIND but not its target's schema, so the pairing
 /// is stated here — which is what lets a value nested in a batch item be read against the
 /// shape it is bound to, as the recorded refusal of a data point's `Value` requires.
-fn item_schema(member_name: &str) -> Option<&'static Schema> {
+///
+/// The ONE statement of it in this crate: every pass that reads a value out of a submitted
+/// element asks here which shape that element is read against — the unreadable-value walk of
+/// this layer ([`unreadable_in_items`]) and the pass that reads the resources a submitted
+/// batch addresses (`crate::service::authorization::resources_submitted`), whose other half
+/// already goes through this layer's one reading of a submitted member ([`submitted_value`]).
+/// So a renamed member, or a model that moves an item shape, cannot move one reading without
+/// the other.
+pub(super) fn item_schema(member_name: &str) -> Option<&'static Schema> {
     match member_name {
         "MetricQueries" => Some(crate::ops::types::METRIC_QUERY_SCHEMA),
         "MetricData" => Some(crate::ops::types::RAW_METRIC_DATA_SCHEMA),

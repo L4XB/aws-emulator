@@ -164,6 +164,19 @@ fn num_results_past(max: usize) -> String {
     )
 }
 
+/// The refusal for a member of the request's `promotions` entry that the request left out:
+/// the member path — spelled as the boundary spells the same member's path — and the
+/// requirement an absent member broke, and no byte of the promotion the caller sent. The
+/// same constraint-clause dialect [`num_results_past`] states, which is the one dialect this
+/// service answers a handler-checked requirement in
+/// (`constraint_clause_value_withholding.rs` owns that rule).
+fn absent_promotion_member(member: &str) -> String {
+    format!(
+        "Value at 'promotions.1.member.{member}' failed to satisfy constraint: Member must \
+         not be null"
+    )
+}
+
 /// `base` with every member of `patch` set on it.
 fn merged(base: &Value, patch: &Value) -> Value {
     let mut body = base.clone();
@@ -324,17 +337,17 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 RequestOnly {
                     case: "a promotion with no name",
                     members: json!({ "promotions": promotion_without("name") }),
-                    refusal: "promotions[0].name is required.".to_string(),
+                    refusal: absent_promotion_member("name"),
                 },
                 RequestOnly {
                     case: "a promotion with no percentPromotedItems",
                     members: json!({ "promotions": promotion_without("percentPromotedItems") }),
-                    refusal: "promotions[0].percentPromotedItems is required.".to_string(),
+                    refusal: absent_promotion_member("percentPromotedItems"),
                 },
                 RequestOnly {
                     case: "a promotion with no filterArn",
                     members: json!({ "promotions": promotion_without("filterArn") }),
-                    refusal: "promotions[0].filterArn is required.".to_string(),
+                    refusal: absent_promotion_member("filterArn"),
                 },
             ],
         ),

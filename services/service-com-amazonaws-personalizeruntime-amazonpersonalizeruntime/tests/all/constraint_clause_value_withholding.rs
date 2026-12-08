@@ -100,6 +100,22 @@ fn at_least(bound: usize) -> String {
     format!("Member must have value greater than or equal to {bound}")
 }
 
+/// The framework's requirement sentence for a member the request left out, which is what a
+/// clause about a member a HANDLER of this service requires states — the same sentence the
+/// boundary answers for a member the model marks `@required`
+/// (`aws_smithy_schema_server::ViolationKind::MissingRequiredMember`).
+const ABSENT_MEMBER: &str = "Member must not be null";
+
+/// A well-formed filter ARN, for a promotion row whose subject is some OTHER member. The
+/// registry does not hold it, which no row here reaches: a promotion member the request
+/// left out is settled before anything is resolved.
+const FILTER: &str = "arn:aws:personalize:us-east-1:000000000000:filter/promo";
+
+/// The name a promotion row that is not about `Promotion$name` carries. Deliberately no
+/// substring of the member path a clause names, so a row asserting it is not quoted back
+/// cannot pass or fail on the path instead.
+const PROMOTION_NAME: &str = "seasonal-sale";
+
 /// One refused request: the member path its clause has to name, the requirement that clause
 /// has to state, the error code the channel answers with, and the bytes the request carried
 /// at that member — none of which the message may state.
@@ -121,8 +137,9 @@ const HANDLER: &str = "InvalidInputException";
 /// Every constraint class of this service that a request can break, on both sides of the
 /// boundary: the modelled `@range` minimum of `numResults`, the documented maximum of the
 /// same member on two operations and under the lower maximum a metadata request gets, the
-/// documented `metadataColumns` key, its documented column cap, and a column the resolved
-/// Items dataset does not carry.
+/// documented `metadataColumns` key, its documented column cap, a column the resolved
+/// Items dataset does not carry, and each member of a `promotions` entry a promoted subset
+/// cannot be defined without.
 fn rows() -> Vec<Clause> {
     let past_the_cap = column_names(MAX_METADATA_COLUMNS + 1);
     let far_past_the_cap = column_names(MAX_METADATA_COLUMNS + 3);
@@ -272,6 +289,49 @@ fn rows() -> Vec<Clause> {
                 far_past_the_cap.clone(),
             ]
             .concat(),
+        },
+        Clause {
+            case: "a promotion the request gave no name for",
+            route: RECOMMENDATIONS,
+            body: json!({
+                "campaignArn": CAMPAIGN_USER,
+                "userId": "user-1",
+                "promotions": [{ "percentPromotedItems": 50, "filterArn": FILTER }],
+            }),
+            member: "promotions.1.member.name",
+            requirement: ABSENT_MEMBER.to_string(),
+            code: HANDLER,
+            // An absent member submitted no bytes; the promotion's OTHER members are not
+            // what the clause is about, and the row below pins that none of them is quoted.
+            submitted: Vec::new(),
+        },
+        Clause {
+            case: "a promotion the request gave no percentPromotedItems for",
+            route: RECOMMENDATIONS,
+            body: json!({
+                "campaignArn": CAMPAIGN_USER,
+                "userId": "user-1",
+                "promotions": [{ "name": PROMOTION_NAME, "filterArn": FILTER }],
+            }),
+            member: "promotions.1.member.percentPromotedItems",
+            requirement: ABSENT_MEMBER.to_string(),
+            code: HANDLER,
+            // The members the promotion DID carry: none of them is the member the clause
+            // names, so none of them may appear in it either.
+            submitted: vec![PROMOTION_NAME.to_string(), FILTER.to_string()],
+        },
+        Clause {
+            case: "a promotion the request gave no filterArn for",
+            route: RECOMMENDATIONS,
+            body: json!({
+                "campaignArn": CAMPAIGN_USER,
+                "userId": "user-1",
+                "promotions": [{ "name": PROMOTION_NAME, "percentPromotedItems": 50 }],
+            }),
+            member: "promotions.1.member.filterArn",
+            requirement: ABSENT_MEMBER.to_string(),
+            code: HANDLER,
+            submitted: vec![PROMOTION_NAME.to_string()],
         },
         Clause {
             case: "a metadataColumns column the resolved Items dataset does not carry",

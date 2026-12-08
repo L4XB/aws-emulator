@@ -15,7 +15,11 @@
 //!    read nothing else ("The map key is `ITEMS`", "The maximum number of columns you
 //!    can provide is 10" — see [`crate::state::requested_metadata_columns`]), with the
 //!    column cap settled in front of `numResults` because its bound is read off the same
-//!    map, and the `promotions` members a promoted subset cannot be defined without.
+//!    map, and the `promotions` members a promoted subset cannot be defined without. Each
+//!    of them is a requirement measured against ONE request member, so each is stated as
+//!    this service's one constraint clause, naming that member by the path the boundary
+//!    names it by (see [`crate::state::Denied::constraint`] and
+//!    [`crate::state::Denied::absent`]).
 //! 2. **Resolve the resource.** Exactly one of `campaignArn` / `recommenderArn`
 //!    identifies what to recommend from; a value that names no resource after that
 //!    member's own resource type references nothing the registry could hold, which is
@@ -596,12 +600,40 @@ struct RequestedPromotion<'a> {
     filter_values: Option<&'a std::collections::HashMap<String, String>>,
 }
 
+/// The list member a promotion arrives on, as the API spells it.
+const PROMOTIONS_PATH: &str = "promotions";
+
+/// The position (0-BASED) of the entry of that list a request's promotion is: at most one
+/// promotion can arrive (`PromotionList` is modelled `len 0..1`), so it is the first.
+const PROMOTION_POSITION: usize = 0;
+
+/// The path a clause about the member `member` of the request's promotion names: the list
+/// member, the entry's position and the member inside it, spelled by the framework's own
+/// path speller ([`::service_common::validation::element_member_path`]).
+///
+/// So a requirement THIS handler measures such a member against names it exactly as the
+/// boundary's clause about the same member does — the boundary refuses a promotion whose
+/// `name` is outside its modelled `@pattern` naming `promotions.1.member.name`, and a
+/// clause about that same member from here reads the same path.
+fn promotion_member_path(member: &str) -> String {
+    ::service_common::validation::element_member_path(PROMOTIONS_PATH, PROMOTION_POSITION, member)
+}
+
+/// The refusal for a member of the request's promotion the request left out: the one
+/// constraint clause this service states for a requirement a handler measured a request
+/// member against ([`Denied::absent`]), naming that member by the path above.
+fn absent_promotion_member(member: &str) -> GetRecommendationsError {
+    deny(Denied::absent(&promotion_member_path(member)))
+}
+
 /// Read the request's promotion, if it carries one, from the REQUEST alone.
 ///
 /// `PromotionList` is modelled `len 0..1`, so at most one promotion can arrive. A
 /// promotion without a name, a percentage or a filter defines no promoted subset at
-/// all, which is a refusal naming the member — and one that needs nothing but the
-/// request, so it is settled before the campaign or recommender is resolved.
+/// all, which is a requirement this handler measures that member against — so it is the
+/// constraint clause naming the member ([`absent_promotion_member`]) — and one that needs
+/// nothing but the request, so it is settled before the campaign or recommender is
+/// resolved.
 fn requested_promotion(
     promotions: Option<&[Promotion]>,
 ) -> Result<Option<RequestedPromotion<'_>>, GetRecommendationsError> {
@@ -609,13 +641,13 @@ fn requested_promotion(
         return Ok(None);
     };
     let Some(name) = registry::present(promotion.name.as_deref()) else {
-        return Err(invalid("promotions[0].name is required."));
+        return Err(absent_promotion_member("name"));
     };
     let Some(percent) = promotion.percent_promoted_items else {
-        return Err(invalid("promotions[0].percentPromotedItems is required."));
+        return Err(absent_promotion_member("percentPromotedItems"));
     };
     let Some(filter_arn) = registry::present(promotion.filter_arn.as_deref()) else {
-        return Err(invalid("promotions[0].filterArn is required."));
+        return Err(absent_promotion_member("filterArn"));
     };
     Ok(Some(RequestedPromotion {
         name,
@@ -649,7 +681,7 @@ fn bind_promotion(
         )
         .map_err(deny)?
     else {
-        return Err(invalid("promotions[0].filterArn is required."));
+        return Err(absent_promotion_member("filterArn"));
     };
     Ok(Some(PreparedPromotion {
         name: requested.name.to_string(),

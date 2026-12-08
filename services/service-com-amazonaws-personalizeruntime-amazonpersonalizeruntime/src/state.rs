@@ -820,6 +820,30 @@ impl Denied {
         ))
     }
 
+    /// The refusal for a member a HANDLER requires the request to carry and the request
+    /// left out.
+    ///
+    /// Being present is one more requirement this plane measures a request member against,
+    /// so it is the same statement about the same member as every other handler-checked
+    /// requirement and goes through the same clause ([`Denied::constraint`]): the member
+    /// path, and the requirement half the framework words for an absent member — the very
+    /// sentence the BOUNDARY answers for a member the model marks `@required`. So a member
+    /// whose modelled constraint the boundary refuses and whose presence a handler requires
+    /// comes back in ONE dialect either way.
+    ///
+    /// `member_path` is the path the framework's own walk spells for that member, which for
+    /// a member of a list ENTRY is
+    /// [`::service_common::validation::element_member_path`] — the boundary's spelling of
+    /// the same position, so the two cannot name one member two ways.
+    pub fn absent(member_path: &str) -> Self {
+        Self::constraint(
+            member_path,
+            &::service_common::validation_message::requirement(
+                ViolationKind::MissingRequiredMember,
+            ),
+        )
+    }
+
     /// The refusal for a well-formed resource ARN the registry cannot resolve to an
     /// ACTIVE campaign, recommender or filter.
     ///

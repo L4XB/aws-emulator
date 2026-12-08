@@ -11,6 +11,25 @@
 
 use super::*;
 
+impl Failure {
+    /// Whether this failure is the PAYLOAD QUOTA being breached, which is one of the two
+    /// things that ENDS the execution wherever in a definition it is raised (the other
+    /// being [`RUNTIME_ERROR`], which this does not answer for: what the callers below
+    /// read off it is the quota).
+    ///
+    /// The bytes a state's input or output may carry are a fixed service limit
+    /// ([`MAX_PAYLOAD_BYTES`]) rather than an outcome of the state's work, so a document
+    /// past it is not a failure a definition handles or reports: no `Retry` re-runs the
+    /// state and no `Catch` — the state's own, the one on the `Map` state whose iteration
+    /// breached it, or the one on the state enclosing that — takes it over
+    /// ([`errors_match`]), and the composite states it travels out through record no
+    /// outcome and no stop of their own for it ([`Interpreter::abort_units`]), so the
+    /// execution's own failure follows the last event the breaching state wrote.
+    pub(super) fn is_payload_quota_breach(&self) -> bool {
+        self.error.as_deref() == Some(DATA_LIMIT_ERROR)
+    }
+}
+
 /// A retrier's numeric member, when it is a finite, non-negative number.
 ///
 /// A member that is absent, is not a number, or is negative or non-finite leaves the
@@ -307,11 +326,21 @@ pub(crate) fn errors_match_any(entry: &Map<String, Value>, errors: &[&str]) -> b
 
 /// Whether a retrier's or catcher's `ErrorEquals` names `error`.
 ///
-/// "States.ALL — A wildcard that matches any known error name", with one documented
-/// exception: "A States.Runtime error isn't retriable, and will always cause the
+/// "States.ALL — A wildcard that matches any known error name", with the exception the
+/// language documents: "A States.Runtime error isn't retriable, and will always cause the
 /// execution to fail. A retry or catch on States.ALL won't catch States.Runtime
 /// errors." A definition that names `States.Runtime` itself does not catch it
 /// either, because it is not an error the execution can recover from.
+///
+/// [`DATA_LIMIT_ERROR`] is the other name no entry can take over, which is RECORDED
+/// behaviour rather than a sentence the language writes: the bytes a state's input or
+/// output may carry are a fixed, non-adjustable service limit, so a document past it is
+/// the SERVICE refusing to carry the execution's data rather than the state's work
+/// reporting an error — a definition can neither re-run its way under the limit nor carry
+/// on past it, and a run that breaches it ends there, however the state, the `Map`
+/// iteration around it or the state enclosing that names the error
+/// ([`Failure::is_payload_quota_breach`]). One reading for every raise site of that one
+/// quota, because one limit is what every one of them measured against.
 ///
 /// [`TASK_FAILED_ERROR`] is the OTHER wildcard the language documents: "States.TaskFailed
 /// […] When used in a retry or catch, States.TaskFailed acts as a wildcard that matches
@@ -322,7 +351,7 @@ pub(crate) fn errors_match_any(entry: &Map<String, Value>, errors: &[&str]) -> b
 /// take over, under EITHER of the names the language states for that closure
 /// ([`task_closure_errors`]): a heartbeat window that lapsed is a `States.Timeout` too.
 pub(super) fn errors_match(entry: &Map<String, Value>, error: &str) -> bool {
-    if error == RUNTIME_ERROR {
+    if error == RUNTIME_ERROR || error == DATA_LIMIT_ERROR {
         return false;
     }
     let timeout = error == TIMEOUT_ERROR || error == HEARTBEAT_TIMEOUT_ERROR;

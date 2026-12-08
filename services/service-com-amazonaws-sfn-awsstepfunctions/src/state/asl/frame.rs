@@ -112,8 +112,15 @@ impl Interpreter<'_> {
         });
         // The state has FAILED, which it records once: here, after the last attempt its
         // `Retry` made. A state one of whose branches SUSPENDED has reached no outcome
-        // at all and records neither event.
-        if outcome.is_err() && !self.suspended_in_a_branch() {
+        // at all and records neither event, and a document past the payload quota is no
+        // outcome of this state either: that limit is the service's own and ends the
+        // execution where it was breached ([`Failure::is_payload_quota_breach`]).
+        if outcome
+            .as_ref()
+            .err()
+            .is_some_and(|failure| !failure.is_payload_quota_breach())
+            && !self.suspended_in_a_branch()
+        {
             self.push(super::super::EVENT_PARALLEL_STATE_FAILED, name, end);
         }
         match outcome {

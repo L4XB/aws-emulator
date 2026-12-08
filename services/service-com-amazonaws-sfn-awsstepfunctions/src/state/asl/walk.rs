@@ -507,8 +507,18 @@ impl Interpreter<'_> {
         match ran {
             Ok(step) => Ok(step),
             Err(fault) => {
+                // Whether the document that outgrew what a state may carry is THIS
+                // state's own: the quota sentence names no producer until the state that
+                // produced the document names itself in it ([`produced_by_state`]), so a
+                // failure travelling out of a nested iteration or branch already names
+                // another state and is none of this state's expressions.
+                let own_document = fault
+                    .failure
+                    .cause
+                    .as_deref()
+                    .is_some_and(is_unnamed_producer);
                 let fault = diagnosed(name, entered, fault);
-                self.push_evaluation_failure(name, state, &fault, from);
+                self.push_evaluation_failure(name, state, &fault, from, own_document);
                 Err(fault)
             }
         }
@@ -529,7 +539,11 @@ impl Interpreter<'_> {
     /// could not be evaluated carries ([`QUERY_EVALUATION_ERROR`]), and the document a
     /// JSONATA state's own expressions BUILT outgrowing what a state may carry, which
     /// is that state's template failing under the language's data-limit name
-    /// ([`DATA_LIMIT_ERROR`]) rather than under the other one.
+    /// ([`DATA_LIMIT_ERROR`]) rather than under the other one. `own_document` is whether
+    /// the document that outgrew the limit is this state's own: the quota is breached by
+    /// the state that ASSEMBLED the document, so one a nested iteration or branch
+    /// breached is no expression of the state it travels out through, whichever language
+    /// that state is written in.
     ///
     /// ONE event per failure, written for the state the expression is written IN, and
     /// written WHERE the evaluation failed: an expression is evaluated before the work
@@ -546,6 +560,7 @@ impl Interpreter<'_> {
         state: &Map<String, Value>,
         fault: &Fault,
         from: usize,
+        own_document: bool,
     ) {
         // The events of a Distributed Map's item are the child workflow execution's and
         // are not kept ([`Interpreter::unheld`]), so there is no list of its own to
@@ -557,7 +572,7 @@ impl Interpreter<'_> {
         }
         let expression_failure = match fault.failure.name() {
             QUERY_EVALUATION_ERROR => true,
-            DATA_LIMIT_ERROR => self.language_of(state).ok() == Some(JSONATA),
+            DATA_LIMIT_ERROR => own_document && self.language_of(state).ok() == Some(JSONATA),
             _ => false,
         };
         if !expression_failure {
@@ -901,8 +916,41 @@ impl Interpreter<'_> {
     /// `result` is what the state's own work produced, and `None` for a state that
     /// produces none and carries its input through (a `Pass`, a `Wait`, a `Choice`, a
     /// `Succeed`).
+    ///
+    /// The document is held to what a state's output may carry HERE, where the state
+    /// assembles it: the quota is breached by the assembly rather than by the transition
+    /// after it, so the state never reaches the event it would have been left by and the
+    /// execution ends at the state's own entry ([`Failure::is_payload_quota_breach`]). The
+    /// quota sentence names the state being executed, which is the one that produced the
+    /// document ([`produced_by_state`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn produced(
+        &mut self,
+        state: &Map<String, Value>,
+        language: &'static str,
+        raw: &Value,
+        effective: &Value,
+        result: Option<Value>,
+        context: &Value,
+        with_selector: bool,
+    ) -> Result<Value, Failure> {
+        let value = self.assembled_output(
+            state,
+            language,
+            raw,
+            effective,
+            result,
+            context,
+            with_selector,
+        )?;
+        measure_payload(&value, UNNAMED_PRODUCER)?;
+        Ok(value)
+    }
+
+    /// [`Interpreter::produced`]'s own work: the document the state's output-side data
+    /// flow builds, before it is held to what a state's output may carry.
+    #[allow(clippy::too_many_arguments)]
+    fn assembled_output(
         &mut self,
         state: &Map<String, Value>,
         language: &'static str,
@@ -4029,6 +4077,13 @@ impl Interpreter<'_> {
     /// aborted beside them. A state whose own WORK reported what became of it, and one
     /// that left, ended its turn and records nothing here.
     ///
+    /// The STOPS are reported for a failure a definition could have handled. A document
+    /// past the payload quota is not one of those: that limit is the service's own and
+    /// ends the execution where it was breached ([`Failure::is_payload_quota_breach`]), so
+    /// nothing it caught in flight records a stop of its own and the execution's failure
+    /// follows the entry of the state that breached it. The CUT is applied for it all the
+    /// same, because the run ended at `when` whatever ended it.
+    ///
     /// Each event is judged BY ITS OWN INSTANT rather than by its place in the list,
     /// because a unit's events are not always in clock order: a `Parallel` branch that
     /// runs a `Map` state records the `Map`'s iterations interleaved with each other by
@@ -4056,6 +4111,11 @@ impl Interpreter<'_> {
         // failure that cancelled it.
         let mut dropped: BTreeSet<usize> = BTreeSet::new();
         let mut stopped: Vec<Step> = Vec::new();
+        // Whether the units this failure stopped report a stop at all, which the quota
+        // the service itself refuses to carry a document past does not.
+        let records_stops = failure
+            .as_deref()
+            .is_none_or(|failure| !failure.is_payload_quota_breach());
         // The states whose work this walk is still HOLDING the record of: the task a
         // worker was handed ([`ScheduledActivity`]), the job a state parked at and the
         // ones a failure has already abandoned ([`ParkedJob`]). Stopping work somebody
@@ -4088,9 +4148,13 @@ impl Interpreter<'_> {
             // that FAILED included: a state whose own expression could not be evaluated
             // recorded nothing about work it never began ([`ends_a_state_turn`]), so the
             // failure left it in flight exactly as it left the work of the units it
-            // stopped.
+            // stopped. A failure that records no stop at all is not asked.
             let mut open: Vec<Open> = Vec::new();
-            for step in kept.iter().filter_map(|index| self.steps.get(*index)) {
+            for step in kept
+                .iter()
+                .filter(|_| records_stops)
+                .filter_map(|index| self.steps.get(*index))
+            {
                 if let Some(entered) = step.event_type.strip_suffix(STATE_ENTERED) {
                     open.push(Open::State {
                         state_type: entered,

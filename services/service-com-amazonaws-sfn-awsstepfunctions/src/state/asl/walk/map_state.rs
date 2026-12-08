@@ -340,8 +340,14 @@ impl Interpreter<'_> {
             (outcome, end)
         });
         // The state has FAILED, which it records once: here, after the last attempt its
-        // `Retry` made.
-        if outcome.is_err() {
+        // `Retry` made. A document past the payload quota is not a failure of the STATE:
+        // the limit is the service's own and ends the execution where it was breached
+        // ([`Failure::is_payload_quota_breach`]), so the state records nothing for it.
+        if outcome
+            .as_ref()
+            .err()
+            .is_some_and(|failure| !failure.is_payload_quota_breach())
+        {
             self.push(crate::state::EVENT_MAP_STATE_FAILED, name, end);
         }
         // Or one of this state's items is waiting at an activity task of its own: the

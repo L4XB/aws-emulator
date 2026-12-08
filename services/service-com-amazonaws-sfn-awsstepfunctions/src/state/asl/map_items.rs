@@ -567,11 +567,18 @@ impl Interpreter<'_> {
             // The event the enclosing execution records for an iteration it stepped
             // through; a DISTRIBUTED item's outcome is its CHILD execution's own, which
             // the Map Run reports rather than the parent's history ([`ChildHistory`]).
-            if iteration.history.is_none() {
-                let outcome_event = match &branch.outcome {
-                    Ok(_) => super::super::EVENT_MAP_ITERATION_SUCCEEDED,
-                    Err(_) => super::super::EVENT_MAP_ITERATION_FAILED,
-                };
+            //
+            // A document past the payload quota is NO outcome of the iteration: the
+            // limit is the service's own and ends the execution where it was breached
+            // ([`Failure::is_payload_quota_breach`]), so the iteration records nothing for it
+            // and the execution's own failure follows the entry of the state whose
+            // document breached it.
+            let outcome_event = match &branch.outcome {
+                Ok(_) => Some(super::super::EVENT_MAP_ITERATION_SUCCEEDED),
+                Err(failure) if failure.is_payload_quota_breach() => None,
+                Err(_) => Some(super::super::EVENT_MAP_ITERATION_FAILED),
+            };
+            if let Some(outcome_event) = outcome_event.filter(|_| iteration.history.is_none()) {
                 self.push_detailed(outcome_event, plan.name, branch.end, iteration_details(index));
             }
             if let Some(unit) = tallied.units.get_mut(unit) {

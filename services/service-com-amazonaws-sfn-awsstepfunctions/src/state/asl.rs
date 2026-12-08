@@ -283,7 +283,8 @@ pub const RUNTIME_ERROR: &str = "States.Runtime";
 const CHILD_START_RESOURCE: &str = "arn:aws:states:::states:startExecution";
 
 /// The ASL predefined error name for a payload that outgrew what a state may carry
-/// ("States.DataLimitExceeded").
+/// ("States.DataLimitExceeded"). It is TERMINAL exactly as [`RUNTIME_ERROR`] is
+/// ([`Failure::is_payload_quota_breach`]).
 pub const DATA_LIMIT_ERROR: &str = "States.DataLimitExceeded";
 
 /// The ASL predefined error name for a `ResultPath` that is not a reference path this

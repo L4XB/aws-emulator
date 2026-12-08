@@ -88,3 +88,32 @@ that core change is outstanding.
    retry loop never ends.
 4. From inside the emulator process, open a session on the same two addresses and round-trip a row:
    it is served (`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/db_instance_sql_connectivity.rs`).
+
+## Resolution
+
+The replay client DOES reach the published pair. Replaying `rds.rds-sql-connectivity-postgres-mysql`
+against this checkout passes: both instances report `available`, the client dials the published
+`Endpoint.Address`/`Endpoint.Port` of each and completes its `SELECT 1` and CREATE TABLE / upsert /
+SELECT round trip, so this report's one key is answered. The "Blocked by" claim above was wrong about
+the platform rather than about the emulator: a resource listener bound on this machine's loopback at
+an OS-assigned port is dialable from the replay client (the same was measured for MailManager's SMTP
+socket in
+`issues/things-that-now-work/20261204T234216Z-mailmanager-ingress-endpoint-arecord-is-published-as-the.md`),
+so no core change is needed for a client on the machine the emulator runs on.
+
+What was nonetheless corrected under the rule this report cites — a published endpoint has to be an
+address the CALLER can route to — is the other bind form. An address published for a data plane
+served on a core listener is now read as an address that socket accepts a connection at AND one the
+caller can route to: the single address the core bound the socket on, and, for a bind that took every
+address of the machine (`0.0.0.0`, `::`, which a container deployment sets), the address the caller
+reached this emulator at, always on the port the core assigned that listener
+(`service_common::data_plane_addressing::published_listener_authority`, read through
+`crate::state::data_plane::published_listener_address`). Before, a wildcard bind published the
+caller's own loopback — reaching nothing of this emulator — to every caller, for every DB instance,
+DB cluster, cluster member, DB cluster endpoint, DB proxy and proxy endpoint this service publishes,
+while a resource whose plane is served as an AWS API already published the reached address
+(`crate::state::api_plane_endpoint`). The published authority is recorded beside the bound one in the
+register an in-process client dials through, so the pair a client is handed answers at either end.
+Covered by `tests/all/published_endpoint_against_the_reached_address.rs` and the tables beside the
+two readings.
+

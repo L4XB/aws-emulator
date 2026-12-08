@@ -161,10 +161,11 @@ pub mod pg_sessions;
 /// answered with.
 pub mod pg_type_limits;
 pub mod pg_wire;
-/// WHERE a listener the core opened is PUBLISHED: the address it says that listener is
-/// dialable at, which is the host every endpoint member of this service carries.
+/// WHERE a listener the core opened is PUBLISHED: an address that socket accepts a connection
+/// at and the caller that is handed it can route to, which is the host every endpoint member of
+/// this service carries.
 mod published_address;
-pub(crate) use published_address::published_listener_address;
+pub(crate) use published_address::{published_listener_address, reached_publishing_address};
 /// WHAT a client authenticates to a DB PROXY with, where that proxy's `Auth` requires IAM
 /// authentication of connections to it, and whether the principal behind its token may
 /// connect as the database user it names.
@@ -323,13 +324,29 @@ pub(crate) fn secure_transport_in_force(
 /// modelled `Endpoint` reports for an instance that has one.
 #[derive(Debug, Clone)]
 pub struct ServedEndpoint {
-    /// The host the core says the listener is dialable at, which is the host this service
-    /// publishes for it ([`published_listener_address`]).
+    /// The host this service publishes for the listener, which is a host that listener
+    /// accepts a connection at and the caller that was handed it can route to
+    /// ([`published_listener_address`]).
     pub host: String,
     /// The port the core assigned it. The port a request ASKED for (`Port`,
     /// `DBPortNumber`) is kept on the record as the instance's configured port, but the
     /// core owns the port range, so the published port is the one a client can reach.
     pub port: i32,
+}
+
+impl ServedEndpoint {
+    /// The `host:port` a client composes out of this pair — the one address it dials — with an
+    /// IPv6 host bracketed as RFC 3986 requires.
+    ///
+    /// `None` for a pair whose port is no port a socket is reached on, which is no address to
+    /// dial at all.
+    #[must_use]
+    pub fn authority(&self) -> Option<String> {
+        let port = u16::try_from(self.port).ok()?;
+        Some(::service_common::data_plane_addressing::host_port_authority(
+            &self.host, port,
+        ))
+    }
 }
 
 /// One DB instance's engine endpoint: the live listener, the database behind it, and the
@@ -794,6 +811,11 @@ pub struct EngineEndpointPlan {
     /// has no request context of its own, and this is what the engine's log lines are
     /// delivered to CloudWatch Logs over ([`log_export`]).
     pub callback: ::smithy_server_runtime::EmbeddedEmulator,
+    /// The address the request that opens this endpoint REACHED this emulator at
+    /// ([`reached_publishing_address`]), which is the address published for a bind that took
+    /// every address of the machine and names none ([`published_listener_address`]). `None`
+    /// for a caller that reached this emulator at no address of its own.
+    pub reached: Option<String>,
 }
 
 /// Open the engine endpoint `plan` describes, and the resource's READ-ONLY endpoint where it
@@ -827,6 +849,7 @@ pub async fn open_engine_endpoint<Eng: Send + Sync + 'static>(
         reader,
         storage,
         callback,
+        reached,
     } = plan;
     let listeners = shared_engine(engine)
         .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?
@@ -919,21 +942,38 @@ pub async fn open_engine_endpoint<Eng: Send + Sync + 'static>(
         Some((listener, plane)) => (Some(listener), Some(plane)),
         None => (None, None),
     };
+    // WHERE each of these listeners is published, which is the pair the caller that opened
+    // this endpoint puts in a connection string ([`published_listener_address`]).
+    let published = published_listener_address(&listener, reached.as_deref());
+    let published_reader = reader_listener
+        .as_ref()
+        .map(|listener| published_listener_address(listener, reached.as_deref()));
     // The addresses are now ones this emulator SERVES: each is recorded as the address its
-    // own plane answers at, and the records are withdrawn with the listeners themselves.
+    // own plane answers at, and the records are withdrawn with the listeners themselves. The
+    // PUBLISHED authority is recorded beside the bound one — they differ under the bind that
+    // took every address of the machine, which is published as the address the caller reached
+    // this emulator at — so an in-process client that dials the very pair the control plane
+    // handed it reaches this endpoint rather than an address nothing answers at.
     let dialable: Vec<::service_common::dialable_data_planes::OpenedPlanes> = [
-        Some((&listener, &writing)),
-        reader_listener.as_ref().zip(reading.as_ref()),
+        Some((&listener, &writing, &published)),
+        match (
+            reader_listener.as_ref(),
+            reading.as_ref(),
+            published_reader.as_ref(),
+        ) {
+            (Some(listener), Some(plane), Some(published)) => Some((listener, plane, published)),
+            _ => None,
+        },
     ]
     .into_iter()
     .flatten()
-    .filter_map(|(listener, plane)| dialable_plane(engine, listener, plane))
+    .filter_map(|(listener, plane, published)| {
+        dialable_plane_also_at(engine, listener, published.authority(), plane)
+    })
     .collect();
     Ok(DbEngineEndpoint {
-        endpoint: published_listener_address(&listener),
-        reader: reader_listener
-            .as_ref()
-            .map(published_listener_address),
+        endpoint: published,
+        reader: published_reader,
         wire,
         database,
         sessions,
@@ -1007,27 +1047,20 @@ pub(crate) async fn open_wire_listener(
 }
 
 /// Record the address `listener` landed on as one `plane` answers at, so an in-process
-/// client of this emulator that was handed that address reaches this endpoint.
+/// client of this emulator that was handed that address reaches this endpoint, together with
+/// the addresses OTHER than that one the endpoint is answered at: `also` are those addresses,
+/// recorded beside it, and an address already in the set is recorded once.
+///
+/// What needs them is an endpoint published at an address the core's own reading of the
+/// listener does not name: the authority published for a bind that took every address of the
+/// machine ([`published_listener_address`]), and the published HOST completed with the engine
+/// family's own port, which is what a client of a member carrying NO PORT dials — a DB proxy's
+/// ([`proxy_endpoint`]). Every address answers the SAME handler over the same session context,
+/// and the whole set is withdrawn together when the returned record is dropped.
 ///
 /// `None` for an engine that vends no such records, which opens no address; the returned
-/// record is held beside the listener, so dropping it withdraws the address exactly as
+/// record is held beside the listener, so dropping it withdraws the addresses exactly as
 /// dropping the listener closes the port.
-pub(crate) fn dialable_plane<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    listener: &::emulator_server::ResourceListener,
-    plane: &Arc<dyn ::service_common::dialable_data_planes::DialablePlane>,
-) -> Option<::service_common::dialable_data_planes::OpenedPlanes> {
-    dialable_plane_also_at(engine, listener, Vec::new(), plane)
-}
-
-/// [`dialable_plane`] for an endpoint that is also answered at addresses OTHER than the one
-/// the core bound its listener on: `also` are those addresses, recorded beside it.
-///
-/// What needs them is an endpoint whose published member carries NO PORT — a DB proxy's
-/// ([`proxy_endpoint`]) — so the client completes the address with the engine family's own
-/// port rather than with the one the core assigned. Both addresses answer the SAME handler
-/// over the same session context, and the whole set is withdrawn together when the returned
-/// record is dropped.
 pub(crate) fn dialable_plane_also_at<Eng: Send + Sync + 'static>(
     engine: &Eng,
     listener: &::emulator_server::ResourceListener,
@@ -1038,7 +1071,11 @@ pub(crate) fn dialable_plane_also_at<Eng: Send + Sync + 'static>(
     let mut authorities = vec![::service_common::data_plane_addressing::listener_authority(
         listener,
     )];
-    authorities.extend(also);
+    for authority in also {
+        if !authorities.contains(&authority) {
+            authorities.push(authority);
+        }
+    }
     Some(planes.opening(authorities, SIGNING_NAME, plane))
 }
 

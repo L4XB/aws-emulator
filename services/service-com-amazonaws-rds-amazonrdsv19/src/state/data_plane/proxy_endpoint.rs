@@ -191,6 +191,11 @@ pub struct ProxyEndpointPlan {
     /// (`OperationContext::callback`), which every session on it is served with: a session
     /// has no request context of its own.
     pub callback: ::smithy_server_runtime::EmbeddedEmulator,
+    /// The address the request that opens this endpoint REACHED this emulator at
+    /// ([`super::reached_publishing_address`]), which is the address published for a bind that
+    /// took every address of the machine and names none ([`super::published_listener_address`]).
+    /// `None` for a caller that reached this emulator at no address of its own.
+    pub reached: Option<String>,
 }
 
 /// Open the proxy endpoint `plan` describes.
@@ -214,6 +219,7 @@ pub async fn open_proxy_endpoint<Eng: Send + Sync + 'static>(
         wire,
         answers_engine_family_port,
         callback,
+        reached,
     } = plan;
     let listeners = super::shared_engine(engine)
         .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?
@@ -273,19 +279,28 @@ pub async fn open_proxy_endpoint<Eng: Send + Sync + 'static>(
     // recorded in
     // `issues/things-that-now-work/20261109T135215Z-lambda-rds-secretsmanager-db-proxy-endpoints-are-published.md`.
     //
-    // The HOST of both is the one the core says the listener is dialable at, read through the
-    // one reading this service publishes a listener's address by
-    // ([`super::published_listener_address`], which publishes a WILDCARD bind as loopback), so
-    // the authority a client is handed and the authorities recorded here are one address and
-    // never the interface the socket happens to be bound to.
-    let published = super::published_listener_address(&listener);
+    // The HOST of both is the one this service publishes the listener at, read through the one
+    // reading it publishes a listener's address by ([`super::published_listener_address`]: the
+    // address the core bound where that bind names one, and the address the caller reached this
+    // emulator at where it took every address of the machine), so the authority a client is
+    // handed and the authorities recorded here are one address and never an interface that
+    // caller's connection would not be accepted at.
+    let published = super::published_listener_address(&listener, reached.as_deref());
     let family = answers_engine_family_port.then(|| {
         ::service_common::data_plane_addressing::host_port_authority(
             &published.host,
             wire_engine_port(wire),
         )
     });
-    let dialable = super::dialable_plane_also_at(engine, &listener, family, &plane);
+    // The published authority is recorded beside the address the core bound, so a client that
+    // dials the very value `DBProxy$Endpoint` handed it reaches this endpoint whichever bind
+    // the core made.
+    let dialable = super::dialable_plane_also_at(
+        engine,
+        &listener,
+        published.authority().into_iter().chain(family),
+        &plane,
+    );
     Ok(DbProxyEndpoint {
         endpoint: published,
         wire,

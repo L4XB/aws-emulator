@@ -386,6 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // dialled on: this endpoint answers there too.
                         answers_engine_family_port: true,
                         callback: ctx.callback().clone(),
+                        reached: crate::state::data_plane::reached_publishing_address(ctx),
                     },
                 )
                 .await

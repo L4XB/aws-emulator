@@ -1286,6 +1286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // session on the restored cluster's endpoints is served with too: a
                         // session carries no request context of its own.
                         callback: ctx.callback().clone(),
+                        reached: crate::state::data_plane::reached_publishing_address(ctx),
                     },
                 )
                 .await

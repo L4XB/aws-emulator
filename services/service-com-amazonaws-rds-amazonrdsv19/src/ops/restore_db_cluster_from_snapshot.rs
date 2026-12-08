@@ -1246,6 +1246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reader: true,
                         storage: None,
                         callback: ctx.callback().clone(),
+                        reached: crate::state::data_plane::reached_publishing_address(ctx),
                     },
                 )
                 .await

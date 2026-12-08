@@ -298,11 +298,29 @@ pub fn published_listener_authority(
     listener: &::emulator_server::ResourceListener,
     parts: &::http::request::Parts,
 ) -> String {
+    published_listener_authority_reached_at(
+        listener,
+        reached_emulator_endpoint_of_parts(parts).as_deref(),
+    )
+}
+
+/// [`published_listener_authority`] for a service that reads the address the provisioning
+/// caller reached this emulator at ([`reached_emulator_endpoint_of_parts`]) where it holds the
+/// request, and carries that reading — rather than the request itself — to where the listener
+/// is opened.
+///
+/// The same reading, stated the same way: `reached` is that address, and `None` is the caller
+/// that reached this emulator at no address of its own.
+#[must_use]
+pub fn published_listener_authority_reached_at(
+    listener: &::emulator_server::ResourceListener,
+    reached: Option<&str>,
+) -> String {
     published_authority_of(
         &listener_authority(listener),
         &listener.host(),
         listener.port(),
-        reached_emulator_endpoint_of_parts(parts).as_deref(),
+        reached,
     )
 }
 

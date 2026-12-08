@@ -569,6 +569,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &source_identifier,
                 &green_engine,
                 ctx.callback().clone(),
+                crate::state::data_plane::reached_publishing_address(ctx),
             )
             .await
         {
@@ -614,12 +615,17 @@ struct GreenDatabase {
 ///
 /// Nothing is opened for an engine this emulator serves no wire for: such a resource keeps the
 /// DNS-form endpoint it has always reported.
+///
+/// `reached` is the address this create reached this emulator at, which is the address the green
+/// endpoint is published at where the core's bind took every address of the machine and names
+/// none (`crate::state::data_plane::published_listener_address`).
 async fn open_the_green_endpoint<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<crate::state::ComAmazonawsRdsAmazonrdsv19State>,
     source_identifier: &str,
     green: &GreenDatabase,
     callback: ::smithy_server_runtime::EmbeddedEmulator,
+    reached: Option<String>,
 ) -> Result<(), CreateBlueGreenDeploymentError> {
     let Some(wire) = crate::state::engine_wire(&green.engine) else {
         return Ok(());
@@ -659,6 +665,7 @@ async fn open_the_green_endpoint<Eng: Send + Sync + 'static>(
             reader: green.is_cluster,
             storage: None,
             callback,
+            reached,
         },
     )
     .await

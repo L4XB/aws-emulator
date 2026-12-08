@@ -312,10 +312,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the OWNING SERVICE keeps provisioned under a published name is withdrawn with
         // it, so the deleted role does not reappear as the service's own the moment it is
         // read — the role is deleted, whichever record resolved it.
+        // WHAT is being taken away, read while the record is still there: the ARN a stored
+        // `Principal` would have named this role by, and the unique id such a statement reads
+        // back as once the account holds no entity at that ARN
+        // (`crate::state::record_deleted_entity`, the same rule `DeleteRole` follows).
+        let deleted: Option<(String, String)> = store
+            .roles
+            .get(&key)
+            .map(|role| (role.arn.clone(), role.role_id.clone()));
         store.roles.remove(&key);
         store.role_attached_policies.remove(&key);
         store.role_inline_policies.remove(&key);
         store.withdraw_provisioned_role(&key);
+        if let Some((deleted_arn, deleted_role_id)) = deleted {
+            store.record_deleted_entity(&deleted_arn, &deleted_role_id);
+        }
 
         // Audit record for the change: the acting principal, the operation and the task it
         // recorded, so a state-changing call leaves a local record.

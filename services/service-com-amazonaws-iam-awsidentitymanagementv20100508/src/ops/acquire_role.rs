@@ -822,6 +822,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         store.roles.insert(key.clone(), role.clone());
+        // The account holds an entity at this ARN again, so a stored `Principal` that had been
+        // reading back as the unique id of a DELETED entity there takes the ARN back
+        // (`crate::state::relink_recreated_entity`, the same rule `CreateRole` follows).
+        store.relink_recreated_entity(&role.arn);
         // The inline policies the template embeds and the managed policies it attaches,
         // written into the SAME collections `PutRolePolicy` and `AttachRolePolicy` write,
         // so the readers of a role's policies report them without knowing which path

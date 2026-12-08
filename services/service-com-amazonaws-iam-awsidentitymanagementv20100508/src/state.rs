@@ -29,6 +29,7 @@ pub mod attached_policy_order;
 pub mod authorization;
 pub mod clearable_setting;
 pub mod credential_report;
+pub mod deleted_entity_principals;
 pub mod emulator_clock;
 pub mod entity_descriptions;
 pub mod entity_path;
@@ -83,6 +84,7 @@ pub use action_resource_types::*;
 pub use attached_policy_order::*;
 pub use clearable_setting::*;
 pub use credential_report::*;
+pub use deleted_entity_principals::*;
 pub use emulator_clock::*;
 pub use entity_descriptions::*;
 pub use entity_path::*;
@@ -2393,6 +2395,11 @@ pub fn insert_service_linked_role(
         role_name: role_name.to_string(),
     };
     store.roles.insert(name_key(role_name), role.clone());
+    // The account holds an entity at this ARN again, so a stored `Principal` that had been
+    // reading back as the unique id of a DELETED entity there takes the ARN back
+    // ([`ComAmazonawsIamAwsidentitymanagementv20100508State::relink_recreated_entity`], the
+    // same rule `CreateRole` follows).
+    store.relink_recreated_entity(&role.arn);
     // "The service controls the attached policies" (`CreateServiceLinkedRole`): the role
     // comes into existence carrying the policy its service owns
     // ([`service_linked_role_policy`]), which is why an account auditing such a role sees

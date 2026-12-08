@@ -252,6 +252,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // WHAT is being taken away, read while the record is still there: the ARN a stored
+        // `Principal` would have named this role by, and the unique id that principal is
+        // rewritten to once the role is gone (see the write below).
+        let deleted: Option<(String, String)> = store
+            .roles
+            .get(&key)
+            .map(|role| (role.arn.clone(), role.role_id.clone()));
+
         // "Before you delete a role, remove the following attached items: inline
         // policies, attached managed policies, instance profile" — a role that still
         // holds one is NOT deleted, and the caller is told what blocks it with the
@@ -304,6 +312,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // like it inherited the deleted one's policies.
         store.role_attached_policies.remove(&key);
         store.role_inline_policies.remove(&key);
+        // Every stored `Principal` that NAMED this role now names an entity the account does
+        // not hold, so what such a statement reads back as is the role's own unique id, until
+        // an entity is created at that ARN again
+        // (`crate::state::record_deleted_entity`). The id is read above, before the record
+        // goes, because nothing could resolve it afterwards.
+        if let Some((deleted_arn, deleted_role_id)) = deleted {
+            store.record_deleted_entity(&deleted_arn, &deleted_role_id);
+        }
         // "Deleting a role … will immediately invalidate any existing temporary credentials
         // issued for that role" (IAM User Guide, *Deleting roles or instance profiles*): the
         // role is the principal those credentials speak for, so once it is gone they speak

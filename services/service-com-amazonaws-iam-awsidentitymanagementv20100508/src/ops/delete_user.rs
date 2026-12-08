@@ -313,10 +313,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // WHAT is being taken away, read while the record is still there: the ARN a stored
+        // `Principal` would have named this user by, and the unique id that principal is
+        // rewritten to once the user is gone (see the write below).
+        let deleted: Option<(String, String)> = store
+            .users
+            .get(&key)
+            .map(|user| (user.arn.clone(), user.user_id.clone()));
+
         store.users.remove(&key);
         // The user held no policies, so this only drops an empty leftover entry.
         store.user_inline_policies.remove(&key);
         store.user_attached_policies.remove(&key);
+        // Every stored `Principal` that NAMED this user now names an entity the account does
+        // not hold, so what such a statement reads back as is the user's own unique id, until
+        // an entity is created at that ARN again (`crate::state::record_deleted_entity`).
+        if let Some((deleted_arn, deleted_user_id)) = deleted {
+            store.record_deleted_entity(&deleted_arn, &deleted_user_id);
+        }
         Ok(DeleteUserOutput)
     }
 }

@@ -518,6 +518,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::created_role_report`). Both are percent-encoded, the form every IAM
         // response carries a policy document in.
         store.roles.insert(key, role.clone());
+        // The account holds an entity at this ARN again, so a stored `Principal` that had been
+        // reading back as the unique id of a DELETED entity there takes the ARN back
+        // (`crate::state::relink_recreated_entity`). Does nothing for an ARN the account
+        // remembers no deleted entity at, which is every create at a fresh ARN.
+        store.relink_recreated_entity(&role.arn);
         Ok(CreateRoleOutput {
             role: crate::state::created_role_report(role, &input.assume_role_policy_document),
         })

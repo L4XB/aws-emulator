@@ -319,6 +319,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         store.users.insert(key, user.clone());
+        // The account holds an entity at this ARN again, so a stored `Principal` that had been
+        // reading back as the unique id of a DELETED entity there takes the ARN back
+        // (`crate::state::relink_recreated_entity`). Does nothing for an ARN the account
+        // remembers no deleted entity at, which is every create at a fresh ARN.
+        store.relink_recreated_entity(&user.arn);
         // The response is the record that was stored, reported as every reader of a user
         // reports one (`crate::state::reported_user`), so a caller sees exactly what a
         // later `GetUser` reports.

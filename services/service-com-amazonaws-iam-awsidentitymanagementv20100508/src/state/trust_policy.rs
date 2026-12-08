@@ -86,6 +86,31 @@ fn account_root_arn_of(value: &str) -> Option<String> {
     Some(format!("arn:{partition}:iam::{value}:root"))
 }
 
+/// The trust policy `document` with every ACCOUNT principal whose value is `from` written as
+/// `to`, and every other byte kept exactly as it stands.
+///
+/// The one value rewrite a SAVED trust policy is edited in place by, which is what the rule that
+/// a stored `Principal` naming an IAM entity follows that entity is made of
+/// ([`super::deleted_entity_principals`]): the deleting side passes the ARN and the entity's
+/// unique id, the creating side passes them the other way round.
+///
+/// Only the `Principal`/`NotPrincipal` values are touched, wherever they stand — alone or in a
+/// list, under either spelling of the element — which is why this is the workspace's one value
+/// rewrite over an already-stored document
+/// ([`::service_common::iam_policy_rendering::rewritten_values`]) rather than a second
+/// rendering of it. Applying it again changes nothing, because a value it has written is no
+/// longer `from`.
+#[must_use]
+pub fn trust_policy_principal_written_as(document: &str, from: &str, to: &str) -> String {
+    ::service_common::iam_policy_rendering::rewritten_values(
+        document,
+        &::service_common::iam_policy_rendering::ElementValues {
+            element: ACCOUNT_PRINCIPAL,
+            written_as: &|value| (value == from).then(|| to.to_string()),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -207,7 +207,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !store.roles.contains_key(&key) {
             let provisioned = store.provisioned_role(&input.role_name);
             if let Some(provisioned) = provisioned {
+                let arn = provisioned.arn.clone();
                 store.roles.insert(key.clone(), provisioned);
+                // The account holds an entity at that ARN now, so a stored `Principal` that
+                // had been reading back as the unique id of a DELETED entity there takes the
+                // ARN back (`crate::state::relink_recreated_entity`), exactly as a create at
+                // the ARN does.
+                store.relink_recreated_entity(&arn);
             }
         }
         let Some(role) = store.roles.get_mut(&key) else {

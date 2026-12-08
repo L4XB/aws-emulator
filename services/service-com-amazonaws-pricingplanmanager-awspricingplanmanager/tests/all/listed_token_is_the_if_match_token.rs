@@ -60,11 +60,16 @@ use super::subscription_wire_form::{
 /// row holding a pending change holds it whenever the suite runs.
 const PAST_THE_PROCESSING_WINDOW_SECONDS: i64 = 4_000_000_000;
 
+/// A usage level no row's subscription holds, so an `UpdateSubscription` that names it
+/// within the tier the record is already on is a real change to the record — a request
+/// restating what the record already holds modifies nothing and is not a write.
+const CHANGING_USAGE_LEVEL: &str = "LEVEL_2";
+
 /// The mutation a row echoes the listed token on. Together the variants are every operation
 /// of this service whose `ifMatch` member the model marks `@required`.
 enum Mutation {
-    /// `UpdateSubscription` re-applying the tier the subscription already has: equal rank is
-    /// no downgrade, so the write is applied in place.
+    /// `UpdateSubscription` replacing the usage level within the tier the subscription
+    /// already has: equal rank is no downgrade, so the write is applied in place.
     Update,
     /// `CancelSubscription` on an active subscription, which schedules the cancellation and
     /// leaves the record carrying it.
@@ -124,7 +129,7 @@ fn request(mutation: &Mutation, arn: &str, tier: &str) -> (&'static str, Value) 
     match mutation {
         Mutation::Update => (
             "UpdateSubscription",
-            json!({"arn": arn, "planTier": tier}),
+            json!({"arn": arn, "planTier": tier, "usageLevel": "DEFAULT"}),
         ),
         Mutation::Cancel => ("CancelSubscription", json!({"arn": arn})),
         Mutation::Approve => ("ApprovePaidSubscription", json!({"arn": arn})),
@@ -334,11 +339,17 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
         );
 
         // And the token the listing published BEFORE that write is no longer the record's, so
-        // echoing it again is refused rather than applied a second time.
+        // echoing it again is refused rather than applied a second time. The request is one
+        // that WOULD write — it names a usage level no row's record holds — so what refuses it
+        // is the tag it carries and nothing else.
         let stale = call(
             &router,
             "UpdateSubscription",
-            json!({"arn": arn.clone(), "planTier": row.tier}),
+            json!({
+                "arn": arn.clone(),
+                "planTier": row.tier,
+                "usageLevel": CHANGING_USAGE_LEVEL,
+            }),
             Some(&listed_token),
         )
         .await;
@@ -386,7 +397,11 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
             let accepted = call(
                 &router,
                 "UpdateSubscription",
-                json!({"arn": arn.clone(), "planTier": row.tier}),
+                json!({
+                    "arn": arn.clone(),
+                    "planTier": row.tier,
+                    "usageLevel": CHANGING_USAGE_LEVEL,
+                }),
                 Some(&relisted_token),
             )
             .await;

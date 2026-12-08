@@ -298,13 +298,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 plan_tier,
                 usage_level,
             ));
-        } else {
-            record.plan_tier = plan_tier;
+            record.touch(now);
+        } else if record.plan_tier != plan_tier || record.usage_level != usage_level {
             // "This operation replaces the plan tier value. If you omit the optional
             // usageLevel field, it is reset to the default."
+            //
+            // The replacement is weighed against what the record already holds, because a
+            // request that resolves to the state it stands in has no change to apply, and
+            // an unchanged record is not written: `updatedAt` is "the date and time when
+            // the subscription was last modified" and the published concurrency token is
+            // the count of the writes the record has taken, so a call that modifies
+            // neither the tier nor the usage level moves neither of them, and the answer
+            // is a report of the record as it stands — the same rule the sibling mutator
+            // of this record applies to a removal that takes nothing off it.
+            record.plan_tier = plan_tier;
             record.usage_level = usage_level;
+            record.touch(now);
         }
-        record.touch(now);
 
         Ok(UpdateSubscriptionOutput {
             subscription: record.to_subscription(),

@@ -57,8 +57,9 @@ enum LastWriter {
     /// Nobody after the create: putting a subscription into service is the create's own
     /// second write, so the record is published as the create left it.
     TheCreate,
-    /// A caller, through an `UpdateSubscription` that re-applies the tier the subscription
-    /// already has — equal rank is no downgrade, so it is applied in place.
+    /// A caller, through an `UpdateSubscription` that replaces the usage level within the
+    /// tier the subscription already has — equal rank is no downgrade, so it is applied in
+    /// place.
     ACaller,
     /// The clock, applying a scheduled downgrade to the named tier once the instant it was
     /// due at has passed.
@@ -173,7 +174,7 @@ async fn drive(
                 router,
                 label,
                 "UpdateSubscription",
-                json!({"arn": arn, "planTier": row.tier}),
+                json!({"arn": arn, "planTier": row.tier, "usageLevel": "DEFAULT"}),
                 created_token,
             )
             .await;

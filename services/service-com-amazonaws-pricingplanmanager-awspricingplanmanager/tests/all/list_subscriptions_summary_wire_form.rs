@@ -246,13 +246,19 @@ async fn stock(router: &MultiServiceRouter, row: &Row) -> (String, u64) {
     }
 
     for step in 0..row.mutations {
-        // Re-applying the tier the subscription already has is an in-place update: equal
-        // rank is not a downgrade, so it schedules nothing and stays repeatable, which is
-        // what lets a row take an arbitrary number of writes.
+        // Replacing the usage level within the tier the subscription already has is an
+        // in-place update: equal rank is not a downgrade, so it schedules nothing and stays
+        // repeatable, which is what lets a row take an arbitrary number of writes. Each
+        // step names a level of its own, so each step really changes the record — a request
+        // restating what the record already holds modifies nothing and is not a write.
         let answer = call(
             router,
             "UpdateSubscription",
-            json!({"arn": arn.clone(), "planTier": row.tier}),
+            json!({
+                "arn": arn.clone(),
+                "planTier": row.tier,
+                "usageLevel": format!("STEP_{step}"),
+            }),
             Some(&token),
         )
         .await;

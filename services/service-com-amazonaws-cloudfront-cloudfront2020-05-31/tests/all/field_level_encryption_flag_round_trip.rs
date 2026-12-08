@@ -12,11 +12,10 @@
 //! encryption query argument, fle-profile, is unknown")
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig,ContentTypeProfileConfig")`) are
 //! REQUIRED members of the section that carries them, so a request that states a section states
-//! its flag and the call that submitted it answers with exactly what was submitted. The content
-//! type flag is READ BACK as submitted too; the query argument flag is read back off a record
-//! held forwarding what the section it states cannot resolve, so a section that maps at least
-//! one query argument to a profile reads back with that flag set ([`stored_query_arg_flag`]) and
-//! one that maps NOTHING reads back as submitted. The service supplies
+//! its flag and the call that submitted it answers with exactly what was submitted. Both flags
+//! are READ BACK as submitted too: each is wholly caller-supplied, so the record carries the
+//! boolean its section stated and every reader reports it ([`stored_query_arg_flag`]).
+//! The service supplies
 //! a whole section only where the request states none at all
 //! (`server_supplied_config_members.rs` states that rule).
 //!
@@ -87,12 +86,12 @@ const CASES: &[Mappings] = &[
 const SETTINGS: [bool; 2] = [true, false];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` every READER reports for a section that submitted
-/// `submitted` over `mappings`: set for a section that maps at least one query argument to a
-/// profile, the submitted boolean for one that maps nothing.
+/// `submitted` over `mappings`: the submitted boolean, whatever the section maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn stored_query_arg_flag(submitted: bool, mappings: &Mappings) -> bool {
-    submitted || !mappings.query_args.is_empty()
+    let _ = mappings;
+    submitted
 }
 
 /// The configuration one row submits: `mappings`, with the two flags set to `query_arg_flag`

@@ -13,20 +13,19 @@
 //! the request states, with no `@default` in the model
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig,FieldLevelEncryptionConfig")`): the
 //! boolean the request declares is the one the call that submitted it answers — the create's own
-//! body and the answer of an `UpdateFieldLevelEncryptionConfig` — while the RECORD behind them is
-//! held forwarding what the section it states cannot resolve, so every reader of the stored
-//! record (`GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the
-//! `FieldLevelEncryptionSummary` a listing carries) reports the flag SET for a section that maps
-//! a query argument to a profile and the declared boolean for a section that maps NOTHING
-//! ([`stored_flag`]). Only a configuration that states no section at all carries a section the
+//! body and the answer of an `UpdateFieldLevelEncryptionConfig` — and the one the RECORD behind
+//! them carries, so every reader of the stored record (`GetFieldLevelEncryption`,
+//! `GetFieldLevelEncryptionConfig`, the `FieldLevelEncryptionSummary` a listing carries) reports
+//! the declared boolean, whatever the section's mappings map ([`stored_flag`]). Only a
+//! configuration that states no section at all carries a section the
 //! service supplies, which is a different rule
 //! (`field_level_encryption_supplied_query_arg_section.rs` pins it).
 //!
 //! The rows differ along what the rule generalises over: both settings of the submitted flag,
 //! crossed with how many query arguments the section beside the flag maps (none, one, two,
-//! three) — the dimension that separates what the submitting call answers from what the record
-//! is held with. Each row is then UPDATED with the opposite setting over the same mapping, which
-//! shows the update's answer is the document it submitted and the record moves with it.
+//! three) — the dimension a service-side normalisation of the flag would be keyed to. Each row is
+//! then UPDATED with the opposite setting over the same mapping, which shows the update's answer
+//! is the document it submitted and the record moves with it.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile every
 //! mapping points at) is the configuration suites', reused rather than copied.
@@ -56,13 +55,13 @@ const MAPPED: [usize; 4] = [0, 1, 2, 3];
 const SETTINGS: [bool; 2] = [true, false];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
-/// section that declared `declared` over `mapped` mappings: the flag is SET for a section that
-/// maps at least one query argument to a profile, and the declared boolean for one that maps
-/// nothing.
+/// section that declared `declared` over `mapped` mappings: the declared boolean, whatever the
+/// section maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn stored_flag(declared: bool, mapped: usize) -> bool {
-    declared || mapped > 0
+    let _ = mapped;
+    declared
 }
 
 /// The configuration one row submits: a query argument section declaring `flag` over `mapped`

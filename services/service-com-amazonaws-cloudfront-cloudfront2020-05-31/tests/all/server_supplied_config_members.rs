@@ -26,8 +26,8 @@
 //!   a request naming a profile it cannot resolve, since such a mapping designates none. A
 //!   member the request DOES state is never resolved: the call that submitted a stated
 //!   `QueryArgProfileConfig` answers with its own required
-//!   `ForwardWhenQueryArgProfileIsUnknown` whatever its mapping maps, while the record behind
-//!   it is held forwarding what that mapping cannot resolve
+//!   `ForwardWhenQueryArgProfileIsUnknown` whatever its mapping maps, and the record behind
+//!   it carries that same boolean
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule over its own table).
 //!
 //! Each table spans what the rule generalises over: which members the request states at all,
@@ -469,10 +469,9 @@ impl FleRow {
     }
 
     /// The `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries, which every reader
-    /// of it reports: set wherever the stored wrapper maps a query argument to a profile, and
-    /// the submitting call's own value otherwise.
+    /// of it reports: the submitting call's own value, whatever the stored wrapper maps.
     fn held_flag(&self) -> bool {
-        self.expected_flag() || self.expected_wrapper().unwrap_or(0) > 0
+        self.expected_flag()
     }
 
     /// How many mappings the stored `QueryArgProfiles` wrapper carries, or `None` when the

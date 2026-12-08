@@ -14,9 +14,8 @@
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig,QueryArgProfileConfig,ContentTypeProfileConfig")`),
 //! so it is created, stored and read back exactly as submitted. Its sibling
 //! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is answered as submitted by the
-//! create and the update too, while the RECORD behind them is held forwarding what the section
-//! it states cannot resolve — so a stated section that maps at least one query argument to a
-//! profile READS BACK with the flag set, and one that maps nothing reads back as submitted.
+//! create and the update too, and the RECORD behind them carries that same boolean — so a stated
+//! section READS BACK as submitted, whatever its mappings map.
 //!
 //! The rows differ along what the rule generalises over: the setting each required flag is
 //! submitted with (both), how many query arguments the stated section maps (none, one, two,
@@ -441,6 +440,6 @@ async fn a_mapping_naming_no_stored_profile_is_refused_and_stores_nothing() {
     );
     let (_id, _etag, create) = created(&router, &allowed).await;
     // The section states its flag off over one mapping, and that is what the create answers
-    // with — the record behind it is held forwarding what that mapping cannot resolve.
+    // with — and what the record behind it carries.
     assert_submitted_flags(&create, &allowed, false, "CreateFieldLevelEncryptionConfig");
 }

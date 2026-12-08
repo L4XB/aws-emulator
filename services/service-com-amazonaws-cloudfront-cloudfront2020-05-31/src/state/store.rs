@@ -3066,11 +3066,9 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         let etag = self.next_etag();
         let stored = self.field_level_encryption_configs.get_mut(id)?;
         // Stored RESOLVED and held as the create holds it
-        // ([`resolve_field_level_encryption_config`],
-        // [`stored_field_level_encryption_config`]), so the two writes cannot disagree about
+        // ([`resolve_field_level_encryption_config`]), so the two writes cannot disagree about
         // what the record carries.
-        stored.config =
-            stored_field_level_encryption_config(resolve_field_level_encryption_config(config));
+        stored.config = resolve_field_level_encryption_config(config);
         stored.last_modified_time = now;
         stored.etag = etag;
         Some(stored)

@@ -96,3 +96,57 @@ Prior art: 20261109T120741Z-cloudfront-field-level-encryption-configs-lose-conte
 8. Confirm the modeled contract with smithy_query(query='operation', operation='CreateFieldLevelEncryptionConfig,GetFieldLevelEncryptionConfig,ListFieldLevelEncryptionConfigs,DeleteFieldLevelEncryptionProfile', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='QueryArgProfileConfig,FieldLevelEncryptionSummary').
 9. Negative controls for cause 4: a genuinely stale version must still answer 412 PreconditionFailed ("The precondition in one or more of the request fields evaluated to false"), a missing or malformed If-Match 400 InvalidIfMatchVersion ("The If-Match version is missing or not valid"), an unknown id 404 NoSuchFieldLevelEncryptionProfile, and a profile a configuration references 409 FieldLevelEncryptionProfileInUse.
 10. Re-replay all four representatives - cloudfront-field-level-encryption-duplicate-and-ifmatch-errors#task#4 and #task#6, cloudfront-field-level-encryption-lifecycle#task#9, cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#teardown#7 - plus the other affected steps listed in the evidence; all four clusters must be gone from the replay before submitting.
+
+## Resolution
+
+Both measurements this filing asks for were re-taken against this checkout, from inside the
+replayed fixtures themselves, by returning them through the one channel a replay reports verbatim
+(a modelled error message), and then removed again:
+
+- The REQUEST the replay delivers to the create step of all four fixtures carries
+  `<ForwardWhenQueryArgProfileIsUnknown>true</ForwardWhenQueryArgProfileIsUnknown>` on the wire,
+  beside a `QueryArgProfiles` wrapper stating `Quantity` 1 with one item, and states no
+  `ContentTypeProfileConfig` at all; the deserialized member is `true` too, so request
+  deserialization of the payload boolean is faithful. The recorded answers for those steps report
+  `false`, i.e. the NEGATION of what the request submitted, on the create echo, the configuration
+  read and the listing's summary alike.
+- The `If-Match` delivered to `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#teardown#7`
+  is the FIELD-LEVEL ENCRYPTION CONFIGURATION's version token, not the profile's. The whole fixture
+  mints exactly three tokens, in order: the public key's, the profile's and the configuration's
+  (the mint sites are the three creates). The profile's own token is never sent, and the fixture
+  makes exactly TWO requests to the profile path - the create and this delete - so no read
+  republished a token in between. The configuration whose token is delivered was already deleted by
+  its own teardown step, so the delivered token is not the current version of any resource the store
+  holds.
+
+What this change fixes, over causes 1-3's member, is the normalisation that stood between the
+submitted boolean and the stored record: the configuration record carried
+`QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` SET whenever the section's
+`QueryArgProfiles` mapped anything, whatever the request submitted, so a configuration created
+fail-closed over a mapping read back fail-open. The member is `@required` with no `@default` and no
+service-supplied value, so the record now carries the boolean its request stated and there is ONE
+projection of that record for every answer about the configuration - the create's own 201 body, a
+repeat of that create, `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, every
+`FieldLevelEncryptionSummary` the listing carries, and the update's answer. That also closes the
+behavioural check `cloudfront.op-contract-create-field-level-encryption-config`
+(20261205T205251Z), whose independent read of a configuration created with the flag `false` has to
+report `false`.
+
+Causes 1-3 are DECLINED as recorded answers no modelled rule produces: the recorded value is the
+negation of the submitted boolean, measured on the wire above, and
+`QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a caller-supplied `@required`
+boolean with no `@default`, so neither "report the negation" nor "always report false" is a rule
+the model admits, and both contradict the behavioural corpus (which requires `false` to read back
+`false`). Cause 4 is DECLINED as a per-run version token the fixture binds to another resource: the
+model makes `PreconditionFailed` reachable only when the supplied `If-Match` differs from the
+resource's current version, and admitting a token this service minted for a different (and by then
+deleted) resource would make that refusal unreachable and revive the stale-`If-Match` divergences
+filed as 20261124T141512Z. The delete's own rules are unchanged and stay pinned:
+204 for the profile's current token, 412 for a genuine mismatch, 400 for a missing or unreadable
+header, 404 for an id no profile holds and 409 while a configuration names the profile.
+
+The rule is tabled end to end by `tests/all/field_level_encryption_unknown_profile_posture.rs`
+(both postures crossed with 0, 1 and 3 mapped query arguments, a section stating no wrapper, and a
+content type section stated or left out: every projection, one listing covering both postures, and
+a read-modify-write round trip that is a fixed point), and by the flag suites beside it, which now
+state the same rule.

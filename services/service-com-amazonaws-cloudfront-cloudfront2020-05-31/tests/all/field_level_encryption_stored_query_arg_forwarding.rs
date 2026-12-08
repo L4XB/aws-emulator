@@ -11,12 +11,11 @@
 //! a request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown" —
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` member of a
-//! submitted query argument-profile section that the model gives no `@default`: the call that
-//! submits the section answers with the boolean it submitted, and the RECORD is held forwarding
-//! what that section cannot resolve — SET wherever the section maps at least one query argument
-//! to a profile, and the submitted boolean wherever it maps nothing. The reading rule holds of
-//! the stored record, so every reader answers it and a read-modify-write round trip of the
-//! configuration is a fixed point.
+//! submitted query argument-profile section that the model gives no `@default` and no value of
+//! its own, so it is wholly caller-supplied: the call that submits the section answers with the
+//! boolean it submitted and the RECORD carries that same boolean, whatever its mappings map.
+//! The rule holds of the stored record, so every reader answers it and a read-modify-write round
+//! trip of the configuration is a fixed point.
 //!
 //! The sibling flag `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is stored
 //! exactly as submitted under every row, which is what scopes the reading rule to the query
@@ -55,12 +54,12 @@ const SETTINGS: [bool; 2] = [true, false];
 const QUERY_ARGS: [&str; 3] = ["fle-profile", "alt-profile", "profile&arg"];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries for a section that
-/// submitted `flag` over `mapped` mappings: the flag is SET for a section that maps at least one
-/// query argument to a profile, and the submitted setting for one that maps nothing.
+/// submitted `flag` over `mapped` mappings: the flag that section submitted, whatever it maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn stored_flag(flag: bool, mapped: usize) -> bool {
-    flag || mapped > 0
+    let _ = mapped;
+    flag
 }
 
 /// One row's configuration: a query argument section submitting `flag` over `mapped` mappings,

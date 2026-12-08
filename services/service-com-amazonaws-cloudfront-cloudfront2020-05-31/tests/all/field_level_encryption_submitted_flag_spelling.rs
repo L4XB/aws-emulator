@@ -8,9 +8,8 @@
 //! field-level encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean read off
 //! the section the request states: the submitted boolean is answered verbatim by the call that
-//! submitted it, whatever spelling the document used, and the RECORD behind it is held
-//! forwarding what that section cannot resolve — so a section whose `QueryArgProfiles` wrapper
-//! maps a query argument to a profile reads back forwarding. A
+//! submitted it, whatever spelling the document used, and the RECORD behind it carries that
+//! same boolean — so every reader reads back what was submitted. A
 //! configuration that states no section at all
 //! carries the mapping the service supplies, which maps nothing and so forwards every request
 //! whose named profile it cannot resolve — the sibling mapping the service supplies is not
@@ -96,8 +95,8 @@ struct Row {
     /// document that states no section. Spelled out row by row rather than derived from
     /// `submitted`, so a changed rule fails this suite.
     expected: bool,
-    /// The flag the configuration READER has to answer: the one the record is held with — set
-    /// wherever the stated section maps a query argument to a profile. Spelled out row by row
+    /// The flag the configuration READER has to answer: the one the record carries, which is
+    /// the one the create answered. Spelled out row by row
     /// too.
     read_back: bool,
 }
@@ -108,7 +107,7 @@ const ROWS: &[Row] = &[
         spelling: PLAIN,
         submitted: Some(false),
         expected: false,
-        read_back: true,
+        read_back: false,
     },
     Row {
         case: "the same document under an XML prolog, the flag OFF",
@@ -118,7 +117,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
-        read_back: true,
+        read_back: false,
     },
     Row {
         case: "an XML prolog and a comment, the flag ON",
@@ -140,7 +139,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
-        read_back: true,
+        read_back: false,
     },
     Row {
         case: "the section stating its wrapper BEFORE its flag, the flag OFF",
@@ -150,7 +149,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
-        read_back: true,
+        read_back: false,
     },
     Row {
         case: "the whole document written with newlines and indentation, the flag OFF",
@@ -162,7 +161,7 @@ const ROWS: &[Row] = &[
         },
         submitted: Some(false),
         expected: false,
-        read_back: true,
+        read_back: false,
     },
     Row {
         case: "indented, with the wrapper before the flag, the flag ON",
@@ -322,8 +321,8 @@ fn reported_mappings(node: &Node) -> usize {
 }
 
 /// RULE: the flag the create answers is the one the request submitted — whatever spelling the
-/// request used — beside the mapping that request submitted, and the flag the configuration
-/// reader answers is the one the record is held with.
+/// request used — beside the mapping that request submitted, and the configuration reader
+/// answers the same flag off the stored record.
 #[tokio::test]
 async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
     let router: MultiServiceRouter = emulator();
@@ -361,8 +360,8 @@ async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
             created.raw
         );
 
-        // ROUND TRIP: the value is read back off the stored record, which is held forwarding
-        // what the section it states cannot resolve.
+        // ROUND TRIP: the value is read back off the stored record, which carries the boolean
+        // the request submitted.
         let id = created
             .root()
             .text_at("Id")

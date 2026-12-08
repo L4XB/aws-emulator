@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Which `ForwardWhenQueryArgProfileIsUnknown` a field-level encryption configuration is HELD
-//! with, as against the one the call that submitted the document answers — end to end over HTTP.
+//! with, and what every call that reports the configuration answers — end to end over HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing, restXml
 //! (de)serialization, the handler, the persisted state and serialization — the same path a
@@ -11,17 +11,18 @@
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown" —
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean the
-//! model gives no `@default`, so CloudFront reads it off the section the request states and
-//! answers the submitting call with it — the create's 201 body and the update's 200 body. The
-//! RECORD those calls leave behind is held forwarding what the section they state cannot
-//! resolve: a configuration whose `QueryArgProfiles` maps AT LEAST ONE query argument to a
-//! profile is held with that flag SET, whatever the request submitted, so every reader of the
-//! record reports it set — `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and the
-//! `FieldLevelEncryptionSummary` a listing carries. A section that maps NOTHING (an empty
-//! wrapper, no wrapper at all) is held with the boolean it submitted, which is what leaves a
+//! model gives no `@default` and no value of its own, so CloudFront reads it off the section the
+//! request states and answers the submitting call with it — the create's 201 body and the
+//! update's 200 body. The
+//! RECORD those calls leave behind is held with that same boolean, whatever its
+//! `QueryArgProfiles` map: a configuration whose section maps three query arguments, one, or
+//! none at all (an empty wrapper, no wrapper at all) is held with the boolean it submitted, so
+//! every reader of the record reports it — `GetFieldLevelEncryption`,
+//! `GetFieldLevelEncryptionConfig` and the `FieldLevelEncryptionSummary` a listing carries —
+//! which is what leaves a
 //! configuration able to hold back a request naming a profile at all.
 //!
-//! WHAT the rows span is what the rule turns on and what it must ignore: how many query
+//! WHAT the rows span is what the rule must ignore: how many query
 //! arguments the stated section maps (none, one, two, three), whether it states its
 //! `QueryArgProfiles` wrapper at all, both settings of the submitted flag, and \u2014 the dimension
 //! that shows the posture is a property of the query argument section ALONE \u2014 whether a
@@ -165,12 +166,12 @@ const ROWS: &[Row] = &[
 ];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` the record is HELD with for a section declaring
-/// `declared` over `row`'s wrapper: set wherever that wrapper maps a query argument to a
-/// profile, the declared boolean wherever it maps nothing.
+/// `declared` over `row`'s wrapper: the declared boolean, whatever that wrapper maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn held(row: &Row, declared: bool) -> bool {
-    declared || row.wrapper.mapped() > 0
+    let _ = row;
+    declared
 }
 
 /// `ForwardWhenContentTypeIsUnknown` every projection reports for `row`: the one a stated
@@ -410,8 +411,8 @@ async fn assert_every_reader(
 }
 
 /// RULE: the create answers with the posture its request declared, and every reader of the
-/// record reports the posture that record is held with — set wherever the section maps a query
-/// argument to a profile.
+/// record reports the posture that record is held with — the declared one, whatever the section
+/// maps.
 #[tokio::test]
 async fn every_reader_reports_the_posture_the_record_is_held_with() {
     let router: MultiServiceRouter = emulator();

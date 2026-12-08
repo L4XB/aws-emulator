@@ -11,17 +11,16 @@
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` member of a
-//! stated section with no `@default`: the call that submits the section answers with the
-//! setting it submitted, and the RECORD behind it is held forwarding what that section cannot
-//! resolve — so a section mapping at least one query argument to a profile READS BACK
-//! forwarding whatever the request submitted, while one that maps nothing (an empty wrapper, no
-//! wrapper at all) reads back with the setting it submitted.
+//! stated section with no `@default` and no value of its own: the call that submits the section
+//! answers with the setting it submitted, and the RECORD behind it carries that same setting —
+//! so a section mapping one query argument to a profile, several, or none at all (an empty
+//! wrapper, no wrapper at all) READS BACK with the setting its request submitted.
 //! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is the other section's own
 //! member, a REQUIRED boolean with no default and no override, so it is stored exactly as
 //! submitted, and a configuration that states no content type section at all carries the
 //! mapping the service supplies for it.
 //!
-//! The reading rule holds of the STORED configuration, so every reader reports it:
+//! The rule holds of the STORED configuration, so every reader reports it:
 //! `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and the read after an
 //! `UpdateFieldLevelEncryptionConfig` — and a client that reads the configuration back and puts
 //! it straight back sees no drift.
@@ -48,10 +47,9 @@ use crate::field_level_encryption_profile_lifecycle::store_profile;
 /// report for it.
 struct Row {
     config: Config,
-    /// What `ForwardWhenQueryArgProfileIsUnknown` must READ BACK as — set for a stated section
-    /// that maps at least one query argument to a profile, the flag the request submitted for a
-    /// stated section that maps nothing, and the supplied mapping's flag for a request that
-    /// states no section.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` must READ BACK as — the flag the request
+    /// submitted for a stated section, whatever that section maps, and the supplied mapping's
+    /// flag for a request that states no section.
     forwards: bool,
 }
 
@@ -91,7 +89,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 None,
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
@@ -108,7 +106,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
@@ -119,7 +117,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(false, Some(vec![mapped("fle-profile")]))),
                 Some(Section::new(false, Some(Vec::new()))),
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(

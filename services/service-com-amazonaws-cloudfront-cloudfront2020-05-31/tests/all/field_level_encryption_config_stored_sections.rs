@@ -22,10 +22,9 @@
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` — "Flag to set if you want a
 //!   request to be forwarded to the origin even if the profile specified by the field-level
 //!   encryption query argument, fle-profile, is unknown" — is a `@required` member of a STATED
-//!   section with no `@default`: the call that SUBMITS the document answers with the setting it
-//!   submitted, while the RECORD is held forwarding what the section it states cannot resolve,
-//!   so a section mapping at least one query argument to a profile is READ BACK with the flag
-//!   set whatever the request submitted, and one mapping nothing is read back as submitted.
+//!   section with no `@default` and no service-supplied value: the call that SUBMITS the
+//!   document answers with the setting it submitted, and the RECORD carries that same setting,
+//!   so a section mapping three query arguments, one, or none at all is READ BACK as submitted.
 //!
 //! Neither rule is a property of one request document's form, so the table below spans what
 //! they generalise over: whether the configuration states a content type section at all,
@@ -105,11 +104,10 @@ fn supplied() -> ExpectedContentType {
 /// configuration has to report for it.
 struct Row {
     config: Config,
-    /// What `ForwardWhenQueryArgProfileIsUnknown` has to READ BACK as: set for a stated section
-    /// that maps at least one query argument to a profile, the flag the request stated for a
-    /// stated section that maps nothing, and the supplied mapping's own — which maps nothing, so
-    /// it forwards every request whose named profile it cannot resolve — for a request that
-    /// states no section.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` has to READ BACK as: the flag the request
+    /// stated for a stated section, whatever that section maps, and the supplied mapping's own
+    /// — which maps nothing, so it forwards every request whose named profile it cannot resolve
+    /// — for a request that states no section.
     forwards_unknown_profile: bool,
     content_type: ExpectedContentType,
 }
@@ -157,7 +155,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 )),
                 None,
             ),
-            forwards_unknown_profile: true,
+            forwards_unknown_profile: false,
             content_type: supplied(),
         },
         // A configuration that states one: stored as stated, including its own flag.
@@ -217,7 +215,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     ]),
                 )),
             ),
-            forwards_unknown_profile: true,
+            forwards_unknown_profile: false,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![

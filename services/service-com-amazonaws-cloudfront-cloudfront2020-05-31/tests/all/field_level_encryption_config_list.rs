@@ -298,18 +298,12 @@ impl Row {
     }
 
     /// The `QueryArgProfileConfig` the stored RECORD carries: the section this row submits,
-    /// with the forwarding flag the record is held with — SET whenever the section maps at least
-    /// one query argument to a profile, whatever the row submitted — or, for a row that states
+    /// forwarding flag included, whatever that section maps — or, for a row that states
     /// no section, the mapping that maps nothing and so forwards every request whose named
     /// profile it cannot resolve.
     fn effective_query_arg(&self) -> Section {
         match &self.query_arg {
-            Some(section) => {
-                let mut stored = section.clone();
-                stored.forward_when_unknown =
-                    section.forward_when_unknown || !section.selectors.is_empty();
-                stored
-            }
+            Some(section) => section.clone(),
             None => Section::new(true, &[], false),
         }
     }

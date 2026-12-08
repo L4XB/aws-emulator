@@ -25,9 +25,9 @@
 //! * `FieldLevelEncryptionConfig$Comment`: "The comment cannot be longer than 128
 //!   characters", so a longer comment is refused before anything is stored;
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of a
-//!   STATED section with no `@default`, and the call that submits a configuration answers with
-//!   the boolean it submitted while the RECORD is held forwarding what a mapping it states
-//!   cannot resolve ([`stored_query_arg_forwarding`]);
+//!   STATED section with no `@default`, so it is wholly caller-supplied: the call that submits
+//!   a configuration answers with the boolean it submitted and the RECORD carries that same
+//!   boolean ([`stored_query_arg_forwarding`]);
 //! * a mapping list is bounded, and a configuration past the bound is refused
 //!   (`TooManyFieldLevelEncryptionQueryArgProfiles` /
 //!   `TooManyFieldLevelEncryptionContentTypeProfiles`, 400);
@@ -354,8 +354,8 @@ impl Config {
     /// Assert that `config` — a `FieldLevelEncryptionConfig` element the emulator serialised
     /// for a READ of the stored configuration — reports the configuration the stored record
     /// runs under: every member this request carried, for a member it left out the value
-    /// CloudFront supplies for it, and the query argument-profile forwarding flag the record is
-    /// HELD with ([`stored_query_arg_forwarding`]).
+    /// CloudFront supplies for it, and the query argument-profile forwarding flag the request
+    /// stated ([`stored_query_arg_forwarding`]).
     pub(crate) fn assert_matches(&self, config: &Node, context: &str, raw: &str) {
         self.assert_members(config, context, raw, self.effective_query_arg());
     }
@@ -455,10 +455,9 @@ impl Config {
     }
 
     /// The `QueryArgProfileConfig` the stored RECORD carries: the section this request
-    /// submits, with the forwarding flag the record is held with
-    /// ([`stored_query_arg_forwarding`]) — or, for a request that states no section at all, the
-    /// mapping that maps nothing and so forwards every request whose named profile it cannot
-    /// resolve.
+    /// submits, forwarding flag included ([`stored_query_arg_forwarding`]) — or, for a request
+    /// that states no section at all, the mapping that maps nothing and so forwards every
+    /// request whose named profile it cannot resolve.
     pub(crate) fn effective_query_arg(&self) -> Section<QueryArgMapping> {
         match &self.query_arg {
             Some(section) => {
@@ -491,17 +490,12 @@ impl Config {
 }
 
 /// What `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries
-/// for a request that submitted `section`: the flag SET for a section that maps at least one
-/// query argument to a profile, and the submitted flag for a section that maps nothing
-/// ([`Config::effective_query_arg`] states the rule).
+/// for a request that submitted `section`: the flag that section stated, whatever its
+/// `QueryArgProfiles` map ([`Config::effective_query_arg`] states the rule).
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails these suites.
 pub(crate) fn stored_query_arg_forwarding(section: &Section<QueryArgMapping>) -> bool {
     section.forward_when_unknown
-        || section
-            .mappings
-            .as_ref()
-            .is_some_and(|mappings| !mappings.is_empty())
 }
 
 /// The content type-profile mapping a configuration that states none is stored with: the one

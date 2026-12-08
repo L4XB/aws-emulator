@@ -9,11 +9,11 @@
 //! a request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown"
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`) — so the boolean a stated
-//! section carries is the boolean the create's own answer and the update's answer report, while
-//! the RECORD those calls leave behind is held forwarding what the section it states cannot
-//! resolve: `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and every
-//! `FieldLevelEncryptionSummary` the listing carries report the flag SET for a section that maps
-//! at least one query argument to a profile ([`reported_posture`]). The posture is a property of
+//! section carries is the boolean the create's own answer and the update's answer report, and
+//! the boolean the RECORD those calls leave behind carries: `GetFieldLevelEncryption`,
+//! `GetFieldLevelEncryptionConfig` and every `FieldLevelEncryptionSummary` the listing carries
+//! report that same boolean, whatever the section's mappings map ([`reported_posture`]). The
+//! posture is a property of
 //! the query argument section ALONE: nothing else about the submitted
 //! configuration moves it, so a configuration that states no `ContentTypeProfileConfig` — which
 //! is stored carrying the content type-profile mapping the service supplies — is answered and
@@ -22,7 +22,8 @@
 //! WHAT the rows span is what the rule generalises over: both settings of the flag, crossed
 //! with whether the configuration states a `ContentTypeProfileConfig` at all (left out, stated
 //! fail-closed naming a profile, stated fail-open naming none) and with how many query
-//! arguments its own mapping maps (one, two). The sibling suites table the SPELLING of the
+//! arguments its own mapping maps (one, two) — the dimension a service-side normalisation of
+//! the flag would be keyed to. The sibling suites table the SPELLING of the
 //! document (`crate::field_level_encryption_submitted_flag_spelling`) and both sections' flags
 //! together over configurations that always state both
 //! (`crate::field_level_encryption_flag_round_trip`); the dimension tabled here is the section
@@ -143,12 +144,12 @@ fn content_type_forwarding(row: &Row) -> bool {
 }
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
-/// row that declared `declared`: the flag is set for a section that maps at least one query
-/// argument to a profile, and the declared boolean for one that maps nothing.
+/// row that declared `declared`: the declared boolean, whatever the section maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn reported_posture(row: &Row, declared: bool) -> bool {
-    declared || row.mapped > 0
+    let _ = row;
+    declared
 }
 
 /// The configuration `row` submits, declaring `declared` for the query argument section so one

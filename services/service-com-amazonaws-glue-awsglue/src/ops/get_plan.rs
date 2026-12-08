@@ -746,30 +746,39 @@ pub(crate) const PYTHON_EPILOGUE: &str = "job.commit()";
 
 /// The classes EVERY generated Scala script imports, whatever its nodes are: the Glue
 /// context the script reads and writes through, the call site generated Glue code reports an
-/// error at, the argument parser and the job the skeleton stands on, the options document the
-/// Glue reader and writer take, the Spark context and the Java conversions the job's
-/// arguments are handed over as. A class only SOME scripts name is imported only by those
-/// scripts ([`SCALA_OPTIONAL_IMPORTS`]).
+/// error at, the argument parser and the job the skeleton stands on, the Spark context and the
+/// Java conversions the job's arguments are handed over as. A class only SOME scripts need is
+/// imported only by those scripts ([`SCALA_OPTIONAL_IMPORTS`]).
 const SCALA_BASE_IMPORTS: &[&str] = &[
     "com.amazonaws.services.glue.GlueContext",
     "com.amazonaws.services.glue.errors.CallSite",
     "com.amazonaws.services.glue.util.GlueArgParser",
     "com.amazonaws.services.glue.util.Job",
-    "com.amazonaws.services.glue.util.JsonOptions",
     "org.apache.spark.SparkContext",
     "scala.collection.JavaConverters._",
 ];
 
-/// A class a generated Scala script imports only where one of its own statements names it,
-/// as the text that statement names it with: a script resolving a choice constructs the
-/// choice, so only such a script imports the class it is constructed from.
-const SCALA_OPTIONAL_IMPORTS: &[(&str, &str)] =
-    &[("ChoiceOption(", "com.amazonaws.services.glue.ChoiceOption")];
+/// A class a generated Scala script imports only where its own statements need it, as the text
+/// such a statement carries: a script resolving a choice constructs the choice, so only such a
+/// script imports the class it is constructed from; and the options document class is what the
+/// Glue Scala WRITER takes a write's options as, so a script writing a frame out imports it,
+/// as does one whose own statements spell such a document.
+const SCALA_OPTIONAL_IMPORTS: &[(&str, &str)] = &[
+    ("ChoiceOption(", "com.amazonaws.services.glue.ChoiceOption"),
+    ("JsonOptions(", "com.amazonaws.services.glue.util.JsonOptions"),
+    (
+        "writeDynamicFrame(",
+        "com.amazonaws.services.glue.util.JsonOptions",
+    ),
+];
 
-/// What the imports of a generated Scala script are followed by: the object and `main` the
-/// nodes run in.
-const SCALA_SKELETON: &str = "\
-
+/// What the imports of a generated Scala script are followed by: ONE empty line separating
+/// them from the object, and then the object and `main` the nodes run in.
+///
+/// The separator line is part of the skeleton of every generated Scala script, whatever the
+/// script's nodes are, so the constant opens on a newline of its own — written as an escape
+/// rather than as a blank source line, because a `\<newline>` continuation would swallow it.
+const SCALA_SKELETON: &str = "\n\
 object GlueApp {
   def main(sysArgs: Array[String]) {
     val spark: SparkContext = new SparkContext()

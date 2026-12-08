@@ -21,7 +21,12 @@
 //! writer, each addressed by catalog table or by connection options according to the
 //! properties the node carries, and any other type is the Glue transform of that name applied
 //! to the frames it reads — and a property is passed under the parameter the Glue ETL library
-//! of the requested language takes it as. Every node also runs under a transformation context
+//! of the requested language takes it as. A source's or a sink's properties are passed in the
+//! order Glue codegen writes that reader's or writer's arguments — the connection read or
+//! written through, the format and its options, then the Data Catalog table and the rest —
+//! whatever order the graph lists them in, with a property that order does not name following
+//! in the graph's own order and the context standing last; a transform's properties stand in
+//! the graph's order. Every node also runs under a transformation context
 //! of its own, which is the name the node binds wherever the node's own properties name no
 //! context, and every frame an edge names is read under the parameter that edge names it as —
 //! under `frame`, the parameter a Glue call reads its frame as, where the edge names none.
@@ -31,7 +36,9 @@
 //! read out of the store: the code is computed from the graph alone, so two identical calls
 //! answer the same script and a graph transformed here changes nothing a later caller sees.
 //! The transformation is the inverse of the reading `GetDataflowGraph` performs, so the graph
-//! read out of a script this emulator generated writes that same script back.
+//! read out of a script this emulator generated carries that script's own nodes and writes
+//! that script back — byte for byte wherever its nodes already stand as the generated calls
+//! write them.
 //!
 //! A graph the model's own shapes cannot describe is refused with `InvalidInputException`: a
 //! name bound by two nodes is not "unique within the node's graph" (`CodeGenNode$Id`), an
@@ -194,9 +201,42 @@ const OPTIONS_PARAMETER: &str = "options";
 const REDSHIFT_TMP_DIR_PARAMETER: &str = "redshiftTmpDir";
 
 /// The Scala parameter naming the database a catalog source or sink reads or writes, and the
-/// one naming its table: the two the staging directory is written after.
-const DATABASE_PARAMETER: &str = "database";
+/// one naming its table: the two the staging directory is written after. The Scala library
+/// spells the database as the graph's own property names it ([`DATABASE_ARG`]).
+const DATABASE_PARAMETER: &str = DATABASE_ARG;
 const TABLE_NAME_PARAMETER: &str = "tableName";
+
+/// The further properties a source or a sink is addressed by, as the graph spells them: the
+/// format the data is read or written in and that format's own options, the Data Catalog table
+/// and the catalog holding it, and the predicate and options the Glue reader takes beside them.
+const FORMAT_ARG: &str = "format";
+const FORMAT_OPTIONS_ARG: &str = "format_options";
+const DATABASE_ARG: &str = "database";
+const TABLE_NAME_ARG: &str = "table_name";
+const REDSHIFT_TMP_DIR_ARG: &str = "redshift_tmp_dir";
+const CATALOG_ID_ARG: &str = "catalog_id";
+const PUSH_DOWN_PREDICATE_ARG: &str = "push_down_predicate";
+const ADDITIONAL_OPTIONS_ARG: &str = "additional_options";
+
+/// The order the generated reader and writer of a SOURCE or a SINK are passed the properties
+/// addressing it, whatever order the graph lists them in: the connection the data is read or
+/// written through, then the format it is read or written in and that format's options, then
+/// the Data Catalog table addressing it and the catalog, predicate and options those calls
+/// take beside it. A property this order does not name follows in the order the graph carries
+/// it, and the transformation context stands last, as the last argument of a generated call
+/// ([`context_argument`]).
+const ADDRESSING_ORDER: &[&str] = &[
+    CONNECTION_TYPE_ARG,
+    FORMAT_ARG,
+    CONNECTION_OPTIONS_ARG,
+    FORMAT_OPTIONS_ARG,
+    DATABASE_ARG,
+    TABLE_NAME_ARG,
+    REDSHIFT_TMP_DIR_ARG,
+    CATALOG_ID_ARG,
+    PUSH_DOWN_PREDICATE_ARG,
+    ADDITIONAL_OPTIONS_ARG,
+];
 
 /// This operation's modelled client refusal, carrying `message`.
 fn invalid_input(message: String) -> CreateScriptError {
@@ -358,13 +398,13 @@ fn context_argument(node: &CodeGenNode, parameter: &str) -> Option<String> {
         .then(|| format!("{parameter} = {context}", context = quoted(&node.id)))
 }
 
-/// The properties a node is annotated with, as the graph spells them: each property's own
-/// name and the text its value is carried as, which is what a reading of the script reads
-/// back as that node's `Args`, and then the context the node runs under where the graph names
-/// none ([`context_argument`]).
+/// The properties a node is annotated with, as the graph spells them: each property's own name
+/// and the text its value is carried as, in the order the generated call passes them
+/// ([`ordered_args`]), which is what a reading of the script reads back as that node's `Args`,
+/// and then the context the node runs under where the graph names none ([`context_argument`]).
 fn annotated_args(node: &CodeGenNode) -> String {
-    node.args
-        .iter()
+    ordered_args(node)
+        .into_iter()
         .map(|arg| format!("{name} = {value}", name = arg.name, value = arg.value))
         .chain(context_argument(node, TRANSFORMATION_CTX_ARG))
         .collect::<Vec<String>>()
@@ -457,11 +497,37 @@ fn scala_value(value: &str) -> String {
     text.to_string()
 }
 
-/// The node's properties as the Python call passes them, in the order the graph carries them,
-/// and then the context the node runs under where the graph names none.
+/// A node's properties in the order the generated code passes them.
+///
+/// A SOURCE or a SINK is read or written by the Glue ETL library's own reader or writer, and
+/// the generated call passes the properties addressing it in the order Glue codegen writes
+/// them ([`ADDRESSING_ORDER`]) rather than in the order the graph happens to list them, so one
+/// graph's source or sink always generates the same call. Every other node is a Glue transform
+/// applied to the properties the node carries, which stand in the graph's own order.
+fn ordered_args(node: &CodeGenNode) -> Vec<&CodeGenNodeArg> {
+    let mut args: Vec<&CodeGenNodeArg> = node.args.iter().collect();
+    if node.node_type != DATA_SOURCE_TYPE && node.node_type != DATA_SINK_TYPE {
+        return args;
+    }
+    args.sort_by_key(|arg| {
+        // The context a node runs under is the last argument of a generated call, whether the
+        // graph carries it or the script synthesizes it ([`context_argument`]).
+        if arg.name == TRANSFORMATION_CTX_ARG {
+            return ADDRESSING_ORDER.len() + 1;
+        }
+        ADDRESSING_ORDER
+            .iter()
+            .position(|addressing| *addressing == arg.name)
+            .unwrap_or(ADDRESSING_ORDER.len())
+    });
+    args
+}
+
+/// The node's properties as the Python call passes them, in the order that call takes them
+/// ([`ordered_args`]), and then the context the node runs under where the graph names none.
 fn python_args(node: &CodeGenNode) -> Vec<String> {
-    node.args
-        .iter()
+    ordered_args(node)
+        .into_iter()
         .map(|arg| {
             format!(
                 "{parameter} = {value}",
@@ -473,11 +539,13 @@ fn python_args(node: &CodeGenNode) -> Vec<String> {
         .collect()
 }
 
-/// The same for the Scala call, which takes the context under the name the Scala Glue ETL
-/// library spells it with.
+/// The same for the Scala call, which takes each property under the parameter the Scala Glue
+/// ETL library takes it as and in the spelling Scala writes its value with
+/// ([`scala_parameter`], [`scala_value`]), and the context under the name that library spells
+/// it with.
 fn scala_args(node: &CodeGenNode) -> Vec<String> {
-    node.args
-        .iter()
+    ordered_args(node)
+        .into_iter()
         .map(|arg| {
             format!(
                 "{parameter} = {value}",

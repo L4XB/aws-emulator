@@ -642,9 +642,12 @@ async fn the_graph_of_a_generated_script_is_the_graph_it_describes() {
     );
 }
 
-/// A script this emulator GENERATED is written back, byte for byte, from the graph read out of
-/// it: transforming a graph into code is the inverse of transforming that code into a graph, so
-/// a plan's script survives the round trip through `GetDataflowGraph` and back.
+/// A script this emulator GENERATED is written back from the graph read out of it:
+/// transforming a graph into code is the inverse of transforming that code into a graph, so a
+/// plan's script survives the round trip through `GetDataflowGraph` and back — byte for byte
+/// where the script's own nodes already stand as the generated calls write them, and otherwise
+/// up to the order a generated reader or writer takes a source's or a sink's properties in,
+/// which is where the written script is a FIXED POINT instead.
 #[tokio::test]
 async fn a_generated_plans_script_survives_the_round_trip() {
     let router = emulator();
@@ -670,16 +673,21 @@ async fn a_generated_plans_script_survives_the_round_trip() {
         .await;
     }
 
-    for (case, sinks, location) in [
+    for (case, sinks, location, writes_the_same_text) in [
         (
             "a plan writing to a catalog table",
             json!([{ "DatabaseName": database, "TableName": "orders_copy" }]),
             Value::Null,
+            true,
         ),
         (
+            // The plan's own writer states the format AFTER the options it writes through,
+            // while a generated write passes the format with the connection addressing it, so
+            // the graph of this script writes the same nodes in that order instead.
             "a plan with no target table, writing to a location",
             json!([]),
             json!({ "S3": [{ "Name": "path", "Value": "s3://bucket/orders_out/" }] }),
+            false,
         ),
     ] {
         let mut request = json!({
@@ -714,14 +722,74 @@ async fn a_generated_plans_script_survives_the_round_trip() {
             }),
         )
         .await;
+        let text = written["PythonScript"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: CreateScript must answer a PythonScript, got {written}")
+            })
+            .to_string();
+        if writes_the_same_text {
+            assert_eq!(
+                text, script,
+                "case {case:?}: the graph of a generated script must write that script back; \
+                 expected {script:?}, got {text:?}",
+            );
+        }
+
+        // Whatever order the script it was read from listed a node's properties in, the graph
+        // of the WRITTEN script is the same graph and writes that same text back: the nodes,
+        // their properties and the frames they read are carried through unchanged.
+        let read_again = ok(
+            &router,
+            "GetDataflowGraph",
+            &json!({ "PythonScript": text }),
+        )
+        .await;
         assert_eq!(
-            written["PythonScript"].as_str(),
-            Some(script.as_str()),
-            "case {case:?}: the graph of a generated script must write that script back; \
-             expected {script:?}, got {:?}",
-            written["PythonScript"].as_str(),
+            carried(case, &read_again),
+            carried(case, &graph),
+            "case {case:?}: the graph of the written script must be the graph it was written \
+             from, got {read_again} from {graph}",
+        );
+        let again = ok(
+            &router,
+            "CreateScript",
+            &json!({
+                "DagNodes": read_again["DagNodes"],
+                "DagEdges": read_again["DagEdges"],
+                "Language": "PYTHON",
+            }),
+        )
+        .await;
+        assert_eq!(
+            again["PythonScript"].as_str(),
+            Some(text.as_str()),
+            "case {case:?}: writing that graph out again must write the same script; expected \
+             {text:?}, got {:?}",
+            again["PythonScript"].as_str(),
         );
     }
+}
+
+/// What a graph CARRIES, whatever order it carries it in: every node with its type and its
+/// properties, and every edge, each sorted, so two graphs of the same nodes and the same
+/// properties compare equal however the script they were read from listed them.
+fn carried(case: &str, graph: &Value) -> (Vec<NodeRow>, Vec<EdgeRow>) {
+    let mut nodes: Vec<NodeRow> = rows_of(case, graph, "DagNodes")
+        .iter()
+        .map(|node| {
+            let (id, node_type, mut args) = node_row(node);
+            args.sort();
+            (id, node_type, args)
+        })
+        .collect();
+    nodes.sort();
+    let mut edges: Vec<EdgeRow> = rows_of(case, graph, "DagEdges")
+        .iter()
+        .map(edge_row)
+        .collect();
+    edges.sort();
+    (nodes, edges)
 }
 
 /// Every order the nodes of one chain can be listed in generates a script binding each frame

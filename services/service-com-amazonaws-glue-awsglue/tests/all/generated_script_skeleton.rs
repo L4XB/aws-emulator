@@ -8,7 +8,10 @@
 //! `## @params: [JOB_NAME]` on the line directly above the `getResolvedOptions` call that
 //! resolves them; a Scala script opens with the Glue ETL classes a generated script stands
 //! on, each imported once and in the order a Scala source file sorts its imports, plus any
-//! further class the script's own statements name. Inside that skeleton every node runs under
+//! further class its own statements need — the choice a resolution constructs, and the options
+//! document the Glue Scala writer takes a write's options as — and then ONE empty line
+//! separating that import block from the object its nodes run in. Inside that skeleton every
+//! node runs under
 //! a transformation context of its own — the context its own properties name, or the name the
 //! node binds, spelled as a string literal, where they name none — stated by the node's
 //! `@args` annotation and passed by its call in the language's own spelling of that argument;
@@ -40,16 +43,14 @@ const CONTEXT_ARG: &str = "transformation_ctx";
 ///
 /// Source: the Glue ETL library classes AWS's generated Scala code stands on — the Glue
 /// context it reads and writes through, the call site generated Glue code reports an error
-/// at, the argument parser and the job the skeleton stands on, the options document the
-/// reader and writer take, the Spark context and the Java conversions the job's arguments are
-/// handed over as. The model types `ScalaCode` as a plain string, so the text is not modelled
-/// (`smithy_query shape=ScalaCode`).
+/// at, the argument parser and the job the skeleton stands on, the Spark context and the Java
+/// conversions the job's arguments are handed over as. The model types `ScalaCode` as a plain
+/// string, so the text is not modelled (`smithy_query shape=ScalaCode`).
 const SCALA_IMPORTS: &[&str] = &[
     "import com.amazonaws.services.glue.GlueContext",
     "import com.amazonaws.services.glue.errors.CallSite",
     "import com.amazonaws.services.glue.util.GlueArgParser",
     "import com.amazonaws.services.glue.util.Job",
-    "import com.amazonaws.services.glue.util.JsonOptions",
     "import org.apache.spark.SparkContext",
     "import scala.collection.JavaConverters._",
 ];
@@ -57,6 +58,21 @@ const SCALA_IMPORTS: &[&str] = &[
 /// The class a generated script imports only where one of its own statements names it: the
 /// choice a node resolving a choice is written with.
 const CHOICE_OPTION_IMPORT: &str = "import com.amazonaws.services.glue.ChoiceOption";
+
+/// The same for the options document the Glue Scala WRITER takes a write's options as, which
+/// a script writing a frame out carries — as does one whose own statements spell such a
+/// document, a source or sink addressed by connection options.
+const JSON_OPTIONS_IMPORT: &str = "import com.amazonaws.services.glue.util.JsonOptions";
+
+/// The import block a script needing `named` classes beyond the base opens with: those
+/// classes and the base ones, in the order a Scala source file sorts its imports.
+fn expected_imports(named: &[&'static str]) -> Vec<&'static str> {
+    let mut imports: Vec<&'static str> = SCALA_IMPORTS.to_vec();
+    imports.extend_from_slice(named);
+    imports.sort_unstable_by_key(|line| line.trim_start_matches("import "));
+    imports.dedup();
+    imports
+}
 
 /// The annotation a Python script states the job arguments it resolves with, and the call
 /// those arguments are resolved by: the annotation stands on the line directly above it.
@@ -459,32 +475,64 @@ async fn the_python_skeleton_annotates_the_job_arguments_it_resolves() {
     }
 }
 
-/// A generated Scala script opens with the classes every generated script imports, each once
-/// and in the order a Scala source file sorts them, and imports a class only some scripts
-/// name only where one of its own statements names it.
+/// A generated Scala script opens with the classes every generated script stands on, each once
+/// and in the order a Scala source file sorts them, and imports a class only some scripts need
+/// only where its own statements need it: the choice a resolution constructs, and the options
+/// document the Glue Scala writer takes a write's options as.
 #[tokio::test]
 async fn the_scala_skeleton_imports_the_classes_the_script_names() {
     let router = emulator();
     given_a_catalog(&router).await;
 
-    // A graph of a source and a sink names no class beyond the ones every script imports.
-    let generated = ok(
-        &router,
-        "CreateScript",
-        &json!({
-            "DagNodes": [catalog_source("DataSource0")],
-            "Language": "SCALA",
-        }),
-    )
-    .await;
-    let script = code("a script generated from a graph", &SCALA, &generated);
-    assert_eq!(
-        imports_of(&script),
-        SCALA_IMPORTS,
-        "a generated Scala script must open with {SCALA_IMPORTS:?}, got {imports:?} in \
-         {script:?}",
-        imports = imports_of(&script),
-    );
+    // A graph that only READS a catalog table names no class beyond the ones every script
+    // stands on: nothing writes a frame out and no statement spells an options document.
+    for (case, nodes, named) in [
+        (
+            "a graph reading one catalog table",
+            vec![catalog_source("DataSource0")],
+            Vec::new(),
+        ),
+        (
+            "a graph writing a frame to a catalog table",
+            vec![
+                catalog_source("DataSource0"),
+                node(
+                    "DataSink0",
+                    "DataSink",
+                    &[("database", "\"sales\""), ("table_name", "\"orders_copy\"")],
+                ),
+            ],
+            vec![JSON_OPTIONS_IMPORT],
+        ),
+        (
+            "a graph reading through connection options, which its own statement spells",
+            vec![node(
+                "DataSource0",
+                "DataSource",
+                &[
+                    ("connection_type", "\"s3\""),
+                    ("connection_options", "{\"paths\": [\"s3://in/left\"]}"),
+                ],
+            )],
+            vec![JSON_OPTIONS_IMPORT],
+        ),
+    ] {
+        let generated = ok(
+            &router,
+            "CreateScript",
+            &json!({ "DagNodes": nodes, "Language": "SCALA" }),
+        )
+        .await;
+        let script = code(case, &SCALA, &generated);
+        let expected = expected_imports(&named);
+        assert_eq!(
+            imports_of(&script),
+            expected,
+            "case {case:?}: a generated Scala script must open with {expected:?}, got \
+             {imports:?} in {script:?}",
+            imports = imports_of(&script),
+        );
+    }
 
     // A plan writing to a catalog table resolves a choice, and the statement that resolves it
     // constructs the choice: that script, and only that script, imports the class.
@@ -492,8 +540,7 @@ async fn the_scala_skeleton_imports_the_classes_the_script_names() {
     request["Language"] = json!("SCALA");
     let planned = ok(&router, "GetPlan", &request).await;
     let plan_script = code("a script generated from a plan", &SCALA, &planned);
-    let mut expected: Vec<&str> = SCALA_IMPORTS.to_vec();
-    expected.insert(0, CHOICE_OPTION_IMPORT);
+    let expected = expected_imports(&[CHOICE_OPTION_IMPORT, JSON_OPTIONS_IMPORT]);
     assert!(
         plan_script.contains("ChoiceOption("),
         "a plan writing to a catalog table must resolve a choice, got {plan_script:?}"
@@ -505,6 +552,79 @@ async fn the_scala_skeleton_imports_the_classes_the_script_names() {
          {expected:?}, got {imports:?} in {plan_script:?}",
         imports = imports_of(&plan_script),
     );
+}
+
+/// A generated Scala script separates its import block from the object its nodes run in with
+/// ONE empty line — in the script a graph is transformed into and in the script a plan is
+/// generated as, which are written in the one skeleton, and whatever the script's nodes are.
+#[tokio::test]
+async fn the_scala_skeleton_separates_its_imports_from_the_object() {
+    let router = emulator();
+    given_a_catalog(&router).await;
+
+    let mut scripts: Vec<(&str, String)> = Vec::new();
+    for (case, nodes) in [
+        ("a graph with no node at all", Vec::new()),
+        (
+            "a graph reading one catalog table",
+            vec![catalog_source("DataSource0")],
+        ),
+        (
+            "a graph reading a table and writing a frame out",
+            vec![
+                catalog_source("DataSource0"),
+                node(
+                    "DataSink0",
+                    "DataSink",
+                    &[("database", "\"sales\""), ("table_name", "\"orders_copy\"")],
+                ),
+            ],
+        ),
+    ] {
+        let generated = ok(
+            &router,
+            "CreateScript",
+            &json!({ "DagNodes": nodes, "Language": "SCALA" }),
+        )
+        .await;
+        scripts.push((case, code(case, &SCALA, &generated)));
+    }
+    let mut request = plan_request();
+    request["Language"] = json!("SCALA");
+    let planned = ok(&router, "GetPlan", &request).await;
+    scripts.push((
+        "a script generated from a plan",
+        code("a script generated from a plan", &SCALA, &planned),
+    ));
+
+    for (case, script) in &scripts {
+        let lines: Vec<&str> = script.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| *line == "object GlueApp {")
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the script must open the object, got {script:?}")
+            });
+        assert!(
+            at >= 2,
+            "case {case:?}: the object must stand after the import block and the line \
+             separating them, got {before:?} in {script:?}",
+            before = &lines[..at],
+        );
+        assert_eq!(
+            lines[at - 1],
+            "",
+            "case {case:?}: one empty line must separate the imports from the object, got \
+             {line:?} above it in {script:?}",
+            line = lines[at - 1],
+        );
+        assert!(
+            lines[at - 2].starts_with("import "),
+            "case {case:?}: exactly one empty line stands between the last import and the \
+             object, got {line:?} two lines above it in {script:?}",
+            line = lines[at - 2],
+        );
+    }
 }
 
 /// The import lines a generated Scala script opens with, in the order it writes them.

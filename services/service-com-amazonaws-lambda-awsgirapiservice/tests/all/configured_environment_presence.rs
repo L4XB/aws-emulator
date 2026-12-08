@@ -5,14 +5,11 @@
 //! projections, end to end over HTTP.
 //!
 //! RULE: a published version freezes the configuration it was published from, and that
-//! configuration reports the environment a call CONFIGURED — its `Variables` being the map
-//! the function holds, empty where the configuring call named no variable — while a function
-//! no call ever configured an environment for carries no `Environment` member at all. Neither
-//! `Environment` nor its `Variables` map is modelled with a default
-//! (`smithy_query(query="shape",shape="Environment")`,
-//! `smithy_query(query="shape",shape="EnvironmentResponse")`), so an environment configured
-//! with no variable is reported as a present structure with an empty map rather than erased:
-//! a client reading a version back to decide what to write can tell it from no environment.
+//! configuration reports the variables the function HELD when it was published — its
+//! `Variables` being that map — while a version of a function that held no environment
+//! variable carries no `Environment` member at all, whether the configuring call stated no
+//! member or stated one naming no variable. A set of no variable is no environment, so it is
+//! reported as no member rather than as a present structure over an empty map.
 //!
 //! The rows differ along what the rule generalises over: how the configuring call states the
 //! structure (not at all, carrying no member, carrying an empty map, carrying one variable,
@@ -144,21 +141,21 @@ async fn read_environments(
 #[tokio::test]
 async fn a_published_version_carries_the_environment_it_was_configured_with() {
     // Each row: how the create states `Environment`, and the member every projection of the
-    // version must then report — `None` meaning no member at all. A create that states the
-    // structure configures an environment whatever it names inside it, and the structure's
-    // only member is the map, so a row stating no member and a row stating an empty one are
-    // both an environment of no variable.
+    // version must then report — `None` meaning no member at all. What is frozen is the
+    // variables the function HELD, and the structure's only member is the map, so a row
+    // stating no member, a row stating an empty one and a row stating the structure not at
+    // all all freeze the same holding: no environment variable.
     let rows: [(&str, Option<Value>, Option<Value>); 5] = [
         ("no Environment member at all", None, None),
         (
             "an Environment carrying an empty Variables map",
             Some(json!({ VARIABLES: {} })),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an Environment carrying no member",
             Some(json!({})),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
         (
             "an Environment carrying one variable",
@@ -208,14 +205,15 @@ async fn a_published_version_carries_the_environment_it_was_configured_with() {
 
 #[tokio::test]
 async fn a_version_keeps_the_environment_it_froze_when_the_unpublished_one_changes() {
-    // A version published from a function configured with an environment of no variable keeps
-    // exactly that, whatever later updates do to the unpublished configuration: the two
-    // identities are read separately, so a client that reads the version back sees the
-    // configured-but-empty environment it was published with.
+    // A version published from a function holding one variable keeps exactly that, whatever
+    // later updates do to the unpublished configuration: the two identities are read
+    // separately, so a client that reads the version back sees the environment it was
+    // published with even once the unpublished one has been cleared.
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let name = "published-env-frozen";
-    let created = create_with(&router, name, Some(&json!({ VARIABLES: {} }))).await;
+    let created = create_with(&router, name, Some(&json!({ VARIABLES: { "STAGE": "frozen" } })))
+        .await;
     assert_eq!(
         created.status,
         201,
@@ -227,23 +225,22 @@ async fn a_version_keeps_the_environment_it_froze_when_the_unpublished_one_chang
     let (version, frozen) = publish(&router, name).await;
     assert_eq!(
         frozen,
-        Some(json!({ VARIABLES: {} })),
-        "expected the publish to freeze the configured environment of no variable, got \
-         {frozen:?}"
+        Some(json!({ VARIABLES: { "STAGE": "frozen" } })),
+        "expected the publish to freeze the variables the function held, got {frozen:?}"
     );
 
     // Each row: what the update installs on the unpublished configuration, and what the
     // unpublished identity must then report — the version's own answer never moving.
     for (case, applied, unpublished) in [
         (
-            "variables installed after the publish",
+            "other variables installed after the publish",
             json!({ ENVIRONMENT: { VARIABLES: { "STAGE": "beta" } } }),
             Some(json!({ VARIABLES: { "STAGE": "beta" } })),
         ),
         (
-            "the variables emptied again",
+            "the variables cleared with an empty map",
             json!({ ENVIRONMENT: { VARIABLES: {} } }),
-            Some(json!({ VARIABLES: {} })),
+            None,
         ),
     ] {
         make_update_due(&engine);
@@ -273,9 +270,9 @@ async fn a_version_keeps_the_environment_it_froze_when_the_unpublished_one_chang
         for (reader, reported) in read_environments(&router, name, Some(&version)).await {
             assert_eq!(
                 reported,
-                Some(json!({ VARIABLES: {} })),
+                Some(json!({ VARIABLES: { "STAGE": "frozen" } })),
                 "case {case:?}: expected {reader} at version {version} to keep the frozen \
-                 {ENVIRONMENT} of no variable, got {reported:?}"
+                 {ENVIRONMENT}, got {reported:?}"
             );
         }
     }

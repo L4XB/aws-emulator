@@ -332,12 +332,11 @@ fn cases(
             label: "environment-emptied",
             package: Package::Zip,
             patch: json!({ "Environment": { "Variables": {} } }),
-            // The member reports the environment the function is CONFIGURED with: an update
-            // that states an environment naming no variable leaves the function configured
-            // with an empty one, which is reported as an `Environment` whose `Variables` is
-            // empty (the row `no-setting-named` leaves the member out instead, and the
-            // function keeps what it had).
-            expected: json!({ "Environment": { "Variables": {} } }),
+            // The member reports the variables the function HOLDS: an update that states an
+            // environment naming no variable clears them, leaving the function holding none,
+            // which is reported as no `Environment` member at all (the row `no-setting-named`
+            // leaves the member out instead, and the function keeps what it had).
+            expected: json!({ "Environment": null }),
         },
         Case {
             label: "tracing-mode-replaced",

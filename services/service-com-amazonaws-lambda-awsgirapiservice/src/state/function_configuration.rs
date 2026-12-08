@@ -39,13 +39,13 @@ pub struct FunctionConfig {
     pub package_type: String,
     /// Exactly one architecture, per the model's `@length(min: 1, max: 1)`.
     pub architectures: Vec<String>,
-    /// The environment the configuration HOLDS, when a call configured one: the variables it
-    /// names, ordered so a read reports them deterministically.
+    /// The environment the configuration HOLDS: the variables it names, ordered so a read
+    /// reports them deterministically.
     ///
-    /// `None` for a function no call ever stated an `Environment` for, and `Some` for one
-    /// that did — holding an EMPTY map when the call named no variable. A read reports the
-    /// environment a function was CONFIGURED with, so `Some` of an empty map is reported as
-    /// an `Environment` member whose `Variables` is empty, and `None` as no member at all.
+    /// `None` for a function that holds no environment variable — one no call ever stated an
+    /// `Environment` for, and one whose variables a call emptied, which are the same holding.
+    /// A set of no variable is no environment, so a write that leaves one stores `None` and
+    /// every read of it reports no `Environment` member at all.
     pub environment: Option<BTreeMap<String, String>>,
     /// The layer versions this configuration holds, in the order the caller named
     /// them, each resolved against the layer the store holds.

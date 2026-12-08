@@ -347,6 +347,17 @@ const MAX_INDENT: usize = 100;
 /// read as it stands instead of being looked into mark by mark.
 const WEAK_MARK_MATCH: f32 = 0.1;
 
+/// How far short of what the marks of its own line match their characters at a PIECE of a cut
+/// run may be named and still be a character of that line ([`LookInside::floor`]).
+///
+/// Further short than a whole run of a character's ink may fall ([`WEAK_MARK_MATCH`]), because
+/// a piece is named over the ink the cut LEFT it: the column a cut passes through carries the
+/// halo of the neighbour's stroke as well as the end of the piece's own, and the stroke the
+/// cut severed — the bar of a `T` reaching over the letter after it — is ink of the piece that
+/// its own columns do not hold. So the same character is named less closely as a piece of a
+/// run than it is standing alone on the same line.
+const PIECE_MARK_MATCH: f32 = 0.15;
+
 /// How wide one mark of a line may be, in that line's capital heights, before the
 /// segmentation looks INSIDE it for the characters it holds: a run wider than this is wider
 /// than the Latin characters a page's words are set with, so it may hold more than one of
@@ -378,6 +389,16 @@ const WIDEST_WITH_HALO: f32 = 1.2;
 fn one_character(cap: f32) -> f32 {
     glyphs::widest_glyph() * WIDEST_WITH_HALO * cap
 }
+
+/// How much wider than the cut it was named from the ink of ONE character may still measure,
+/// in the capital heights of the line that drew it ([`wider_than_its_name`]).
+///
+/// It covers the halo a page's own rendering leaves either side of every stroke it draws — a
+/// page drawn small and scaled up most of all, where a stroke reaches a ramp pixels wide into
+/// the ground beside it — and the width one face's cut of a character stands apart from
+/// another's. A good part of a stroke's own width, and no more: the ink of TWO characters set
+/// tight measures half again what one of them does at the very narrowest.
+const NAMED_WIDTH_HALO: f32 = 0.35;
 
 /// How wide one mark of a line may be, as a multiple of the width of that line's OWN marks,
 /// before the segmentation looks for a cut inside it.
@@ -469,6 +490,25 @@ const CUT_VALLEY: f32 = 2.0;
 /// middle the cut would cross from two letters whose halo it would cross is the ink in that
 /// column and nothing else.
 const CUT_COST: f32 = 0.15;
+
+/// What that same cut costs inside a run that CANNOT be one character of its line: ink wider
+/// than any character of the line can measure ([`one_character`]), or ink the recogniser names
+/// a mark no word is set with, which is what several characters whose strokes ran together are
+/// shaped like.
+///
+/// Less than half of it, because such a run is divided wherever its pieces name characters at
+/// all ([`cut_apart`]): the reading that keeps it whole is no reading of one character of a
+/// word, so what is left to settle is WHERE its characters divide — and the page where that
+/// matters is the page whose letters are drawn touching, where the narrowest column of such a
+/// run lies INSIDE one of its letters as often as between two of them (the leg of an `R`
+/// against the arc of the letter after it). A cost that outweighs what the pieces name then
+/// takes the cheap cut through a letter and credits the letter beside it with the ink it
+/// severed.
+///
+/// Not nothing, though, for the reason the cost exists at all: a column that carries a whole
+/// stroke is a character's own stroke severed, and a division that pays nothing for crossing
+/// one divides such a run into every sliver its columns are shaped like.
+const CUT_COST_DIVIDED: f32 = 0.07;
 
 /// The marks a NUMBER is written with besides its figures: the point of a decimal fraction, the
 /// comma of a thousands group, the solidus of a date, the hyphen of a range or a negative, the
@@ -2464,28 +2504,33 @@ fn settle(
         let weak = whole
             .named
             .is_none_or(|found| found.score < matched - WEAK_MARK_MATCH);
-        let wide = (run.width() as f32) > too_wide;
+        let wide = (run.width() as f32) > too_wide || wider_than_its_name(run, &whole, line);
         let look = LookInside {
             cuts: if wide {
                 MAX_CUT_CANDIDATES
             } else {
-                usize::from(short)
+                usize::from(short || cuttable(&whole))
             },
             // A cut taken on a run that is NOT too wide is taken on the evidence that both
             // of its pieces are characters of this line, so each of them has to be named as
-            // well as this line's own marks are ([`WEAK_MARK_MATCH`]) AND a clear margin
-            // better than the whole run was ([`CUT_PIECE_GAIN`]): without that, the one
-            // narrowing of a letter the face sets with a thin waist — a `g`, an `s` — would
-            // be read as the two marks of punctuation its halves are shaped like. A run too
-            // wide to be one character holds more than one whatever its pieces are named,
-            // and is cut on the width.
+            // well as a piece of this line's own marks is ([`PIECE_MARK_MATCH`]) AND at least as well as
+            // the whole run was: without that, the one narrowing of a letter the face sets
+            // with a thin waist — a `g`, an `s` — would be read as the two marks of
+            // punctuation its halves are shaped like. A run too wide to be one character
+            // holds more than one whatever its pieces are named, and is cut on the width.
+            //
+            // At least as well, and no more than that, because the ink of two letters set
+            // tight is named as the one character it is shaped like about as closely as a
+            // single mark of the same line is named as its own: what then says the run holds
+            // two characters is that EVERY piece of it is a character of the line in its own
+            // right and that the pieces account for the run's ink better than the whole did
+            // ([`CUT_GAIN`]), which is weighed over that ink rather than per piece.
             floor: if wide {
                 0.0
             } else if character {
-                (matched - WEAK_MARK_MATCH)
-                    .max(whole.named.map_or(0.0, |found| found.score) + CUT_PIECE_GAIN)
+                (matched - PIECE_MARK_MATCH).max(whole.named.map_or(0.0, |found| found.score))
             } else {
-                matched - WEAK_MARK_MATCH
+                matched - PIECE_MARK_MATCH
             },
             // What a cut separates is two characters of a WORD, and a word is set with
             // letters and figures: a run the recogniser names as one of those is a letter
@@ -2514,6 +2559,42 @@ fn settle(
         cut_apart(ink, band, whole, line, look, budget, &mut cut)?;
     }
     join(ink, band, cut, line, budget)
+}
+
+/// Whether a cut of this run could be taken at all, so that the single deepest narrowing of
+/// its ink is worth offering to the segmentation.
+///
+/// Two letters set tight are shaped like some third character as often as not — and the third
+/// character can be a WIDE one, which no width tells from the pair, and the pair can be named
+/// as closely as the line's own single marks are, which no score tells from them either. So
+/// the narrowing is offered wherever the pieces could still win it: every piece of such a cut
+/// has to be named a clear margin better than the whole run was ([`CUT_PIECE_GAIN`]), which a
+/// run already named as closely as a template can be named leaves no room for, and for those
+/// the naming the pieces would cost cannot change the reading.
+fn cuttable(whole: &Settled) -> bool {
+    whole
+        .named
+        .is_none_or(|found| found.score + CUT_PIECE_GAIN <= 1.0)
+}
+
+/// Whether a run of ink is WIDER than the character it was named as is drawn.
+///
+/// A face sets each of its characters in the width of that character's own ink, so ink much
+/// wider than the cut it was named from is not one drawing of that character however closely
+/// the two agree over a frame that holds either: it is the ink of more than one character,
+/// which two letters set tight leave — and a pair like that is shaped like some third
+/// character as often as not, so neither the run's width against its line's own marks nor the
+/// closeness of its name gives it away.
+///
+/// The slack is the halo the page's own rendering leaves around every stroke it draws, over
+/// the line's own capital height ([`NAMED_WIDTH_HALO`]): a narrow character — a stem, a point
+/// — is a stroke wide and its halo is as wide again, while two characters set tight measure
+/// half again what either of them does.
+fn wider_than_its_name(run: &GlyphBox, whole: &Settled, line: glyphs::Line) -> bool {
+    whole
+        .named
+        .and_then(|found| glyphs::cut_of_width(&found))
+        .is_some_and(|cut| (run.width() as f32) > (cut + NAMED_WIDTH_HALO) * line.cap)
 }
 
 /// Whether this mark names a character a WORD is set with: a letter or a figure, or a bare
@@ -2798,6 +2879,20 @@ fn cut_apart(
     let last = starts.len() - 1;
     let widest = glyphs::widest_glyph() * line.cap;
     let one_character = one_character(line.cap);
+    // What a cut inside this run costs for the stroke it crosses: the cost that keeps a run
+    // which could BE one character of its line whole, and the lesser one a run that could not
+    // is divided under ([`CUT_COST_DIVIDED`]). A run the recogniser named a LETTER OR A FIGURE
+    // and no wider than one character of its line can measure is such a run; everything else
+    // holds more than one character whatever single character its joined ink is shaped like.
+    let cut_cost = if whole
+        .named
+        .is_some_and(|found| found.ch.is_ascii_alphanumeric())
+        && (run.width() as f32) <= one_character
+    {
+        CUT_COST
+    } else {
+        CUT_COST_DIVIDED
+    };
     // The best-named sequence of pieces from each start onwards, found from the right so
     // each piece is named once.
     let mut best = vec![f32::MIN; starts.len()];
@@ -2852,10 +2947,16 @@ fn cut_apart(
                 // on a page set large and dear on the same page set small, so a crossing
                 // stroke is charged as the ink it would lay down over a character's own
                 // height.
+                //
+                // Charged for the stroke the cut crosses and not for the cut itself, so that
+                // two characters the page drew TOUCHING can be divided at all: where their
+                // ink really runs together every division of the run crosses some stroke, and
+                // what tells the division between two characters from a cut through the middle
+                // of one is how much of a stroke each crosses.
                 let crossed = if to == last {
                     0.0
                 } else {
-                    CUT_COST * ink.stroke_in_column(starts[to] - 1, band) * line.cap
+                    cut_cost * ink.stroke_in_column(starts[to] - 1, band) * line.cap
                 };
                 let value = piece.value() - crossed + best[to];
                 if value > best[from] {

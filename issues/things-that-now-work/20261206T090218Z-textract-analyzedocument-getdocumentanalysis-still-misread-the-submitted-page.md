@@ -1,12 +1,43 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: textract.analyze-document-forms-extracts-key-value-pairs textract.analyze-document-deleted-s3-version-rejected textract.analyze-document-two-page-pdf-rejected
+Issue-Trace-Ids: textract.analyze-document-deleted-s3-version-rejected textract.analyze-document-two-page-pdf-rejected
 Issue-Shape-Id: com.amazonaws.textract#Textract
-Issue-Key: textract.analyze-document-forms-extracts-key-value-pairs|run#18|AssertionError|assert "JOHN" in linked_value_text and "SMITH" in linked_value_text, (
 Issue-Key: textract.analyze-document-deleted-s3-version-rejected|run#19|AssertionError|assert "BIRCH" in current and "WALNUT" not in current, f"current version read as {current!r}"
 Issue-Key: textract.analyze-document-two-page-pdf-rejected|run#28|AssertionError|assert "SLATE" in by_page.get(1, set()) and "GRANITE" in by_page.get(2, set()), (
 Issue-Commit: 056ebafdb97f0cc7c2e8b38acc9b8adeb109281c
+
+## Resolution
+
+Both checks named above now pass end to end, each through the assertions it had never
+reached before (the version-pinned read and the `InvalidS3ObjectException` refusal of the
+version check, and the asynchronous page-2 reading of the two-page PDF).
+
+What was wrong, and what changed, is in the shared recogniser
+(`services/service-com-amazonaws-textract-textract/src/state/ocr.rs` and `.../ocr/glyphs.rs`),
+not in any handler:
+
+* the step that settles a reading the blurred grids left tied measured the ink as each
+  character is really drawn without weighing what each mark is MADE of, so a mark drawn
+  around two counters settled on the character drawn around one (`D` for the drawn `B`);
+* the distance the counts of a mark's strokes and counters give was charged without bound,
+  so a page whose coding broke one word's strokes into nine pieces was held further from
+  every character of the bank than any agreement can carry one and was named nothing at all
+  (the dropped `RAN` of page 2);
+* the segmentation looked inside a run of inked columns only where the run was too wide for
+  its line or its own name fell short of its line's, so two letters set tight whose joined
+  ink is shaped like some third character were read as that one character;
+* the cut cost charged the stroke a division crosses at one rate even inside a run that
+  cannot be one character at all, where the narrowest column lies inside a letter as often
+  as between two (the `R` whose leg the cheap cut severed, read as `F`);
+* the bank held no template of the proportional face at the rasters a page of small text is
+  set at, where the rasteriser closes the terminals of a `C` and fills the counters of a `B`.
+
+The third check this report was filed with,
+`textract.analyze-document-forms-extracts-key-value-pairs`, still diverges on ONE mark and is
+filed on its own as
+`issues/things-that-do-not-work/20261207T090000Z-textract-analyzedocument-forms-value-reads-a-crossbarred-stem-as-a-bare-stem.md`;
+its key and trace id are carried there rather than here, so nothing above claims it passes.
 
 # Textract AnalyzeDocument/GetDocumentAnalysis still misread the submitted page: WORD text substitutes and inserts characters that were never drawn, and a drawn word on page 2 of an async PDF job is split into fragments with characters dropped
 

@@ -102,10 +102,14 @@ fn level(polarity: Polarity, ground: u8, coverage: u8) -> u8 {
 ///
 /// `embedded_graphics` draws a bitmap face's glyphs rather than handing out their bits, so
 /// a page set in one is drawn into this and read off it.
-struct Canvas {
-    width: usize,
-    height: usize,
-    lit: Vec<bool>,
+///
+/// `pub(crate)`: `crate::letters_drawn_touching` draws its pages into this same target rather
+/// than growing one of its own — what differs there is the PEN, which advances by less than a
+/// cell, and not the surface the face is drawn onto.
+pub(crate) struct Canvas {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) lit: Vec<bool>,
 }
 
 impl Dimensions for Canvas {

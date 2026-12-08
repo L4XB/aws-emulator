@@ -162,6 +162,19 @@ pub(super) const MIN_MATCH: f32 = 0.52;
 /// filled in, or a stroke that broke, is read as another character.
 const SHAPE_APART: f32 = 0.05;
 
+/// The most a mark's ink and a character's cut may be held to stand apart in what each is MADE
+/// of ([`Shape::apart`]): two strokes or counters of difference.
+///
+/// One stroke or one counter of difference is evidence about which character the ink is: it is
+/// the stroke that closes the counter of an `8`, the dot a face draws its `i` apart from its
+/// stem with. Several is evidence of something else — a page whose coding broke every stroke of
+/// a character into pieces and left a pinhole of ground inside each of them counts a dozen of
+/// either, and so does one whose letters ran together — and what the counts then say is that
+/// the ink is speckled, not which of the bank's characters it is. Charged in full, such a mark
+/// is held further from every character of the bank than any agreement can carry it and is read
+/// as nothing at all, which is how a page of degraded text loses the words that ARE on it.
+const MOST_SHAPE_APART: f32 = 2.0;
+
 /// What a stroke or a counter a character HAS and a mark's ink has not costs that character,
 /// as a share of what one the mark has and the character has not costs it ([`Shape::apart`]).
 ///
@@ -335,7 +348,17 @@ const FACES: &[(FontWeight, RasterHeight)] = &[
 /// where its heavier stroke fills a glyph's counters and changes its shape, which is the small
 /// and middling ones, more coarsely: a bold outline at a large raster is the shape the regular
 /// templates at that size already carry.
+///
+/// The ladder reaches down to the rasters a page of SMALL text is set at, where a capital
+/// stands half a dozen pixels tall and a counter is one pixel across: at those sizes the
+/// rasteriser fills the counters of a `B`, drops the leg of an `R` and closes the terminals of
+/// a `C`, so the ink of such a page is the ink of ANOTHER character at every larger raster and
+/// is matched for the character it is only against templates cut as small as itself. A page
+/// drawn that small and then ENLARGED carries those same shapes with every stroke spread into
+/// a ramp pixels wide, so it is matched against the same rasters.
 const OUTLINE_FACES: &[(&[u8], f32)] = &[
+    (ttf_noto_sans::REGULAR, 10.0),
+    (ttf_noto_sans::REGULAR, 11.0),
     (ttf_noto_sans::REGULAR, 12.0),
     (ttf_noto_sans::REGULAR, 14.0),
     (ttf_noto_sans::REGULAR, 16.0),
@@ -580,7 +603,8 @@ struct Shape {
 
 impl Shape {
     /// How far this shape stands from `other`'s: a stroke or a hole of difference each, and
-    /// HALF a one that `other` has and this shape has not ([`STROKE_LOST`]).
+    /// HALF a one that `other` has and this shape has not ([`STROKE_LOST`]), as far as the
+    /// counts are evidence about which character the ink is at all ([`MOST_SHAPE_APART`]).
     ///
     /// Half, because a page's own rendering takes detail AWAY from the characters it draws and
     /// adds none: a stroke thinner than one pixel of the raster it was drawn on breaks or
@@ -589,11 +613,25 @@ impl Shape {
     /// page drew it as often as it is another character, while a mark carrying one MORE than a
     /// character has carries ink that character's own strokes do not account for.
     fn apart(&self, other: &Self) -> f32 {
-        let gained = (self.strokes.saturating_sub(other.strokes)
-            + self.holes.saturating_sub(other.holes)) as f32;
-        let lost = (other.strokes.saturating_sub(self.strokes)
-            + other.holes.saturating_sub(self.holes)) as f32;
-        gained + STROKE_LOST * lost
+        (self.gained_over(other) + STROKE_LOST * self.lost_against(other)).min(MOST_SHAPE_APART)
+    }
+
+    /// How many strokes and counters this shape carries that `other` does not.
+    ///
+    /// Taken on its own where what is measured is the ink as each character is really drawn
+    /// ([`carried_apart_of`]): ink a mark carries that a character is not drawn with is ink
+    /// that character cannot account for, whatever the cells the two have in common agree on.
+    fn gained_over(&self, other: &Self) -> f32 {
+        ((self.strokes.saturating_sub(other.strokes) + self.holes.saturating_sub(other.holes))
+            as f32)
+            .min(MOST_SHAPE_APART)
+    }
+
+    /// How many strokes and counters `other` carries that this shape does not.
+    fn lost_against(&self, other: &Self) -> f32 {
+        ((other.strokes.saturating_sub(self.strokes) + other.holes.saturating_sub(self.holes))
+            as f32)
+            .min(MOST_SHAPE_APART)
     }
 }
 
@@ -1393,6 +1431,24 @@ pub(super) fn widest_glyph() -> f32 {
     })
 }
 
+/// How wide the face that named a mark cuts the character it named it, in the capital heights
+/// of the line that face sets: `None` where no face of the bank named the mark, or where the
+/// character it was named has no cut in that face.
+///
+/// What it is FOR: a face sets each of its characters in the width of that character's own
+/// ink, so ink much wider than the cut it was named from is not one drawing of that character
+/// — it is the ink of more than one, which two letters set tight leave ([`super::settle`]).
+pub(super) fn cut_of_width(named: &Named) -> Option<f32> {
+    let face = named.face?;
+    bank()
+        .iter()
+        .find(|glyph| glyph.ch == named.ch)?
+        .faces
+        .iter()
+        .find(|cut| cut.face == face)
+        .map(|cut| cut.ink.width)
+}
+
 /// The character the mark `glyph` of a page is drawn with, and how well its ink agreed with
 /// that character's, or `None` when no glyph's ink is this mark's.
 ///
@@ -1519,6 +1575,22 @@ fn apart_of(mark: &Mark, cut: &Mark) -> f32 {
     SHAPE_APART * mark.shape_apart(cut) + STANDS_APART * mark.stands_apart(cut)
 }
 
+/// What a mark's ink CARRIES that the cut `cut` of one character does not, and where each
+/// STANDS on its line: the distance the comparison of the ink AS EACH IS REALLY DRAWN is
+/// measured against ([`sharp_against`]).
+///
+/// The strokes and counters the CUT has and the mark has not are left out of it, which is what
+/// tells this measure from [`apart_of`]: this one settles a reading the blurred grids left
+/// undecided, and there the ink the page DROPPED says nothing — a dot that merged with the stem
+/// it belongs to, a counter that filled in, a thin stroke that broke, each leaves the character
+/// its page drew carrying one mark fewer than the bank draws it with ([`STROKE_LOST`]). Ink the
+/// mark carries that the character is NOT drawn with is the other way about: no closeness of
+/// the ink the two share accounts for it, so a mark drawn around two counters is not the
+/// character drawn around one.
+fn carried_apart_of(mark: &Mark, cut: &Mark) -> f32 {
+    SHAPE_APART * mark.shape.gained_over(&cut.shape) + STANDS_APART * mark.stands_apart(cut)
+}
+
 /// How well `mark`'s ink agrees with the character `glyph`, by the measure the answer is
 /// scored by: its closest face, or `floor` where no face of it agrees better than that, and
 /// the FACE of the character whose ink it agreed with that closely — `None` where no face of
@@ -1584,14 +1656,16 @@ fn agreed_against(
 /// capitals, so where a character lays its ink inside that frame is what tells two such
 /// characters apart, and that is what this measures.
 ///
-/// Less what the SIDES of the two differ by ([`sides_of`], [`SIDES_APART`]), which is the one
-/// thing neither the grids nor this measure can be asked for: a flat side and a bowl lay most
-/// of their ink in the same cells, so what separates them is not how much of it is shared but
-/// WHERE each side runs, and that is measured off the pixels either way.
+/// Less what the two stand apart in what the mark's ink CARRIES that the character is not
+/// drawn with and in where each STANDS on its line ([`carried_apart_of`]), and what the SIDES
+/// of the two differ by ([`sides_of`], [`SIDES_APART`]), which is the one thing neither the
+/// grids nor this measure can be asked for: a flat side and a bowl lay most of their ink in
+/// the same cells, so what separates them is not how much of it is shared but WHERE each side
+/// runs, and that is measured off the pixels either way.
 fn sharp_against(mark: &Mark, glyph: &Glyph, floor: f32) -> f32 {
     let mut best = floor;
     for cut in &glyph.faces {
-        let apart = SIDES_APART * mark.sides_apart(&cut.ink);
+        let apart = carried_apart_of(mark, &cut.ink) + SIDES_APART * mark.sides_apart(&cut.ink);
         let agreed = mark.standing_agreement_above(&cut.ink, best + apart);
         if agreed > best + apart {
             best = agreed - apart;
@@ -1601,8 +1675,8 @@ fn sharp_against(mark: &Mark, glyph: &Glyph, floor: f32) -> f32 {
 }
 
 /// The same over ONE face of the bank alone: how much of the mark's ink and the ink that face
-/// draws this character with is the same ink, less what their sides differ by, or `floor` where
-/// it shares no more than that.
+/// draws this character with is the same ink, less what the two stand apart by elsewhere, or
+/// `floor` where it shares no more than that.
 ///
 /// A character that face does not draw shares none of it.
 fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
@@ -1611,7 +1685,7 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
         .iter()
         .find(|cut| cut.face == face)
         .map_or(floor, |cut| {
-            let apart = SIDES_APART * mark.sides_apart(&cut.ink);
+            let apart = carried_apart_of(mark, &cut.ink) + SIDES_APART * mark.sides_apart(&cut.ink);
             let agreed = mark.standing_agreement_above(&cut.ink, floor + apart);
             if agreed > floor + apart {
                 agreed - apart

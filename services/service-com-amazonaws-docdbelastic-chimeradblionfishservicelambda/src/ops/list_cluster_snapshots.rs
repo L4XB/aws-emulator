@@ -199,6 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .snapshots
             .range_mut((first, std::ops::Bound::Unbounded))
         {
+            // Reporting only, and the only write this call makes: every snapshot this
+            // walk looks at has the move the clock owed it completed, exactly as the
+            // other reads of a snapshot do, so which read a client happens to make — and
+            // which filter it happens to send — never decides what status its next call
+            // meets. It is done before the entry is decided, because a snapshot a filter
+            // excludes, or one the page has no room for, is looked at just the same.
+            record.settle_reported();
             if snapshots.len() == page_size {
                 // The next page resumes at this key and re-applies the filters, so a
                 // record a filter skips is neither lost nor listed twice.
@@ -221,9 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 continue;
             }
-            // Reporting only: materialise the move the clock owed this snapshot from the
-            // moment the call that started it answered.
-            record.settle_reported();
             snapshots.push(record.as_snapshot_in_list());
         }
         drop(guard);

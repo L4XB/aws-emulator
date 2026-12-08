@@ -172,12 +172,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = store.lock();
         let mut clusters = Vec::new();
         let mut next_token = None;
-        // Only the records on the page being returned are visited, so the work done
-        // (and the lock held) is bounded by the page size rather than by the store.
+        // Only the records up to the end of the page being returned are visited, so the
+        // work done (and the lock held) is bounded by the page size rather than by the
+        // store.
         for (cluster_arn, record) in guard
             .clusters
             .range_mut((first, std::ops::Bound::Unbounded))
         {
+            // Reporting only: materialise the move the clock owed this cluster from the
+            // moment the call that started it answered, so the listing and `GetCluster`
+            // report the same settled status. It is done before the entry is decided,
+            // because a cluster the page has no room for is looked at just the same.
+            record.settle_reported();
             if clusters.len() == page_size {
                 next_token = Some(state::encode_page_token(
                     state::CLUSTERS_PAGE_TOKEN_TAG,
@@ -185,10 +191,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
                 break;
             }
-            // Reporting only: materialise the move the clock owed this cluster from the
-            // moment the call that started it answered, so the listing and `GetCluster`
-            // report the same settled status.
-            record.settle_reported();
             clusters.push(record.as_cluster_in_list());
         }
         drop(guard);

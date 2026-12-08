@@ -31,8 +31,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Name-based (v5) identifiers, for the opaque `categoryId` the catalog issues per taxonomy
-# category: the same identifier on every boot, derived from no display text.
+# Name-based (v5) identifiers, for the opaque identifiers the catalog ISSUES: the
+# `categoryId` of a taxonomy category and the `fulfillmentOptionId` of a product's
+# fulfillment option. The same identifier on every boot, derived from no display text and
+# from no other record's id.
 uuid = { version = "1", features = ["v5"] }
 # HTML escaping, for the stored catalog values written into the buyer-facing pages this
 # service serves at the addresses a SaaS fulfillment option publishes.

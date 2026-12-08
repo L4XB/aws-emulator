@@ -89,6 +89,12 @@ mod purchase_indicators;
 /// resources the record carries, and the engagements it offers a buyer.
 mod seller_publishing;
 
+/// The identifier this catalog issues for one fulfillment option of a product, which carries
+/// nothing of the product it fulfils or the route it delivers.
+mod fulfillment_option_identity;
+
+pub(crate) use fulfillment_option_identity::issued_fulfillment_option_id;
+
 pub(crate) use seller_publishing::{
     publishes_promotional_media, seller_engagements, seller_resources, SellerContacts,
 };
@@ -2791,7 +2797,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             seller_engagements: seller_engagements("sp-acme", "p-0001-analytics-core"),
             fulfillment_options: vec![
                 saas_option(
-                    "fo-0001-analytics-saas",
+                    &issued_fulfillment_option_id("0001-analytics-saas"),
                     SaasServedPages {
                         registration: true,
                         launch: true,
@@ -2809,7 +2815,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                      la console Acme.",
                 ),
                 api_option(
-                    "fo-0002-analytics-api",
+                    &issued_fulfillment_option_id("0002-analytics-api"),
                     "Call the Acme Analytics REST API with the key issued at registration.",
                     vec![aws_service(
                         "APIGATEWAY",
@@ -2984,7 +2990,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             seller_engagements: seller_engagements("sp-nimbus", "p-0002-firewall-appliance"),
             fulfillment_options: vec![
                 ami_option(
-                    "fo-0003-firewall-ami",
+                    &issued_fulfillment_option_id("0003-firewall-ami"),
                     "Nimbus Firewall Appliance 7.2",
                     "7.2.1",
                     "x86_64",
@@ -2994,7 +3000,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     available_for_fulfillment_since(2),
                 ),
                 cloudformation_option(
-                    "fo-0004-firewall-cfn",
+                    &issued_fulfillment_option_id("0004-firewall-cfn"),
                     "Nimbus Firewall reference architecture",
                     "7.2.1",
                     "Deploy the stack into the VPC whose edge you want inspected.",
@@ -3003,7 +3009,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     available_for_fulfillment_since(2),
                 ),
                 ec2_image_builder_option(
-                    "fo-0005-firewall-component",
+                    &issued_fulfillment_option_id("0005-firewall-component"),
                     "Nimbus Firewall hardening component",
                     "7.2.1",
                     "Add the component to an Image Builder recipe to bake the firewall agent \
@@ -3102,7 +3108,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             ),
             seller_engagements: seller_engagements("sp-orion", "p-0003-datafeed-equities"),
             fulfillment_options: vec![data_exchange_option(
-                "fo-0006-datafeed-dataset",
+                &issued_fulfillment_option_id("0006-datafeed-dataset"),
                 "arn:aws:dataexchange:us-east-1::data-sets/orion-equities-reference-prices",
                 "Daily reference prices for listed equities, as Parquet and CSV.",
             )],
@@ -3226,13 +3232,13 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             seller_engagements: seller_engagements("sp-zephyr", "p-0004-mlkit-vision"),
             fulfillment_options: vec![
                 sagemaker_model_option(
-                    "fo-0007-mlkit-vision-model",
+                    &issued_fulfillment_option_id("0007-mlkit-vision-model"),
                     "3.1.0",
                     "Deploy the model package to a SageMaker endpoint and post images to it.",
                     &["image/jpeg", "image/png"],
                 ),
                 sagemaker_algorithm_option(
-                    "fo-0008-mlkit-vision-algorithm",
+                    &issued_fulfillment_option_id("0008-mlkit-vision-algorithm"),
                     "3.1.0",
                     "Fine-tune the detector on your own labelled frames with a SageMaker \
                      training job.",
@@ -3266,7 +3272,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             ),
             seller_engagements: seller_engagements("sp-zephyr", "p-0005-mlkit-nlp"),
             fulfillment_options: vec![container_option(
-                "fo-0009-mlkit-nlp-container",
+                &issued_fulfillment_option_id("0009-mlkit-nlp-container"),
                 "Zephyr Language Models",
                 "3.1.0",
                 "Pull the image from the registry and run it behind your own ingress.",
@@ -3368,20 +3374,20 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             seller_engagements: seller_engagements("sp-helios", "p-0006-devtools-pipeline"),
             fulfillment_options: vec![
                 helm_option(
-                    "fo-0010-devtools-helm",
+                    &issued_fulfillment_option_id("0010-devtools-helm"),
                     "Helios Pipeline Server",
                     "2.4.0",
                     "helm install helios oci://example.com/charts/helios-pipeline --version \
                      2.4.0",
                 ),
                 container_option(
-                    "fo-0011-devtools-container",
+                    &issued_fulfillment_option_id("0011-devtools-container"),
                     "Helios Pipeline Server",
                     "2.4.0",
                     "Run the image directly when you do not install with Helm.",
                 ),
                 eks_add_on_option(
-                    "fo-0012-devtools-eks-add-on",
+                    &issued_fulfillment_option_id("0012-devtools-eks-add-on"),
                     "Helios policy gate",
                     "2.4.0",
                     "Enable the add-on on the cluster that runs your pipelines.",
@@ -3477,7 +3483,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             seller_engagements: seller_engagements("sp-vertex", "p-0007-backup-agent"),
             fulfillment_options: vec![
                 saas_option(
-                    "fo-0013-backup-saas",
+                    &issued_fulfillment_option_id("0013-backup-saas"),
                     SaasServedPages {
                         registration: true,
                         launch: true,
@@ -3489,7 +3495,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     ),
                     available_for_fulfillment_since(7),
                 ),
-                professional_services_option("fo-0014-backup-onboarding"),
+                professional_services_option(&issued_fulfillment_option_id("0014-backup-onboarding")),
             ],
         },
     );
@@ -3592,7 +3598,9 @@ struct BreadthRow {
     /// The record's own detailed description, as `GetListingOutput$longDescription` ("A
     /// detailed description of what the listing offers, in paragraph format") carries it.
     long_description: &'static str,
-    /// The use cases the record states, which `GetListingOutput$useCases` carries.
+    /// The use cases the record states, which `GetListingOutput$useCases` carries, and NONE
+    /// for a record that states no use case: the required list is then empty rather than
+    /// carrying a scenario the record never stated.
     use_cases: &'static [UseCaseSeed<'static>],
     /// The promotional images the record carries, each with the creator's own caption.
     promotional_media: &'static [PromotionalImageSeed<'static>],
@@ -3728,12 +3736,11 @@ const BREADTH_ROWS: &[BreadthRow] = &[
                            published precision and recall per class. A calibration set ships \
                            with it, so drift can be measured against the baseline rather than \
                            guessed at.",
-        use_cases: &[UseCaseSeed {
-            value: "surface-defect-detection",
-            display_name: "Surface defect detection",
-            description: "Flag surface defects on a production line from frames captured in \
-                          place.",
-        }],
+        // A record whose creator states NO use case, so this row's listing serves
+        // `useCases` as the empty list: a use case is content the record states, and a
+        // catalog whose every record stated one would never serve the required list's empty
+        // form.
+        use_cases: &[],
         promotional_media: &[PromotionalImageSeed {
             title: "Inspection review",
             description: "A reviewer confirming a flagged frame against its score.",
@@ -4457,9 +4464,13 @@ const BREADTH_REVIEWS: &[ReviewSeed] = &[
     },
 ];
 
-/// The part of a fulfillment option's id that names its TYPE: the type in lower case with
-/// its underscores as hyphens, so the options of one product carry ids that differ by the
-/// route they deliver (`…-container`, `…-helm`, `…-eks-add-on`) and sort stably.
+/// The part of the catalog's own KEY for a fulfillment option that names the route it
+/// delivers: the type in lower case with its underscores as hyphens, so two options of one
+/// product are keyed apart (`…-container`, `…-helm`, `…-eks-add-on`).
+///
+/// The key is the input of the identifier the catalog issues for the option
+/// ([`issued_fulfillment_option_id`]) and never reaches the wire: the identifier a client
+/// reads carries neither this nor the product's slug.
 fn option_id_part(option_type: &str) -> String {
     option_type.to_lowercase().replace('_', "-")
 }
@@ -4635,7 +4646,7 @@ pub(crate) struct CatalogRow<'a> {
     /// the route it is fulfilled through) and a client reading the detail view is shown the
     /// record's prose.
     pub long_description: &'a str,
-    /// The use cases the record states.
+    /// The use cases the record states, and none for a record that states none.
     pub use_cases: &'a [UseCaseSeed<'a>],
     /// The promotional images the record carries, captioned by the creator of the product
     /// rather than from the record's other members.
@@ -4766,7 +4777,8 @@ fn seed_rows(
                 seller_engagements: seller_engagements(seller_profile_id, &listing_id),
                 // The use cases the record states, each as stated: `UseCase$description`
                 // describes a scenario the product applies to, so it is the record's own
-                // prose rather than its short description with a feature appended.
+                // prose rather than its short description with a feature appended — and a
+                // record that states none carries the empty list.
                 use_cases: row
                     .use_cases
                     .iter()
@@ -4806,7 +4818,10 @@ fn seed_rows(
                     .map(|option_type| {
                         fulfillment_option_for_type(
                             option_type,
-                            &format!("fo-{sequence:04}-{slug}-{}", option_id_part(option_type)),
+                            &issued_fulfillment_option_id(&format!(
+                                "{sequence:04}-{slug}-{}",
+                                option_id_part(option_type)
+                            )),
                             row.name,
                             slug,
                             available_for_fulfillment_since(sequence),

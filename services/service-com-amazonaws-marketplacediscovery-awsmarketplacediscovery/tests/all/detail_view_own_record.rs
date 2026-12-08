@@ -46,7 +46,7 @@ const SAAS_MEMBER: &str = "saasFulfillmentOption";
 const SAMPLED_LISTINGS: usize = 10;
 
 /// Every listing summary the catalog holds, paging until the service reports no more.
-async fn whole_catalog_paged(router: &MultiServiceRouter) -> Vec<Value> {
+pub(crate) async fn whole_catalog_paged(router: &MultiServiceRouter) -> Vec<Value> {
     let mut summaries: Vec<Value> = Vec::new();
     let mut token = String::new();
     loop {

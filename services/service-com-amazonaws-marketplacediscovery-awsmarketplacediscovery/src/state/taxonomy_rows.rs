@@ -141,6 +141,9 @@ const KIND_FULFILLMENT: &[(&str, &[&str])] = &[
 struct KindContent {
     kind: &'static str,
     long_description: &'static str,
+    /// The use cases a row of this kind states, and NONE for a kind whose records state no
+    /// use case at all: `useCases` is required and `@length ..100`, so such a record reports
+    /// the empty list rather than a scenario its seller never stated.
     use_cases: &'static [UseCaseSeed<'static>],
     /// The promotional images a row of this kind carries, captioned by what they show.
     promotional_media: &'static [PromotionalImageSeed<'static>],
@@ -189,12 +192,16 @@ const KIND_CONTENT: &[KindContent] = &[
                            target and reports each month on the target, the result and any \
                            credit due. Support is answered by the engineers who operate it, \
                            and every incident ends in a written review.",
-        use_cases: &[UseCaseSeed {
-            value: "outsourced-operation",
-            display_name: "Outsourced operation",
-            description: "Hand an operational workload to a team that reports against a \
-                          published target.",
-        }],
+        // A kind of product whose records state NO use case, so `useCases` ("Use cases
+        // associated with the listing, describing scenarios where the product can be
+        // applied", required, `@length ..100`) is served as the EMPTY list for the records of
+        // it. A use case is content the record states — a seller that published none leaves
+        // the list empty — and a catalog in which every record stated one would make the
+        // empty form unreachable through the API, so a client branching on whether the
+        // listing advertises a scenario would never meet the branch AWS takes for such a
+        // record, and a record that advertises none would be answered with one it never
+        // stated.
+        use_cases: &[],
         promotional_media: &[PromotionalImageSeed {
             title: "Monthly report",
             description: "One month's target beside the result reported against it.",

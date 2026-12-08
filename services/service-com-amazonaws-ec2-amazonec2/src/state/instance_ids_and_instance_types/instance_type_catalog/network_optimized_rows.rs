@@ -21,6 +21,30 @@
 
 use super::*;
 
+/// The ENA queues each interface of a size of the eighth generation Intel host is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`) once its vCPUs pass the count
+/// the per-vCPU default stops at: the queues that host's adapter hands an interface, which
+/// every size of it from the `12xlarge` up publishes — the same figure its compute optimized
+/// sibling on the same host publishes ([`super::eighth_generation_intel_compute_rows`]), the
+/// adapter being the host's rather than the family's.
+const EIGHTH_GENERATION_INTEL_ENA_QUEUES: i32 = 16;
+
+/// And the count a size that holds HALF that host or more publishes, its guest driving more of
+/// the same adapter: twice the figure above.
+const EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES: i32 = 32;
+
+/// The most ENA queues ONE interface of a size of that host may be given
+/// (`NetworkCardInfo$MaximumEnaQueueCountPerInterface`) from the `12xlarge` up: four times the
+/// count an interface is given by default, reached on queues the card's other interfaces give
+/// up.
+const EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING: i32 = 64;
+
+/// And the ceiling the sizes that hold half the host or more publish, twice that again —
+/// [`WHOLE_HOST_ENA_QUEUES_PER_INTERFACE`], the figure every whole-host size of the newest
+/// hardware publishes.
+const EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING: i32 =
+    WHOLE_HOST_ENA_QUEUES_PER_INTERFACE;
+
 /// The published hardware facts of the three families' instance types, one row per type.
 pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // C8in — compute optimized built for the network, on the 8th generation Intel hardware at
@@ -34,28 +58,46 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // widest size spreads over two EBS cards. Those volumes are attached to EBS hardware of
     // the type's own rather than out of the pool shared with its interfaces, so every
     // virtualized size reports the `dedicated` kind of limit — 32 volumes up to the
-    // `12xlarge`, then 48, 64 and the published ceiling of 128 as the size grows, the
-    // `32xlarge` reporting the kind alone until its published figure is recorded here — while
-    // a bare metal size shares its host's pool with every other device and reports the 31
-    // volumes that pool leaves. Its connection tracking applies the shorter established-TCP
+    // `12xlarge`, then 48, 64, the 88 of the step between that and the published ceiling of
+    // 128, and that ceiling as the size grows — while a bare metal size shares its host's pool
+    // with every other device and reports what the host's own width leaves.
+    // Its interface and address limits are the published ones of the host it shares with the
+    // eighth generation Intel compute optimized family
+    // ([`super::eighth_generation_intel_compute_rows`]): the interfaces climb with the size
+    // from the `8xlarge` up to the host's own [`WHOLE_HOST_NETWORK_INTERFACES`], the addresses
+    // one interface takes from 20 at the narrowest size to the host's
+    // [`WHOLE_HOST_IPV4_PER_INTERFACE`] from the `16xlarge` up, and that host's adapter is what
+    // hands each interface its ENA queues — the per-vCPU count at the narrow sizes, then
+    // [`EIGHTH_GENERATION_INTEL_ENA_QUEUES`] and, on the sizes that hold half the host or more,
+    // [`EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES`] — a card holding exactly the queues its
+    // published interfaces are given together and taking no interface beyond them.
+    // Its connection tracking applies the shorter established-TCP
     // idle timeout the newest hardware publishes, ENA Express is offered from the size that
     // carries the family's whole dedicated network share up, the sizes under it carrying less
     // than its transport needs, and the Elastic Fabric Adapter only on the sizes that hold a
     // whole host — one on the half-host width and two on the full one. The family takes no
     // interface attachment from a secondary network, so no private address at all is available
     // on one; the packets of a session cannot be copied under its guest and it carries no local
-    // PTP hardware clock, while reboot migration is offered on it. Its cores sit on two
-    // processor sockets from the `24xlarge` up, so those sizes publish the even counts from
-    // four alone — except the `48xlarge`, which holds a whole socket and takes its cores all
-    // at once, so the one count it publishes is its default.
-    // Each bare metal size is offered CloudWatch action based recovery and reboot migration
-    // — the move to another host being the HOST's to make and not the hypervisor's it has
-    // none of — the legacy BIOS boot mode alone, and ENA Express, which its adapter carries
-    // whether or not a hypervisor sits under the guest.
+    // PTP hardware clock, while reboot migration is offered on every VIRTUALIZED size. Its
+    // cores sit on two processor sockets on the `24xlarge` and the `32xlarge`, so those two
+    // publish the even counts from four alone, the size that holds a whole socket publishes
+    // every count up to its own, and the one that holds the whole host publishes the even
+    // counts of its two sockets.
+    // Each bare metal size is offered CloudWatch action based recovery, the legacy BIOS boot
+    // mode alone, ENA Express — which its adapter carries whether or not a hypervisor sits
+    // under the guest — and the configurable ENA queue count of the adapter its guest drives
+    // directly, while reboot migration is NOT offered on it: the move to another host needs the
+    // hypervisor a bare metal instance has none of.
     PublishedInstanceTypeFacts::of("c8in.large")
         .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .interfaces(4)
+        .ipv4_per_interface(20)
         .network_bandwidth(3.125, 25.0)
+        // Three interfaces of the two queues this size's adapter hands each of them, and the
+        // two vCPUs of the size as the most one interface may be given.
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.9)
@@ -67,7 +109,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8in.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(30)
         .network_bandwidth(6.25, 30.0)
+        // Four interfaces of four queues each, and four vCPUs to give them to.
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.9)
@@ -79,7 +125,10 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8in.2xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(30)
         .network_bandwidth(12.5, 40.0)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.9)
@@ -91,7 +140,10 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8in.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(50)
         .network_bandwidth(25.0, 50.0)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
         .processor("Intel", 3.9)
@@ -103,7 +155,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8in.8xlarge")
         .ebs(10_000, 40_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .interfaces(10)
+        .ipv4_per_interface(50)
         .network_bandwidth(50.0, 50.0)
+        .ena_queue_limits(128, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -114,7 +170,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8in.12xlarge")
         .ebs(15_000, 60_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
+        .interfaces(12)
+        .ipv4_per_interface(50)
         .network_bandwidth(75.0, 75.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
+        .ena_queue_limits(192, EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -125,7 +186,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8in.16xlarge")
         .ebs(20_000, 80_000, 20_000, 80_000)
         .dedicated_ebs_attachments(48)
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(100.0, 100.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
+        .ena_queue_limits(256, EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -138,7 +204,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .cores_from(4)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(150.0, 150.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
+        .ena_queue_limits(384, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -150,8 +221,16 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .cores_in_steps_of(2)
         .cores_from(4)
         .ebs(40_000, 160_000, 40_000, 160_000)
-        .dedicated_attachment_limit()
+        // The step of the published limit ladder between the 64 the size below carries and the
+        // 128 the size above does, as the family's compute optimized sibling on the same host
+        // publishes it.
+        .dedicated_ebs_attachments(88)
+        .interfaces(20)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(200.0, 200.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
+        .ena_queue_limits(512, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -160,10 +239,14 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8in.48xlarge")
-        .cores_all_at_once()
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(300.0, 300.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(768, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(1)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -173,11 +256,15 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8in.96xlarge")
         .cores_in_steps_of(2)
-        .cores_from(4)
         .ebs(120_000, 480_000, 120_000, 480_000)
         .dedicated_ebs_attachments(128)
         .ebs_cards(2)
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(600.0, 600.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(1_536, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(2)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -187,30 +274,44 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8in.metal-48xl")
         .ebs(60_000, 240_000, 60_000, 240_000)
-        .ebs_attachments(31)
+        // A bare metal size reports its HOST's own figure, which is the one its widest
+        // virtualized size of the same width publishes.
+        .shared_ebs_attachments(128)
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(300.0, 300.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(768, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .flexible_ena_queues(true)
         .efa(1)
         .ena_srd(true)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .auto_recovery(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
-        .host_features(true, false)
+        .host_features(false, false)
         .traffic_mirroring(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8in.metal-96xl")
         .ebs(120_000, 480_000, 120_000, 480_000)
-        .ebs_attachments(31)
+        .shared_ebs_attachments(128)
         .ebs_cards(2)
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(600.0, 600.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(1_536, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .flexible_ena_queues(true)
         .efa(2)
         .ena_srd(true)
         .processor("Intel", 3.9)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .auto_recovery(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
-        .host_features(true, false)
+        .host_features(false, false)
         .traffic_mirroring(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),

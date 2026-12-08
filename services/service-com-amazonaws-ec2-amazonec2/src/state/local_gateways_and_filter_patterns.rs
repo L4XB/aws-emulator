@@ -202,14 +202,11 @@ pub fn region_endpoint(region: &str) -> String {
 /// answers in (`announced_zone`, as [`announced_endpoint_zone`] reads it), which for an
 /// emulator reached at an address is the loopback zone: `ec2.us-east-1.localhost`.
 ///
-/// `Region$Endpoint` is "The Region service endpoint", so it is an address a multi-region
-/// client RESOLVES and then sends its next requests to. A name under a zone Amazon Web
-/// Services serves resolves nowhere near this process, or worse to genuine infrastructure, so
-/// announcing one sends that client out of the emulated environment carrying the credentials
-/// it holds. The Region a request is served for is read off its credential scope, so every
-/// Region of this emulator is reached at the one endpoint it answers on — the name announced
-/// here keeps the Region in its first labels, which is what lets a client tell one Region's
-/// endpoint from another's.
+/// A name of this emulator's OWN, so it is what a request that filters on the address it
+/// reached this process at is matched against ([`RegionRecord::filter_values`]). It is NOT the
+/// value a report carries: `Region$Endpoint` is the endpoint identity Amazon Web Services
+/// publishes for the Region ([`region_endpoint`], [`RegionRecord::to_region`]), a fact of the
+/// Region rather than a report of where this process is reached.
 pub fn announced_region_endpoint(region: &str, announced_zone: &str) -> String {
     format!("{EC2_ENDPOINT_PREFIX}.{region}.{announced_zone}")
 }
@@ -429,12 +426,14 @@ pub const AUTH_FAILURE: &str = "AuthFailure";
 pub struct RegionRecord {
     /// `us-east-1` — the Region code.
     pub region_name: String,
-    /// The Region's EC2 service endpoint as this emulator ANNOUNCES it, which is the value a
-    /// report carries ([`announced_region_endpoint`]).
+    /// The Region's EC2 service endpoint as this emulator ANNOUNCES it
+    /// ([`announced_region_endpoint`]): a name of this emulator's own, matched by the
+    /// `endpoint` filter beside the published identity below so a request written against the
+    /// address it reaches this process at still selects the Region.
     pub endpoint: String,
     /// The endpoint identity Amazon Web Services publishes for the Region
-    /// ([`region_endpoint`]) — the form the `endpoint` filter's own doc gives, matched by that
-    /// filter beside the announced one so a request written against either selects the Region.
+    /// ([`region_endpoint`]) — `ec2.us-east-1.amazonaws.com`, the form the `endpoint` filter's
+    /// own doc gives — which is the value `Region$Endpoint` carries.
     pub published_endpoint: String,
     /// `opt-in-not-required`, `opted-in` or `not-opted-in`.
     pub opt_in_status: &'static str,
@@ -442,6 +441,14 @@ pub struct RegionRecord {
 
 impl RegionRecord {
     /// This Region as the modelled `Region` shape.
+    ///
+    /// `Endpoint` is "The Region service endpoint" (`Region$Endpoint`), which for this service
+    /// is the endpoint identity published for the Region — this service's endpoint prefix, the
+    /// Region code and the DNS suffix of the Region's partition ([`region_endpoint`]), the one
+    /// form the operation's own `endpoint` filter doc gives. It is a FACT of the Region, the
+    /// same for every caller and every call, rather than a report of where this process is
+    /// reached: a Region is not a resource of this account, and the report of one carries the
+    /// identity the service publishes for it.
     ///
     /// `Geography` is "the geography information for the Region. The geography is returned as
     /// a list" (`Region$Geography`), which is the country or area AWS publishes for the Region
@@ -451,7 +458,7 @@ impl RegionRecord {
     pub fn to_region(&self) -> Region {
         Region {
             region_name: Some(self.region_name.clone()),
-            endpoint: Some(self.endpoint.clone()),
+            endpoint: Some(self.published_endpoint.clone()),
             opt_in_status: Some(self.opt_in_status.to_string()),
             geography: region_geography(&self.region_name).map(|geography| {
                 vec![RegionGeography {
@@ -486,10 +493,12 @@ impl RegionRecord {
 }
 
 /// The Regions a request signed for `signed_region` can see, in Region-code order:
-/// every Region of that Region's partition ([`regions_in_partition_of`]), each with its
-/// endpoint — announced in `announced_zone`, the zone this emulator answers in
-/// ([`announced_region_endpoint`]) — and its opt-in status as of `at`, read through
-/// [`region_opt_in_status`] from the store that OWNS this account's opt-ins.
+/// every Region of that Region's partition ([`regions_in_partition_of`]), each with the
+/// endpoint identity Amazon Web Services publishes for it ([`region_endpoint`], the value a
+/// report carries) beside the name this emulator announces it at in `announced_zone`
+/// ([`announced_region_endpoint`], which the `endpoint` filter matches too) — and its opt-in
+/// status as of `at`, read through [`region_opt_in_status`] from the store that OWNS this
+/// account's opt-ins.
 ///
 /// A well-formed `signed_region` the catalog does not hold is reported beside them, so a
 /// caller is never told the Region it is calling in does not exist — the same allowance

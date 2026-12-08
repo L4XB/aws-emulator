@@ -189,11 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the caller signed for is the one whose partition it is asking about — and the
         // one opt-in the request itself evidences.
         let signed_region = crate::state::request_region(ctx.parts());
-        // Each Region is reported with the endpoint it is ANNOUNCED at, which is a name in the
-        // zone THIS emulator answers in rather than one in a zone Amazon Web Services serves:
-        // `DescribeRegions` is the call a multi-region client discovers where to send its next
-        // requests with, so an address it cannot reach would send that client out of the
-        // emulated environment ([`crate::state::announced_region_endpoint`]).
+        // Each Region is reported with the endpoint identity Amazon Web Services PUBLISHES for
+        // it — this service's endpoint prefix, the Region code and the DNS suffix of the
+        // Region's partition, the one form this operation's own `endpoint` filter doc gives —
+        // because `Region$Endpoint` is a fact of the Region rather than a report of where this
+        // process is reached. The name this emulator answers in its own zone is kept beside it
+        // so a request filtering on the address it reached still selects the Region
+        // ([`crate::state::RegionRecord::filter_values`]).
         let announced_zone = crate::state::announced_endpoint_zone(ctx);
         // Each Region's opt-in status is this ACCOUNT's, held by the service that owns the
         // opt-in, and a transient opt status settles from the clock there — so the describe

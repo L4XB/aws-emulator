@@ -505,10 +505,16 @@ async fn published_rows_report_the_lists_of_the_type() {
         );
     }
 
-    // The 4th generation Intel processor runs a hypervisor inside the guest, which it
-    // publishes as a processor feature; the Graviton4 and Xen families publish none.
+    // The 4th generation Intel processor runs a hypervisor inside the guest and the same
+    // silicon is offered as a bare metal size, which its virtualized sizes publish as their
+    // processor features; a bare metal size of it publishes the first alone, running no
+    // hypervisor inside a guest there is none of, and the Graviton4 and Xen families publish
+    // none.
     for (instance_type, expected) in [
-        ("m7i.large", vec!["nested-virtualization"]),
+        (
+            "m7i.large",
+            vec!["nested-virtualization", "metal-compatibility"],
+        ),
         ("m7i.metal-48xl", vec!["nested-virtualization"]),
         ("c8g.12xlarge", Vec::new()),
         ("i4i.large", Vec::new()),
@@ -568,10 +574,11 @@ async fn published_rows_report_the_lists_of_the_type() {
 
     // The core counts a type can be configured with are its own: a size whose cores sit on two
     // processor sockets publishes the counts of two cores per socket upward, in steps of the
-    // sockets, and a size on one socket takes any count up to its default.
+    // sockets, and a size that takes its cores one at a time any count up to its default — the
+    // size that holds the Intel family's whole host included.
     for (instance_type, expected) in [
         ("c8g.48xlarge", (2..=96).map(|step| step * 2).collect()),
-        ("m7i.48xlarge", vec![96]),
+        ("m7i.48xlarge", (1..=96).collect::<Vec<i64>>()),
         ("r3.8xlarge", (1..=8).map(|step| step * 2).collect()),
         ("c8g.large", vec![1, 2]),
     ] {

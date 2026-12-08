@@ -186,16 +186,26 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // are the family's rows of "Amazon EBS optimized instance types" — 312.5 Mbps and 1,250 IOPS
     // per vCPU, bursting up to 10,000 Mbps and 40,000 IOPS below the `8xlarge` and dedicated
     // from that size up, reaching 60,000 Mbps and 240,000 IOPS on the sizes that hold the whole
-    // host. Its network figures are the published ones, and EVERY size of the family bursts
-    // rather than carrying a dedicated share: up to 10 Gigabit at the two smallest sizes, 12 at
-    // the `2xlarge` and the 25 its adapter reaches at the `4xlarge` and the `8xlarge`, then the
-    // size's own share of the host at 0.586 Gigabit per vCPU — 28.12, 37.5 and 56.25 — and the
-    // adapter's own 100 Gigabit on the sizes that hold the whole host, which is below the 112.5
-    // that share would give them. ENA Express is offered from the `12xlarge` up and on both bare
+    // host. Its network figures are the published ones: the bandwidth a size SUSTAINS is its own
+    // share of the host at 0.5859375 Gigabit per vCPU, truncated to the three decimals the
+    // published figures carry — 1.171, 2.343, 4.687, 9.375, 18.75, 28.125, 37.5 and 56.25 as the
+    // ladder climbs — capped at the adapter's own 100 Gigabit on the sizes that hold the whole
+    // host, which is below the 112.5 that share would give them. Every size's published column
+    // names a ceiling it may REACH — up to 10 Gigabit at the two smallest sizes, 12 at the
+    // `2xlarge`, the 25 its adapter reaches at the `4xlarge` and the `8xlarge`, and the size's
+    // own share from the `12xlarge` up, where what it sustains IS what it reaches. Each interface
+    // is given the [`super::SEVENTH_GENERATION_INTEL_ENA_QUEUES`] of that adapter.
+    // Its processor runs a hypervisor inside the guest and the same silicon is offered as a bare
+    // metal size, so every VIRTUALIZED size publishes nested virtualization and metal
+    // compatibility as its processor features, while a bare metal size — which runs no hypervisor
+    // inside a guest there is none of — publishes the first alone.
+    // ENA Express is offered from the `12xlarge` up and on both bare
     // metal sizes, the sizes under it carrying less network bandwidth than its transport needs.
     // No size is offered reboot migration — the local data of an instance store cannot be
     // carried over to another host — while a local PTP hardware clock is offered on every size,
-    // the bare metal ones included; and each bare metal size is offered the legacy BIOS boot mode
+    // the bare metal ones included; its cores are taken one at a time at every size, the
+    // published counts of a size being every count up to its own; and each bare metal size is
+    // offered the legacy BIOS boot mode
     // alone and publishes NO trusted platform module, the published list of the instance types
     // offered NitroTPM leaving every bare metal instance out of it.
     PublishedInstanceTypeFacts::of("i7i.large")
@@ -203,8 +213,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(32)
         .instance_store(1, 468)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.171, 10.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -216,8 +228,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(32)
         .instance_store(1, 937)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(2.343, 10.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -229,8 +243,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(32)
         .instance_store(1, 1_875)
         .network("Up to 12 Gigabit")
+        .network_bandwidth(4.687, 12.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -242,8 +258,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(32)
         .instance_store(1, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(9.375, 25.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .hibernation(true)
         .host_features(false, true)
@@ -255,8 +273,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(32)
         .instance_store(2, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(18.75, 25.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .host_features(false, true)
         .secondary_network(false)
@@ -267,10 +287,14 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(32)
         .instance_store(3, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         // The share this size holds of the host's network, as the sizes either side of it
-        // publish theirs: 0.586 Gigabit per vCPU, in the hundredths the published column writes.
-        .network("Up to 28.12 Gigabit")
+        // publish theirs: 0.586 Gigabit per vCPU, truncated to the three decimals the published
+        // figures carry, which this size SUSTAINS — its column names it as a ceiling, and the
+        // share is that ceiling.
+        .network("Up to 28.125 Gigabit")
+        .network_bandwidth(28.125, 28.125)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .host_features(false, true)
         .secondary_network(false)
@@ -281,8 +305,10 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(48)
         .instance_store(4, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 37.5 Gigabit")
+        .network_bandwidth(37.5, 37.5)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .host_features(false, true)
         .secondary_network(false)
@@ -293,23 +319,26 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .dedicated_ebs_attachments(64)
         .instance_store(6, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 56.25 Gigabit")
+        .network_bandwidth(56.25, 56.25)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
     PublishedInstanceTypeFacts::of("i7i.48xlarge")
-        .cores_all_at_once()
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(12, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network(WHOLE_HOST_NETWORK_PERFORMANCE)
+        .network_bandwidth(100.0, 100.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(true)
         .host_features(false, true)
         .secondary_network(false)
@@ -320,6 +349,8 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .shared_ebs_attachments(39)
         .instance_store(6, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network("Up to 56.25 Gigabit")
+        .network_bandwidth(56.25, 56.25)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .ena_srd(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
@@ -332,6 +363,8 @@ pub(super) static INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .shared_ebs_attachments(79)
         .instance_store(12, SEVENTH_GENERATION_LOCAL_DEVICE_GB)
         .network(WHOLE_HOST_NETWORK_PERFORMANCE)
+        .network_bandwidth(100.0, 100.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .processor("Intel", SEVENTH_GENERATION_SUSTAINED_GHZ)
         .ena_srd(true)

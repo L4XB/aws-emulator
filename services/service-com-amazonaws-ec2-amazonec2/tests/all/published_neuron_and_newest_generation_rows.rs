@@ -170,7 +170,10 @@ const PUBLISHED: [Published; 10] = [
         instance_type: "inf1.6xlarge",
         memory_mib: Some(48 * 1_024),
         ebs: (4_750.0, 20_000.0, 4_750.0, 20_000.0),
-        ebs_attachments: Some(26),
+        // The accelerators draw on the same shared attachment pool as the volumes and the
+        // interfaces, so the four this size holds leave three fewer volumes than the one the
+        // narrow size holds does.
+        ebs_attachments: Some(23),
         attachment_limit_type: "shared",
         tcp_established_timeout: 432_000,
         accelerators: Some((4, 4, 1, 8_192)),
@@ -179,7 +182,8 @@ const PUBLISHED: [Published; 10] = [
         instance_type: "inf1.24xlarge",
         memory_mib: Some(192 * 1_024),
         ebs: (19_000.0, 80_000.0, 19_000.0, 80_000.0),
-        ebs_attachments: Some(26),
+        // And the whole host's sixteen accelerators leave eleven.
+        ebs_attachments: Some(11),
         attachment_limit_type: "shared",
         tcp_established_timeout: 432_000,
         accelerators: Some((16, 4, 1, 8_192)),
@@ -411,14 +415,14 @@ async fn published_capability_answers_are_the_types_own() {
             vec!["networkInfo", "efaInfo", "maximumEfaInterfaces"],
             "16",
         ),
-        // The Neuron accelerated family's adapter encrypts traffic between instances, while
-        // its hardware generation does not move a running instance on a reboot.
+        // The Neuron accelerated family's adapter encrypts traffic between instances, and an
+        // instance of it IS moved to another host on a user-initiated reboot.
         (
             "inf1.2xlarge",
             vec!["networkInfo", "encryptionInTransitSupported"],
             "true",
         ),
-        ("inf1.2xlarge", vec!["rebootMigrationSupport"], "unsupported"),
+        ("inf1.2xlarge", vec!["rebootMigrationSupport"], "supported"),
         ("inf1.xlarge", vec!["dedicatedHostsSupported"], "false"),
     ];
 

@@ -147,7 +147,7 @@ async fn hardware_rows_of_the_intel_storage_families_are_the_published_facts() {
             ebs_optimized: "default",
             ebs_attachments: Some((32, "dedicated")),
             instance_store: Some((3, 3_750)),
-            network_performance: "Up to 28.12 Gigabit",
+            network_performance: "Up to 28.125 Gigabit",
             processor: ("Intel", 3.2),
         },
         Published {
@@ -382,8 +382,14 @@ async fn capabilities_of_the_intel_storage_families_are_published_per_type() {
         );
     }
     for (instance_type, expected) in [
-        ("i7i.large", vec!["nested-virtualization"]),
-        ("i7i.24xlarge", vec!["nested-virtualization"]),
+        (
+            "i7i.large",
+            vec!["nested-virtualization", "metal-compatibility"],
+        ),
+        (
+            "i7i.24xlarge",
+            vec!["nested-virtualization", "metal-compatibility"],
+        ),
         ("i7i.metal-48xl", Vec::new()),
         ("i3.2xlarge", Vec::new()),
     ] {
@@ -489,11 +495,12 @@ async fn the_intel_storage_rows_are_not_a_function_of_the_size() {
     }
 
     // The core counts a caller may configure: a size whose cores sit on two processor sockets
-    // publishes them one per socket, the size that takes its cores all at once publishes the one
-    // count it has, and the size below both publishes every count up to its default.
+    // publishes them one per socket, while a size that takes its cores one at a time publishes
+    // every count up to its default — the size that holds the Nitro family's whole host
+    // included.
     for (instance_type, expected) in [
         ("i3.16xlarge", (1..=16).map(|core| core * 2).collect()),
-        ("i7i.48xlarge", vec![96_i64]),
+        ("i7i.48xlarge", (1..=96).collect::<Vec<i64>>()),
         ("i3.8xlarge", (1..=16).collect::<Vec<i64>>()),
     ] {
         let case = instance_type;

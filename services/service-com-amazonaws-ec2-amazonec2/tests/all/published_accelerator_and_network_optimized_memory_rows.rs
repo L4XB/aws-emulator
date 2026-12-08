@@ -766,8 +766,8 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
     for (instance_type, expected) in [
         ("g6e.4xlarge", (1..=8).collect::<Vec<i64>>()),
         ("g6e.8xlarge", (1..=16).filter(|core| core % 2 == 0).collect()),
-        ("g6e.12xlarge", vec![24]),
-        ("g6e.48xlarge", vec![96]),
+        ("g6e.12xlarge", (1..=24).filter(|core| core % 2 == 0).collect()),
+        ("g6e.48xlarge", (1..=96).filter(|core| core % 2 == 0).collect()),
         ("r5dn.xlarge", vec![1, 2]),
         ("r5dn.2xlarge", vec![2, 4]),
         ("r5dn.24xlarge", (1..=24).map(|pair| pair * 2).collect()),

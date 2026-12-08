@@ -1208,6 +1208,13 @@ const NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY: &[&str] =
 /// column names, whatever share of the host it sustains under it.
 const SEVENTH_GENERATION_INTEL_BURST_GBPS: f64 = 12.5;
 
+/// The ENA queues each interface of a seventh generation Intel size is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queues that generation's network
+/// adapter hands an interface, which every size built on it publishes whatever its vCPUs — the
+/// per-vCPU share the generations before it publish stops at eight, and this adapter hands out
+/// twice that.
+const SEVENTH_GENERATION_INTEL_ENA_QUEUES: i32 = 16;
+
 /// The ENA queues each interface of a `flex` size is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): HALF the count the family's full-share
 /// sibling of the same size is given — the way every other figure a `flex` size is guaranteed
@@ -3374,8 +3381,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .efa(1)
         .host_features(false, false),
     // M7i — general purpose, 4th generation Intel Xeon Scalable (Sapphire Rapids) at a sustained
-    // 3.2 GHz, with no local instance store. Its processor runs a hypervisor inside the guest, so
-    // every size publishes nested virtualization as a processor feature. Its EBS volumes are
+    // 3.2 GHz, with no local instance store. Its processor runs a hypervisor inside the guest and
+    // the same silicon is offered as a bare metal size, so every VIRTUALIZED size publishes
+    // nested virtualization and metal compatibility as its processor features, while a bare metal
+    // size — which runs no hypervisor inside a guest there is none of — publishes the first
+    // alone. Its EBS volumes are
     // attached to EBS hardware of the type's own rather than out of the pool shared with its
     // interfaces, so every size reports the `dedicated` kind of limit: 32 volumes up to the
     // `12xlarge`, then 48, 64 and 128 as the size grows, while each bare metal size reports its
@@ -3383,26 +3393,34 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // figures are the family's own rows of "Amazon EBS optimized instance types": the sizes below
     // the `8xlarge` publish a baseline they burst above, up to 10,000 Mbps and 40,000 IOPS, and
     // the bandwidth is dedicated from that size up, reaching 40,000 Mbps and 240,000 IOPS on the
-    // sizes that hold the whole host. The network figures are the published ones, up to 12.5
-    // Gigabit below the `8xlarge` and the size's share of the host's 50 from there up. The split
+    // sizes that hold the whole host. The network figures are the published ones: the size's own
+    // share of the host — 0.390625 Gigabit per vCPU, truncated to the three decimals the
+    // published figures carry — which the sizes below the `8xlarge` sustain under the one 12.5
+    // Gigabit ceiling their `Up to` column names, and which the sizes from that one up sustain
+    // AND reach, capped at the 50 Gigabit of the adapter itself on the sizes that hold the whole
+    // host. Each interface is given the
+    // [`SEVENTH_GENERATION_INTEL_ENA_QUEUES`] of that adapter. The split
     // between network and EBS bandwidth is fixed on this family, so it publishes no bandwidth
     // weightings at all; the number of ENA queues cannot be changed on its adapter; and it takes
     // no interface attachment from a secondary network, so no private address at all is available
     // on one. ENA Express is offered from the `12xlarge` up, the sizes under it carrying less
     // than the family's dedicated network share. Dedicated Hosts are offered except on the sizes
     // that
-    // hold most of the host — the `24xlarge`, the `48xlarge` and the smaller bare metal size — the
+    // hold most of the host — the `24xlarge`, the `48xlarge` and the smaller bare metal size — and
+    // the
     // Elastic Fabric Adapter only on the `48xlarge` and the bare metal size that holds the whole
-    // host, and the `48xlarge` — the size that holds the whole host — takes its cores all at
-    // once, so the one count it publishes is its default. Both bare metal sizes are
+    // host. Its cores are taken one at a time at every size, the published counts of a size being
+    // every count up to its own. Both bare metal sizes are
     // offered CloudWatch action based recovery, reboot migration, a local PTP hardware clock and
     // ENA Express, and the legacy BIOS boot mode alone.
     PublishedInstanceTypeFacts::of("m7i.large")
         .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -3411,8 +3429,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -3421,8 +3441,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -3431,8 +3453,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -3441,8 +3465,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(10_000, 40_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("12.5 Gigabit")
+        .network_bandwidth(12.5, 12.5)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -3451,8 +3477,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(15_000, 60_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
         .network("18.75 Gigabit")
+        .network_bandwidth(18.75, 18.75)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
@@ -3460,8 +3488,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(20_000, 80_000, 20_000, 80_000)
         .dedicated_ebs_attachments(48)
         .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
@@ -3469,20 +3499,23 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .network("37.5 Gigabit")
+        .network_bandwidth(37.5, 37.5)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
     PublishedInstanceTypeFacts::of("m7i.48xlarge")
-        .cores_in_steps_of(96)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -3491,6 +3524,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(39)
         .network("37.5 Gigabit")
+        .network_bandwidth(37.5, 37.5)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .processor("Intel", 3.2)
         .processor_features(NESTED_VIRTUALIZATION)
         .ena_srd(true)
@@ -3505,6 +3540,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(79)
         .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
+        .ena_queues(SEVENTH_GENERATION_INTEL_ENA_QUEUES)
         .efa(1)
         .processor("Intel", 3.2)
         .processor_features(NESTED_VIRTUALIZATION)

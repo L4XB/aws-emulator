@@ -24,6 +24,21 @@ const L4_ACCELERATOR: (&str, i32) = ("L4", 22_888);
 /// published memory in MiB: a 48 GB device, twice the one above.
 const L40S_ACCELERATOR: (&str, i32) = ("L40S", 45_776);
 
+/// The ENA queues each interface of the sixth generation graphics family's `e` variant is given
+/// by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`) on a size that holds WHOLE
+/// network cards of its host: the full queue count of the adapter one of those cards carries.
+const L40S_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// And the count a size that holds a SHARE of one such card publishes: half that adapter's
+/// queues, which is what its share of the card is given.
+const L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE: i32 = 16;
+
+/// The network interfaces ONE network card of that family takes, as the published "IP addresses
+/// per network interface per instance type" table carries them: the sizes that hold several of
+/// the host's cards take that many times this count together, which is the limit the INSTANCE
+/// publishes.
+const L40S_INTERFACES_PER_CARD: i32 = 10;
+
 /// The accelerator the fifth generation x86 graphics family carries, and its published memory
 /// in MiB: the same 24 GB of the device above, this one the generation before it.
 const A10G_ACCELERATOR: (&str, i32) = ("A10G", 22_888);
@@ -272,31 +287,40 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // size holds a dedicated share — one adapter's 100 Gigabit on the `12xlarge`, and the two and
     // four adapters of the wider sizes together, which is why those two publish several network
     // cards. The Elastic Fabric Adapter is offered from the size that holds a dedicated share
-    // up, ENA Express on the sizes that carry several of the host's accelerators and the adapter
+    // up, ONE per network card, so the sizes that hold two and four of the host's cards publish
+    // two and four of them; ENA Express on the sizes that carry several of the host's
+    // accelerators and the adapter
     // that goes with them, and a Dedicated Host only on the two sizes that hold half the host's
     // accelerators or more. No size is migrated to another host on a user-initiated reboot and
     // none carries a local clock; none takes an interface attachment from a secondary network,
-    // so each publishes none of the addresses such an interface would take. The cores of the
-    // `8xlarge` sit on both of the host's processor sockets and are taken one per socket, so it
-    // publishes the even counts alone, while a size wider still holds whole accelerators with
-    // the vCPUs pinned to them and takes its cores ALL at once, so the one count it publishes is
-    // its default; the narrower sizes publish every count.
-    // The interface limits of the three sizes that hold more than a quarter of the host are NOT
-    // recorded here: each publishes a figure of its own that its step of the "IP addresses per
-    // network interface per instance type" ladder does not give, so those sizes keep the
-    // ladder's figure until the published one is read in.
+    // so each publishes none of the addresses such an interface would take. The cores of every
+    // size from the `8xlarge` up sit on both of the host's processor sockets and are taken one
+    // per socket, so each publishes the even counts alone; the narrower sizes publish every
+    // count.
+    // Each interface is given the queues of the adapter the size's network card carries — the
+    // [`L40S_ENA_QUEUES_PER_INTERFACE`] of a WHOLE card on the sizes that hold one or more, and
+    // the [`L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE`] of a share of one on the sizes below
+    // them — and
+    // one card of it takes [`L40S_INTERFACES_PER_CARD`] interfaces — so the sizes that hold more
+    // than one card publish that count multiplied by their cards, which is the limit the
+    // INSTANCE carries. Its accelerator is published for graphics work beside machine learning,
+    // the device being a graphics part that also runs inference.
     PublishedInstanceTypeFacts::of("g6e.xlarge")
         .memory_gib(32)
         .ebs(1_000, 4_000, 5_000, 20_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 250)
         .network("Up to 20 Gigabit")
+        // The share this size sustains under that ceiling: its vCPUs at the rate the family's
+        // first dedicated size publishes — 20 Gigabit across the 16 vCPUs of the `4xlarge`.
+        .network_bandwidth(5.0, 20.0)
+        .ena_queues(L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
@@ -309,12 +333,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 450)
         .network("Up to 20 Gigabit")
+        .network_bandwidth(10.0, 20.0)
+        .ena_queues(L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
@@ -327,12 +353,13 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 600)
         .network_bandwidth(20.0, 20.0)
+        .ena_queues(L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
@@ -346,13 +373,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(2, 450)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             1,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
@@ -361,18 +389,20 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("g6e.12xlarge")
         .memory_gib(384)
-        .cores_all_at_once()
+        .cores_in_steps_of(2)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .dedicated_ebs_attachments(32)
         .instance_store(2, 1_900)
+        .interfaces(L40S_INTERFACES_PER_CARD)
         .network_bandwidth(100.0, 100.0)
+        .ena_queues(L40S_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             4,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
@@ -381,20 +411,21 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("g6e.16xlarge")
         .memory_gib(512)
-        .cores_all_at_once()
+        .cores_in_steps_of(2)
         .ebs(20_000, 80_000, 20_000, 80_000)
         // A third of the accelerated host, whose published limit sits between the 32 of the
         // quarter-host sizes and the 64 of the half-host one. DERIVED from that ladder.
         .dedicated_ebs_attachments(48)
         .instance_store(2, 950)
         .network_bandwidth(35.0, 35.0)
+        .ena_queues(L40S_SHARED_CARD_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             1,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
@@ -403,18 +434,22 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("g6e.24xlarge")
         .memory_gib(768)
-        .cores_all_at_once()
+        .cores_in_steps_of(2)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .instance_store(2, 1_900)
+        // Two cards of [`L40S_INTERFACES_PER_CARD`] interfaces each.
+        .interfaces(2 * L40S_INTERFACES_PER_CARD)
         .network_bandwidth(200.0, 200.0)
-        .efa(1)
+        .ena_queues(L40S_ENA_QUEUES_PER_INTERFACE)
+        // One Elastic Fabric Adapter per network card: this size holds two of the host's four.
+        .efa(2)
         .gpus(
             4,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         .ena_srd(true)
@@ -422,20 +457,24 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("g6e.48xlarge")
         .memory_gib(1_536)
-        .cores_all_at_once()
+        .cores_in_steps_of(2)
         .ebs(60_000, 240_000, 60_000, 240_000)
         // The size that holds the WHOLE accelerated host carries the whole host's EBS hardware,
         // which is twice what the half-host size above publishes. DERIVED from that ladder.
         .dedicated_ebs_attachments(128)
         .instance_store(4, 1_900)
+        // Four cards of [`L40S_INTERFACES_PER_CARD`] interfaces each.
+        .interfaces(4 * L40S_INTERFACES_PER_CARD)
         .network_bandwidth(400.0, 400.0)
-        .efa(1)
+        .ena_queues(L40S_ENA_QUEUES_PER_INTERFACE)
+        // One Elastic Fabric Adapter per network card: this size holds all four of the host's.
+        .efa(4)
         .gpus(
             8,
             L40S_ACCELERATOR.0,
             NVIDIA,
             L40S_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.4)
         // The four adapters of the whole host are this size's own, which is the hardware ENA

@@ -29,65 +29,84 @@ const ON_DEMAND_AND_SPOT_USAGE_CLASSES: &[&str] = &["on-demand", "spot"];
 /// memory of one device in MiB.
 const TRAINIUM_DEVICE: (&str, i32, i32, i32) = ("Trainium", 2, 2, 32_768);
 
+/// The sustained all-core frequency AWS publishes for the first generation inference family's
+/// processor (`ProcessorInfo$SustainedClockSpeedInGhz`): the figure its own specification page
+/// carries, which is below the turbo frequency of the same part.
+const INF1_SUSTAINED_GHZ: f64 = 2.5;
+
 /// The published hardware facts of the Neuron accelerated families' instance types, one row
 /// per type.
 pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // Inf1 — inference accelerated on the 2nd generation Intel Xeon Scalable (Cascade Lake)
-    // host at a sustained 3.0 GHz, carrying AWS Inferentia devices of 8 GiB, each with four
+    // host at a sustained 2.5 GHz, carrying AWS Inferentia devices of 8 GiB, each with four
     // NeuronCores of the first version: one device up to the `2xlarge`, four on the `6xlarge`
     // and the host's whole sixteen on the size that holds it. Its memory is 2 GiB per vCPU
     // rather than the ratio the accelerated root would give, and its EBS figures are its rows
     // of "Amazon EBS optimized instance types" — the two narrowest sizes publish a baseline
     // they burst above, up to 4,750 Mbps and 20,000 IOPS, and the bandwidth is dedicated from
-    // the `6xlarge` up, reaching 19,000 Mbps and 80,000 IOPS on the whole host. The volumes
-    // are limited to 26 attachments, below what the shared Nitro pool would leave. Its adapter
+    // the `6xlarge` up, reaching 19,000 Mbps and 80,000 IOPS on the whole host. Its volumes,
+    // its interfaces AND its accelerators all draw on one shared pool of attachments, so the
+    // volume limit a size publishes is what its own devices leave of that pool: 26 where it
+    // holds one accelerator, 23 where it holds four and 11 on the whole host's sixteen. Its
+    // adapter
     // encrypts traffic between instances, the published list of the types that do naming the
-    // family; its hardware generation neither migrates an instance on a user-initiated reboot
-    // nor carries a local PTP hardware clock; a Dedicated Host is offered for the two sizes
-    // that hold at least a quarter of one and not for the narrower two; and the cores of the
-    // size that holds the whole host sit on two processor sockets, so they are taken one per
-    // socket.
+    // family; an instance IS migrated to another host on a user-initiated reboot, while its
+    // hardware generation carries no local PTP hardware clock; a Dedicated Host is offered for
+    // the two sizes
+    // that hold at least a quarter of one and not for the narrower two; and its cores are taken
+    // one per processor socket of the two its host carries, so every size publishes the even
+    // counts alone.
+    // The interfaces a size can attach and the private addresses each of them takes are the
+    // published ones of the family's own row of the "IP addresses per network interface per
+    // instance type" table rather than its step of the general ladder.
     PublishedInstanceTypeFacts::of("inf1.xlarge")
         .memory_gib(8)
+        .cores_in_steps_of(2)
         .ebs(1_190, 6_000, 4_750, 20_000)
         .ebs_attachments(26)
+        .ipv4_per_interface(10)
         .network("Up to 25 Gigabit")
-        .processor("Intel", 3.0)
+        .processor("Intel", INF1_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .encryption_in_transit(true)
-        .host_features(false, false)
+        .host_features(true, false)
         .inference(1, "Inferentia", "AWS", 8_192)
         .neurons(1, "Inferentia", 4, 1, 8_192),
     PublishedInstanceTypeFacts::of("inf1.2xlarge")
         .memory_gib(16)
+        .cores_in_steps_of(2)
         .ebs(1_190, 6_000, 4_750, 20_000)
         .ebs_attachments(26)
+        .ipv4_per_interface(10)
         .network("Up to 25 Gigabit")
-        .processor("Intel", 3.0)
+        .processor("Intel", INF1_SUSTAINED_GHZ)
         .dedicated_hosts(false)
         .encryption_in_transit(true)
-        .host_features(false, false)
+        .host_features(true, false)
         .inference(1, "Inferentia", "AWS", 8_192)
         .neurons(1, "Inferentia", 4, 1, 8_192),
     PublishedInstanceTypeFacts::of("inf1.6xlarge")
         .memory_gib(48)
+        .cores_in_steps_of(2)
         .ebs(4_750, 20_000, 4_750, 20_000)
-        .ebs_attachments(26)
+        .ebs_attachments(23)
         .network("25 Gigabit")
-        .processor("Intel", 3.0)
+        .processor("Intel", INF1_SUSTAINED_GHZ)
         .encryption_in_transit(true)
-        .host_features(false, false)
+        .host_features(true, false)
         .inference(4, "Inferentia", "AWS", 8_192)
         .neurons(4, "Inferentia", 4, 1, 8_192),
     PublishedInstanceTypeFacts::of("inf1.24xlarge")
         .memory_gib(192)
         .cores_in_steps_of(2)
         .ebs(19_000, 80_000, 19_000, 80_000)
-        .ebs_attachments(26)
+        .ebs_attachments(11)
+        .interfaces(11)
+        .ipv4_per_interface(30)
         .network("100 Gigabit")
-        .processor("Intel", 3.0)
+        .processor("Intel", INF1_SUSTAINED_GHZ)
         .encryption_in_transit(true)
-        .host_features(false, false)
+        .host_features(true, false)
         .inference(16, "Inferentia", "AWS", 8_192)
         .neurons(16, "Inferentia", 4, 1, 8_192),
     // Inf2 — inference accelerated on a 3rd generation AMD EPYC host at a sustained 3.6 GHz,

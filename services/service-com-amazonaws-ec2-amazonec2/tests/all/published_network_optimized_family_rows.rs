@@ -9,7 +9,7 @@
 //! The rule under test: EVERY HARDWARE MEMBER `DescribeInstanceTypes` REPORTS IS THE FIGURE
 //! AWS PUBLISHES FOR THAT ONE INSTANCE TYPE, not a function of the size multiplier in its
 //! name — and the members that report ONE published figure through different readings (the
-//! network performance text and a single card's bandwidth in Gbps, the EBS bandwidth in Mbps
+//! network performance text and a card's bandwidth in Gbps, the EBS bandwidth in Mbps
 //! and the throughput in MB/s) cannot disagree about it.
 //!
 //! The tables below span what the rule generalises over. The two families differ in processor
@@ -154,7 +154,7 @@ const STORAGE_ROWS: [StorageRow; 17] = [
     StorageRow {
         instance_type: "c8in.32xlarge",
         ebs: (40_000, 160_000, 40_000, 160_000),
-        ebs_attachments: (None, "dedicated"),
+        ebs_attachments: (Some(88), "dedicated"),
         ebs_cards: None,
         instance_store: None,
     },
@@ -175,14 +175,14 @@ const STORAGE_ROWS: [StorageRow; 17] = [
     StorageRow {
         instance_type: "c8in.metal-48xl",
         ebs: (60_000, 240_000, 60_000, 240_000),
-        ebs_attachments: (Some(31), "shared"),
+        ebs_attachments: (Some(128), "shared"),
         ebs_cards: None,
         instance_store: None,
     },
     StorageRow {
         instance_type: "c8in.metal-96xl",
         ebs: (120_000, 480_000, 120_000, 480_000),
-        ebs_attachments: (Some(31), "shared"),
+        ebs_attachments: (Some(128), "shared"),
         ebs_cards: Some(2),
         instance_store: None,
     },
@@ -335,9 +335,12 @@ struct CapabilityRow {
     /// Its network performance, as the published table writes it.
     network_performance: &'static str,
     /// The same published figure in Gbps, as (the bandwidth it sustains, the bandwidth it can
-    /// reach) — what its single network card reports, that card carrying the whole instance's
-    /// network.
+    /// reach) — what EACH of its network cards reports, a card carrying the whole instance's
+    /// network adapter rather than a share of it.
     network_bandwidth: (f64, f64),
+    /// The physical network cards AWS publishes for it: one for every size but the two that
+    /// hold the whole network optimized host, whose two adapters are both the instance's.
+    network_cards: i64,
     /// The Elastic Fabric Adapters it is offered, and `None` where it is offered none at all.
     efa: Option<i64>,
     /// Whether ENA Express is offered on it.
@@ -368,6 +371,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "c8in.large",
         network_performance: "Up to 25 Gigabit",
         network_bandwidth: (3.125, 25.0),
+        network_cards: 1,
         efa: None,
         ena_srd: false,
         tcp_established_timeout: 350,
@@ -381,6 +385,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "c8in.12xlarge",
         network_performance: "75 Gigabit",
         network_bandwidth: (75.0, 75.0),
+        network_cards: 1,
         efa: None,
         ena_srd: true,
         tcp_established_timeout: 350,
@@ -394,6 +399,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "c8in.48xlarge",
         network_performance: "300 Gigabit",
         network_bandwidth: (300.0, 300.0),
+        network_cards: 1,
         efa: Some(1),
         ena_srd: true,
         tcp_established_timeout: 350,
@@ -407,6 +413,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "c8in.96xlarge",
         network_performance: "600 Gigabit",
         network_bandwidth: (600.0, 600.0),
+        network_cards: 2,
         efa: Some(2),
         ena_srd: true,
         tcp_established_timeout: 350,
@@ -420,11 +427,14 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "c8in.metal-96xl",
         network_performance: "600 Gigabit",
         network_bandwidth: (600.0, 600.0),
+        network_cards: 2,
         efa: Some(2),
         ena_srd: true,
         tcp_established_timeout: 350,
         sustained_ghz: 3.9,
-        host_features: (true, false),
+        // A bare metal instance is not carried over to another host on a user-initiated
+        // reboot: the move needs the hypervisor it has none of.
+        host_features: (false, false),
         traffic_mirroring: false,
         auto_recovery: true,
         boot_modes: Some(LEGACY_BIOS_ONLY),
@@ -433,6 +443,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "x2idn.16xlarge",
         network_performance: "50 Gigabit",
         network_bandwidth: (50.0, 50.0),
+        network_cards: 1,
         efa: None,
         ena_srd: true,
         tcp_established_timeout: 432_000,
@@ -446,6 +457,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "x2idn.24xlarge",
         network_performance: "75 Gigabit",
         network_bandwidth: (75.0, 75.0),
+        network_cards: 1,
         efa: None,
         ena_srd: true,
         tcp_established_timeout: 432_000,
@@ -459,6 +471,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "x2idn.32xlarge",
         network_performance: "100 Gigabit",
         network_bandwidth: (100.0, 100.0),
+        network_cards: 1,
         efa: Some(1),
         ena_srd: true,
         tcp_established_timeout: 432_000,
@@ -472,6 +485,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
         instance_type: "x2idn.metal",
         network_performance: "100 Gigabit",
         network_bandwidth: (100.0, 100.0),
+        network_cards: 1,
         efa: Some(1),
         ena_srd: true,
         tcp_established_timeout: 432_000,
@@ -502,13 +516,14 @@ async fn published_capability_rows_are_the_facts_of_the_type() {
             row.network_performance
         );
 
-        // Every one of these types carries ONE network card, which therefore carries the
-        // whole instance's network: the card reports the published figure of the line above,
-        // in Gbps, and the same text for its own performance.
+        // Each of the type's network cards carries the whole instance's network: a card
+        // reports the published figure of the line above, in Gbps, and the same text for its
+        // own performance.
         let reported = figure(case, &body, &["networkInfo", "maximumNetworkCards"]) as i64;
         assert_eq!(
-            reported, 1,
-            "case {case:?}: expected one network card, got {reported}"
+            reported, row.network_cards,
+            "case {case:?}: expected {} network card(s), got {reported}",
+            row.network_cards
         );
         let reported = member(
             case,
@@ -650,15 +665,13 @@ async fn published_capability_rows_are_the_facts_of_the_type() {
 /// The core counts one instance type publishes (`VCpuInfo$ValidCores`), as (the type, the
 /// smallest count, the step the counts go up in, the type's own default): a type whose cores
 /// sit on more than one processor socket takes them one per socket, so its counts go up in
-/// that step from the smallest count its hardware is offered with, a type that takes them one
-/// at a time publishes every count up to its default, and a type that takes them ALL at once
-/// publishes that default alone.
+/// that step from the smallest count its hardware is offered with, while a type that takes
+/// them one at a time publishes every count up to its default.
 const VALID_CORE_ROWS: [(&str, i32, i32, i32); 5] = [
     ("c8in.12xlarge", 1, 1, 24),
     ("c8in.24xlarge", 4, 2, 48),
-    ("c8in.48xlarge", 96, 96, 96),
-    ("x2idn.24xlarge", 2, 2, 48),
-    ("x2idn.metal", 1, 1, 64),
+    ("c8in.48xlarge", 1, 1, 96),
+    ("x2idn.24xlarge", 2, 2, 48),    ("x2idn.metal", 1, 1, 64),
 ];
 
 /// Rule: the core counts a type publishes are the published list of THAT type, so two sizes

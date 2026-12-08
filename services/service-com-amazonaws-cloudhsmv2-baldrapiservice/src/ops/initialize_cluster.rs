@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op InitializeCluster
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `InitializeCluster`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: claims the cluster the request names by installing the cluster
+//! certificate it submits, and moves that cluster out of the state where it waits to be
+//! claimed, so a following `DescribeClusters` reports both the new state and the
+//! certificate. The notes below are the scaffold's, kept for the next reader.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`InitializeCluster::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Nothing else about `InitializeCluster` is asserted here — this file is the ONLY one to
+//! touch for this operation. Three things it deliberately does NOT assert, so the next
+//! reader does not read them as implemented: the certificate is installed as submitted,
+//! without being checked against a certificate signing request (this emulator runs no HSM
+//! hardware, so it produces no CSR and no key pair that could have signed one, and the
+//! claim is gated on the cluster's lifecycle state alone rather than also on the cluster
+//! holding an HSM); the cluster's PRECO password stays absent, because nothing here can
+//! produce one and inventing a credential would be worse than reporting none; and the
+//! caller's identity is not consulted, so the modelled access-denied refusal and the
+//! "no cross-account use" rule the contract below states are out of this operation's
+//! scope.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +173,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `InitializeCluster` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(InitializeClusterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("InitializeCluster"))
+        // Claiming a cluster needs nothing from `ctx`: the cluster is named by the request
+        // and held in the store, and the certificate that is installed comes from the
+        // request itself.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                InitializeClusterErrorModeled::CloudHsmInternalFailureException(
+                    CloudHsmInternalFailureException {
+                        message: Some(
+                            "the cloudhsmv2 emulator is mounted on an engine that holds no state"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A cluster `DeleteCluster` has accepted is no longer a resource that can be
+        // claimed, which is how every other mutation of this service resolves one.
+        let cluster = store
+            .clusters
+            .get_mut(&input.cluster_id)
+            .filter(|cluster| !cluster.is_gone())
+            .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
+
+        // A claim applies to a cluster that is WAITING to be claimed: a cluster that is
+        // still being created has no certificate signing request to answer yet, and one
+        // that has already been claimed holds a cluster certificate a second claim would
+        // replace. Either way the cluster's lifecycle state is what refuses the call, and
+        // it names that state.
+        if !cluster.is_awaiting_claim() {
+            return Err(invalid_request(
+                crate::state::cluster_not_initializable_text(
+                    &cluster.cluster_id,
+                    &cluster.state,
+                ),
+            ));
+        }
+
+        // "Claims an CloudHSM cluster by submitting the cluster certificate issued by your
+        // issuing certificate authority (CA)": that certificate is what the cluster
+        // reports as its `ClusterCertificate` from here on. The CA's root certificate the
+        // request carries beside it signs that one, and no read of this service reports
+        // it, so nothing is stored for it. The hardware certificates and the CSR stay
+        // absent: they are produced by HSM hardware, which this emulator has none of.
+        let mut certificates = cluster.certificates.clone().unwrap_or_default();
+        certificates.cluster_certificate = Some(input.signed_cert);
+        cluster.certificates = Some(certificates);
+
+        cluster.state = crate::state::CLUSTER_INITIALIZE_IN_PROGRESS.to_string();
+        cluster.state_message = None;
+        // INITIALIZE_IN_PROGRESS is not terminal: the cluster is owed INITIALIZED, the
+        // state a claimed cluster waits in for its HSMs to be activated.
+        cluster.pending = Some(crate::state::Pending::after(
+            now,
+            crate::state::Owed::ToState(crate::state::CLUSTER_INITIALIZED),
+        ));
+
+        Ok(InitializeClusterOutput {
+            state: Some(cluster.state.clone()),
+            state_message: cluster.state_message.clone(),
+        })
     }
+}
+
+/// Refuse the request with the error this operation models for one that is not valid.
+fn invalid_request(message: String) -> InitializeClusterError {
+    InitializeClusterErrorModeled::CloudHsmInvalidRequestException(
+        CloudHsmInvalidRequestException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// Refuse the request with the error this operation models for a cluster that cannot be
+/// found, in the words CloudHSM refuses an unresolvable identifier with.
+fn cluster_not_found(cluster_id: &str) -> InitializeClusterError {
+    InitializeClusterErrorModeled::CloudHsmResourceNotFoundException(
+        CloudHsmResourceNotFoundException {
+            message: Some(crate::state::resource_not_found_text(cluster_id)),
+        },
+    )
+    .into()
 }

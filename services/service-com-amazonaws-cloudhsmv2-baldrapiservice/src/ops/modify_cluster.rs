@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyCluster
-//! IMPLEMENTED: writes the modification the request names onto the stored cluster — its
-//! backup retention policy, its HSM type, or both — and answers with the cluster as it
-//! now stands, so a following `DescribeClusters` reports the same thing. The notes below
-//! are the scaffold's, kept for the next reader.
+//! IMPLEMENTED: resolves the cluster the request names, refuses the call outright when
+//! that cluster's lifecycle state admits no modification, and otherwise writes the
+//! modification the request names onto the stored cluster — its backup retention policy,
+//! its HSM type, or both — answering with the cluster as it now stands, so a following
+//! `DescribeClusters` reports the same thing. The notes below are the scaffold's, kept for
+//! the next reader.
 //!
 //! Nothing else about `ModifyCluster` is asserted here — this file is the ONLY one to
 //! touch for this operation.
@@ -175,6 +177,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_request(NOTHING_TO_MODIFY.to_string()));
         }
 
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A cluster `DeleteCluster` has accepted is no longer a resource that can be
+        // modified, which is how every other mutation of this service resolves one.
+        let cluster = store
+            .clusters
+            .get_mut(&input.cluster_id)
+            .filter(|cluster| !cluster.is_gone())
+            .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
+
+        // Whether the cluster can be modified AT ALL is a fact of its lifecycle state, and
+        // it is settled before any value the request carries is judged: a cluster in a
+        // state that admits no modification is reported as being in that state, rather
+        // than as having been asked for something the service does not serve. The rule
+        // (and which states admit one) is `crate::state`'s.
+        if !cluster.is_modifiable() {
+            return Err(invalid_request(crate::state::cluster_not_modifiable_text(
+                &cluster.cluster_id,
+                &cluster.state,
+            )));
+        }
+
         // `HsmType` is "the desired HSM type of the cluster", and the modelled pattern is
         // far wider than the types CloudHSM provisions, so a type outside the catalog
         // this service serves is refused with the same sentence `CreateCluster` refuses
@@ -193,18 +219,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::validate_backup_retention_policy(requested)
                 .map_err(|refusal| invalid_request(refusal.message()))?;
         }
-
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        store.settle(now);
-
-        // A cluster `DeleteCluster` has accepted is no longer a resource that can be
-        // modified, which is how every other mutation of this service resolves one.
-        let cluster = store
-            .clusters
-            .get_mut(&input.cluster_id)
-            .filter(|cluster| !cluster.is_gone())
-            .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
 
         // Nothing the request leaves out is touched: a modification names what it
         // changes, and the rest of the cluster stays as it stands.

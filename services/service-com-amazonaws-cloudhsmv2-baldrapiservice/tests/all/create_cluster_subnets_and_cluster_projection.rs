@@ -49,7 +49,7 @@ use service_com_amazonaws_cloudhsmv2_baldrapiservice::ops::types::shared_types::
 };
 
 use crate::cluster_lifecycle::{
-    error_code, is_hex_id, is_modelled_id, poll_until, Emulator, REGION, SMITHY_PROTOCOL,
+    claim, error_code, is_hex_id, is_modelled_id, poll_until, Emulator, REGION, SMITHY_PROTOCOL,
 };
 
 /// The value the `smithy-protocol` header carries on every request and response of the
@@ -1101,6 +1101,19 @@ async fn every_cluster_and_hsm_this_service_projects_stays_inside_the_modelled_s
                 "DescribeClusters, once the transitions came due",
             );
         }
+
+        // A modification is served only for a cluster whose lifecycle state admits one, so
+        // the cluster is claimed first — and the claimed projection is inside the modelled
+        // shape too, certificate and new state included.
+        claim(&emulator, case.name, &cluster_id).await;
+        let claimed = described_cluster(&emulator, case.name, &cluster_id)
+            .await
+            .unwrap_or_else(|| panic!("case {:?}: the cluster must still be there", case.name));
+        assert_cluster_inside_the_model(
+            &claimed,
+            case.name,
+            "DescribeClusters, once the cluster is claimed",
+        );
 
         // A modification answers the cluster as it now stands, which is a projection of
         // the same shape.

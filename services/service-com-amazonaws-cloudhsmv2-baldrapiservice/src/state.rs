@@ -171,10 +171,28 @@ pub const DELETED_CLUSTER_RETENTION: Duration = Duration::from_secs(2);
 pub const CLUSTER_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 /// A cluster that finished creating and is waiting for `InitializeCluster`.
 pub const CLUSTER_UNINITIALIZED: &str = "UNINITIALIZED";
+/// A cluster `InitializeCluster` has accepted a cluster certificate for.
+pub const CLUSTER_INITIALIZE_IN_PROGRESS: &str = "INITIALIZE_IN_PROGRESS";
+/// A cluster whose certificate has been installed: the cluster is claimed.
+pub const CLUSTER_INITIALIZED: &str = "INITIALIZED";
+/// A claimed cluster whose HSMs serve cryptographic requests.
+pub const CLUSTER_ACTIVE: &str = "ACTIVE";
 /// A cluster `DeleteCluster` has accepted.
 pub const CLUSTER_DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
 /// A deleted cluster.
 pub const CLUSTER_DELETED: &str = "DELETED";
+
+/// The cluster states in which CloudHSM serves a modification of a cluster.
+///
+/// A modification is gated on the cluster's lifecycle state: only a cluster that has been
+/// claimed — its certificate installed, so it holds key material a type migration or a
+/// retention window applies to — can be modified. Every other state of `ClusterState`
+/// (`smithy_query(query="shape",shape="ClusterState")`) is either on the way to one of
+/// these (`CREATE_IN_PROGRESS`, `UNINITIALIZED`, `INITIALIZE_IN_PROGRESS`), mid-change
+/// (`UPDATE_IN_PROGRESS`, `MODIFY_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS`, `DEGRADED`) or on
+/// the way out (`DELETE_IN_PROGRESS`, `DELETED`), and a cluster in one of those is refused
+/// whatever the modification asks for.
+pub const MODIFIABLE_CLUSTER_STATES: &[&str] = &[CLUSTER_INITIALIZED, CLUSTER_ACTIVE];
 
 /// HSM states this service reports, spelled as `HsmState` models them.
 pub const HSM_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
@@ -340,7 +358,9 @@ pub struct ClusterRecord {
     pub network_type: String,
     /// The backup the cluster was restored from, when it was.
     pub source_backup_id: Option<String>,
-    /// The PRECO password, which only `InitializeCluster` can produce.
+    /// The PRECO password a claimed cluster reports once its HSMs have produced one.
+    /// Nothing in this emulator can: `InitializeCluster` installs the certificate a claim
+    /// submits and leaves this absent rather than inventing a credential.
     pub pre_co_password: Option<String>,
     /// The cluster's certificates, which only an initialized cluster has. A cluster
     /// without them still REPORTS the member, as the empty structure
@@ -398,6 +418,20 @@ impl ClusterRecord {
     /// longer a resource another operation can act on.
     pub fn is_gone(&self) -> bool {
         self.state == CLUSTER_DELETE_IN_PROGRESS || self.state == CLUSTER_DELETED
+    }
+
+    /// Whether the cluster's lifecycle state admits a modification at all, by the rule
+    /// [`MODIFIABLE_CLUSTER_STATES`] states: read BEFORE any value a modification carries
+    /// is judged, so a cluster that cannot be modified is reported as such whatever the
+    /// request asks of it.
+    pub fn is_modifiable(&self) -> bool {
+        MODIFIABLE_CLUSTER_STATES.contains(&self.state.as_str())
+    }
+
+    /// Whether the cluster is waiting to be claimed, which is the only state
+    /// `InitializeCluster` installs a cluster certificate from.
+    pub fn is_awaiting_claim(&self) -> bool {
+        self.state == CLUSTER_UNINITIALIZED
     }
 
     /// The position of `az` among this cluster's mapped Availability Zones, used
@@ -591,6 +625,25 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
 /// names, so every operation that cannot resolve one refuses it in these words.
 pub fn resource_not_found_text(resource_id: &str) -> String {
     format!("The resource '{resource_id}' was not found.")
+}
+
+/// The sentence CloudHSM refuses a modification of a cluster whose lifecycle state does
+/// not admit one with.
+///
+/// The fixed text is the service's; the two variable parts are the identifier the request
+/// named and the state the store holds for that cluster, so the client reads which state
+/// blocked the call and can retry the same request once the cluster leaves it.
+pub fn cluster_not_modifiable_text(cluster_id: &str, state: &str) -> String {
+    format!("Cluster {cluster_id} is in state {state} and cannot be modified.")
+}
+
+/// The sentence CloudHSM refuses a claim of a cluster whose lifecycle state does not admit
+/// one with — a cluster that has already been claimed, or that is not finished creating.
+///
+/// Formed as [`cluster_not_modifiable_text`] is, over the operation being refused: the same
+/// two variable parts, the identifier the request named and the state the store holds.
+pub fn cluster_not_initializable_text(cluster_id: &str, state: &str) -> String {
+    format!("Cluster {cluster_id} is in state {state} and cannot be initialized.")
 }
 
 /// The word a refusal names the resource `resource_id` identifies by.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end cover for the cluster/HSM lifecycle this crate implements:
-//! `CreateCluster`, `DescribeClusters`, `CreateHsm`, `DeleteHsm`, `ModifyCluster`,
-//! `DeleteCluster`, `ListTags`, `TagResource`, `UntagResource`.
+//! `CreateCluster`, `DescribeClusters`, `CreateHsm`, `DeleteHsm`, `InitializeCluster`,
+//! `ModifyCluster`, `DeleteCluster`, `ListTags`, `TagResource`, `UntagResource`.
 //!
 //! Every case drives the real wire path — `POST /` with
 //! `X-Amz-Target: BaldrApiService.<Operation>` through the multi-service router — so
@@ -1209,14 +1209,7 @@ async fn operations_outside_this_slice_still_answer_501() {
     let emulator = Emulator::new();
 
     for (operation, body) in [
-        (
-            "InitializeCluster",
-            json!({
-                "ClusterId": "cluster-aaaaaaaaaaa2",
-                "SignedCert": "c2lnbmVk",
-                "TrustAnchor": "YW5jaG9y",
-            }),
-        ),
+        ("GetResourcePolicy", json!({})),
         ("DescribeBackups", json!({})),
     ] {
         let (status, response) = emulator.call(operation, &body).await;
@@ -2917,16 +2910,26 @@ async fn a_drawn_removal_leaves_exactly_the_tags_it_does_not_name() {
 
 // --- `ModifyCluster` ----------------------------------------------------------------
 //
-// The rule: a modification writes exactly the members the request names — the backup
-// retention policy, the HSM type, or both — onto the stored cluster, leaves every other
-// member of it as it stands, and is what every later read of that cluster reports. A
-// request that names no modification, names a value the service does not accept, or
-// names a cluster it cannot resolve changes NOTHING.
+// The rule: whether a cluster can be modified at all is a fact of its LIFECYCLE STATE,
+// read before any value the request carries is judged — a cluster that has not been
+// claimed, or that is on its way out, is refused with the state it is in, whatever the
+// modification asks for. A cluster whose state admits one has exactly the members the
+// request names written onto it — the backup retention policy, the HSM type, or both —
+// keeps every other member as it stands, and reports that from every later read. A request
+// that names no modification, names a value the service does not accept, or names a
+// cluster it cannot resolve changes NOTHING.
 
 /// The cluster state a created cluster settles in, where it waits for
 /// `InitializeCluster` (`smithy_query(query="shape",shape="ClusterState")`): terminal
-/// until a caller moves it, so a modification is the only thing that changes the record.
+/// until a caller claims it, so a modification is the only thing that changes the record.
 const SETTLED_STATE: &str = "UNINITIALIZED";
+
+/// The state `InitializeCluster` answers with while it installs the submitted certificate.
+const CLAIMING_STATE: &str = "INITIALIZE_IN_PROGRESS";
+
+/// The state a claimed cluster settles in, where it waits for its HSMs to be activated —
+/// one of the states in which this service serves a modification.
+const CLAIMED_STATE: &str = "INITIALIZED";
 
 /// The `HsmType` this service provisions a cluster with, and so the only one a
 /// modification of one can name.
@@ -3079,6 +3082,60 @@ async fn settled_cluster(emulator: &Emulator, case: &str, subnet: &str) -> (Stri
     (cluster_id, before)
 }
 
+/// A PEM-wrapped certificate carrying `body`, inside the alphabet the modelled `Cert`
+/// shape declares (`smithy_query(query="shape",shape="Cert")`: `^[a-zA-Z0-9+-/=\s]*$`):
+/// what a caller submits once its CA has signed the cluster's certificate.
+fn pem_cert(body: &str) -> String {
+    format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n")
+}
+
+/// The certificate a case that only needs the cluster claimed submits.
+fn a_cluster_certificate() -> String {
+    pem_cert("Q2xvdWRIU00rY2x1c3RlcitjZXJ0aWZpY2F0ZQ==")
+}
+
+/// The CA root a case that only needs the cluster claimed submits beside it.
+fn a_trust_anchor() -> String {
+    pem_cert("Q2xvdWRIU00rdHJ1c3QrYW5jaG9y")
+}
+
+/// Claim `cluster_id` and look again until the store reports it claimed.
+pub(crate) async fn claim(emulator: &Emulator, case: &str, cluster_id: &str) {
+    let answered = emulator
+        .ok(
+            case,
+            "InitializeCluster",
+            &json!({
+                "ClusterId": cluster_id,
+                "SignedCert": a_cluster_certificate(),
+                "TrustAnchor": a_trust_anchor(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        answered["State"].as_str(),
+        Some(CLAIMING_STATE),
+        "case {case:?}: expected the claim to answer the state it installs the certificate \
+         in, got {answered}"
+    );
+    poll_until(case, || async {
+        described_cluster(emulator, case, cluster_id).await["State"].as_str()
+            == Some(CLAIMED_STATE)
+    })
+    .await;
+}
+
+/// A cluster of the account in `subnet`, CLAIMED: created, settled, initialized with a
+/// signed certificate and polled until it reports the state a claimed cluster waits in —
+/// the state in which a modification is served. Answers its id and the cluster as it
+/// stands before the modification.
+async fn claimed_cluster(emulator: &Emulator, case: &str, subnet: &str) -> (String, Value) {
+    let (cluster_id, _) = settled_cluster(emulator, case, subnet).await;
+    claim(emulator, case, &cluster_id).await;
+    let before = described_cluster(emulator, case, &cluster_id).await;
+    (cluster_id, before)
+}
+
 #[tokio::test]
 async fn modify_cluster_writes_the_members_the_request_names_and_leaves_the_rest() {
     let emulator = Emulator::new();
@@ -3086,7 +3143,7 @@ async fn modify_cluster_writes_the_members_the_request_names_and_leaves_the_rest
 
     for row in modify_rows() {
         let case = row.name;
-        let (cluster_id, before) = settled_cluster(&emulator, case, &subnets[0]).await;
+        let (cluster_id, before) = claimed_cluster(&emulator, case, &subnets[0]).await;
         assert_eq!(
             retention_of(&before),
             (
@@ -3159,10 +3216,12 @@ async fn modify_cluster_refuses_what_it_cannot_modify_and_changes_nothing() {
     let emulator = Emulator::new();
     let subnets = emulator.subnet_ids_in(REGION).await;
 
-    // The cluster every row that names a live one modifies, and the one row that names a
-    // cluster whose deletion has been accepted: no longer a resource that can be
-    // modified, whether the store still holds its terminal record or has reclaimed it.
-    let (live, before) = settled_cluster(&emulator, "the live cluster", &subnets[0]).await;
+    // The cluster every row that names a live one modifies — claimed, so its lifecycle
+    // state admits a modification and what each row asserts is the value rule rather than
+    // the state gate — and the one row that names a cluster whose deletion has been
+    // accepted: no longer a resource that can be modified, whether the store still holds
+    // its terminal record or has reclaimed it.
+    let (live, before) = claimed_cluster(&emulator, "the live cluster", &subnets[0]).await;
     let (deleting, _) = settled_cluster(&emulator, "a deleted cluster", &subnets[0]).await;
     emulator
         .ok(
@@ -3304,6 +3363,367 @@ async fn modify_cluster_refuses_what_it_cannot_modify_and_changes_nothing() {
             still, before,
             "case {name:?}: expected a refused modification to leave the cluster as it \
              stands, got {still}"
+        );
+    }
+}
+
+/// The states a cluster passes through before it is claimed: `CREATE_IN_PROGRESS` while it
+/// is being created and [`SETTLED_STATE`] once it is. Neither admits a modification, so a
+/// case that calls `ModifyCluster` while the cluster is still on its way to the settled
+/// state asserts the refusal names ONE of them — and the whole sentence either way —
+/// rather than racing the transition.
+const UNCLAIMED_STATES: &[&str] = &["CREATE_IN_PROGRESS", SETTLED_STATE];
+
+/// The sentence a modification of a cluster in `state` is refused with.
+fn not_modifiable(cluster_id: &str, state: &str) -> String {
+    format!("Cluster {cluster_id} is in state {state} and cannot be modified.")
+}
+
+/// Every shape a modification can take, as the members a request carries beside its
+/// `ClusterId`: each modifiable member alone and both together, with values this service
+/// accepts AND values it does not, so what a gated case asserts is that the STATE is
+/// answered whatever the modification asks for.
+fn gated_modifications() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "the HsmType this service provisions",
+            json!({ "HsmType": SERVED_HSM_TYPE }),
+        ),
+        (
+            "the retired HsmType no cluster is provisioned with",
+            json!({ "HsmType": RETIRED_HSM_TYPE }),
+        ),
+        (
+            "a retention policy inside the published range",
+            json!({ "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" } }),
+        ),
+        (
+            "a retention policy one below the published minimum",
+            json!({
+                "BackupRetentionPolicy": {
+                    "Type": "DAYS",
+                    "Value": (RETENTION_DAYS_MIN - 1).to_string(),
+                },
+            }),
+        ),
+        (
+            "both modifiable members in one request",
+            json!({
+                "HsmType": SERVED_HSM_TYPE,
+                "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" },
+            }),
+        ),
+    ]
+}
+
+/// A `ModifyCluster` request against `cluster_id` carrying `members`.
+fn modification_request(cluster_id: &str, members: &Value) -> Value {
+    let mut body = json!({ "ClusterId": cluster_id });
+    for (member, value) in members.as_object().into_iter().flatten() {
+        body[member] = value.clone();
+    }
+    body
+}
+
+#[tokio::test]
+async fn modify_cluster_answers_the_state_of_a_cluster_that_admits_no_modification() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    // A cluster settled where it waits to be claimed: its state admits no modification,
+    // and the refusal names that state rather than judging what the request asked for.
+    let (unclaimed, before) =
+        settled_cluster(&emulator, "a cluster waiting to be claimed", &subnets[0]).await;
+    for (name, members) in gated_modifications() {
+        let (status, response) = emulator
+            .call("ModifyCluster", &modification_request(&unclaimed, &members))
+            .await;
+        let code = error_code(&response);
+        let message = response["Message"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            (status, code.contains(INVALID_REQUEST), message.as_str()),
+            (400, true, not_modifiable(&unclaimed, SETTLED_STATE).as_str()),
+            "case {name:?}: expected 400 {INVALID_REQUEST} naming the state the cluster is \
+             in, got {status} {response}"
+        );
+
+        // And it wrote nothing: a refused modification leaves the record it refused.
+        let still = described_cluster(&emulator, name, &unclaimed).await;
+        assert_eq!(
+            still, before,
+            "case {name:?}: expected the refused modification to write nothing, got {still}"
+        );
+    }
+
+    // The same holds while a cluster is still being created, where the state the store
+    // holds at the instant of the call is either of the two unclaimed ones.
+    for (name, members) in gated_modifications() {
+        let created = emulator
+            .ok(
+                name,
+                "CreateCluster",
+                &json!({ "HsmType": SERVED_HSM_TYPE, "SubnetIds": [subnets[0].clone()] }),
+            )
+            .await;
+        let fresh = created["Cluster"]["ClusterId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: no cluster id in {created}"))
+            .to_string();
+        let (status, response) = emulator
+            .call("ModifyCluster", &modification_request(&fresh, &members))
+            .await;
+        let code = error_code(&response);
+        let message = response["Message"].as_str().unwrap_or_default().to_string();
+        let accepted: Vec<String> = UNCLAIMED_STATES
+            .iter()
+            .map(|state| not_modifiable(&fresh, state))
+            .collect();
+        assert_eq!(
+            (status, code.contains(INVALID_REQUEST)),
+            (400, true),
+            "case {name:?}: expected 400 {INVALID_REQUEST} for a cluster that is still \
+             being created, got {status} {response}"
+        );
+        assert!(
+            accepted.contains(&message),
+            "case {name:?}: expected the refusal to be one of {accepted:?}, got {message:?}"
+        );
+    }
+
+    // The gate is the cluster's STATE, not the request: the modification the state refused
+    // is served, unchanged, once the cluster has been claimed.
+    claim(&emulator, "the claimed cluster", &unclaimed).await;
+    let served = emulator
+        .ok(
+            "the claimed cluster",
+            "ModifyCluster",
+            &modification_request(
+                &unclaimed,
+                &json!({ "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" } }),
+            ),
+        )
+        .await;
+    assert_eq!(
+        retention_of(&served["Cluster"]),
+        ("DAYS".to_string(), "30".to_string()),
+        "expected the claimed cluster to take the modification its state refused before, \
+         got {served}"
+    );
+}
+
+// --- `InitializeCluster` ------------------------------------------------------------
+//
+// The rule: claiming a cluster installs the cluster certificate the request submits and
+// moves the cluster out of the state it waits to be claimed in, which is what every later
+// read reports. A cluster that is not waiting to be claimed is refused with the state it
+// is in, and nothing is installed.
+
+/// The claims a case submits, differing in the size and the shape of the certificate they
+/// carry — the rule is about installing whatever certificate the CA signed, so the rows
+/// span that rather than one blob.
+fn claim_rows() -> Vec<(&'static str, String, String)> {
+    vec![
+        (
+            "a single-line certificate",
+            pem_cert("Q2xvdWRIU00rc2lnbmVkK2NlcnQ="),
+            pem_cert("Q2xvdWRIU00rcm9vdA=="),
+        ),
+        (
+            "a certificate wrapped over several lines",
+            pem_cert("QUJDREVGR0hJSktMTU5PUA==\nUVJTVFVWV1hZWjAxMjM0NQ==\nNjc4OQ=="),
+            pem_cert("cm9vdA==\nY2VydGlmaWNhdGU="),
+        ),
+        (
+            "a long certificate",
+            pem_cert(&"QUJDREVG".repeat(250)),
+            pem_cert(&"R0hJSktM".repeat(125)),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn initialize_cluster_installs_the_submitted_certificate_and_the_reader_reports_it() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    for (case, signed_cert, trust_anchor) in claim_rows() {
+        let (cluster_id, before) = settled_cluster(&emulator, case, &subnets[0]).await;
+        assert_eq!(
+            before["Certificates"],
+            json!({}),
+            "case {case:?}: expected a cluster waiting to be claimed to report no \
+             certificate at all, got {before}"
+        );
+
+        let answered = emulator
+            .ok(
+                case,
+                "InitializeCluster",
+                &json!({
+                    "ClusterId": cluster_id,
+                    "SignedCert": signed_cert,
+                    "TrustAnchor": trust_anchor,
+                }),
+            )
+            .await;
+        assert_eq!(
+            answered["State"].as_str(),
+            Some(CLAIMING_STATE),
+            "case {case:?}: expected the claim to answer the state it installs the \
+             certificate in, got {answered}"
+        );
+
+        poll_until(case, || async {
+            described_cluster(&emulator, case, &cluster_id).await["State"].as_str()
+                == Some(CLAIMED_STATE)
+        })
+        .await;
+
+        let claimed = described_cluster(&emulator, case, &cluster_id).await;
+        assert_eq!(
+            claimed["Certificates"]["ClusterCertificate"].as_str(),
+            Some(signed_cert.as_str()),
+            "case {case:?}: expected the cluster to report the certificate the claim \
+             submitted, got {claimed}"
+        );
+        // The CA root that signed it is no member of what a read reports.
+        let reported = claimed["Certificates"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            reported
+                .values()
+                .all(|value| value.as_str() != Some(trust_anchor.as_str())),
+            "case {case:?}: expected no certificate member to report the CA root, got \
+             {claimed}"
+        );
+
+        // A claim applies to a cluster that is WAITING for one: this cluster is claimed
+        // already, so a second claim is refused with the state it is in and installs
+        // nothing.
+        let (status, response) = emulator
+            .call(
+                "InitializeCluster",
+                &json!({
+                    "ClusterId": cluster_id,
+                    "SignedCert": pem_cert("UmVwbGFjZW1lbnQ="),
+                    "TrustAnchor": trust_anchor,
+                }),
+            )
+            .await;
+        let code = error_code(&response);
+        let message = response["Message"].as_str().unwrap_or_default().to_string();
+        let expected = format!(
+            "Cluster {cluster_id} is in state {CLAIMED_STATE} and cannot be initialized."
+        );
+        assert_eq!(
+            (status, code.contains(INVALID_REQUEST), message.as_str()),
+            (400, true, expected.as_str()),
+            "case {case:?}: expected a second claim to be refused 400 {INVALID_REQUEST} \
+             naming the state the cluster is in, got {status} {response}"
+        );
+        let still = described_cluster(&emulator, case, &cluster_id).await;
+        assert_eq!(
+            still, claimed,
+            "case {case:?}: expected the refused claim to install nothing, got {still}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn initialize_cluster_refuses_a_cluster_it_cannot_claim() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    let (claimed_id, claimed) =
+        claimed_cluster(&emulator, "a cluster already claimed", &subnets[0]).await;
+    let (deleting, _) = settled_cluster(&emulator, "a deleted cluster", &subnets[0]).await;
+    emulator
+        .ok(
+            "a deleted cluster",
+            "DeleteCluster",
+            &json!({ "ClusterId": deleting }),
+        )
+        .await;
+
+    let cert = a_cluster_certificate();
+    let anchor = a_trust_anchor();
+
+    // Each row: the rule it breaks, the request, the modelled error it must answer with,
+    // and the sentence that error carries when the rule fixes one. Every row is a 400.
+    let cases: Vec<(&str, Value, &str, Option<String>)> = vec![
+        (
+            "a cluster that has already been claimed",
+            json!({ "ClusterId": claimed_id, "SignedCert": cert, "TrustAnchor": anchor }),
+            INVALID_REQUEST,
+            Some(format!(
+                "Cluster {claimed_id} is in state {CLAIMED_STATE} and cannot be initialized."
+            )),
+        ),
+        (
+            "a cluster this emulator does not hold",
+            json!({ "ClusterId": UNHELD_CLUSTER, "SignedCert": cert, "TrustAnchor": anchor }),
+            NOT_FOUND,
+            Some(format!("The resource '{UNHELD_CLUSTER}' was not found.")),
+        ),
+        (
+            "a cluster whose deletion has been accepted",
+            json!({ "ClusterId": deleting, "SignedCert": cert, "TrustAnchor": anchor }),
+            NOT_FOUND,
+            Some(format!("The resource '{deleting}' was not found.")),
+        ),
+        (
+            "an identifier outside the modelled ClusterId pattern",
+            json!({
+                "ClusterId": "cluster-not+an+id",
+                "SignedCert": cert,
+                "TrustAnchor": anchor,
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "no SignedCert at all, which the input requires",
+            json!({ "ClusterId": claimed_id, "TrustAnchor": anchor }),
+            INVALID_REQUEST,
+            None,
+        ),
+        (
+            "a certificate outside the modelled Cert pattern",
+            json!({
+                "ClusterId": claimed_id,
+                "SignedCert": "this is not a cert: *",
+                "TrustAnchor": anchor,
+            }),
+            INVALID_REQUEST,
+            None,
+        ),
+    ];
+
+    for (name, body, expected, expected_message) in cases {
+        let (status, response) = emulator.call("InitializeCluster", &body).await;
+        let code = error_code(&response);
+        assert_eq!(
+            (status, code.contains(expected)),
+            (400, true),
+            "case {name:?}: expected InitializeCluster to answer 400 {expected}, got \
+             {status} {response}"
+        );
+        if let Some(sentence) = expected_message {
+            let message = response["Message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, sentence,
+                "case {name:?}: expected the refusal to say {sentence:?}, got {message:?}"
+            );
+        }
+
+        // A refused claim writes nothing: the claimed cluster is the record it was.
+        let still = described_cluster(&emulator, name, &claimed_id).await;
+        assert_eq!(
+            still, claimed,
+            "case {name:?}: expected a refused claim to leave the cluster as it stands, \
+             got {still}"
         );
     }
 }

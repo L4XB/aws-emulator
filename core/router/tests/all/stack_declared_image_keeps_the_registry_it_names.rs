@@ -16,10 +16,12 @@
 //! that socket's `host:port` — a DNS-shaped name in a zone no resolver outside this process
 //! answers would publish no address at all — and WHICH registry holds the image is reported
 //! beside the address by the members modelled for it (`Repository$registryId`, and
-//! `Repository$repositoryArn`, which names the Region). What a deployment may never write is an
-//! authority of neither form: a host this emulator answers nothing for leaves a revision whose
-//! image cannot be pulled, and a value the declaration stated for a registry of its own that came
-//! back rewritten is a revision registered with an image nobody asked for.
+//! `Repository$repositoryArn`, which names the Region), read back here off the registry's own
+//! `DescribeRepositories` beside the address the deployment wrote into the image. What a
+//! deployment may never write is an authority of neither form: a host this emulator answers
+//! nothing for leaves a revision whose image cannot be pulled, and a value the declaration stated
+//! for a registry of its own that came back rewritten is a revision registered with an image
+//! nobody asked for.
 //!
 //! `ContainerDefinition$image` is "The image used to start a container... Images in Amazon ECR
 //! repositories can be specified by either using the full `registry/repository:tag` or
@@ -60,13 +62,13 @@
 use serde_json::json;
 
 use super::cloudformation_registry_backed_task_definition::{
-    aws_registry_uri, build_router, deploy, ecs,
+    aws_registry_uri, build_router, deploy, ecr, ecs,
 };
 use super::query_wire::outputs_of;
 
 /// The account every identity of this emulator is minted for, which is the account whose
-/// registry a repository of this stack belongs to and the first label of the authority that
-/// registry is published under.
+/// registry a repository of this stack belongs to — the `Repository$registryId` Amazon ECR
+/// reports beside the address, and the account the repository's ARN names.
 const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
 
 /// The Region every request of this suite is signed for — the harness above signs them — and so
@@ -496,12 +498,27 @@ async fn a_deployed_revisions_image_names_the_registry_its_declaration_asked_for
                 repository,
                 selector,
             } => {
+                let (authority, path) = authority_and_path(&published_uri).unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: expected the published URI to carry a registry authority and \
+                         the repository as its path, got {published_uri:?}",
+                        row.case
+                    )
+                });
                 assert_eq!(
-                    authority_and_path(&published_uri).map(|(_, path)| path),
-                    Some(*repository),
+                    path, *repository,
                     "case {:?}: expected the published URI to carry the declared repository as \
                      its path, got {published_uri:?}",
                     row.case
+                );
+                // An address a client can open a connection to as it stands: that is what the
+                // value is for, so a published authority leading nowhere is no address at all.
+                let complaint = not_an_address_of_its_registry(authority, ACCOUNT, REGION);
+                assert!(
+                    complaint.is_none(),
+                    "case {:?}: the address published for {repository:?}: {}",
+                    row.case,
+                    complaint.unwrap_or_default()
                 );
                 // The address the owning service assigned has to differ from the registry host
                 // AWS publishes — which is the stand-in a declaration reads until that create
@@ -513,6 +530,37 @@ async fn a_deployed_revisions_image_names_the_registry_its_declaration_asked_for
                     aws_registry_uri(repository),
                     "case {:?}: the address Amazon ECR assigned must differ from the stand-in, \
                      or this row proves nothing about what the deployment wrote",
+                    row.case
+                );
+                // WHICH registry holds the image, where Amazon ECR models it: the owning account
+                // and the Region its ARN names, read off that registry's own record beside the
+                // very address the deployment wrote into the image.
+                let (status, reported) = ecr(
+                    &router,
+                    "DescribeRepositories",
+                    &json!({ "repositoryNames": [repository] }),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {:?}: expected ecr DescribeRepositories on {repository:?} to answer \
+                     200, got {status} with body {reported}",
+                    row.case
+                );
+                let held = &reported["repositories"][0];
+                assert_eq!(
+                    (held["repositoryUri"].as_str(), held["registryId"].as_str()),
+                    (Some(published_uri.as_str()), Some(ACCOUNT)),
+                    "case {:?}: expected Amazon ECR to report the address the stack published \
+                     and the account owning the registry holding it, got {reported}",
+                    row.case
+                );
+                let arn = held["repositoryArn"].as_str().unwrap_or_default();
+                let names_the_registry = format!(":ecr:{REGION}:{ACCOUNT}:repository/{repository}");
+                assert!(
+                    arn.starts_with("arn:") && arn.ends_with(&names_the_registry),
+                    "case {:?}: expected the repository's ARN to name the Region holding it, \
+                     ending in {names_the_registry:?}, got {arn:?}",
                     row.case
                 );
                 format!("{published_uri}{selector}")

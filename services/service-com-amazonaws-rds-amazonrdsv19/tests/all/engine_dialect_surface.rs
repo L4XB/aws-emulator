@@ -335,7 +335,8 @@ enum Shape {
     Milliseconds,
     /// The same, with six.
     Microseconds,
-    /// The same, with six digits and the UTC offset PostgreSQL prints.
+    /// The same, with the fraction PostgreSQL prints — at most six digits, with its trailing
+    /// zeros stripped and no fraction at all on the whole second — and the UTC offset.
     Instant,
     /// `YYYY-MM-DD`.
     Date,
@@ -390,7 +391,13 @@ impl Shape {
             Self::Instant => {
                 date_is_a_date(date)
                     && clock_is_a_clock
-                    && fraction.len() == 6
+                    // PostgreSQL renders a `timestamp with time zone` to microsecond
+                    // precision with the TRAILING ZEROS of the fraction removed, and a value
+                    // on the whole second with no fraction at all, so what a reader sees is
+                    // up to six digits rather than always six — holding it to six exactly
+                    // would turn one instant in ten into a failure.
+                    && fraction.len() <= 6
+                    && (fraction.is_empty() || digits(fraction))
                     && value.ends_with("+00")
             }
         }

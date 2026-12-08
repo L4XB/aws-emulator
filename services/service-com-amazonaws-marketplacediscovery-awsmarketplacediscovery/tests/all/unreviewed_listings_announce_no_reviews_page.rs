@@ -58,20 +58,24 @@ const MAX_PAGES: usize = 1_000;
 const FETCHED_PER_KIND: usize = 4;
 
 /// One entry of a listing's review summary, as a response states it.
+///
+/// Shared with [`crate::search_page_composition_follows_the_record`], which reads the same
+/// entries off the pages a refining and paging client is answered, so the two suites cannot
+/// disagree about what a summary states.
 #[derive(Debug, Clone)]
-struct Entry {
+pub(crate) struct Entry {
     /// `sourceId`: which source reports this entry.
-    source_id: String,
+    pub(crate) source_id: String,
     /// `sourceName`: the name the model states for that source.
-    source_name: String,
+    pub(crate) source_name: String,
     /// `totalReviews`: how many reviews of the listing the source holds.
-    total_reviews: i64,
+    pub(crate) total_reviews: i64,
     /// `sourceUrl`, where the entry announces one at all.
-    source_url: Option<String>,
+    pub(crate) source_url: Option<String>,
 }
 
 /// The review-summary entries of `body`, which is a listing summary or a `GetListing` answer.
-fn entries(body: &Value) -> Vec<Entry> {
+pub(crate) fn entries(body: &Value) -> Vec<Entry> {
     let Some(summary) = body.get("reviewSummary") else {
         return Vec::new();
     };
@@ -131,7 +135,12 @@ async fn whole_catalog(router: &MultiServiceRouter) -> Vec<Value> {
 /// states for it, and announces where its reviews are read exactly where that source keeps a
 /// page of this listing's reviews — this origin's own source, holding at least one of them —
 /// and that address is this listing's own page on `base`.
-fn assert_entry_follows_the_rule(case: &str, base: &str, listing_id: &str, entry: &Entry) -> bool {
+pub(crate) fn assert_entry_follows_the_rule(
+    case: &str,
+    base: &str,
+    listing_id: &str,
+    entry: &Entry,
+) -> bool {
     let case = format!("{case} {listing_id} {}", entry.source_id);
     assert_eq!(
         review_source_name(&entry.source_id),

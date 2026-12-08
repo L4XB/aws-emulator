@@ -687,8 +687,15 @@ fn external_schema_option<'a>(
 ///
 /// The text is rebuilt from the TOKENS the dialect's tokenizer produced, with
 /// the clause's tokens dropped and every other token kept exactly as it was, so
-/// nothing but those clauses is re-spelled.
+/// nothing but those clauses is re-spelled. A text longer than the engine itself
+/// accepts is not read at all ([`within_readable_length`], as the reading of
+/// what those clauses SAID does it), and the clauses one statement is read as
+/// carrying are bounded ([`MAX_STORAGE_GROUPS`]), so this pass costs one walk of
+/// the text whatever the text opens.
 pub fn without_storage_attributes(sql: &str) -> Option<String> {
+    if !within_readable_length(sql) {
+        return None;
+    }
     let dialect = sqlparser::dialect::RedshiftSqlDialect {};
     let tokens = sqlparser::tokenizer::Tokenizer::new(&dialect, sql)
         .tokenize()
@@ -699,8 +706,20 @@ pub fn without_storage_attributes(sql: &str) -> Option<String> {
     let mut kept: Vec<Token> = Vec::new();
     let mut index = 0_usize;
     let mut changed = false;
+    let mut scans = 0_usize;
     while index < tokens.len() {
-        match storage_attribute(&tokens[index..]) {
+        // A clause that may carry a parenthesised list is read by walking to
+        // that list's closing bracket, so the number of them one statement is
+        // read as carrying is what keeps this pass linear in its tokens.
+        if takes_a_list(&tokens[index]) {
+            scans = scans.saturating_add(1);
+        }
+        // Past the clauses one statement is read as carrying, nothing further is
+        // READ at all: the tokens are copied through as they stand.
+        let attribute = (scans <= MAX_STORAGE_GROUPS)
+            .then(|| storage_attribute(&tokens[index..]))
+            .flatten();
+        match attribute {
             Some(span) if span > 0 => {
                 // The white space that led up to the clause goes with it, so the
                 // text closes up where the clause was.
@@ -717,6 +736,25 @@ pub fn without_storage_attributes(sql: &str) -> Option<String> {
         }
     }
     changed.then(|| kept.iter().map(ToString::to_string).collect())
+}
+
+/// How many clauses carrying a parenthesised LIST one `CREATE TABLE` is read as
+/// declaring.
+///
+/// A table declares one distribution key and one sort key, so a handful; this is
+/// generous against that and is what bounds the WORK of reading them. Each such
+/// clause is read by walking to its closing bracket, so a text that opened one
+/// at every token would otherwise cost the square of its length. A statement
+/// past this is read as declaring the first of them and no more, which is what a
+/// statement no reader can read declares anyway.
+const MAX_STORAGE_GROUPS: usize = 64;
+
+/// Whether a token opens a storage clause that may carry a parenthesised list,
+/// which is the clause whose reading walks to a closing bracket.
+fn takes_a_list(token: &Token) -> bool {
+    ["distkey", "sortkey", "compound", "interleaved"]
+        .iter()
+        .any(|word| is_keyword(token, word))
 }
 
 /// Whether a token stream is a `CREATE [ LOCAL | GLOBAL ] [ TEMP | TEMPORARY ]
@@ -912,6 +950,14 @@ impl StorageAttributes {
 /// created under a name some earlier table had would be reported with that
 /// table's keys.
 ///
+/// Both forms of the statement declare them, so both are read: the one that
+/// declares its own COLUMNS (`CREATE TABLE t (…) DISTKEY (c)`) and the one whose
+/// columns are a QUERY's (`CREATE TABLE t DISTKEY (c) AS SELECT …`, the `CREATE
+/// TABLE AS` reference's "DISTKEY ( column_name )", written before the `AS`).
+/// The attributes of a create with a query are read from the tokens BEFORE that
+/// `AS` ([`before_query`]), so a word the query itself carries names no
+/// attribute of the table.
+///
 /// Read from the tokens the dialect's own tokenizer produced, like every other
 /// statement of this vocabulary, so a keyword inside a string literal or a
 /// comment is part of that literal or comment. A text longer than the engine
@@ -937,9 +983,35 @@ pub fn storage_attributes(sql: &str) -> Option<StorageAttributes> {
         table,
         ..StorageAttributes::default()
     };
-    let rest = read_column_storage(&mut attributes, rest)?;
-    read_table_storage(&mut attributes, rest);
+    let rest = match rest.first() {
+        // The columns the statement declares, which may carry an attribute each.
+        Some(Token::LParen) => read_column_storage(&mut attributes, rest)?,
+        // A create whose columns are a query's declares no column of its own, so
+        // what follows its name is the table's own attributes.
+        _ => rest,
+    };
+    read_table_storage(&mut attributes, before_query(rest));
     Some(attributes)
+}
+
+/// The tokens before the `AS` that opens the QUERY of a `CREATE TABLE … AS
+/// <query>`, which is where such a statement's storage attributes are written —
+/// and all of them for a create that declares its own columns, which has no
+/// query at all.
+///
+/// The `AS` is the one at the TOP level: a parenthesised sub-expression of the
+/// attributes carries its own, and a query's own `AS` is past this cut anyway.
+fn before_query(tokens: &[Token]) -> &[Token] {
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            token if depth == 0 && is_keyword(token, "as") => return &tokens[..index],
+            _ => {}
+        }
+    }
+    tokens
 }
 
 /// What follows the `CREATE [ LOCAL | GLOBAL ] [ TEMP | TEMPORARY ] TABLE [ IF
@@ -1034,7 +1106,17 @@ fn read_column_storage<'a>(
 /// SORTKEY ( column [, … ] )` and `SORTKEY AUTO`.
 fn read_table_storage(attributes: &mut StorageAttributes, tokens: &[Token]) {
     let mut rest = tokens;
+    let mut scans = 0_usize;
     while let Some(head) = rest.first() {
+        // Reading a clause's list walks to its closing bracket, so the clauses
+        // one statement is read as declaring are bounded the same way the
+        // stripping pass bounds them ([`MAX_STORAGE_GROUPS`]).
+        if takes_a_list(head) {
+            scans = scans.saturating_add(1);
+            if scans > MAX_STORAGE_GROUPS {
+                return;
+            }
+        }
         if is_keyword(head, "diststyle") {
             if let Some(style) = rest.get(1).and_then(distribution_style) {
                 attributes.distribution = Some(style);

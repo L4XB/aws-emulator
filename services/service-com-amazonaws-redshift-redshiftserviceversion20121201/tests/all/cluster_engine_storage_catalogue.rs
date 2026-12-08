@@ -20,8 +20,9 @@
 //!
 //! The rows span what the rule generalises over: a keyed distribution, a
 //! `DISTKEY` with no `DISTSTYLE`, an even distribution, the column-level form of
-//! both clauses, an interleaved sort key over several columns, and a table that
-//! declares no storage at all.
+//! both clauses, an interleaved sort key over several columns, a table that
+//! declares no storage at all, and the same declarations on a create whose
+//! columns are a query's.
 
 use crate::cluster_engine_endpoint::{
     available_cluster, endpoint_of, postgres_login, PostgresSession, Rows, Transport,
@@ -144,6 +145,38 @@ pub(crate) const ROWS: &[Row] = &[
         table: "plain",
         create: "CREATE TABLE plain (id INT NOT NULL, label VARCHAR(64))",
         columns: &[("id", false, 0), ("label", false, 0)],
+        diststyle: "AUTO(ALL)",
+        sortkey1: None,
+        sortkey_num: 0,
+    },
+    Row {
+        // "CREATE TABLE AS … [ DISTSTYLE { EVEN | ALL | KEY } ] [ DISTKEY (
+        // column ) ] [ SORTKEY ( column [, …] ) ] AS query": a create whose
+        // columns are a QUERY's declares its storage the same way, before the
+        // `AS` (the Amazon Redshift *CREATE TABLE AS* reference).
+        case: "a keyed distribution declared by a create whose columns are a query's",
+        table: "ctas_keyed",
+        create: "CREATE TABLE ctas_keyed DISTSTYLE KEY DISTKEY(id) SORTKEY(label) \
+                 AS SELECT id, label FROM plain",
+        columns: &[("id", true, 0), ("label", false, 1)],
+        diststyle: "KEY(id)",
+        sortkey1: Some("label"),
+        sortkey_num: 1,
+    },
+    Row {
+        case: "a query create declaring the whole-table distribution",
+        table: "ctas_all",
+        create: "CREATE TABLE ctas_all DISTSTYLE ALL AS SELECT id FROM plain",
+        columns: &[("id", false, 0)],
+        diststyle: "ALL",
+        sortkey1: None,
+        sortkey_num: 0,
+    },
+    Row {
+        case: "a query create that declares no storage at all",
+        table: "ctas_plain",
+        create: "CREATE TABLE ctas_plain AS SELECT id FROM plain",
+        columns: &[("id", false, 0)],
         diststyle: "AUTO(ALL)",
         sortkey1: None,
         sortkey_num: 0,

@@ -232,12 +232,15 @@ mod tests {
     /// The rows span what the rule generalises over: the table-level and the
     /// column-level form of each clause, each published `DISTSTYLE` word, a
     /// compound and an interleaved sort key of several columns, a table that
-    /// declares nothing, and `SORTKEY AUTO`.
+    /// declares nothing, `SORTKEY AUTO`, and the same clauses on a create whose
+    /// columns are a query's.
     ///
     /// Source for the forms: the Amazon Redshift *CREATE TABLE* reference —
     /// "DISTSTYLE { AUTO | EVEN | KEY | ALL }", "DISTKEY ( column_name )",
     /// "[ COMPOUND | INTERLEAVED ] SORTKEY ( column_name [, … ] )" and
-    /// "SORTKEY AUTO", plus the column-level "DISTKEY" and "SORTKEY".
+    /// "SORTKEY AUTO", plus the column-level "DISTKEY" and "SORTKEY"; and the
+    /// *CREATE TABLE AS* reference, which writes the same clauses before the
+    /// `AS` of a create whose columns are a query's.
     const ROWS: &[Row] = &[
         Row {
             case: "a table-level keyed distribution and one sort column",
@@ -307,6 +310,23 @@ mod tests {
         Row {
             case: "a table that declares no storage at all",
             sql: "CREATE TABLE p (id INT NOT NULL, label VARCHAR(64))",
+            distkey: None,
+            sortkey: &[("id", 0), ("label", 0)],
+            diststyle: AUTO_DISTRIBUTION,
+            sortkey1: None,
+        },
+        Row {
+            case: "a create whose columns are a query's, with both clauses",
+            sql: "CREATE TABLE q DISTSTYLE KEY DISTKEY(id) SORTKEY(label) \
+                  AS SELECT id, label FROM p",
+            distkey: Some("id"),
+            sortkey: &[("id", 0), ("label", 1)],
+            diststyle: "KEY(id)",
+            sortkey1: Some("label"),
+        },
+        Row {
+            case: "a create whose columns are a query's, declaring nothing",
+            sql: "CREATE TABLE q AS SELECT id, label FROM p",
             distkey: None,
             sortkey: &[("id", 0), ("label", 0)],
             diststyle: AUTO_DISTRIBUTION,

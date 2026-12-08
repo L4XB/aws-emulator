@@ -54,7 +54,11 @@
 //! * a statement about the database's PRINCIPALS — the groups it holds, who
 //!   belongs to them and what each may do — is applied to the catalogue that
 //!   holds them ([`Translated::Principal`], [`super::database_principals`]),
-//!   which the engine has no grammar for at all.
+//!   which the engine has no grammar for at all;
+//! * a TYPED DATE OR TIME LITERAL is the instant it denotes, and the `+` or `-`
+//!   of an instant and an `INTERVAL` is that instant shifted by the span, which
+//!   the engine has neither the types nor the arithmetic for
+//!   ([`interval_spans`]).
 //!
 //! Nothing else is rewritten. A statement the parser cannot read, and one no
 //! rewrite applies to, is handed to the engine EXACTLY as the caller wrote it:
@@ -84,6 +88,10 @@ use super::date_parts;
 use super::warehouse_statements::{self, WarehouseStatement};
 use super::warehouse_types;
 use super::{join_planning, LockMode, LockRequest, TempRelations, TEMP_QUALIFIER};
+
+/// The typed date and time literals of this dialect, and the `INTERVAL`
+/// arithmetic written over them.
+mod interval_spans;
 
 /// The schemas one database holds, by name. Ordered, so a catalogue read of it
 /// is in name order whatever order the schemas were created in.
@@ -792,7 +800,8 @@ pub(super) fn within_readable_bounds(sql: &str) -> bool {
 }
 
 /// Whether the expressions open at any one point of `sql` carry no more than
-/// [`MAX_EXPRESSION_TOKENS`] tokens between them.
+/// [`MAX_EXPRESSION_TOKENS`] tokens between them, and whether it chains no more
+/// QUERIES than the engine itself accepts.
 ///
 /// Measured over the DIALECT's own token stream ([`significant_tokens`]), so a
 /// keyword or a bracket inside a string literal or a comment is part of that
@@ -805,6 +814,18 @@ pub(super) fn within_readable_bounds(sql: &str) -> bool {
 /// the parser accepts comes near (it refuses a deeper nesting of its own accord).
 /// A text the tokenizer cannot read carries no chain to bound, so it is left to
 /// the parser (which cannot read it either) like any other.
+///
+/// A SET OPERATOR chain is counted separately, because it is not an expression
+/// chain: `UNION` joins two QUERIES into a tree the parser builds left-deep in
+/// the same loop, and the separators inside one of those queries' own
+/// projections end nothing of it — so the chain grows while the expression
+/// totals above stay flat. It is counted PER NESTING LEVEL, against the engine's
+/// own ceiling on one such chain ([`super::MAX_COMPOUND_SELECT`]), which is what
+/// makes declining to read one free of consequence: a chain past it is one the
+/// engine refuses anyway, while a statement whose subqueries each chain fewer
+/// than that is read as any other. The whole statement's total is held to
+/// [`MAX_EXPRESSION_TOKENS`] as well, so what is read is bounded however the
+/// chains are spread over its nesting.
 pub(super) fn within_readable_shape(sql: &str) -> bool {
     let Some(tokens) = significant_tokens(sql) else {
         return true;
@@ -813,17 +834,35 @@ pub(super) fn within_readable_shape(sql: &str) -> bool {
     // TOTAL of them, which is what a tree's depth is bounded by.
     let mut levels: Vec<usize> = vec![0];
     let mut carried = 0_usize;
+    // The queries joined into one chain, per open nesting level and over the
+    // whole statement. Neither is discarded by a separator.
+    let mut joiners: Vec<usize> = vec![0];
+    let mut joined = 0_usize;
     for token in &tokens {
+        if joins_queries(token) {
+            joined = joined.saturating_add(1);
+            if joined > MAX_EXPRESSION_TOKENS {
+                return false;
+            }
+            if let Some(level) = joiners.last_mut() {
+                *level = level.saturating_add(1);
+                if usize::try_from(super::MAX_COMPOUND_SELECT).is_ok_and(|most| *level > most) {
+                    return false;
+                }
+            }
+        }
         match token {
             Token::LParen => {
                 if levels.len() > MAX_EXPRESSION_TOKENS {
                     return false;
                 }
                 levels.push(0);
+                joiners.push(0);
             }
             Token::RParen => {
                 if levels.len() > 1 {
                     carried = carried.saturating_sub(levels.pop().unwrap_or_default());
+                    joiners.pop();
                 }
             }
             Token::Comma | Token::SemiColon => {
@@ -845,6 +884,21 @@ pub(super) fn within_readable_shape(sql: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether a token is a SET OPERATOR: one that joins two queries into a chain.
+///
+/// Source: the Amazon Redshift *UNION, INTERSECT, and EXCEPT* reference, whose
+/// operators are `UNION`, `INTERSECT` and `EXCEPT`, "EXCEPT and MINUS are
+/// synonyms". A QUOTED word is a name and joins nothing.
+fn joins_queries(token: &Token) -> bool {
+    let Token::Word(word) = token else {
+        return false;
+    };
+    word.quote_style.is_none()
+        && ["union", "intersect", "except", "minus"]
+            .iter()
+            .any(|operator| word.value.eq_ignore_ascii_case(operator))
 }
 
 /// The ENGINE name for the table a statement's qualified name parts address.
@@ -990,6 +1044,19 @@ impl VisitorMut for Rewriter<'_> {
         // a name: it is re-spelled as the value the implementation of that
         // function reads ([`date_parts`]).
         if respell_date_part(expr) {
+            self.changed = true;
+            return ControlFlow::Continue(());
+        }
+        // A TYPED DATE OR TIME LITERAL is the instant it denotes, and the `+` or
+        // `-` of an instant and an `INTERVAL` is that instant shifted by the
+        // span the interval denotes ([`interval_spans`]): the engine reads a
+        // type name in front of a literal as an alias and has no interval
+        // arithmetic at all. The arithmetic is read FIRST, so the instant it
+        // shifts is still the operand the caller wrote; the literal itself is
+        // re-spelled as the walk reaches it.
+        if interval_spans::respell_interval_arithmetic(expr)
+            || interval_spans::respell_instant_literal(expr)
+        {
             self.changed = true;
             return ControlFlow::Continue(());
         }

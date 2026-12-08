@@ -13,7 +13,12 @@
 //!   every unit, with the unit it names;
 //! * [`install`] registers the functions on every database connection, as real
 //!   implementations computing over the instants they are given, at the
-//!   MICROSECOND resolution a Redshift timestamp carries.
+//!   MICROSECOND resolution a Redshift timestamp carries;
+//! * [`months_per_unit`]/[`micros_per_unit`] are how long one of each unit is,
+//!   which is what the SPAN an interval literal denotes is read in, and
+//!   [`written_timestamp`]/[`written_date`]/[`written_time`] are the text forms
+//!   this warehouse writes an instant, a day and a time of day in — the forms
+//!   the engine holds and compares such a value in.
 //!
 //! The dialect reader ([`super::redshift_sql`]) is what turns the keyword into
 //! the string these implementations read, so the keyword never reaches the
@@ -28,7 +33,9 @@
 //! vocabulary names, and one that names no span for the function asking — are
 //! worded as that server words them.
 
-use ::chrono::{Datelike, Days, Months, NaiveDate, NaiveDateTime, TimeDelta, Timelike};
+use ::chrono::{
+    Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike,
+};
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Error, Result};
@@ -197,6 +204,78 @@ pub fn names_a_span(keyword: &str) -> bool {
     unit_named(keyword).is_some_and(Unit::spans)
 }
 
+/// How many calendar MONTHS one `unit` is, for the units that are a count of
+/// them, and `None` for every other — a unit that is a fixed duration
+/// ([`micros_per_unit`]) or none at all.
+///
+/// A month is not a fixed number of days and a year is not a fixed number of
+/// seconds, so a span written in one of these units is carried as months and
+/// added to an instant on the CALENDAR ([`advanced`]), never as a duration.
+#[must_use]
+pub fn months_per_unit(unit: Unit) -> Option<i64> {
+    match unit {
+        Unit::Millennium => Some(12_000),
+        Unit::Century => Some(1_200),
+        Unit::Decade => Some(120),
+        Unit::Year => Some(12),
+        Unit::Quarter => Some(3),
+        Unit::Month => Some(1),
+        _ => None,
+    }
+}
+
+/// How many MICROSECONDS one `unit` is, for the units that are a fixed duration,
+/// and `None` for a calendar unit ([`months_per_unit`]) or a part that names no
+/// span at all.
+#[must_use]
+pub fn micros_per_unit(unit: Unit) -> Option<i64> {
+    match unit {
+        Unit::Week => Some(7 * MICROS_PER_DAY),
+        Unit::Day => Some(MICROS_PER_DAY),
+        Unit::Hour => Some(MICROS_PER_HOUR),
+        Unit::Minute => Some(MICROS_PER_MINUTE),
+        // `epoch` counts SECONDS, so a span written in it is a span of seconds.
+        Unit::Second | Unit::Epoch => Some(MICROS_PER_SECOND),
+        Unit::Millisecond => Some(MICROS_PER_MILLISECOND),
+        Unit::Microsecond => Some(1),
+        _ => None,
+    }
+}
+
+/// The instant `text` spells, written as this warehouse writes a TIMESTAMP, or
+/// `None` for text that is no instant at all.
+///
+/// What a typed literal of the timestamp types denotes ([`super::redshift_sql`]
+/// reads them): the value, in the one text form the engine holds and compares
+/// such a value in.
+#[must_use]
+pub fn written_timestamp(text: &str) -> Option<String> {
+    instant(text).map(rendered)
+}
+
+/// The instant `text` spells, written as this warehouse writes a DATE: the day
+/// it falls on, the time of day dropped, which is what a date carries.
+#[must_use]
+pub fn written_date(text: &str) -> Option<String> {
+    instant(text).map(|instant| instant.format("%Y-%m-%d").to_string())
+}
+
+/// The time of day `text` spells, written as this warehouse writes a TIME, or
+/// `None` for text that is no time of day.
+#[must_use]
+pub fn written_time(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    for format in ["%H:%M:%S%.f", "%H:%M"] {
+        if let Ok(parsed) = NaiveTime::parse_from_str(trimmed, format) {
+            if parsed.nanosecond() == 0 {
+                return Some(parsed.format("%H:%M:%S").to_string());
+            }
+            return Some(parsed.format("%H:%M:%S%.6f").to_string());
+        }
+    }
+    None
+}
+
 /// Register every function this module implements on `connection`.
 ///
 /// Called from [`super::Database::open`], so each one is there before the
@@ -299,8 +378,11 @@ fn ordinal(unit: Unit, instant: NaiveDateTime) -> i64 {
 /// the range of instants the calendar holds.
 ///
 /// A month or a year is added as a CALENDAR step, so the day of the month is
-/// held where it is and clamped to the last day of a shorter target month;
-/// everything else is a fixed number of microseconds.
+/// held where it is and clamped to the last day of a shorter target month; a
+/// week and a day are calendar days; everything else is a fixed number of
+/// microseconds. How long one unit is, is read from the ONE statement of it
+/// ([`months_per_unit`], [`micros_per_unit`]), so there is no second table of
+/// the same factors to drift from this one.
 fn advanced(unit: Unit, count: i64, instant: NaiveDateTime) -> Option<NaiveDateTime> {
     let months = |months: i64| {
         let magnitude = u32::try_from(months.unsigned_abs()).ok()?;
@@ -321,21 +403,14 @@ fn advanced(unit: Unit, count: i64, instant: NaiveDateTime) -> Option<NaiveDateT
     let micros = |micros: i64| {
         instant.checked_add_signed(TimeDelta::microseconds(count.checked_mul(micros)?))
     };
+    if let Some(per_month) = months_per_unit(unit) {
+        return months(count.checked_mul(per_month)?);
+    }
     match unit {
-        Unit::Millennium => months(count.checked_mul(12_000)?),
-        Unit::Century => months(count.checked_mul(1_200)?),
-        Unit::Decade => months(count.checked_mul(120)?),
-        Unit::Year => months(count.checked_mul(12)?),
-        Unit::Quarter => months(count.checked_mul(3)?),
-        Unit::Month => months(count),
         Unit::Week => days(count.checked_mul(7)?),
         Unit::Day => days(count),
-        Unit::Hour => micros(MICROS_PER_HOUR),
-        Unit::Minute => micros(MICROS_PER_MINUTE),
-        Unit::Second | Unit::Epoch => micros(MICROS_PER_SECOND),
-        Unit::Millisecond => micros(MICROS_PER_MILLISECOND),
-        Unit::Microsecond => micros(1),
         Unit::DayOfWeek | Unit::DayOfYear => None,
+        duration => micros(micros_per_unit(duration)?),
     }
 }
 

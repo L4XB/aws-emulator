@@ -18,7 +18,9 @@
 //! accepted here. Each record's `properties` are then the COLUMNS of the dataset's own
 //! schema in another spelling, so they are validated against it: a column the schema
 //! requires and the record leaves unset, or a value whose JSON type the column's declared
-//! type does not hold, is `InvalidInputException`, 400
+//! type does not hold, is `InvalidInputException`, 400 — and a column named like an event
+//! field is judged by those two rules like any other, because an item record carries no
+//! member the service could fill it from
 //! (`crate::state::validate_properties`). The behaviour itself lives in
 //! `crate::state::put_metadata_records`, which `PutUsers` and `PutActions` share.
 //!

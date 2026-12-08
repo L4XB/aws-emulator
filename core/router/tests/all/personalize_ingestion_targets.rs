@@ -150,20 +150,77 @@ async fn ingest(router: &MultiServiceRouter, path: &str, body: Value) -> Answer 
     dispatch(router, path, None, &body).await
 }
 
-/// A minimal Avro record schema for `dataset_type`, in the format `CreateSchema` takes.
+/// The columns a schema written for `dataset_type` declares, each with the Avro type it
+/// holds: the identifier(s) a dataset of that type is keyed by, and for an interactions
+/// type the time and the event of the interaction. Source: the per-dataset-type
+/// required-field sets the control plane checks a document against
+/// (`REQUIRED_SCHEMA_FIELDS` in its `src/state.rs`), which it reads off the Avro record's
+/// own `name`.
+fn schema_columns(dataset_type: &str) -> Vec<(&'static str, &'static str)> {
+    match dataset_type {
+        "Items" => vec![("ITEM_ID", "string")],
+        "Users" => vec![("USER_ID", "string")],
+        "Actions" => vec![("ACTION_ID", "string")],
+        "Action_Interactions" => vec![
+            ("USER_ID", "string"),
+            ("ACTION_ID", "string"),
+            ("TIMESTAMP", "long"),
+            ("EVENT_TYPE", "string"),
+        ],
+        _ => vec![
+            ("USER_ID", "string"),
+            ("ITEM_ID", "string"),
+            ("TIMESTAMP", "long"),
+        ],
+    }
+}
+
+/// A minimal Avro record schema for `dataset_type`, in the format `CreateSchema` takes:
+/// the columns a schema written for that type declares ([`schema_columns`]) and nothing
+/// else.
 fn avro_schema(dataset_type: &str) -> String {
+    let fields: Vec<Value> = schema_columns(dataset_type)
+        .into_iter()
+        .map(|(name, declared)| json!({ "name": name, "type": declared }))
+        .collect();
     json!({
         "type": "record",
         "name": dataset_type,
         "namespace": "com.amazonaws.personalize.schema",
-        "fields": [
-            {"name": "USER_ID", "type": "string"},
-            {"name": "ITEM_ID", "type": "string"},
-            {"name": "TIMESTAMP", "type": "long"},
-        ],
+        "fields": fields,
         "version": "1.0",
     })
     .to_string()
+}
+
+/// Create the schema a dataset of `dataset_type` is created with, and return its ARN. A
+/// dataset carries the schema written for ITS OWN type: the ingested records are that
+/// type's records, and the control plane reads which type a document is written for off the
+/// record's `name`.
+async fn create_schema(router: &MultiServiceRouter, dataset_type: &str) -> String {
+    let created = control(
+        router,
+        "CreateSchema",
+        json!({
+            "name": format!("wire-ingestion-{}", dataset_type.to_ascii_lowercase()),
+            "schema": avro_schema(dataset_type),
+        }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {dataset_type:?}: expected CreateSchema to answer 200, got {} with body {}",
+        created.status, created.body
+    );
+    created.body["schemaArn"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {dataset_type:?}: expected a schemaArn, got {}",
+                created.body
+            )
+        })
+        .to_owned()
 }
 
 /// Poll `operation` until the resource it describes reports `ACTIVE`, and return the last
@@ -306,27 +363,13 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
     let router = build_router(&engine);
 
     let group = create_active_group(&router, "wire-ingestion-dsg").await;
-    let schema = control(
-        &router,
-        "CreateSchema",
-        json!({"name": "wire-ingestion-schema", "schema": avro_schema("Interactions")}),
-    )
-    .await;
-    assert_eq!(
-        schema.status, 200,
-        "case \"CreateSchema\": expected HTTP 200, got {} with body {}",
-        schema.status, schema.body
-    );
-    let schema_arn = schema.body["schemaArn"]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected a schemaArn, got {}", schema.body))
-        .to_owned();
 
-    // Every metadata dataset type: created over the wire, then ingested into over the
-    // wire — and the records are in the store the service keeps, which is the whole
-    // result of a call whose response body is empty.
+    // Every metadata dataset type: created over the wire with the schema written for that
+    // type, then ingested into over the wire — and the records are in the store the service
+    // keeps, which is the whole result of a call whose response body is empty.
     let mut created: Vec<(&str, String)> = Vec::new();
     for (dataset_type, route, batch_member, id_member) in METADATA_PUTS {
+        let schema_arn = create_schema(&router, dataset_type).await;
         let (dataset_arn, tracking_id) =
             create_active_dataset(&router, &group, &schema_arn, dataset_type).await;
         assert_eq!(
@@ -422,8 +465,10 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
 
     // An Action interactions dataset is addressed on the data plane by the tracking id the
     // control plane provides with it, and that tracker ingests.
+    let action_interactions_schema = create_schema(&router, "Action_Interactions").await;
     let (action_interactions_arn, tracking_id) =
-        create_active_dataset(&router, &group, &schema_arn, "Action_Interactions").await;
+        create_active_dataset(&router, &group, &action_interactions_schema, "Action_Interactions")
+            .await;
     let tracking_id = tracking_id.unwrap_or_else(|| {
         panic!("expected DescribeDataset to report a trackingId for {action_interactions_arn}")
     });

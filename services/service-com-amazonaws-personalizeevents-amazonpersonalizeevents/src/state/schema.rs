@@ -23,12 +23,16 @@
 //! * a value a record does carry must be of a JSON type the column's declared Avro type
 //!   holds.
 //!
-//! Two kinds of column are exempt from the first rule, because no `properties` map
-//! carries them: the identifier a metadata record is addressed by ([`RECORD_ID_MEMBERS`])
-//! and the interaction keywords Amazon Personalize fills from an event's own members
-//! ([`super::RESERVED_PROPERTY_KEYS`], which a `properties` map may not even name). A
-//! column of one of those names is filled by the service from the record itself, so
-//! leaving it out of a properties map is not leaving it unset.
+//! ONE kind of column is exempt from the first rule, because no `properties` map carries
+//! it: the identifier a metadata record is addressed by ([`RECORD_ID_MEMBERS`]), which
+//! Amazon Personalize fills from the record's own id member rather than from its
+//! properties, so leaving it out of a properties map is not leaving it unset. Nothing
+//! else is exempt: a metadata record carries no member but its id and its `properties`,
+//! so every other column of the dataset — whatever it is NAMED, the keywords an event's
+//! properties map reserves included ([`super::RESERVED_PROPERTY_KEYS`], documented on
+//! `Event$properties` / `ActionInteraction$properties` because an EVENT carries those
+//! fields as its own members) — can only be filled from the properties map, and is read
+//! off the schema by both rules like any other.
 //!
 //! A column whose declared type this module cannot judge is not judged: the point is to
 //! refuse what certainly does not fit, never to invent a constraint the document does not
@@ -39,7 +43,7 @@
 
 use serde_json::Value;
 
-use super::{field_characters, names_same_field, RESERVED_PROPERTY_KEYS};
+use super::{field_characters, names_same_field};
 
 /// The member each metadata record carries its own identifier in — `Item$itemId`,
 /// `User$userId` and `Action$actionId` — in the camel case a `properties` key would spell
@@ -234,7 +238,7 @@ pub fn validate_properties(
     properties: Option<&Value>,
 ) -> Result<(), String> {
     for column in columns {
-        if filled_by_the_service(&column.name) {
+        if filled_from_the_records_own_member(&column.name) {
             continue;
         }
         match properties.and_then(|properties| property_value(properties, &column.name)) {
@@ -265,16 +269,15 @@ fn property_value<'a>(properties: &'a Value, column: &str) -> Option<&'a Value> 
         .map(|(_, value)| value)
 }
 
-/// Whether the column `name` is one Amazon Personalize fills from a record's or an event's
-/// OWN members rather than from its `properties`: the three metadata identifiers
-/// ([`RECORD_ID_MEMBERS`]) and the interaction keywords reserved on a properties map
-/// ([`super::RESERVED_PROPERTY_KEYS`]).
+/// Whether the column `name` is one Amazon Personalize fills from a metadata record's OWN
+/// member rather than from its `properties`: the record identifiers, and only those
+/// ([`RECORD_ID_MEMBERS`]) — the sole member such a record carries beside its properties.
 ///
-/// Such a column is never required OF a properties map, because no properties map may
-/// carry it in the first place.
-fn filled_by_the_service(name: &str) -> bool {
+/// Such a column is never required OF a properties map, because the record states it
+/// elsewhere. A column named anything else has no member to be filled from, so it is
+/// judged against the properties map however the dataset happens to name it.
+fn filled_from_the_records_own_member(name: &str) -> bool {
     RECORD_ID_MEMBERS
         .iter()
-        .chain(RESERVED_PROPERTY_KEYS.iter())
         .any(|filled| names_same_field(filled, name))
 }

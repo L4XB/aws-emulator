@@ -25,7 +25,7 @@ use service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::{
     DatasetType, MetadataKind, Record, StoredActionInteraction, StoredEvent,
     ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE, INVALID_DATASET_ARN_MESSAGE,
     MAX_ACTION_INTERACTIONS_PER_TRACKER, MAX_EVENTS_PER_TRACKER, MAX_EVENT_TRACKERS,
-    MAX_RECORDS_PER_DATASET_COLLECTION, RESERVED_PROPERTY_KEYS,
+    MAX_RECORDS_PER_DATASET_COLLECTION, RECORD_ID_MEMBERS, RESERVED_PROPERTY_KEYS,
 };
 use service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -3561,6 +3561,227 @@ async fn an_unrecognised_type_name_still_requires_a_value_and_accepts_any() {
                     emulator.stored_records(dataset, kind)
                 );
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A dataset column is judged by its DECLARATION, never by what it is called
+// ---------------------------------------------------------------------------
+
+/// The reserved event keywords a metadata record carries NO member for: the six keywords
+/// `Event$properties` / `ActionInteraction$properties` list ([`RESERVED_PROPERTY_KEYS`],
+/// which cites the model doc), minus the ones that also name a metadata record's own
+/// identifier member ([`RECORD_ID_MEMBERS`] — `itemId` / `userId` / `actionId`), which the
+/// service does fill from the record itself and which
+/// [`the_record_identifier_column_is_the_only_exempt_column`] covers.
+fn keywords_a_metadata_record_carries_no_member_for() -> Vec<&'static str> {
+    RESERVED_PROPERTY_KEYS
+        .into_iter()
+        .filter(|keyword| !RECORD_ID_MEMBERS.iter().any(|member| member == keyword))
+        .collect()
+}
+
+/// What the rule requires for one column declaration and one record, stated without the
+/// column's name so a row can be run for any column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnOutcome {
+    /// The record fits the column: HTTP 200 and the record is stored.
+    Accepted,
+    /// The column admits no null and the record has no value for it.
+    MissingRequired,
+    /// The record's value is of a JSON type the declared Avro type does not hold.
+    TypeMismatch,
+}
+
+impl ColumnOutcome {
+    /// The `message` of the 400 this outcome is answered with, for the column named
+    /// `column` in the one normal form both of its spellings fold to, or `None` for an
+    /// accepted record.
+    fn message(self, column: &str) -> Option<String> {
+        match self {
+            ColumnOutcome::Accepted => None,
+            ColumnOutcome::MissingRequired => Some(format!(
+                "Schema validation failed with {column}: missing required attribute"
+            )),
+            ColumnOutcome::TypeMismatch => Some(format!(
+                "Schema validation failed with {column}: type mismatch"
+            )),
+        }
+    }
+}
+
+/// One row of the column table: the Avro `type` the column is declared with, what the
+/// record sends for it, and the answer the rule requires. `{key}` in `properties` stands
+/// for the column's camel-case properties key and `{field}` for the upper-snake spelling a
+/// schema declares, so one row runs for any column name.
+struct ColumnCase {
+    declared_type: &'static str,
+    /// The record's `properties`, or `None` for a record carrying no `properties` member.
+    properties: Option<&'static str>,
+    outcome: ColumnOutcome,
+}
+
+/// The rows, spanning the declared Avro type (a string type, an integer type, and a union
+/// with `"null"` — the optional column), the JSON type the record sends for it, the
+/// spelling the record writes the key in, and the form an unset column takes (an omitted
+/// key, an explicit `null`, no `properties` member at all).
+const COLUMN_CASES: &[ColumnCase] = &[
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":"x"}"#),
+        outcome: ColumnOutcome::Accepted,
+    },
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{field}":"x"}"#),
+        outcome: ColumnOutcome::Accepted,
+    },
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":7}"#),
+        outcome: ColumnOutcome::TypeMismatch,
+    },
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":true}"#),
+        outcome: ColumnOutcome::TypeMismatch,
+    },
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: Some("{}"),
+        outcome: ColumnOutcome::MissingRequired,
+    },
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: Some(r#"{"{key}":null}"#),
+        outcome: ColumnOutcome::MissingRequired,
+    },
+    ColumnCase {
+        declared_type: r#""string""#,
+        properties: None,
+        outcome: ColumnOutcome::MissingRequired,
+    },
+    ColumnCase {
+        declared_type: r#""long""#,
+        properties: Some(r#"{"{key}":1700000000}"#),
+        outcome: ColumnOutcome::Accepted,
+    },
+    ColumnCase {
+        declared_type: r#""long""#,
+        properties: Some(r#"{"{key}":"last spring"}"#),
+        outcome: ColumnOutcome::TypeMismatch,
+    },
+    ColumnCase {
+        declared_type: r#""long""#,
+        properties: Some("{}"),
+        outcome: ColumnOutcome::MissingRequired,
+    },
+    ColumnCase {
+        declared_type: r#"["null","string"]"#,
+        properties: Some("{}"),
+        outcome: ColumnOutcome::Accepted,
+    },
+    ColumnCase {
+        declared_type: r#"["null","string"]"#,
+        properties: None,
+        outcome: ColumnOutcome::Accepted,
+    },
+    ColumnCase {
+        declared_type: r#"["null","string"]"#,
+        properties: Some(r#"{"{key}":7}"#),
+        outcome: ColumnOutcome::TypeMismatch,
+    },
+];
+
+/// A metadata record carries nothing but its identifier and its `properties`, so every
+/// column of its dataset's schema other than that identifier can only be filled from the
+/// properties map — WHATEVER the column is called. A column named like one of the keywords
+/// an event's properties map reserves is therefore judged by the two schema rules exactly
+/// as an ordinarily named column is: required when its declared type admits no null, and
+/// type-checked against the value the record does send.
+#[tokio::test]
+async fn a_column_named_like_an_event_keyword_is_judged_like_any_other_column() {
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        for keyword in keywords_a_metadata_record_carries_no_member_for() {
+            let field = field_name(keyword);
+            // The column as a refusal states it: one normal form, lower-cased and without
+            // the word separators.
+            let column = field.replace('_', "").to_lowercase();
+            for case in COLUMN_CASES {
+                let declaration =
+                    format!(r#"{{"name":"{field}","type":{}}}"#, case.declared_type);
+                let properties = case.properties.map(|properties| {
+                    properties.replace("{key}", keyword).replace("{field}", &field)
+                });
+                let label = format!("{route} column {declaration} record {properties:?}");
+                let emulator = Emulator::new();
+                seed_dataset_with_schema(&emulator, dataset, &schema_declaring(route, &declaration));
+                let reply = emulator
+                    .post(route, &metadata_body_carrying(route, properties.as_deref()))
+                    .await;
+
+                match case.outcome.message(&column) {
+                    None => {
+                        assert_accepted(&label, &reply);
+                        assert_eq!(
+                            emulator.stored_records(dataset, kind).len(),
+                            1,
+                            "case {label:?}: a record that fits the column is stored, got {:?}",
+                            emulator.stored_records(dataset, kind)
+                        );
+                    }
+                    Some(expected) => {
+                        assert_refused(&label, &reply, 400, "InvalidInputException");
+                        assert_eq!(
+                            refusal_message(&reply),
+                            expected,
+                            "case {label:?}: expected the message {expected:?}, got {:?}",
+                            reply.body
+                        );
+                        assert!(
+                            emulator.stored_records(dataset, kind).is_empty(),
+                            "case {label:?}: a refused batch stores nothing, got {:?}",
+                            emulator.stored_records(dataset, kind)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The bound of that rule: the ONE column a metadata record does carry a member for stays
+/// exempt. The identifier column (`ITEM_ID` / `USER_ID` / `ACTION_ID`, declared required by
+/// [`schema_declaring`]) is named by no properties key here and the put is still served —
+/// including `USER_ID`, which is also one of the event keywords: what exempts it is the
+/// record's own `userId` member, not the name.
+#[tokio::test]
+async fn the_record_identifier_column_is_the_only_exempt_column() {
+    for route in METADATA_ROUTES {
+        let (dataset, kind) = metadata_target(route);
+        for properties in [Some(r#"{"tags":"a|b"}"#), Some("{}"), None] {
+            let label = format!("{route} identifier column, record {properties:?}");
+            let emulator = Emulator::new();
+            // The other column is optional, so the identifier is the only one the record
+            // could be refused for.
+            seed_dataset_with_schema(
+                &emulator,
+                dataset,
+                &schema_declaring(route, r#"{"name":"TAGS","type":["null","string"]}"#),
+            );
+            let reply = emulator
+                .post(route, &metadata_body_carrying(route, properties))
+                .await;
+
+            assert_accepted(&label, &reply);
+            assert_eq!(
+                emulator.stored_records(dataset, kind).len(),
+                1,
+                "case {label:?}: the identifier is filled from the record's own member, got {:?}",
+                emulator.stored_records(dataset, kind)
+            );
         }
     }
 }

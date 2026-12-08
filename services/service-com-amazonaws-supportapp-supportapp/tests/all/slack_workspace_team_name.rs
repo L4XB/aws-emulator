@@ -46,7 +46,10 @@ fn named_team_ids() -> Vec<(&'static str, String)> {
 }
 
 /// The `teamName` a reply reports at the top level, as a workspace registration does.
-fn registered_name(case: &str, reply: &Reply) -> String {
+///
+/// `pub(crate)` so the sibling suite in [`crate::slack_workspace_name_keeps_the_team_id`]
+/// reads a reported name through the same checked helper.
+pub(crate) fn registered_name(case: &str, reply: &Reply) -> String {
     assert_eq!(
         reply.status, 200,
         "case {case:?}: expected HTTP 200 from the registration, got {} / {}",
@@ -60,7 +63,9 @@ fn registered_name(case: &str, reply: &Reply) -> String {
 }
 
 /// The `teamName` of the one listed record whose `teamId` is `team_id`.
-fn listed_name(case: &str, records: &[Value], team_id: &str) -> String {
+///
+/// `pub(crate)` for the same reason as [`registered_name`].
+pub(crate) fn listed_name(case: &str, records: &[Value], team_id: &str) -> String {
     let record = records
         .iter()
         .find(|record| record.get("teamId").and_then(Value::as_str) == Some(team_id))
@@ -77,7 +82,7 @@ fn listed_name(case: &str, records: &[Value], team_id: &str) -> String {
 /// Assert a reported name is one the model lets this service put on the wire: `teamName`
 /// is `len 1..256, pattern ^.+$`, so it is neither empty nor past the maximum and carries
 /// no line break (which `.` does not match).
-fn assert_modelled(case: &str, name: &str) {
+pub(crate) fn assert_modelled(case: &str, name: &str) {
     let length = name.chars().count();
     assert!(
         (TEAM_NAME_MIN_LEN..=MAX_TEAM_NAME_LEN).contains(&length),

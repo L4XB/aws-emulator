@@ -85,8 +85,8 @@ pub const CONSOLE_AUTHORIZED_SLACK_WORKSPACES: [&str; 1] = ["T012ABCDEFG"];
 ///
 /// `teamName` is `len 1..256, pattern ^.+$` on both
 /// `RegisterSlackWorkspaceForOrganizationResult` and `SlackWorkspaceConfiguration`
-/// (`smithy_query(query="shape",shape="teamName")`), so a name this service stores is
-/// clipped to it: a longer one could not go on the wire.
+/// (`smithy_query(query="shape",shape="teamName")`), so a name this service stores stays
+/// within it: a longer one could not go on the wire.
 pub const MAX_TEAM_NAME_LEN: usize = 256;
 
 /// What a workspace's stored name says it is, after the team id that identifies it.
@@ -103,21 +103,30 @@ const SLACK_WORKSPACE_NAME_SUFFIX: &str = "Slack workspace";
 /// the workspace in Slack, which this emulator cannot query and which no request carries,
 /// so it is derived from the workspace's own identifier: one workspace therefore has one
 /// name, the same one every time it is reported, and two different workspaces have
-/// different names. The result is clipped to [`MAX_TEAM_NAME_LEN`] characters so even the
-/// longest legal `teamId` yields a name the model lets this service put on the wire, and
-/// it is never empty: `teamId` is itself `len 1..256` and leads the name, and the trim
-/// that drops what the clip may leave dangling in the suffix never empties a name it
-/// would otherwise be the whole of.
+/// different names.
+///
+/// The identifier leads the name and goes into it WHOLE, character for character: it is
+/// what tells one workspace from another, so fitting the name into
+/// [`MAX_TEAM_NAME_LEN`] characters never shortens or rewrites it. Only the added,
+/// non-identifying text gives way, and it gives way as a whole — a workspace whose id
+/// leaves no room for all of the suffix and the space before it is
+/// named by its id alone, rather than by its id plus a fragment of that suffix. So
+/// distinct ids keep distinct names: either name carries the suffix, which is introduced
+/// by a space and so cannot appear in an id (`teamId` is `pattern ^\S+$`), or it is the
+/// id itself.
+///
+/// The name is therefore never empty and never over the maximum: `teamId` is
+/// `len 1..256` and `teamName` is `len 1..256`
+/// (`smithy_query(query="shape",shape="teamId")`,
+/// `smithy_query(query="shape",shape="teamName")`), so the id alone always fits, and the
+/// suffix is appended only when it fits beside it.
 pub fn derived_slack_workspace_name(team_id: &str) -> String {
-    let clipped: String = format!("{team_id} {SLACK_WORKSPACE_NAME_SUFFIX}")
-        .chars()
-        .take(MAX_TEAM_NAME_LEN)
-        .collect();
-    let trimmed = clipped.trim_end();
-    if trimmed.is_empty() {
-        clipped
+    // The space that introduces the suffix is part of what the name adds to the id.
+    let added = 1 + SLACK_WORKSPACE_NAME_SUFFIX.chars().count();
+    if team_id.chars().count() + added <= MAX_TEAM_NAME_LEN {
+        format!("{team_id} {SLACK_WORKSPACE_NAME_SUFFIX}")
     } else {
-        trimmed.to_string()
+        team_id.to_string()
     }
 }
 

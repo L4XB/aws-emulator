@@ -32,10 +32,16 @@ pub use announced_endpoint::{
 /// `ListPermissions` reports.
 pub mod permissions;
 pub use permissions::{
-    apply_instruction, one_identity_only, page as permission_page, permission_quota_reached,
-    PermissionFilter, PermissionHolder, ADD_ACTION, ONE_IDENTITY_MEMBERS, PERMISSION_PAGE_LIMIT,
-    PERMISSION_QUOTA, REVOKE_ACTION, SSO_GROUP, SSO_USER,
+    apply_instruction, identity_outside_pattern, is_sso_id, one_identity_only,
+    page as permission_page, permission_quota_reached, PermissionFilter, PermissionHolder,
+    ADD_ACTION, ONE_IDENTITY_MEMBERS, PERMISSION_PAGE_LIMIT, PERMISSION_QUOTA, REVOKE_ACTION,
+    SSO_GROUP, SSO_ID_PATTERN, SSO_USER,
 };
+
+/// How a value outside the PATTERN its member is constrained to is refused — the one
+/// sentence this service states for such a value, wherever it is decided.
+pub mod pattern_refusal;
+pub use pattern_refusal::{pattern_sentence, value_outside_pattern};
 
 /// The Grafana versions this emulator supports, OLDEST FIRST.
 ///

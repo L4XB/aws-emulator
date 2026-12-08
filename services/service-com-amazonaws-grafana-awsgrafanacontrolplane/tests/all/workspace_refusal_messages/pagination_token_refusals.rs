@@ -269,8 +269,8 @@ async fn grant_roles(router: &MultiServiceRouter, workspace_id: &str) {
                 "action": "ADD",
                 "role": "EDITOR",
                 "users": [
-                    {"id": "fixture-user", "type": "SSO_USER"},
-                    {"id": "fixture-group", "type": "SSO_GROUP"},
+                    {"id": "11111111-2222-3333-4444-555555555555", "type": "SSO_USER"},
+                    {"id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "type": "SSO_GROUP"},
                 ],
             }],
         })),

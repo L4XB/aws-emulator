@@ -95,10 +95,13 @@ fn body_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
 /// the rejected value, where the framework's multi-service default quotes the value back.
 /// The code and the status stay the modelled `ValidationException` / 400, which is what this
 /// service raises for a value it read outside the request body.
+///
+/// The sentence itself is [`crate::state::pattern_sentence`], the service's one statement
+/// of it, so a pattern this door decides and a pattern a handler decides read alike.
 fn pattern_refusal(member: &str, pattern: &str) -> Refused {
     Refused {
         code: VALIDATION_EXCEPTION.to_string(),
-        message: format!("The {member} should satisfy the pattern {pattern}."),
+        message: crate::state::pattern_sentence(member, pattern),
     }
 }
 

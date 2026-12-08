@@ -14,10 +14,15 @@
 //! parameters the operation cannot honour with the modelled `ValidationException` (400).
 //!
 //! The rows differ along what the rule generalises over: the role (every `Role` value), the
-//! identity kind (both `UserType` values), the form and size of the id (both published
-//! `SsoId` length bounds and one past the maximum, a bare UUID and the directory-prefixed
-//! form), the action (`ADD`, `REVOKE`, a repeat, a revoke of a role not held), the filter
-//! (each member alone, in combination, and contradictory), and the page size.
+//! identity kind (both `UserType` values), the form and size of the id (a bare UUID in
+//! either hex case and the directory-prefixed form at `SsoId`'s published maximum length,
+//! with an identity FILTER at both published length bounds and one past the maximum), the
+//! action (`ADD`, `REVOKE`, a repeat, a revoke of a role not held), the filter (each member
+//! alone, in combination, and contradictory), and the page size.
+//!
+//! WHICH ids are identities at all — the form `User$id` documents for an `SsoId` — is the
+//! subject of its own suite, `permission_identity_pattern.rs`; every id here is of that
+//! form.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -52,9 +57,8 @@ const EVERY_ROLE: [&str; 3] = ["ADMIN", "EDITOR", "VIEWER"];
 const EVERY_USER_TYPE: [&str; 2] = [SSO_USER, SSO_GROUP];
 
 /// `SsoId`'s published bounds. Source: `smithy_query(query="shape", shape="SsoId")` —
-/// `length: {min: 1, max: 47}`. The model constrains the id by LENGTH only; the pattern
-/// `User$id`'s documentation quotes (an optional ten-character directory prefix before a
-/// UUID) is prose, so both forms are exercised as data rather than enforced.
+/// `length: {min: 1, max: 47}`, which is what the request boundary enforces on the two
+/// identity FILTERS `ListPermissions` reads out of the request URI.
 const ID_MIN_LEN: usize = 1;
 const ID_MAX_LEN: usize = 47;
 
@@ -299,22 +303,23 @@ async fn walk(
 /// maximum length, the minimum length, a non-UUID label).
 #[tokio::test]
 async fn an_added_role_is_what_the_listing_reports() {
-    let shortest = "a".repeat(ID_MIN_LEN);
-    let longest = format!("0123456789-{}", "f".repeat(ID_MAX_LEN - 11));
+    // The longest id the documented form admits: the ten-character identity-store prefix
+    // before a UUID, which is exactly `SsoId`'s published maximum.
+    let longest = "9f8e7d6c5b-abcdef01-2345-6789-abcd-ef0123456789";
     assert_eq!(
         longest.len(),
         ID_MAX_LEN,
         "the longest row must sit on the published maximum, got {longest:?}"
     );
 
-    // (case, userType, id, role)
+    // (case, userType, id, role) — the form in both hex cases, bare and prefixed.
     let rows: [(&str, &str, &str, &str); 6] = [
         ("a user by bare UUID, ADMIN", SSO_USER, "4cf4c9e0-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "ADMIN"),
         ("a group by bare UUID, EDITOR", SSO_GROUP, "7bd3a1c2-9f8e-4d7c-b6a5-123456789abc", "EDITOR"),
-        ("a user at the maximum id length, VIEWER", SSO_USER, &longest, "VIEWER"),
-        ("a group at the minimum id length, ADMIN", SSO_GROUP, &shortest, "ADMIN"),
-        ("a user whose id is a label, EDITOR", SSO_USER, "platform-oncall", "EDITOR"),
-        ("a group whose id is a label, VIEWER", SSO_GROUP, "finance-readers", "VIEWER"),
+        ("a user at the maximum id length, VIEWER", SSO_USER, longest, "VIEWER"),
+        ("a group behind an upper-case prefix, ADMIN", SSO_GROUP, "ABCDEF0123-7bd3a1c2-9f8e-4d7c-b6a5-123456789abc", "ADMIN"),
+        ("a user whose id is upper-case hex, EDITOR", SSO_USER, "4CF4C9E0-1A2B-4C3D-8E9F-0A1B2C3D4E5F", "EDITOR"),
+        ("a group whose id is mixed-case hex, VIEWER", SSO_GROUP, "7Bd3A1c2-9F8e-4D7c-B6a5-123456789AbC", "VIEWER"),
     ];
 
     let emulator = emulator();
@@ -532,7 +537,11 @@ async fn a_revoke_takes_away_only_the_role_it_names() {
     for (case, batch) in [
         (
             "a revoke for an identity with no role",
-            vec![instruction("REVOKE", "ADMIN", &[(SSO_USER, "no-such-identity")])],
+            vec![instruction(
+                "REVOKE",
+                "ADMIN",
+                &[(SSO_USER, "11111111-2222-3333-4444-999999999999")],
+            )],
         ),
         ("an empty batch", Vec::new()),
     ] {
@@ -764,7 +773,7 @@ async fn a_listing_pages_through_every_entry_once() {
         .map(|index| format!("{index:08x}-1111-2222-3333-44444444444{index}"))
         .collect();
     let groups: Vec<String> = (0..3)
-        .map(|index| format!("group-{index}-aaaa-bbbb-cccc-dddddddddddd"))
+        .map(|index| format!("{index:08x}-aaaa-bbbb-cccc-dddddddddddd"))
         .collect();
     let mut batch = Vec::new();
     for (index, id) in users.iter().enumerate() {
@@ -1049,6 +1058,10 @@ async fn a_workspace_holds_a_bounded_number_of_permissions() {
     let emulator = emulator();
     let workspace_id = workspace(&emulator).await;
 
+    // The identity the quota-filling batch leaves no room for: an id of the documented form
+    // that the batch below does not name.
+    const ONE_TOO_MANY: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+
     // `UpdateInstructionBatch` is `@length(max: 20)` and `UserList` is unbounded, so the
     // quota is filled with instructions that each carry a share of the identities.
     let instructions = 20usize;
@@ -1087,11 +1100,7 @@ async fn a_workspace_holds_a_bounded_number_of_permissions() {
     let refused = update(
         &emulator,
         &workspace_id,
-        vec![instruction(
-            "ADD",
-            "ADMIN",
-            &[(SSO_GROUP, "one-too-many-0000-0000-0000-000000000000")],
-        )],
+        vec![instruction("ADD", "ADMIN", &[(SSO_GROUP, ONE_TOO_MANY)])],
     )
     .await;
     assert_eq!(
@@ -1116,11 +1125,7 @@ async fn a_workspace_holds_a_bounded_number_of_permissions() {
     let elsewhere = update(
         &emulator,
         &other,
-        vec![instruction(
-            "ADD",
-            "ADMIN",
-            &[(SSO_GROUP, "one-too-many-0000-0000-0000-000000000000")],
-        )],
+        vec![instruction("ADD", "ADMIN", &[(SSO_GROUP, ONE_TOO_MANY)])],
     )
     .await;
     assert_eq!(

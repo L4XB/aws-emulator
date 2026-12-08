@@ -13,6 +13,11 @@
 //! identity ([`PermissionHolder`]) to the role it holds — `ADD` is the role that identity
 //! holds from then on, and `REVOKE` takes the named role away ([`apply_instruction`]).
 //!
+//! The identity itself is one IAM Identity Center issued: `User$id` documents the FORM an
+//! `SsoId` has ([`SSO_ID_PATTERN`]), so a value outside it names no identity that directory
+//! could hold and is refused rather than stored ([`identity_outside_pattern`]) — the store
+//! therefore holds only ids a caller could read back out of Identity Center.
+//!
 //! The map is ORDERED, which is what gives `ListPermissions` a total order to page
 //! through: a page can be cut at any entry and resumed from the identity its `nextToken`
 //! names ([`PermissionHolder::token`]), and two calls that page over an unchanged
@@ -22,6 +27,9 @@
 //! returns what the operation reports or stores.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use crate::ops::types::{
     PermissionEntry, UpdateInstruction, User, ValidationException, ValidationExceptionField,
@@ -121,10 +129,12 @@ impl PermissionHolder {
     ///
     /// "You received this token from a previous `ListPermissions` operation", so the only
     /// tokens the operation accepts are the ones it hands out: a `UserType` value, the
-    /// separator, and a non-empty id.
+    /// separator, and an id of the form an identity's `SsoId` has ([`SSO_ID_PATTERN`]) —
+    /// every identity a listing can have been cut at is one that was stored, and only an id
+    /// of that form is.
     pub fn from_token(token: &str) -> Option<Self> {
         let (user_type, id) = token.split_once(TOKEN_SEPARATOR)?;
-        if !USER_TYPE_VALUES.contains(&user_type) || id.is_empty() {
+        if !USER_TYPE_VALUES.contains(&user_type) || !is_sso_id(id) {
             return None;
         }
         Some(Self {
@@ -232,6 +242,71 @@ pub fn apply_instruction(
     }
 }
 
+/// The FORM the `SsoId` of an identity has, as `User$id` documents it: "Pattern:
+/// `^([0-9a-fA-F]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$`"
+/// (`smithy_query(query="shape", shape="User")`) — the id IAM Identity Center issues for a
+/// user or a group: a UUID, optionally behind the ten-character id of the identity store
+/// that issued it.
+///
+/// The model states that form in the MEMBER'S DOCUMENTATION and the target shape `SsoId`
+/// carries no `@pattern` trait, so the request boundary has no constraint to check and
+/// admits any string inside `@length(min: 1, max: 47)`. This constant is the one statement
+/// of the form in this crate: it is what [`is_sso_id`] decides by and what the refusal for
+/// a value outside it quotes.
+pub const SSO_ID_PATTERN: &str = "^([0-9a-fA-F]{10}-|)[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}\
+                                 -[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$";
+
+/// Whether `candidate` is an identity id of the documented form ([`SSO_ID_PATTERN`]).
+///
+/// Decided by matching that one statement of the form with the maintained regex engine, so
+/// what is enforced is what the refusal quotes rather than a second restatement of the
+/// form as code. The expression comes from this module and never from a request, so
+/// whether it compiles is decided by this file alone and is the same on every call; it is
+/// compiled once and reused.
+pub fn is_sso_id(candidate: &str) -> bool {
+    static COMPILED: OnceLock<Regex> = OnceLock::new();
+    COMPILED
+        .get_or_init(|| Regex::new(SSO_ID_PATTERN).expect("the documented SsoId form compiles"))
+        .is_match(candidate)
+}
+
+/// The member `UpdatePermissions` carries its instructions in.
+pub const BATCH_MEMBER: &str = "updateInstructionBatch";
+
+/// The member the `user`-th identity of the `instruction`-th instruction arrived in, both
+/// counted from zero, spelled as the request walk spells a nested list element: each
+/// element contributes a `<1-based index>.member` segment.
+fn identity_member(instruction: usize, user: usize) -> String {
+    format!(
+        "{BATCH_MEMBER}.{}.member.users.{}.member.id",
+        instruction + 1,
+        user + 1
+    )
+}
+
+/// The refusal for the FIRST identity of `batch` whose id is outside the documented form,
+/// or `None` when every identity it names is one IAM Identity Center could have issued.
+///
+/// The whole batch is refused and nothing is stored — the instructions ahead of the one
+/// that named it are not applied either — exactly as a batch that would cross
+/// [`PERMISSION_QUOTA`] is: a request carrying a member value the operation cannot honour
+/// is refused as a whole. The batch is walked in the order it carries, so a batch naming
+/// more than one such identity is refused for the first of them whichever call sends it.
+pub fn identity_outside_pattern(batch: &[UpdateInstruction]) -> Option<ValidationException> {
+    batch.iter().enumerate().find_map(|(position, instruction)| {
+        instruction
+            .users
+            .iter()
+            .position(|user| !is_sso_id(&user.id))
+            .map(|slot| {
+                crate::state::value_outside_pattern(
+                    &identity_member(position, slot),
+                    SSO_ID_PATTERN,
+                )
+            })
+    })
+}
+
 /// The members a `ListPermissions` request may not carry both of, in the order the
 /// operation's input declares them.
 ///
@@ -277,7 +352,7 @@ pub fn permission_quota_reached(workspace_id: &str, requested: usize) -> Validat
         ),
         reason: "FIELD_VALIDATION_FAILED".to_string(),
         field_list: Some(vec![ValidationExceptionField {
-            name: "updateInstructionBatch".to_string(),
+            name: BATCH_MEMBER.to_string(),
             message: format!(
                 "would take the workspace past {PERMISSION_QUOTA} users and groups with a role"
             ),

@@ -25,6 +25,9 @@ tracing = { workspace = true }
 # at the workspace's own Grafana HTTP API, and its lowercase-hex rendering.
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The maintained regex engine, so the form the model documents for an identity's `SsoId`
+# is enforced by matching that expression itself rather than a hand-rolled restatement.
+regex = "1.13"
 # The STS store, for the identity an access key id speaks for: the principal
 # `sts:GetCallerIdentity` answers for the credentials a request signed with.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }

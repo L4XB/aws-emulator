@@ -162,6 +162,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         )
         .map_err(UpdatePermissionsErrorModeled::AccessDeniedException)?;
+
+        // `User$id` targets `SsoId`, which the model constrains by LENGTH only: the form of
+        // an identity's id — a UUID, optionally behind the id of the identity store that
+        // issued it — is stated in the member's documentation, so the boundary validator
+        // has no constraint to check and admits any string inside that length. The form is
+        // enforced here instead, as this service's other prose-documented constraints are,
+        // and before anything is read or written: an id IAM Identity Center could not have
+        // issued is a member value this operation cannot honour, so the batch is refused
+        // whole and none of its instructions is applied.
+        if let Some(refusal) =
+            crate::state::identity_outside_pattern(&input.update_instruction_batch)
+        {
+            return Err(UpdatePermissionsErrorModeled::ValidationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdatePermissionsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -202,10 +217,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `errors` reports "the errors from the operation, if any", one per instruction
         // that could not be performed. Every instruction that reaches here names a role
         // and an action the model admits — the boundary validator refused anything else —
-        // for an identity in IAM Identity Center, whose directory this emulator does not
-        // model and so cannot report an unknown identity from. So an applied batch leaves
-        // nothing to report, and a batch that cannot be applied at all is refused above
-        // rather than reported here.
+        // for an identity whose id has the documented form, refused above otherwise, in
+        // IAM Identity Center, whose directory this emulator does not model and so cannot
+        // report an unknown identity from. So an applied batch leaves nothing to report,
+        // and a batch that cannot be applied at all is refused rather than reported here.
         Ok(UpdatePermissionsOutput { errors: Vec::new() })
     }
 }

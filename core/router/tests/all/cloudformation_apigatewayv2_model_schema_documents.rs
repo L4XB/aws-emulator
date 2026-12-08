@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! An `AWS::ApiGatewayV2::Model` a CloudFormation stack declares reaches API Gateway v2 with
-//! the schema the template stated, whichever FORM the template stated it in.
+//! the schema DOCUMENT the template stated, whatever that document carries.
 //!
 //! The rule under test:
 //!
-//! > **A CloudFormation property whose owning API member is a STRING carrying a DOCUMENT —
-//! > `CreateModel$Schema` is a `StringWithLengthBetween0And32K` holding "the schema for the
-//! > model. For application/json models, this should be JSON schema draft 4 model" — may be
-//! > declared in the template as that document itself, and the deployment sends the
-//! > document's own JSON TEXT: nothing inside it is read as a modelled member name, so no key
-//! > it carries is renamed, re-shaped or refused; a property declared as text travels exactly
-//! > as written.**
+//! > **A CloudFormation property whose type states a JSON DOCUMENT and whose owning API member
+//! > is the STRING that document travels in — `CreateModel$Schema` is a
+//! > `StringWithLengthBetween0And32K` holding "the schema for the model. For application/json
+//! > models, this should be JSON schema draft 4 model" — is declared in the template as the
+//! > document itself, and the deployment sends the document's own JSON TEXT: nothing inside it
+//! > is read as a modelled member name, so no key it carries is renamed, re-shaped or
+//! > refused.**
 //!
 //! Two crates have to agree for that to hold (CloudFormation makes the create, API Gateway v2
 //! serves it and reads the model back), so the suite lives here rather than in either of them.
-//! `cloudformation_websocket_action_dispatch.rs` owns the one row where the schema is declared
-//! as PRE-SERIALIZED text inside a whole WebSocket estate; what this suite adds is the form a
-//! template normally writes a schema in — the document, inline — which is what no stack could
-//! deploy: the resource was refused and the refusal rolled the whole stack back.
+//! A template that states the document's TEXT instead of the document states a scalar where the
+//! type states an object and is refused before the stack provisions anything, which
+//! CloudFormation's own `apigatewayv2_model_schema_document.rs` owns; what this suite adds is
+//! what the deployed document is worth — the text the owning service stores and answers.
 //!
-//! The rows differ along what the rule generalises over: the FORM the schema is declared in
-//! (an inline document against pre-serialized text), the document's size and nesting (an empty
-//! schema, a flat one, one nesting an array of a type), the draft-04 keywords it carries
-//! (`$schema`, `title`, `type`, `properties`, `required`, `items`), and the CASE of the names
-//! the schema gives its OWN properties — upper camel, which a walk over modelled member names
-//! would have re-cased. Every expected value is computed here from what the row declares,
-//! never from the answer being checked.
+//! The rows differ along what the rule generalises over: the document's size and nesting (an
+//! empty schema, a flat one, one nesting an array of a type), the draft-04 keywords it carries
+//! (`$schema`, `title`, `type`, `properties`, `required`, `items`), the CASE of the names the
+//! schema gives its OWN properties — upper camel, which a walk over modelled member names would
+//! have re-cased — and keys that spell the owning API's own members, which such a walk would
+//! have read as those members. Every expected value is computed here from what the row
+//! declares, never from the answer being checked.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -61,12 +61,12 @@ struct Row {
     /// and its `Outputs` entry are keyed by. "Must be alphanumeric" (`CreateModel$Name`), so
     /// every row's name is.
     name: &'static str,
-    /// The `Schema` property, exactly as the template declares it: an inline DOCUMENT for
-    /// every row but the one that states pre-serialized text.
+    /// The `Schema` property, exactly as the template declares it: the inline DOCUMENT its type
+    /// states.
     declared: Value,
 }
 
-/// The rows, each a `Schema` of a different form, size, nesting and key casing.
+/// The rows, each a `Schema` document of a different size, nesting and key casing.
 ///
 /// Source for the keywords each document carries: JSON Schema draft-04, the dialect
 /// `CreateModel$Schema` names ("this should be JSON schema draft 4 model") — `$schema`,
@@ -125,36 +125,29 @@ fn rows() -> Vec<Row> {
                 }
             }),
         },
-        // The other form the same property is stated in: text the template serialized itself,
-        // which travels exactly as written.
+        // The row that pins what the document's KEYS are read as: nothing at all. Its own
+        // members spell the modelled members of the call the document travels in (`name`,
+        // `contentType`, `description`, `schema`), which a walk over modelled member names
+        // would have taken for those members.
         Row {
-            case: "a schema declared as pre-serialized text",
-            name: "PreSerializedText",
-            declared: Value::String(
-                r#"{"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"action":{"type":"string"}}}"#
-                    .to_string(),
-            ),
+            case: "a schema whose own keys spell the owning call's members",
+            name: "ModelledMemberNames",
+            declared: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "contentType": {"type": "string"},
+                    "description": {"type": "string"},
+                    "schema": {"type": "object", "properties": {"type": {"type": "string"}}}
+                }
+            }),
         },
     ]
 }
 
-/// The text `CreateModel$Schema` takes a declared `Schema` as: a document's own compact JSON,
-/// and a declared string exactly as written.
+/// The text `CreateModel$Schema` takes a declared `Schema` as: the document's own compact JSON.
 fn expected_schema_text(declared: &Value) -> String {
-    match declared {
-        Value::String(text) => text.clone(),
-        document => document.to_string(),
-    }
-}
-
-/// The DOCUMENT a declared `Schema` is, whichever form it was declared in: what a client that
-/// parses the stored text must get back.
-fn expected_schema_document(case: &str, declared: &Value) -> Value {
-    match declared {
-        Value::String(text) => serde_json::from_str(text)
-            .unwrap_or_else(|failure| panic!("case {case:?}: the row's own schema text: {failure}")),
-        document => document.clone(),
-    }
+    declared.to_string()
 }
 
 /// The template the stack is created from: one WEBSOCKET api — the protocol a model belongs
@@ -337,9 +330,9 @@ async fn a_declared_model_schema_reaches_api_gateway_as_the_document_the_templat
                  {answered:?}"
             )
         });
-        let expected_document = expected_schema_document(case, &row.declared);
+        let expected_document = &row.declared;
         assert_eq!(
-            parsed, expected_document,
+            &parsed, expected_document,
             "case {case:?}: expected the declared schema document {expected_document}, got \
              {parsed}"
         );

@@ -18,6 +18,11 @@
 //! ([`type_mismatch_reason`]) — which is the same split the sibling questions of this stage
 //! are already in.
 //!
+//! A property whose type states a whole JSON DOCUMENT is one of the properties this stage
+//! holds: the document is what the template states, and the deployment is what serialises it
+//! into the member the owning service takes it in, so a declaration carrying the document's own
+//! TEXT states a scalar where the type states an object — not a spelling of one.
+//!
 //! ## What this stage deliberately does not judge
 //!
 //! The judgement is made of the DEPLOYED property document, as every judgement of that stage
@@ -115,8 +120,13 @@ pub struct StructuredProperty {
 /// the form that API declares for the member the property is passed to (named beside each row
 /// below), so a value of another structure is one that service could not be given.
 ///
-/// A property documented `Type: Json` is deliberately NO row: what such a property carries is
-/// a document whose shape its own service decides, and the text of one is a spelling of it.
+/// A property documented `Type: Json` is a row where the type states the DOCUMENT itself — one
+/// the deployment SERIALISES into the member the owning service takes it in, so the template
+/// states the document and its text is no spelling of it but a scalar where an object belongs —
+/// and no row where the owning service takes the value as the scalar it is and decides the
+/// shape of what it carries itself. Which of the two a property is is already stated for the
+/// deployment: the properties a resource's provisioner carries as documents are the ones in the
+/// first group.
 pub const STRUCTURED_PROPERTIES: &[StructuredProperty] = &[
     // `AWS::ApiGatewayV2::Authorizer`'s `IdentitySource` is `CreateAuthorizer$IdentitySource`,
     // "the identity source for which authorization is requested", which that API declares a
@@ -151,6 +161,99 @@ pub const STRUCTURED_PROPERTIES: &[StructuredProperty] = &[
     StructuredProperty {
         resource_type: crate::state::template::APIGATEWAYV2_ROUTE,
         property: "RequestParameters",
+        structure: Structure::Object,
+    },
+    // `AWS::ApiGatewayV2::Model`'s `Schema` is the model's own JSON-SCHEMA DOCUMENT — "the
+    // schema for the model. For application/json models, this should be JSON schema draft 4
+    // model" — which the type states as a JSON object even though `CreateModel$Schema` is the
+    // STRING that document reaches the owning service as: the deployment serialises the
+    // declared document into that member
+    // (`crate::state::provisioner::APIGATEWAYV2_MODEL_CHILD`'s documents), so a declaration
+    // carrying the document's own TEXT states a scalar where the type states the document.
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_MODEL,
+        property: "Schema",
+        structure: Structure::Object,
+    },
+    // `AWS::ApiGatewayV2::Integration`'s `RequestParameters`, `RequestTemplates` and
+    // `ResponseParameters` are `CreateIntegration`'s members of those names, each declared a MAP
+    // (`IntegrationParameters`, `TemplateMap`, `ResponseParameters`); its `TlsConfig` is that
+    // call's `TlsConfig`, the `TlsConfigInput` structure.
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_INTEGRATION,
+        property: "RequestParameters",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_INTEGRATION,
+        property: "RequestTemplates",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_INTEGRATION,
+        property: "ResponseParameters",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_INTEGRATION,
+        property: "TlsConfig",
+        structure: Structure::Object,
+    },
+    // `AWS::ApiGatewayV2::IntegrationResponse`'s `ResponseParameters` and `ResponseTemplates`
+    // are `CreateIntegrationResponse`'s members of those names, both maps.
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_INTEGRATION_RESPONSE,
+        property: "ResponseParameters",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_INTEGRATION_RESPONSE,
+        property: "ResponseTemplates",
+        structure: Structure::Object,
+    },
+    // `AWS::ApiGatewayV2::RouteResponse`'s `ResponseModels` and `ResponseParameters` are
+    // `CreateRouteResponse`'s members of those names, both maps — the models the response is
+    // described by, keyed by content type, and the constraints of its parameters, keyed by
+    // parameter.
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_ROUTE_RESPONSE,
+        property: "ResponseModels",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_ROUTE_RESPONSE,
+        property: "ResponseParameters",
+        structure: Structure::Object,
+    },
+    // `AWS::ApiGatewayV2::Route`'s `RequestModels` is `CreateRoute$RequestModels`, the models a
+    // request is described by keyed by content type, declared a map.
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_ROUTE,
+        property: "RequestModels",
+        structure: Structure::Object,
+    },
+    // `AWS::ApiGatewayV2::Stage`'s `AccessLogSettings` and `DefaultRouteSettings` are
+    // `CreateStage`'s structures of those names (`AccessLogSettings`, `RouteSettings`), and its
+    // `RouteSettings` and `StageVariables` are that call's maps of those names — the settings of
+    // each route keyed by route key, and the stage's variables keyed by name.
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_STAGE,
+        property: "AccessLogSettings",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_STAGE,
+        property: "DefaultRouteSettings",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_STAGE,
+        property: "RouteSettings",
+        structure: Structure::Object,
+    },
+    StructuredProperty {
+        resource_type: crate::state::template::APIGATEWAYV2_STAGE,
+        property: "StageVariables",
         structure: Structure::Object,
     },
     // `AWS::Cognito::UserPool`'s `Schema` is `CreateUserPool$Schema`, "an array of schema
@@ -301,11 +404,13 @@ mod tests {
     /// own path, while a value of the stated structure does not.
     ///
     /// The rows span what the rule generalises over: which structure is stated (list, object),
+    /// what the object stated IS (a property type's structure, a map, a whole JSON document),
     /// which resource type and property states it (six owning services, properties the report
-    /// that led here did not cite among them), and the form the value takes (text, a whole
-    /// number, a fraction, a flag, a list where an object is stated, an expression this service
-    /// left unevaluated, a dynamic reference nothing has resolved yet, a value that has not
-    /// landed, and a property the document does not carry at all).
+    /// that led here did not cite among them), and the form the value takes (text — the
+    /// document's own serialized text among it —, a whole number, a fraction, a flag, a list
+    /// where an object is stated, an expression this service left unevaluated, a dynamic
+    /// reference nothing has resolved yet, a value that has not landed, and a property the
+    /// document does not carry at all).
     #[test]
     fn a_value_of_another_structure_fails_the_validation() {
         let rows: &[StructureRow] = &[
@@ -374,6 +479,47 @@ mod tests {
                 crate::state::template::APIGATEWAYV2_ROUTE,
                 json!({"ApiId": "abc", "RouteKey": "GET /", "AuthorizationScopes": "openid"}),
                 Some(("AuthorizationScopes", Structure::Array, "String")),
+            ),
+            (
+                "a model whose schema is the document's own serialized text",
+                crate::state::template::APIGATEWAYV2_MODEL,
+                json!({"ApiId": "abc", "Name": "Payload", "ContentType": "application/json",
+                       "Schema": "{\"type\":\"object\"}"}),
+                Some(("Schema", Structure::Object, "String")),
+            ),
+            (
+                "a model whose schema IS the document the type states",
+                crate::state::template::APIGATEWAYV2_MODEL,
+                json!({"ApiId": "abc", "Name": "Payload", "ContentType": "application/json",
+                       "Schema": {"$schema": "http://json-schema.org/draft-04/schema#",
+                                  "type": "object"}}),
+                None,
+            ),
+            (
+                "a model whose schema is a list of documents",
+                crate::state::template::APIGATEWAYV2_MODEL,
+                json!({"ApiId": "abc", "Name": "Payload", "Schema": [{"type": "object"}]}),
+                Some(("Schema", Structure::Object, "JSONArray")),
+            ),
+            (
+                "an integration whose request templates are one plain template",
+                crate::state::template::APIGATEWAYV2_INTEGRATION,
+                json!({"ApiId": "abc", "IntegrationType": "MOCK",
+                       "RequestTemplates": "{\"statusCode\": 200}"}),
+                Some(("RequestTemplates", Structure::Object, "String")),
+            ),
+            (
+                "a stage whose stage variables are a flag",
+                crate::state::template::APIGATEWAYV2_STAGE,
+                json!({"ApiId": "abc", "StageName": "prod", "StageVariables": false}),
+                Some(("StageVariables", Structure::Object, "Boolean")),
+            ),
+            (
+                "a route response whose response models are a whole number",
+                crate::state::template::APIGATEWAYV2_ROUTE_RESPONSE,
+                json!({"ApiId": "abc", "RouteId": "r", "RouteResponseKey": "$default",
+                       "ResponseModels": 1}),
+                Some(("ResponseModels", Structure::Object, "Integer")),
             ),
             (
                 "a user pool whose schema is a whole number",

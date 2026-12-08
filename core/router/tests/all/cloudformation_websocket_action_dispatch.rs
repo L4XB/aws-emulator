@@ -38,7 +38,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The handshake a client writes, and the head it is answered with, as this test crate states
@@ -80,10 +80,18 @@ const ECHO_ACTION: &str = "echo";
 const STATUS_ACTION: &str = "status";
 
 /// The model the template declares for the messages those routes carry: the `Name` it is
-/// called by and the JSON schema it holds.
+/// called by and the JSON schema DOCUMENT it holds, which is what the type states for that
+/// property — a template stating the document's text instead is refused before the stack
+/// provisions anything (the pre-deployment property validation, pinned in CloudFormation's own
+/// `apigatewayv2_model_schema_document.rs`).
 const MODEL_NAME: &str = "Action";
-const MODEL_SCHEMA: &str =
-    r#"{"$schema":"http://json-schema.org/draft-04/schema#","title":"Action","type":"object"}"#;
+fn model_schema() -> Value {
+    json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "title": "Action",
+        "type": "object"
+    })
+}
 
 /// The template the stack is created from: a WEBSOCKET api selecting routes by
 /// [`SELECTION_EXPRESSION`] and the two action routes over MOCK integrations of their own
@@ -148,7 +156,7 @@ fn template(stack: &str) -> String {
             "ApiId": { "Ref": "Api" },
             "Name": MODEL_NAME,
             "ContentType": "application/json",
-            "Schema": MODEL_SCHEMA
+            "Schema": model_schema()
         }
     });
     resources["Deployment"] = json!({
@@ -322,10 +330,13 @@ async fn a_stack_deployed_websocket_api_serves_the_stage_it_published() {
         "case {case:?}: expected 200 from GetModel for the published ModelId {model_id:?}, \
          got {status} {model}"
     );
+    // The text the declared document reaches API Gateway v2 as: `CreateModel$Schema` is a
+    // string, so the deployment serialises the document the template stated.
+    let schema_text = model_schema().to_string();
     for (field, expected) in [
         ("name", MODEL_NAME),
         ("contentType", "application/json"),
-        ("schema", MODEL_SCHEMA),
+        ("schema", schema_text.as_str()),
     ] {
         assert_eq!(
             member(case, &model, field),

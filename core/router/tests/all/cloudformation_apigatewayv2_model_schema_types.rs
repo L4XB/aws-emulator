@@ -21,9 +21,11 @@
 //! api holds afterwards.
 //!
 //! The rows differ along what the rule generalises over: whether the declared type is one the
-//! language defines, WHERE in the document the keyword carrying it stands (the root, a
-//! property, an array's items), and the form the schema is declared in (an inline document
-//! against pre-serialized text).
+//! language defines, and WHERE in the document the keyword carrying it stands (the root, a
+//! property, an array's items). A schema declared as the document's TEXT never reaches the
+//! owning service at all — it is a scalar where the type states an object, so CloudFormation's
+//! own pre-deployment validation refuses it (`apigatewayv2_model_schema_document.rs` in that
+//! crate).
 
 use std::time::{Duration, Instant};
 
@@ -94,11 +96,9 @@ fn rows() -> Vec<Row> {
             deploys: false,
         },
         Row {
-            case: "a type the language does not define, in pre-serialized text",
-            stack: "cfn-apigwv2-model-types-text",
-            declared: Value::String(
-                r#"{"type":"array","items":{"type":"decimal"}}"#.to_string(),
-            ),
+            case: "a type the language does not define, in an array's items",
+            stack: "cfn-apigwv2-model-types-items",
+            declared: json!({ "type": "array", "items": { "type": "decimal" } }),
             deploys: false,
         },
     ]

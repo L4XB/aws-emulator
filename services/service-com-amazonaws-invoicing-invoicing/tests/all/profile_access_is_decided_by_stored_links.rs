@@ -5,14 +5,16 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an invoicing read is authorized for the accounts this service's state records as
+//! RULE: **an invoicing read is authorized for the account the request is SIGNED FOR and for
+//! the accounts this service's state records as
 //! LINKED accounts of the requester's organization, and for no other — the operation is
 //! documented "This gets the invoice profile associated with a set of accounts. The accounts
 //! must be linked accounts under the requester management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), and authenticating admits
-//! no account on its own: the account a request is signed for is the management account of
-//! the organization it manages rather than a linked account of it, so every id, the caller's
-//! own included, is answered exactly when a stored configuration links it. A request naming an
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which says which OTHER
+//! accounts a requester may ask about, while an authenticated principal always holds access to
+//! its own account's resources, so the caller's own id is answered with no configuration
+//! naming it and every other id exactly when a stored configuration links it. A request naming
+//! an
 //! account outside that set is refused WHOLE with the modelled `AccessDeniedException`
 //! (HTTP 403), naming the requester and the FIRST id in request order it may not read, and
 //! reports no `Profiles` member at all.**
@@ -388,16 +390,16 @@ fn subject_ids() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: an account id is readable exactly where a stored configuration links it into the
-/// organization, the id the request is signed for no differently from any other — the identity
-/// admits nothing by itself.
+/// RULE: an account id other than the caller's own is readable exactly where a stored
+/// configuration links it into the organization, while the id the request is signed for is
+/// readable in every arrangement — the identity admits its own account and no other.
 #[tokio::test]
 async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
     for (subject_label, subject) in subject_ids() {
         // The first row is the id the request is signed for and every other row is an id that
-        // is not, so the rows together state that the answer turns on the links alone rather
-        // than on which id was asked for.
-        if subject_label != "the account the request is signed for" {
+        // is not, so the rows together state what the identity admits and what the links do.
+        let subject_is_the_caller = subject == own_account();
+        if !subject_is_the_caller {
             assert_ne!(
                 subject,
                 own_account(),
@@ -444,7 +446,7 @@ async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
 
             for (shape, requested) in shapes {
                 let label = format!("{label}, {shape}");
-                if arrangement.links_the_subject() {
+                if arrangement.links_the_subject() || subject_is_the_caller {
                     assert_reported(&router, &label, &requested).await;
                 } else {
                     // Every other id of these shapes is one the arrangement really linked,
@@ -465,14 +467,14 @@ async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
 
 /// RULE, the ORDER half: the refusal names the first id in request order the requester may not
 /// read, and the request is refused whole — so which id a batch is refused for is decided by
-/// the readable set (the stored links) and by position.
+/// the readable set (the caller's own id and the stored links) and by position.
 #[tokio::test]
 async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
     let router = emulator();
     let own = own_account();
     let linked = [account(1), account(2)];
     // One configuration links two ordinary accounts; the account the request is signed for is
-    // not among them, so it is as unreadable as any other id the configuration leaves out.
+    // not among them and is readable all the same.
     create_unit(&router, "two-linked", &linked[0], &[linked[1].clone()], &[]).await;
     let outsiders = ["111111111111".to_string(), "999999999999".to_string()];
     // The rows below are about ids the configuration does not link: each has to be an id
@@ -497,11 +499,11 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
             vec![linked[0].clone(), linked[1].clone()],
             None,
         ),
-        ("the signed-for id alone", vec![own.clone()], Some(own.clone())),
+        ("the signed-for id alone", vec![own.clone()], None),
         (
             "the signed-for id first, an outsider after it",
             vec![own.clone(), outsiders[0].clone()],
-            Some(own.clone()),
+            Some(outsiders[0].clone()),
         ),
         (
             "the signed-for id after an outsider",
@@ -511,7 +513,7 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
         (
             "the signed-for id after the linked accounts",
             vec![linked[0].clone(), linked[1].clone(), own.clone()],
-            Some(own.clone()),
+            None,
         ),
         (
             "two linked ids and an outsider between them",
@@ -526,7 +528,7 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
                 outsiders[0].clone(),
                 linked[0].clone(),
             ],
-            Some(own.clone()),
+            Some(outsiders[0].clone()),
         ),
         (
             "a batch at the modelled list maximum, the outsider last",
@@ -540,7 +542,7 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
         (
             "a batch at the modelled list maximum of the signed-for id alone",
             vec![own.clone(); MAX_ACCOUNT_IDS],
-            Some(own.clone()),
+            None,
         ),
         (
             "a batch at the modelled list maximum of a linked id alone",
@@ -566,15 +568,14 @@ async fn a_refused_read_admits_nothing_and_writes_nothing() {
     let own = own_account();
     let subject = "111111111111".to_string();
 
-    // A freshly booted emulator holds no configuration at all, so no id is readable — the
-    // account the request is signed for included, which is the state the recorded refusal of
-    // this operation was answered against.
+    // A freshly booted emulator holds no configuration at all, so the account the request is
+    // signed for is the only readable id — which is the state the recorded self-read of this
+    // operation was answered against.
     let before = ok(&router, "ListInvoiceUnits", &json!({})).await;
-    assert_refused(
+    assert_reported(
         &router,
         "no configuration at all, the signed-for account",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&subject)).await;

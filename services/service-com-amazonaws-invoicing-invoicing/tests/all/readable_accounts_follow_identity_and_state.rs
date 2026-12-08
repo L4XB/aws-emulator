@@ -6,22 +6,23 @@
 //! `MultiServiceRouter` the production router uses).
 //!
 //! ONE rule, asserted over a table: **the accounts this service answers an invoice profile
-//! for are exactly the accounts a stored configuration links into the requester's organization
-//! — "This gets the invoice profile
+//! for are the account the request is SIGNED FOR, plus the accounts a stored configuration
+//! links into the requester's organization — "This gets the invoice profile
 //! associated with a set of accounts. The accounts must be linked accounts under the requester
 //! management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`). Authenticating admits no
-//! account on its own, the management account of an organization not being a LINKED account of
-//! it, so the account a request is signed for is readable only while a configuration links it;
-//! an account id no configuration puts in the
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`). The caller's own account
+//! needs no configuration to be answerable, an authenticated principal always holding access
+//! to its own account's resources, so its id is readable from the first call; any OTHER account
+//! id no configuration puts in the
 //! organization is one the requester holds no access to, and naming it refuses the request
 //! WHOLE with the modelled 403 `AccessDeniedException` naming the first such id in request
 //! order.**
 //!
-//! The INVARIANT each step asserts is that the readable set is exactly `{the accounts state
-//! links}` at that moment: each id becomes readable exactly when a configuration links it and
-//! stops being readable when the configuration that linked it is gone — the id the request is
-//! signed for is one of the ids the table carries, and it follows that same rule. The steps walk
+//! The INVARIANT each step asserts is that the readable set is exactly `{the caller's own id}
+//! ∪ {the accounts state links}` at that moment: another id becomes readable exactly when a
+//! configuration links it and stops being readable when the configuration that linked it is
+//! gone, while the id the request is signed for is readable at every step, including against a
+//! bare organization. The steps walk
 //! state through the writes that change that set — a create that links accounts, an update that
 //! drops one from a rule, a delete that takes a unit's accounts with it, a create that links the
 //! caller's own id — and after each one the
@@ -235,8 +236,8 @@ async fn assert_readable_set(
     }
 }
 
-/// RULE: an account is readable exactly while a stored configuration links it — the account
-/// the request is signed for no differently from any other.
+/// RULE: the account the request is signed for is readable at every step, and any other
+/// account is readable exactly while a stored configuration links it.
 #[tokio::test]
 async fn the_readable_accounts_are_the_ones_state_links() {
     let router = emulator();
@@ -246,14 +247,13 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     let dropped = account(3);
     let stranger = account(9);
 
-    // A bare organization links nothing at all: no id is readable, the one the caller signs
-    // with included.
+    // A bare organization links nothing at all, so the id the caller signs with is the only
+    // readable one — it needs no configuration.
     assert_readable_set(
         &router,
         "a bare organization",
-        &[],
+        std::slice::from_ref(&own),
         &[
-            own.clone(),
             receiver.clone(),
             linked.clone(),
             dropped.clone(),
@@ -274,8 +274,13 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after a create links three accounts",
-        &[receiver.clone(), linked.clone(), dropped.clone()],
-        &[own.clone(), stranger.clone()],
+        &[
+            own.clone(),
+            receiver.clone(),
+            linked.clone(),
+            dropped.clone(),
+        ],
+        std::slice::from_ref(&stranger),
     )
     .await;
 
@@ -298,13 +303,19 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after an update drops one account from the rule",
-        &[receiver.clone(), linked.clone(), dropped.clone()],
-        &[own.clone(), stranger.clone()],
+        &[
+            own.clone(),
+            receiver.clone(),
+            linked.clone(),
+            dropped.clone(),
+        ],
+        std::slice::from_ref(&stranger),
     )
     .await;
 
     // A delete takes the unit's accounts with it: every id the unit named stops being
-    // readable, and nothing is readable again until a configuration links it.
+    // readable, and no id but the caller's own is readable again until a configuration links
+    // it.
     let deleted = call(
         &router,
         "DeleteInvoiceUnit",
@@ -318,9 +329,8 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after the unit is deleted",
-        &[],
+        std::slice::from_ref(&own),
         &[
-            own.clone(),
             receiver.clone(),
             linked.clone(),
             dropped.clone(),
@@ -329,8 +339,8 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     )
     .await;
 
-    // The caller's own id earns its place the same way as any other: a configuration linking
-    // it is what admits it, and the reads before it changed nothing.
+    // A configuration naming the caller's own id adds nothing to its access — it was readable
+    // already — while the receiver the same create names earns its place through that create.
     create_unit(
         &router,
         "links-the-callers-own-id",
@@ -341,7 +351,7 @@ async fn the_readable_accounts_are_the_ones_state_links() {
     assert_readable_set(
         &router,
         "after a create links the caller's own id",
-        &[own.clone(), receiver],
+        &[own, receiver],
         &[linked, dropped, stranger],
     )
     .await;

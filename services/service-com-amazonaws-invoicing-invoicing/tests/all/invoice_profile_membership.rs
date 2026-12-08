@@ -6,14 +6,15 @@
 //! The operation is documented "This gets the invoice profile associated with a set of
 //! accounts. The accounts must be linked accounts under the requester management account
 //! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so the
-//! rule under test is: a profile is reported for exactly those account ids the requester's own
-//! organization holds, and every other account id refuses the request WHOLE with the modelled
+//! rule under test is: a profile is reported for exactly those account ids the requester may
+//! read, and every other account id refuses the request WHOLE with the modelled
 //! 403 `AccessDeniedException` naming that account.
 //!
-//! The requester's own organization holds exactly the accounts a stored configuration LINKS
-//! into it: the management account a request is signed for is not a linked account of the
-//! organization it manages, so authenticating admits nothing by itself. A configuration
-//! therefore decides the answer for every account id, the signed-for one included.
+//! The ids the requester may read are the account it authenticates as — an authenticated
+//! principal always holds access to its own account's resources, so no stored configuration is
+//! needed for it — plus the accounts a stored configuration LINKS into its organization. A
+//! configuration therefore decides the answer for every account id OTHER than the signed-for
+//! one.
 //!
 //! The table below spans every arrangement this service's state can take around one
 //! account id — named nowhere, named as an invoice unit's `InvoiceReceiver`, as an entry
@@ -165,8 +166,8 @@ async fn create_unit(
 /// Every way this service's state can name an account id, as the rows of the table
 /// below. The arrangement is applied to ONE `subject` account, so each row is driven
 /// twice: once with the requester's own account as the subject and once with an ordinary
-/// account id — the arrangement decides either one's answer, the signed-for account
-/// included.
+/// account id — the arrangement decides the ordinary one's answer, while the signed-for
+/// account is readable in every arrangement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arrangement {
     /// No invoice units at all — the organization as a fresh emulator holds it, which
@@ -356,8 +357,8 @@ async fn assert_refused(
 }
 
 /// A profile is reported for exactly the accounts the requester may be answered for: the
-/// accounts this service's state links into its organization. Every other account id is
-/// refused with the modelled 403 naming it.
+/// account it authenticates as, and the accounts this service's state links into its
+/// organization. Every other account id is refused with the modelled 403 naming it.
 #[tokio::test]
 async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read() {
     let arrangements = [
@@ -371,8 +372,8 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
         Arrangement::AsBillSourceAccountOnly,
     ];
     // The SAME arrangement applied to the requester's own account and to an ordinary
-    // account id: the arrangement decides either one's answer, so the two subjects are
-    // answered alike.
+    // account id: the arrangement decides the ordinary id's answer, while the account the
+    // request is signed for is readable whatever the arrangement.
     let subjects = [
         ("the requester's own account", management_account().to_string()),
         ("an ordinary account id", account(11)),
@@ -383,9 +384,10 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
             let label = format!("{arrangement:?} for {subject_label}");
             let router = emulator();
             let membership = arrange(&router, arrangement, subject).await;
-            // What the requester may READ: the accounts the arrangement linked into the
-            // organization, and nothing else.
-            let subject_is_readable = membership.subject_is_linked;
+            // What the requester may READ: the account it authenticates as, plus the
+            // accounts the arrangement linked into the organization, and nothing else.
+            let subject_is_readable =
+                membership.subject_is_linked || *subject == management_account();
             let bystander_is_readable = membership.bystander_is_linked;
 
             if subject_is_readable {
@@ -451,22 +453,21 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
 
 /// The refusal is a READ that changes nothing: an account refused once is refused
 /// identically afterwards, and a later create that names it makes it readable — so
-/// membership tracks state for every account id, the one the request is signed for
-/// included.
+/// membership tracks state for every account id other than the one the request is signed
+/// for, which is readable throughout.
 #[tokio::test]
 async fn membership_follows_state_and_a_refusal_changes_nothing() {
     let router = emulator();
     let own = management_account().to_string();
     let outsider = account(7);
 
-    // Nothing in state at all: the organization links no account whatsoever, so no id is
-    // readable — the account the caller authenticates as included — and an id nothing names
-    // is refused twice over identically.
-    assert_refused(
+    // Nothing in state at all: the organization links no account whatsoever, so the account
+    // the caller authenticates as is the only readable id — and an id nothing names is refused
+    // twice over identically.
+    assert_reported(
         &router,
         "bare organization, the requester's own account",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&outsider)).await;
@@ -497,8 +498,8 @@ async fn membership_follows_state_and_a_refusal_changes_nothing() {
     )
     .await;
 
-    // The requester's OWN account earns its place the same way: a create naming it is what
-    // turns its refusal into an answer.
+    // The requester's OWN account answers the same way after a create names it: the
+    // configuration adds nothing it did not already hold.
     create_unit(
         &router,
         "names-own-account",

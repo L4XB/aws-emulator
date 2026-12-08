@@ -18,7 +18,11 @@
 //! A job settles FAILED when the dependency it needs is not one the service can use —
 //! the KMS key its encryption config names (see
 //! `crate::state::onboarding_encryption_failure`) — so clearing that record here is
-//! what lets the instance be onboarded afresh.
+//! what lets the instance be onboarded afresh. The record IS the instance's
+//! configuration, so clearing it takes with it everything held on that configuration —
+//! the instance's integrations included, exactly as `DeleteConnectInstanceConfig`'s
+//! removal of the same record does — and an instance onboarded again later starts out
+//! holding none.
 //!
 //! ## Shape of an operation
 //!

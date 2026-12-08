@@ -34,7 +34,9 @@
 //! is resolved in the KMS store ([`onboarding_encryption_failure`]) when the job starts,
 //! so a job the service cannot finish settles `FAILED` carrying the
 //! `InstanceOnboardingJobFailureCode` of the dependency that stopped it, which is the
-//! record `DeleteInstanceOnboardingJob` clears.
+//! record `DeleteInstanceOnboardingJob` clears — together with everything held on the
+//! configuration that record is, its integrations included, so the instance can be
+//! onboarded afresh holding none.
 //!
 //! The integration store is the single source of truth for what an onboarded Connect
 //! instance is integrated with: `PutConnectInstanceIntegration` writes one record per
@@ -47,6 +49,8 @@
 //! configuration — its communication limits and its integrations — so the instance is
 //! no longer onboarded and no reader reports a configuration for it. The campaigns of
 //! the instance go with it only when the request's campaign deletion policy says so.
+//! Both removals of that record go through the one removal path, so neither can leave
+//! behind what the other takes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
@@ -3233,13 +3237,32 @@ pub fn campaign_vanished_message(id: &str) -> String {
 /// `instance_integrations` is the third: the integrations of each Connect instance,
 /// which `PutConnectInstanceIntegration` writes and
 /// `ListConnectInstanceIntegrations` projects, so the list reports what the puts
-/// stored and nothing else.
+/// stored and nothing else. Those records hang off the onboarding record rather than
+/// standing on their own, so they are removed with it (see
+/// [`RegionStore::remove_instance_configuration`]).
 #[derive(Debug, Default)]
 struct RegionStore {
     campaigns: HashMap<String, StoredCampaign>,
     order: Vec<(u64, String)>,
     instance_onboarding: HashMap<String, StoredInstanceOnboarding>,
     instance_integrations: HashMap<String, Vec<StoredIntegration>>,
+}
+
+impl RegionStore {
+    /// Remove the configuration this region holds for `connect_instance_id`: the
+    /// instance's onboarding record — which carries its encryption config and its
+    /// instance-wide communication limits — together with the integrations held on
+    /// that configuration, which belong to the configured instance and so do not
+    /// outlive it; an instance onboarded again later starts out holding none.
+    ///
+    /// The ONE place an instance's onboarding record is taken out of the store, so the
+    /// two operations that remove one — `DeleteInstanceOnboardingJob` on a job that has
+    /// failed and `DeleteConnectInstanceConfig` on the configuration a finished job
+    /// published — cannot disagree about what goes with it.
+    fn remove_instance_configuration(&mut self, connect_instance_id: &str) {
+        self.instance_onboarding.remove(connect_instance_id);
+        self.instance_integrations.remove(connect_instance_id);
+    }
 }
 
 /// Per-service state for com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2. A handler reaches it through [`service_state`].
@@ -3961,6 +3984,11 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// and the config `GetConnectInstanceConfig` projects are untouched by a refused
     /// delete. The status is read off the stored due instant at `now`, the same way
     /// every other reader of the record reads it.
+    ///
+    /// A delete that goes through removes the record through
+    /// [`RegionStore::remove_instance_configuration`], so it takes with it everything
+    /// held on the configuration that record IS — the instance's integrations
+    /// included — exactly as the other remover of that record does.
     pub fn delete_instance_onboarding(
         &mut self,
         region: &str,
@@ -3974,7 +4002,7 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
             return DeleteOnboardingOutcome::NotFailed;
         }
         if let Some(store) = self.regions.get_mut(region) {
-            store.instance_onboarding.remove(connect_instance_id);
+            store.remove_instance_configuration(connect_instance_id);
         }
         DeleteOnboardingOutcome::Deleted
     }
@@ -4049,8 +4077,7 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         let Some(store) = self.regions.get_mut(region) else {
             return InstanceConfigDeletion::NotConfigured;
         };
-        store.instance_onboarding.remove(connect_instance_id);
-        store.instance_integrations.remove(connect_instance_id);
+        store.remove_instance_configuration(connect_instance_id);
         InstanceConfigDeletion::Deleted
     }
 

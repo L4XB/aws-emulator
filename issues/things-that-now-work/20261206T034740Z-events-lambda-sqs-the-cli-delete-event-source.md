@@ -46,3 +46,44 @@ The delete-path requirements this blocks, for when delivery works: UpdateEventSo
 3. `aws lambda create-event-source-mapping --function-name <fn> --event-source-arn <source queue arn> --batch-size 1` and poll `aws lambda get-event-source-mapping --uuid <uuid>` until State is "Enabled".
 4. Send one message to the source queue and receive from the sink queue. Expected: within seconds an SQS event arrives whose Records[0].body is the message body. Actual: nothing arrives; the caller waits until its budget expires.
 5. With delivery fixed, continue: `aws lambda delete-event-source-mapping --uuid <uuid>`, then call UpdateEventSourceMapping on that UUID and confirm it is refused HTTP 404 ResourceNotFoundException with the message "The resource you requested does not exist.", that GetEventSourceMapping keeps answering the same 404, and that a message sent afterwards is never relayed and stays receivable on the source queue while the sink reports ApproximateNumberOfMessages "0".
+
+## Resolution
+
+The cause as stated — an `Enabled` queue mapping whose poller never reads its source, so the
+first message is never relayed — does not reproduce on this code base, in the very configuration
+this report singles out: queues created with their default attributes, an execution role granted
+only the three queue reads on the source and the one send on the sink, a `python3.12` relay built
+from a real .zip package, and a mapping with `BatchSize` 1. The whole sequence is served, step 4
+included.
+
+What this change adds is the half of the report that no suite asserted yet — the ABSENCE as the
+client watching a teardown observes it:
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/deleted_queue_mapping_absence_window.rs`
+runs the positive control first (every message waiting on the source reaches a running handler,
+which relays the record it was handed, and the source drains), then pins, over rows that differ in
+how the role is granted, how large a batch is, how many messages are relayed and how many are sent
+afterwards: the whole fixed sentence `GetEventSourceMapping` refuses the removed UUID with (the
+siblings assert only its code there), that the refusal HOLDS over a window rather than at the first
+look, `UpdateEventSourceMapping` and a retried `DeleteEventSourceMapping` answering the same 404
+while the mapping is still `Deleting`, `ListEventSourceMappings` reporting it no more, the relay
+queue keeping `ApproximateNumberOfMessages` at "0", and every message sent after the delete staying
+visible on the source and receivable there body for body.
+
+The sibling suites that already pinned the rest: `sqs_event_source_delete_stops_polling` (no pass
+of the mapping reads its queue once the delete is accepted), `queue_mapping_wired_by_hand` (the
+wiring a client builds call by call, with the defaults a create that states nothing takes), and
+`core/router/tests/all/lambda_sqs_mapping_relay_on_a_started_emulator.rs` (the same chain against
+the built binary over TLS with request authentication on).
+
+CAVEAT, recorded rather than left implicit: the replay of
+`events__lambda__sqs.cli-delete-event-source-mapping-stops-polling` still ends in
+`Check timed out after 60.0s`, inside the check's own drain loop — on one run at
+`time.sleep(interval_s)` and on the next inside
+`sqs.receive_message(..., WaitTimeSeconds=5)`, which is the same loop cycling rather than a
+different divergence. No call of the sequence is refused or answered wrongly, and nothing in the
+emulator's share of that budget is large: the suite above drives the whole chain (both queues, the
+role, the running relay, the mapping, its settle into `Enabled`, the relayed record, the delete, the
+removal and the absence window) in about 12 s per row including a 5 s window it deliberately spends
+waiting, and the started-binary suite drives it end to end in about 11 s including the emulator's
+own start. What is left of the 60 s is spent in the check's own CLI-driven sequence rather than
+inside a served response.

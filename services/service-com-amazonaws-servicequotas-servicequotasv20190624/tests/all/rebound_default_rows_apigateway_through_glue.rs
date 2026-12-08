@@ -13,9 +13,10 @@
 //! at all. Both halves are asserted here, beside the rule that a code publishes exactly one
 //! row, which resolves through every read that takes a `QuotaCode`.
 //!
-//! Two rows of the table are of that second kind — `apigateway` `L-A93447B8` and `athena`
-//! `L-D0D8C912`, the codes whose own quota no source available here names, one of them
-//! carrying the plane the `ListNamedQueries` binding displaced.
+//! Two rows of the table are of that second kind — `athena` `L-D0D8C912` and `L-9D86AA19`,
+//! the codes whose own quota no source available here names, carrying the
+//! `GetQueryExecution` rate the sourced multiplier binding left where it was and the
+//! `StopQueryExecution` rate the sourced active-DML binding displaced.
 //! Pinning them is not a claim that AWS publishes those planes under those codes (the row
 //! tables mark them as exactly that): it pins that the displaced plane stays reachable under
 //! one code rather than vanishing or appearing twice, and it is replaced the moment the
@@ -205,7 +206,10 @@ const ROWS: &[Row] = &[
         value: 120.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of Custom domain names that you can create in this account \
+             in the current region",
+        ),
         period: None,
         metric: None,
     },
@@ -221,7 +225,9 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "The current maximum approval limit of an AWS AppConfig deployment is 4,000 \
-             Kilobytes per deployment.",
+             Kilobytes per deployment. To reduce configuration size, remove unnecessary \
+             configuration data, or segment configuration data across multiple \
+             configuration profiles.",
         ),
         period: None,
         metric: None,
@@ -326,7 +332,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         service_code: "athena",
-        quota_code: "L-FC5F6546",
+        quota_code: "L-9D86AA19",
         quota_name: "Replenishment rate of StopQueryExecution API calls",
         value: 20.0,
         unit: "None",

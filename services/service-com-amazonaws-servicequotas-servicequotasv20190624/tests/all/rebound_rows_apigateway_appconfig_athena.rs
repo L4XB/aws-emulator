@@ -84,8 +84,9 @@ struct Row {
 const ROWS: &[Row] = &[
     // apigateway — the account's custom domain names, the usage plans of ONE API key and
     // the result size of an AWS Lambda authorizer, under the codes the recorded listing
-    // binds them to, beside the stage-variable NAME length displaced onto the code the
-    // usage-plan binding vacated, at the adjustability that listing states for it.
+    // binds them to and each with the sentence it states for its plane, beside the HTTP-API
+    // route count displaced onto the code the stage-variable-key binding vacated, at the
+    // adjustability that listing states for it.
     Row {
         service_code: "apigateway",
         quota_code: "L-A93447B8",
@@ -93,7 +94,10 @@ const ROWS: &[Row] = &[
         value: 120.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of Custom domain names that you can create in this account \
+             in the current region",
+        ),
         period: None,
         metric: None,
     },
@@ -104,7 +108,9 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of usage plans that you can associate with an API key",
+        ),
         period: None,
         metric: None,
     },
@@ -115,18 +121,20 @@ const ROWS: &[Row] = &[
         value: 8.0,
         unit: "Kilobytes",
         adjustable: false,
-        description: None,
+        description: Some("The maximum size of AWS Lambda authorizer result."),
         period: None,
         metric: None,
     },
     Row {
         service_code: "apigateway",
         quota_code: "L-65B5C802",
-        quota_name: "Stage Variable Name Length",
-        value: 64.0,
+        quota_name: "Routes per HTTP API",
+        value: 300.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of routes that you can create for an HTTP API",
+        ),
         period: None,
         metric: None,
     },
@@ -227,7 +235,11 @@ const ROWS: &[Row] = &[
         value: 4.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of DPUs (Data Processing Units) that can be active across \
+             all Spark workloads in this account. This limit applies only to Athena Spark \
+             Version 3.5 and does not affect Athena Engine Version 3.",
+        ),
         period: None,
         metric: None,
     },

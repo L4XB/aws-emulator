@@ -29,11 +29,7 @@
 //! and the recorded `ListAWSDefaultServiceQuotas` response of that code for which
 //! `QuotaCode` publishes which quota and for the text, window, metric, limit and
 //! adjustability of the rows it states. A member no source available here states is pinned
-//! nowhere, with ONE row of the table the exception that proves the rule: `apigateway`
-//! `L-A93447B8`, whose ADJUSTABILITY that listing states beside the plane it names for the
-//! code,
-//! is pinned beside the plane the row carries — pinning that the sourced member holds and
-//! that the plane stays reachable under one code (the row table marks it as exactly that).
+//! nowhere.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`) is the one
 //! `quota_workflow.rs` owns.
@@ -207,13 +203,16 @@ const ROWS: &[Row] = &[
         value: 120.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of Custom domain names that you can create in this account \
+             in the current region",
+        ),
         period: None,
         metric: None,
     },
     // The usage plans of ONE API key and the result size of an AWS Lambda authorizer, under
     // the codes the recorded listing binds them to: a count published as adjustable beside a
-    // size in kilobytes published as fixed.
+    // size in kilobytes published as fixed, each with the sentence it states for its plane.
     Row {
         service_code: "apigateway",
         quota_code: "L-985EB478",
@@ -221,7 +220,9 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of usage plans that you can associate with an API key",
+        ),
         period: None,
         metric: None,
     },
@@ -232,7 +233,7 @@ const ROWS: &[Row] = &[
         value: 8.0,
         unit: "Kilobytes",
         adjustable: false,
-        description: None,
+        description: Some("The maximum size of AWS Lambda authorizer result."),
         period: None,
         metric: None,
     },
@@ -295,11 +296,10 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         description: Some(
-            "For each application, you define one or more environments. An environment is \
-             a logical deployment group of AWS AppConfig targets, such as applications in \
-             a Beta or Production environment. You can also define environments for \
-             application subcomponents such as the Web, Mobile and Back-end components for \
-             your application.",
+            "An environment corresponds to a grouping of instances associated with an \
+             application. Environments examples include stages, such as beta and prod, or \
+             application subcomponents, such as web, mobile, and service. Limit increase \
+             requests will be automatically approved for values less than or equal to 100.",
         ),
         period: Some((1, "HOUR")),
         metric: Some(resource_count("AWS AppConfig", "EnvironmentsPerApplication")),
@@ -313,7 +313,9 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "The current maximum approval limit of an AWS AppConfig deployment is 4,000 \
-             Kilobytes per deployment.",
+             Kilobytes per deployment. To reduce configuration size, remove unnecessary \
+             configuration data, or segment configuration data across multiple \
+             configuration profiles.",
         ),
         period: None,
         metric: None,
@@ -327,28 +329,17 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "An experiment definition configures A/B testing for a feature flag within an \
-             application.",
+             application. To reduce the number of experiment definitions required per \
+             application, archive unused experiment definitions. Limit increase requests \
+             will be automatically approved for values less than or equal to 500.",
         ),
         period: None,
         metric: None,
     },
-    Row {
-        service_code: "appconfig",
-        quota_code: "L-EEB0151E",
-        quota_name: "Maximum number of applications",
-        value: 100.0,
-        unit: "None",
-        adjustable: true,
-        description: Some(
-            "An application in AWS AppConfig is a logical unit of code that provides \
-             capabilities for your customers. For example, an application can be a \
-             microservice that runs on Amazon EC2 instances, a mobile application \
-             installed by your users, a serverless application using Amazon API Gateway \
-             and AWS Lambda, or any system you run on behalf of others.",
-        ),
-        period: Some((1, "HOUR")),
-        metric: Some(resource_count("AWS AppConfig", "Application")),
-    },
+    // The account's application plane is pinned by `catalog_group_s_bindings.rs` instead:
+    // the recorded listing states its window, series, limit and name, but not the wording
+    // of its sentence past the opening clause, so this table of SOURCED members publishes
+    // no expectation for it.
     Row {
         service_code: "appconfig",
         quota_code: "L-F59D302B",
@@ -358,7 +349,9 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "A deployment strategy defines how configuration deploys, or rolls out, across \
-             a collection of instances within a specific application environment.",
+             a collection of instances within a specific application environment. Limit \
+             increase requests will be automatically approved for values less than or \
+             equal to 100.",
         ),
         period: Some((1, "HOUR")),
         metric: Some(resource_count("AWS AppConfig", "DeploymentStrategy")),
@@ -430,7 +423,11 @@ const ROWS: &[Row] = &[
         value: 4.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of DPUs (Data Processing Units) that can be active across \
+             all Spark workloads in this account. This limit applies only to Athena Spark \
+             Version 3.5 and does not affect Athena Engine Version 3.",
+        ),
         period: None,
         metric: None,
     },

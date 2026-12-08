@@ -72,10 +72,10 @@ const SERVICES: &[ServiceRow] = &[
             },
             // A quota measured in a unit other than `None`, published as fixed.
             Published {
-                quota_code: "L-8E6A5A87",
-                quota_name: "Integration timeout",
-                value: 29_000.0,
-                unit: "Milliseconds",
+                quota_code: "L-A6CCE716",
+                quota_name: "WebSocket connection duration",
+                value: 7200.0,
+                unit: "Seconds",
                 adjustable: false,
             },
         ],
@@ -359,7 +359,7 @@ async fn a_measured_default_quota_publishes_the_metric_aws_meters_it_with() {
     for (service_code, quota_code, metric_name, statistic, period) in [
         (
             "athena",
-            "L-C60BEAE0",
+            "L-076245C0",
             "CallCount",
             "Sum",
             json!({"PeriodValue": 1, "PeriodUnit": "SECOND"}),

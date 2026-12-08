@@ -335,8 +335,8 @@ const PUBLISHED_ROWS: &[Published] = &[
         metric: None,
     },
     // athena — the burst multiplier of ONE API's calls, the active-query plane whose
-    // usage class is the query class, a rate published as NOT adjustable and a burst
-    // multiplier of the same class published AS adjustable.
+    // usage class is the query class, a multiplier published over no window and a rate
+    // published over the class's one-second window and call-count series.
     Published {
         service_code: "athena",
         quota_code: "L-7A12A1E6",
@@ -377,24 +377,29 @@ const PUBLISHED_ROWS: &[Published] = &[
     Published {
         service_code: "athena",
         quota_code: "L-C60BEAE0",
-        quota_name: "Replenishment rate of GetWorkGroup API calls",
-        value: 20.0,
+        quota_name: "Burst multiplier quota for GetQueryExecution API",
+        value: 2.0,
         unit: "None",
         adjustable: false,
-        description: None,
-        period: Some((1, "SECOND")),
-        metric: Some(call_count("Athena", "GetWorkGroup")),
+        description: Some(
+            "Multiplier factor to scale burst capacity for GetQueryExecution API based on \
+             the rate quota (Burst = Rate * BurstMultiplierQuota). GetQueryExecution \
+             Burst is the maximum number of GetQueryExecution API tokens you can \
+             accumulate in the account in the region",
+        ),
+        period: None,
+        metric: None,
     },
     Published {
         service_code: "athena",
         quota_code: "L-9D86AA19",
-        quota_name: "Burst multiplier quota for GetQueryExecution API",
-        value: 2.0,
+        quota_name: "Replenishment rate of StopQueryExecution API calls",
+        value: 20.0,
         unit: "None",
         adjustable: true,
         description: None,
-        period: None,
-        metric: None,
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("Athena", "StopQueryExecution")),
     },
     Published {
         service_code: "athena",

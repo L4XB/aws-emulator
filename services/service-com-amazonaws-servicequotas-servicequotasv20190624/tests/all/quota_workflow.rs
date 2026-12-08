@@ -398,6 +398,121 @@ pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -
     }
 }
 
+/// What a pinned row publishes for `Description`.
+///
+/// `pub(crate)` with [`PublishedRow`] below so the catalog suites share ONE shape for a
+/// pinned default-quota row rather than each declaring its own copy of it.
+#[derive(Debug)]
+pub(crate) enum RowSentence {
+    /// The sentence the service publishes under this code, verbatim.
+    Published(&'static str),
+    /// The sentence this code's own row publishes is not stated by any source available
+    /// here, so nothing about its text is pinned.
+    Unpublished,
+}
+
+/// One published default-quota row: the code, and the facts the service publishes under it.
+pub(crate) struct PublishedRow {
+    pub(crate) service_code: &'static str,
+    pub(crate) quota_code: &'static str,
+    pub(crate) quota_name: &'static str,
+    pub(crate) value: f64,
+    pub(crate) unit: &'static str,
+    pub(crate) adjustable: bool,
+    pub(crate) sentence: RowSentence,
+    /// `(PeriodValue, PeriodUnit)`, for a row published over a window.
+    pub(crate) period: Option<(i64, &'static str)>,
+    /// The `AWS/Usage` series the row is metered by, where it publishes one.
+    pub(crate) metric: Option<Metric>,
+}
+
+/// A countable, adjustable, per-Region row with no window and no usage series: the shape
+/// most published quotas have.
+pub(crate) const fn published_row(
+    service_code: &'static str,
+    quota_code: &'static str,
+    quota_name: &'static str,
+    value: f64,
+) -> PublishedRow {
+    PublishedRow {
+        service_code,
+        quota_code,
+        quota_name,
+        value,
+        unit: "None",
+        adjustable: true,
+        sentence: RowSentence::Unpublished,
+        period: None,
+        metric: None,
+    }
+}
+
+impl PublishedRow {
+    /// AWS publishes this quota as NOT adjustable.
+    pub(crate) const fn fixed(mut self) -> Self {
+        self.adjustable = false;
+        self
+    }
+
+    /// The unit a MEASURED quota is published in.
+    pub(crate) const fn unit(mut self, unit: &'static str) -> Self {
+        self.unit = unit;
+        self
+    }
+
+    /// The sentence the service publishes under this code.
+    pub(crate) const fn describe(mut self, sentence: &'static str) -> Self {
+        self.sentence = RowSentence::Published(sentence);
+        self
+    }
+
+    /// The window the quota is published over.
+    pub(crate) const fn period(mut self, value: i64, unit: &'static str) -> Self {
+        self.period = Some((value, unit));
+        self
+    }
+
+    /// The `AWS/Usage` series this quota's usage is read from.
+    pub(crate) const fn metered(mut self, metric: Metric) -> Self {
+        self.metric = Some(metric);
+        self
+    }
+
+    /// The members this row expects, in the shape [`served_facts`] reads off a served
+    /// record. `Description` is left out, because a row whose own sentence no source states
+    /// pins nothing about its text.
+    pub(crate) fn expected_facts(&self) -> Value {
+        json!({
+            "QuotaName": self.quota_name,
+            "Value": self.value,
+            "Unit": self.unit,
+            "Adjustable": self.adjustable,
+            "GlobalQuota": false,
+            "Period": self.period.map_or(Value::Null, |(value, unit)| json!({
+                "PeriodValue": value,
+                "PeriodUnit": unit,
+            })),
+            "UsageMetric": self
+                .metric
+                .as_ref()
+                .map_or(Value::Null, |metric| metric.published()),
+        })
+    }
+}
+
+/// The same members, read off a served record.
+pub(crate) fn served_facts(record: &Value) -> Value {
+    json!({
+        "QuotaName": record["QuotaName"],
+        "Value": record["Value"],
+        "Unit": record["Unit"],
+        "Adjustable": record["Adjustable"],
+        "GlobalQuota": record["GlobalQuota"],
+        "Period": record.get("Period").cloned().unwrap_or(Value::Null),
+        "UsageMetric": record.get("UsageMetric").cloned().unwrap_or(Value::Null),
+    })
+}
+
 /// Every listing yields ONE ordered set of items, whatever page size it is walked
 /// with, and a page size is honoured.
 #[tokio::test]

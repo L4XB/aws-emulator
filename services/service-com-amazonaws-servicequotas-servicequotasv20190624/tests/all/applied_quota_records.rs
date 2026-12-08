@@ -241,11 +241,11 @@ const ROWS: &[Row] = &[
     // absent rather than borrowing a neighbour's text.
     Row {
         service_code: "apigateway",
-        quota_code: Some("L-8C2F9A1D"),
-        quota_name: "Throttle burst rate",
+        quota_code: Some("L-A6CCE716"),
+        quota_name: "WebSocket connection duration",
         description: None,
-        unit: "None",
-        value: 5000.0,
+        unit: "Seconds",
+        value: 7200.0,
         adjustable: false,
         global_quota: false,
         period: None,

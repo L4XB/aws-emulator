@@ -115,12 +115,12 @@ use std::sync::OnceLock;
 // this service. See the module docs of `infer_icd10_cm` for why it lives there.
 use crate::ops::infer_icd10_cm::{
     age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
-    completed_candidates, cue_governs, cue_trait_names, first_family_cues, is_count,
-    lexicon_matches, linked_candidates, lowered, object, span_confidence, span_ids, split_leading,
-    subtype_qualifier_tokens, term_confidence, tokenize, Candidate, Catalogued, Span, Token,
-    ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS, FIRST_ID, QUALITY_MODIFIERS,
-    RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
-    WEIGHT_RELATIONSHIP,
+    completed_candidates, cue_governs, cue_trait_names, expand_synonyms, first_family_cues,
+    is_count, lexicon_matches, linked_candidates, lowered, object, span_confidence, span_ids,
+    split_leading, subtype_qualifier_tokens, term_confidence, tokenize, Candidate, Catalogued,
+    Span, Token, ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS, FIRST_ID,
+    QUALITY_MODIFIERS, RELATIONSHIP_DISTANCE_PENALTY, SYSTEM_ORGAN_SITE_MODIFIERS, WEIGHT_CUE,
+    WEIGHT_MODIFIER, WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
 };
 
 /// The version of the model THIS operation's analysis came from, which is what the
@@ -409,6 +409,11 @@ const CONCEPTS_BRONCHITIS: &[Concept] = &[Concept {
 const CONCEPTS_INFLUENZA: &[Concept] = &[Concept {
     code: "6142004",
     description: "Influenza (disorder)",
+}];
+
+const CONCEPTS_COVID_19: &[Concept] = &[Concept {
+    code: "840539006",
+    description: "Disease caused by severe acute respiratory syndrome coronavirus 2 (disorder)",
 }];
 
 const CONCEPTS_COUGH: &[Concept] = &[
@@ -975,10 +980,10 @@ const CONCEPTS_QUALIFIER_POSTERIOR: &[Concept] = &[Concept {
 /// subtype, and any case the text writes a modifier in, reach the same concept.
 ///
 /// The rows are the attribute vocabularies this pass reads — the subtype qualifiers it
-/// splits off a condition's name, and the shared acuity, quality and direction modifiers
-/// (`crate::ops::infer_icd10_cm`'s `ACUITY_MODIFIERS`, `QUALITY_MODIFIERS` and
-/// `DIRECTION_MODIFIERS`) — each paired with the qualifier value the written form names in
-/// its own right.
+/// splits off a condition's name, and the shared acuity, quality, direction and body-site
+/// modifiers (`crate::ops::infer_icd10_cm`'s `ACUITY_MODIFIERS`, `QUALITY_MODIFIERS`,
+/// `DIRECTION_MODIFIERS` and `SYSTEM_ORGAN_SITE_MODIFIERS`) — each paired with the
+/// qualifier value or body structure the written form names in its own right.
 ///
 /// A written form this table does not name is still reported as the attribute it is, with
 /// no concept list rather than a concept the ontology does not hold: a row here is what
@@ -1011,6 +1016,15 @@ const ATTRIBUTE_CONCEPTS: &[(&str, &[Concept])] = &[
     ("lateral", CONCEPTS_QUALIFIER_LATERAL),
     ("anterior", CONCEPTS_QUALIFIER_ANTERIOR),
     ("posterior", CONCEPTS_QUALIFIER_POSTERIOR),
+    // Which body system, organ or site it affects (`SYSTEM_ORGAN_SITE`), written as the
+    // adjective of the structure: the ontology writes one body structure concept, which
+    // the noun form of the same site is linked to in the lexicon below.
+    ("pulmonary", CONCEPTS_LUNG),
+    ("cardiac", CONCEPTS_HEART),
+    ("renal", CONCEPTS_KIDNEY),
+    ("hepatic", CONCEPTS_LIVER),
+    ("gastric", CONCEPTS_STOMACH),
+    ("cerebral", CONCEPTS_BRAIN),
 ];
 
 /// The concepts the stretch of text at `span` names in its OWN right, or an empty list
@@ -1041,6 +1055,12 @@ fn attribute_concepts(tokens: &[Token], span: &Span) -> &'static [Concept] {
 /// is in none of those categories — it is what `InferRxNorm` reports, against the
 /// vocabulary that models a medication's own attributes — so no written form of a
 /// medication is placed here.
+///
+/// A condition is detected by the written form the RECORD uses, so the forms the same
+/// condition is written with are not rows here but `crate::ops::infer_icd10_cm`'s
+/// `CONDITION_SYNONYMS`, which this lexicon is expanded over ([`lexicon`]) exactly as the
+/// ICD-10-CM pass's is: a note writing a condition as an abbreviation is detected
+/// whichever ontology the caller links it to.
 const TERMS: &[Term] = &[
     // Medical conditions.
     Term {
@@ -1294,6 +1314,13 @@ const TERMS: &[Term] = &[
         entity_type: Some(TYPE_DX_NAME),
         base_trait: Some(TRAIT_DIAGNOSIS),
         concepts: CONCEPTS_INFLUENZA,
+    },
+    Term {
+        term: "covid 19",
+        category: CATEGORY_MEDICAL_CONDITION,
+        entity_type: Some(TYPE_DX_NAME),
+        base_trait: Some(TRAIT_DIAGNOSIS),
+        concepts: CONCEPTS_COVID_19,
     },
     Term {
         term: "flu",
@@ -2199,11 +2226,12 @@ fn lexicon() -> &'static Lexicon {
     static LEXICON: OnceLock<Lexicon> = OnceLock::new();
     LEXICON.get_or_init(|| {
         let mut terms = HashMap::with_capacity(TERMS.len());
-        let mut max_tokens = 1;
         for term in TERMS {
-            max_tokens = max_tokens.max(term.term.split(' ').count());
             terms.insert(term.term, term);
         }
+        // The forms the same conditions are also written with, stated once for every pass
+        // of this service.
+        let max_tokens = expand_synonyms(&mut terms);
         Lexicon { terms, max_tokens }
     })
 }
@@ -2230,8 +2258,16 @@ fn attribute_category(attribute_type: &str, entity_category: &'static str) -> &'
 
 /// The modelled attribute type a one-word modifier reports, or `None` when the word
 /// modifies nothing. The vocabularies are the shared ones: how far the condition has
-/// progressed (acuity), how it presents (quality), and which side or part of the body it
-/// is on (direction).
+/// progressed (acuity), how it presents (quality), which side or part of the body it is
+/// on (direction), and which body system, organ or site it affects.
+///
+/// The body-site vocabulary is read here as well as from this pass's own lexicon, which
+/// holds the sites the ontology data names a body structure for: every member of the
+/// modelled `SNOMEDCTAttributeType` enum is a type this operation reports, so a site word
+/// the service reads of a condition in one pass is read in every pass whose model names a
+/// `SYSTEM_ORGAN_SITE` attribute — an adjectival form of a structure ("renal",
+/// "cardiac") included. A form the ontology data names no concept for is still reported
+/// as the attribute it is, with no concept list (see [`ATTRIBUTE_CONCEPTS`]).
 fn modifier_type(token: &Token) -> Option<&'static str> {
     let word = token.lower.as_str();
     if ACUITY_MODIFIERS.contains(&word) {
@@ -2242,6 +2278,9 @@ fn modifier_type(token: &Token) -> Option<&'static str> {
     }
     if DIRECTION_MODIFIERS.contains(&word) {
         return Some(ATTRIBUTE_DIRECTION);
+    }
+    if SYSTEM_ORGAN_SITE_MODIFIERS.contains(&word) {
+        return Some(ATTRIBUTE_SYSTEM_ORGAN_SITE);
     }
     None
 }

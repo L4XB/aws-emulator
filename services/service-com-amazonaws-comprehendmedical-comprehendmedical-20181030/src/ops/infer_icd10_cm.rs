@@ -1019,6 +1019,11 @@ const CONCEPTS_CONSTIPATION: &[Concept] = &[Concept {
     description: "Constipation, unspecified",
 }];
 
+const CONCEPTS_PAIN: &[Concept] = &[Concept {
+    code: "R52",
+    description: "Pain, unspecified",
+}];
+
 const CONCEPTS_ABDOMINAL_PAIN: &[Concept] = &[
     Concept {
         code: "R10.9",
@@ -1208,6 +1213,16 @@ const CONCEPTS_INFLUENZA: &[Concept] = &[Concept {
 /// disease mentioned in a record is a `DIAGNOSIS`, a complaint the patient reports is a
 /// `SYMPTOM`, and a finding an examiner observes is a `SIGN`. The context cues below
 /// then add the traits the surrounding words license.
+///
+/// A row is a CONDITION with the candidates of that condition; the other written forms
+/// the same condition is written with are not rows but [`CONDITION_SYNONYMS`], which every
+/// pass of this service expands its own lexicon over, so the forms a condition is read by
+/// cannot drift from one operation to the next.
+///
+/// A condition the ICD-10-CM tabular list codes only BY SITE is in no row: a fracture is
+/// coded as the fracture of a named bone, so the bare written form names no candidate and
+/// the pass places no mention for it — where the SNOMED CT release, which holds a concept
+/// for the fracture of a bone unspecified, links it.
 const CONDITIONS: &[Condition] = &[
     // Endocrine and metabolic.
     Condition {
@@ -1469,6 +1484,11 @@ const CONDITIONS: &[Condition] = &[
         concepts: CONCEPTS_LOW_BACK_PAIN,
     },
     Condition {
+        term: "pain",
+        base_trait: TRAIT_SYMPTOM,
+        concepts: CONCEPTS_PAIN,
+    },
+    Condition {
         term: "dizziness",
         base_trait: TRAIT_SYMPTOM,
         concepts: CONCEPTS_DIZZINESS,
@@ -1644,7 +1664,15 @@ pub(crate) const QUALITY_MODIFIERS: &[&str] = &[
     "generalized",
 ];
 
-const SYSTEM_ORGAN_SITE_MODIFIERS: &[&str] = &[
+/// The body systems, organs and sites a record names, which is the vocabulary the
+/// modelled `SYSTEM_ORGAN_SITE` attribute reports — the noun a site is written with and
+/// the adjective the same structure is written as ("renal", "cardiac").
+///
+/// Shared, like the vocabularies above it: every pass whose model names a
+/// `SYSTEM_ORGAN_SITE` attribute reads this one list
+/// (`crate::ops::infer_snomedct`'s `modifier_type`), so the same note never has a site
+/// read as the site of a condition by one operation and not read at all by another.
+pub(crate) const SYSTEM_ORGAN_SITE_MODIFIERS: &[&str] = &[
     "chest",
     "abdomen",
     "abdominal",
@@ -1699,6 +1727,77 @@ const RELATIVE_DAY_WORDS: &[&str] = &["yesterday", "today", "tonight", "tomorrow
 /// Words that name a time when they stand in front of a unit ("last year", "past week").
 const RELATIVE_QUALIFIERS: &[&str] = &["last", "past", "previous", "this", "next", "recent"];
 
+/// The written forms that name the SAME condition: a group is one condition as a record
+/// writes it — the spelled-out name first, then the abbreviation a note writes it with and
+/// the clinical synonym.
+///
+/// A condition is detected by the written form the RECORD uses, and which form a record
+/// uses says nothing about which condition it names, so the groups are declared ONCE for
+/// every pass of this service: each pass expands its own lexicon over them
+/// ([`expand_synonyms`]), mapping every form of a group to the entry that pass already
+/// holds for the group's first form it names. A note writing "CKD", "CAD", "DKA" or "SOB"
+/// therefore reports the same mention from `InferICD10CM` and from `InferSNOMEDCT`, where
+/// a vocabulary written out per pass would have one operation report the condition and the
+/// other report nothing at all for it.
+///
+/// A group never carries a form across conditions: each holds the forms of ONE condition,
+/// so expanding it can only add the forms a pass was missing and never changes which
+/// condition an existing form names. Source: the alternative written forms (the synonyms
+/// and the abbreviations a clinical record is written with) of those conditions.
+pub(crate) const CONDITION_SYNONYMS: &[&[&str]] = &[
+    &[
+        "type 2 diabetes mellitus",
+        "type 2 diabetes",
+        "type ii diabetes mellitus",
+        "type ii diabetes",
+        "t2dm",
+    ],
+    &[
+        "type 1 diabetes mellitus",
+        "type 1 diabetes",
+        "type i diabetes mellitus",
+        "type i diabetes",
+        "t1dm",
+    ],
+    &["diabetic ketoacidosis", "dka"],
+    &["hypertension", "htn", "high blood pressure"],
+    &["myocardial infarction", "heart attack"],
+    &["atrial fibrillation", "afib"],
+    &["congestive heart failure", "heart failure", "chf"],
+    &["coronary artery disease", "cad"],
+    &["stroke", "cerebrovascular accident", "cva"],
+    &["chronic obstructive pulmonary disease", "copd"],
+    &["influenza", "flu"],
+    &["shortness of breath", "dyspnea", "sob"],
+    &["fever", "pyrexia"],
+    &["vomiting", "emesis"],
+    &["gastroesophageal reflux disease", "gerd", "acid reflux"],
+    &["urinary tract infection", "uti"],
+    &["chronic kidney disease", "ckd"],
+];
+
+/// `terms`, the lexicon a pass authored by condition, expanded over
+/// [`CONDITION_SYNONYMS`]: every form of a group names what the group's first form this
+/// pass holds an entry for names, and a form the pass already holds keeps its own entry.
+///
+/// The answer is the longest form the expanded lexicon holds, in tokens, which is how far
+/// the matcher looks ahead for a mention.
+pub(crate) fn expand_synonyms<Entry: Copy>(terms: &mut HashMap<&'static str, Entry>) -> usize {
+    for group in CONDITION_SYNONYMS {
+        let Some(known) = group.iter().find_map(|form| terms.get(*form).copied()) else {
+            continue;
+        };
+        for form in *group {
+            terms.entry(form).or_insert(known);
+        }
+    }
+    terms
+        .keys()
+        .map(|term| term.split(' ').count())
+        .max()
+        .unwrap_or(1)
+}
+
 /// The lexicon, indexed by written form, with the longest form it holds.
 struct Lexicon {
     terms: HashMap<&'static str, &'static Condition>,
@@ -1710,11 +1809,12 @@ fn lexicon() -> &'static Lexicon {
     static LEXICON: OnceLock<Lexicon> = OnceLock::new();
     LEXICON.get_or_init(|| {
         let mut terms = HashMap::with_capacity(CONDITIONS.len());
-        let mut max_tokens = 1;
         for condition in CONDITIONS {
-            max_tokens = max_tokens.max(condition.term.split(' ').count());
             terms.insert(condition.term, condition);
         }
+        // The forms the same conditions are also written with, stated once for every pass
+        // of this service.
+        let max_tokens = expand_synonyms(&mut terms);
         Lexicon { terms, max_tokens }
     })
 }

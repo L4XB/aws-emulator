@@ -22,6 +22,11 @@
 //!   counts the dose units, in which case the amount is the strength of each of them;
 //! * a cue that places a mention in time reaches the mention it introduces and no
 //!   further;
+//! * the clinical vocabulary this service reads is ONE vocabulary: a condition is
+//!   detected by every written form a record writes it with — the spelled-out name, the
+//!   abbreviation, the synonym — and by every operation that reports a medical condition,
+//!   and a body site written beside a mention is that mention's `SYSTEM_ORGAN_SITE`
+//!   attribute in every pass whose model names that attribute type;
 //! * every offset of every reported span counts the characters of the submitted text in
 //!   UTF-16 code units, so slicing the text's UTF-16 encoding between a span's offsets
 //!   reproduces its `Text`.
@@ -781,6 +786,234 @@ async fn a_time_cue_scopes_only_the_mention_it_introduces() {
                 "case {case:?}: the trait {licensed} must be {}, got {names:?}",
                 if wanted { "reported" } else { "absent" }
             );
+        }
+    }
+}
+
+/// The member an operation reports its ontology candidates under, as the model names it.
+fn concept_member(operation: &str) -> &'static str {
+    match operation {
+        "InferICD10CM" => "ICD10CMConcepts",
+        _ => "SNOMEDCTConcepts",
+    }
+}
+
+/// The `Code` of every concept of `span`'s list under `member`.
+fn concept_codes(span: &Value, member: &str) -> Vec<String> {
+    span[member]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|concept| concept["Code"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The attribute of `answer` written exactly as `written`, wherever it is reported.
+fn written_attribute(case: &str, answer: &Value, written: &str) -> Value {
+    entities(case, answer)
+        .into_iter()
+        .flat_map(|entity| attributes(&entity))
+        .find(|attribute| attribute["Text"].as_str() == Some(written))
+        .unwrap_or_else(|| panic!("case {case:?}: expected the attribute {written:?}, got {answer}"))
+}
+
+/// The two operations that link a clinical mention to an ontology, which read the one
+/// clinical vocabulary this service holds.
+const LINKING_OPERATIONS: &[&str] = &["InferICD10CM", "InferSNOMEDCT"];
+
+/// RULE: a condition is detected by the written form the RECORD uses — the spelled-out
+/// name, the abbreviation a note writes it with, or the clinical synonym — and the
+/// conditions the service reads are one vocabulary, so a mention is detected by every
+/// operation that reports a medical condition, whichever ontology the caller links it to.
+///
+/// A form read by one pass and not the other leaves the caller of the other operation with
+/// no code at all for a condition the note states: the entity is simply absent from its
+/// answer, which a completeness check downstream cannot tell from a note that never
+/// mentioned the condition.
+///
+/// The rows span what the rule generalises over: the form (an initialism, a lowercase
+/// abbreviation, a multi-word spelled-out name, a one-word synonym, a hyphenated form),
+/// the base trait a bare mention licenses (`DIAGNOSIS` and `SYMPTOM`), seven body systems,
+/// and both polarities — the last row writes no condition at all, so a pass that answered
+/// by reporting something for every note fails here.
+#[tokio::test]
+async fn a_condition_is_detected_by_every_written_form_a_record_writes_it_with() {
+    let router = router();
+    // (the note, the mention as the note writes it, or "" for a note naming no condition)
+    let rows: &[(&str, &str)] = &[
+        ("Assessment: CKD, stable.", "CKD"),
+        ("History of CAD.", "CAD"),
+        ("Admitted with DKA.", "DKA"),
+        ("Known T1DM.", "T1DM"),
+        ("Rhythm shows AFib.", "AFib"),
+        ("Suffered a CVA.", "CVA"),
+        (
+            "Diagnosed with cerebrovascular accident.",
+            "cerebrovascular accident",
+        ),
+        ("Positive for the flu.", "flu"),
+        ("Reports SOB on exertion.", "SOB"),
+        ("Pyrexia reported.", "Pyrexia"),
+        ("Emesis after meals.", "Emesis"),
+        ("Complains of acid reflux.", "acid reflux"),
+        (
+            "Treated for gastroesophageal reflux disease.",
+            "gastroesophageal reflux disease",
+        ),
+        ("Reports pain in the ankle.", "pain"),
+        ("Diagnosed with COVID-19.", "COVID-19"),
+        ("Patient brought the discharge paperwork.", ""),
+    ];
+
+    for (text, mention) in rows {
+        let mut reported_span: Option<(u64, u64)> = None;
+        for operation in LINKING_OPERATIONS {
+            let case = format!("{operation} {text:?} {mention:?}");
+            let answer = infer(&router, operation, text).await;
+            if mention.is_empty() {
+                let conditions: Vec<Value> = entities(&case, &answer)
+                    .into_iter()
+                    .filter(|entity| entity["Category"].as_str() == Some("MEDICAL_CONDITION"))
+                    .collect();
+                assert!(
+                    conditions.is_empty(),
+                    "case {case:?}: a note naming no condition reports none, got \
+                     {conditions:?}"
+                );
+                continue;
+            }
+            let entity = mention_entity(&case, &answer, mention);
+            assert_offsets_delimit_text(&case, text, &entity);
+            // The modelled category and type of a condition mention:
+            // `ICD10CMEntityCategory`/`SNOMEDCTEntityCategory` MEDICAL_CONDITION and
+            // `ICD10CMEntityType`/`SNOMEDCTEntityType` DX_NAME.
+            assert_eq!(
+                (
+                    entity["Category"].as_str(),
+                    entity["Type"].as_str()
+                ),
+                (Some("MEDICAL_CONDITION"), Some("DX_NAME")),
+                "case {case:?}: a condition mention is a MEDICAL_CONDITION DX_NAME, got {entity}"
+            );
+            // The written form names the condition, so the pass links it to the candidates
+            // of that condition in its own ontology rather than reporting a bare span.
+            let codes = concept_codes(&entity, concept_member(operation));
+            assert!(
+                !codes.is_empty(),
+                "case {case:?}: the mention is linked to the candidates of its condition, \
+                 got {entity}"
+            );
+            // A bare mention licenses the trait its own written form carries.
+            assert!(
+                !trait_names(&entity).is_empty(),
+                "case {case:?}: a condition mention carries the trait its form licenses, \
+                 got {entity}"
+            );
+            // One vocabulary, so both passes place the SAME stretch of text.
+            let span = (
+                entity["BeginOffset"].as_u64().unwrap_or_default(),
+                entity["EndOffset"].as_u64().unwrap_or_default(),
+            );
+            match reported_span {
+                None => reported_span = Some(span),
+                Some(first) => assert_eq!(
+                    span, first,
+                    "case {case:?}: every pass places the mention at the same offsets, got \
+                     {span:?} against {first:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// RULE: the body systems, organs and sites a record names are one vocabulary too, so a
+/// site written beside a condition is reported as that entity's `SYSTEM_ORGAN_SITE`
+/// attribute by every operation whose model names that attribute type — the adjective a
+/// structure is written as ("renal", "cardiac") as much as the noun — and it is linked to
+/// the concept the ontology holds for that structure where its data names one.
+///
+/// `ICD10CMAttributeType` and `SNOMEDCTAttributeType` both carry `SYSTEM_ORGAN_SITE`, so a
+/// pass that read the site vocabulary and one that did not would report the same note
+/// differently: the site of the finding would be missing from one answer, and with it the
+/// body structure a client maps the finding onto.
+///
+/// The rows span what the rule generalises over: the adjectival and the noun spelling of a
+/// site, a site written before and after the mention it belongs to, several body systems,
+/// and both polarities of the linking — a form the SNOMED CT data this service carries
+/// names a body structure for, and one it does not, which is still reported as the
+/// attribute it is.
+#[tokio::test]
+async fn a_body_site_is_reported_as_the_site_of_a_mention_by_every_pass_that_models_it() {
+    let router = router();
+    // (the note, the site as the note writes it, whether the SNOMED CT data names a body
+    // structure for that written form)
+    let rows: &[(&str, &str, bool)] = &[
+        ("Hypertension with renal involvement.", "renal", true),
+        ("Edema from cardiac disease.", "cardiac", true),
+        ("Cerebral edema on the scan.", "Cerebral", true),
+        ("Rash on the chest.", "chest", true),
+        ("Rash on the right foot.", "foot", true),
+        ("Reports pain in the ankle.", "ankle", false),
+        ("Reports pain in the wrist.", "wrist", false),
+    ];
+
+    for (text, site, linked) in rows {
+        for operation in LINKING_OPERATIONS {
+            let case = format!("{operation} {text:?} {site:?}");
+            let answer = infer(&router, operation, text).await;
+            let attribute = written_attribute(&case, &answer, site);
+            assert_offsets_delimit_text(&case, text, &attribute);
+            assert_eq!(
+                (
+                    attribute["Type"].as_str(),
+                    attribute["RelationshipType"].as_str()
+                ),
+                (Some("SYSTEM_ORGAN_SITE"), Some("SYSTEM_ORGAN_SITE")),
+                "case {case:?}: a site is the SYSTEM_ORGAN_SITE of the mention it is \
+                 written beside, got {attribute}"
+            );
+            if *operation != "InferSNOMEDCT" {
+                continue;
+            }
+            // A body structure is in the ANATOMY category of this ontology's entity
+            // categories, whatever the category of the entity it is the site of.
+            assert_eq!(
+                attribute["Category"].as_str(),
+                Some("ANATOMY"),
+                "case {case:?}: a body structure is ANATOMY, got {attribute}"
+            );
+            let codes = concept_codes(&attribute, "SNOMEDCTConcepts");
+            assert_eq!(
+                !codes.is_empty(),
+                *linked,
+                "case {case:?}: the site must {} its own body structure, got {attribute}",
+                if *linked { "be linked to" } else { "name none of" }
+            );
+            let confidence = attribute["Score"].as_f64().unwrap_or_default();
+            let mut previous = f64::INFINITY;
+            for concept in attribute["SNOMEDCTConcepts"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+            {
+                // Source: the SNOMED CT identifier specification — a concept id is 6 to 18
+                // digits and never starts with a zero.
+                let code = concept["Code"].as_str().unwrap_or_default();
+                assert!(
+                    (6..=18).contains(&code.chars().count())
+                        && code.chars().all(|digit| digit.is_ascii_digit())
+                        && !code.starts_with('0'),
+                    "case {case:?}: {code:?} is not a SNOMED CT concept id, in {attribute}"
+                );
+                let score = concept["Score"].as_f64().unwrap_or_default();
+                assert!(
+                    score > 0.0 && score < previous && score <= confidence + 1.0e-4,
+                    "case {case:?}: the candidates descend below the attribute's own \
+                     confidence {confidence}, got {score} after {previous} in {attribute}"
+                );
+                previous = score;
+            }
         }
     }
 }

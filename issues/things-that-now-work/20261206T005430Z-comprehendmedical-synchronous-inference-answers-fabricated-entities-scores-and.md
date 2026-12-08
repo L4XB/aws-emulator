@@ -104,3 +104,69 @@ Source: the four handlers under services/service-com-amazonaws-comprehendmedical
 4. Replay comprehendmedical-infer-rxnorm-medications, step task#1 (InferRxNorm): 200 with entities that carry no RxNormConcepts member and Ids re-based to 1.
 5. Replay comprehendmedical-infer-snomedct-concepts, step task#1 (InferSNOMEDCT): 200 with four of six entities, concept lists shorter than five, substituted codes/descriptions and a different SNOMEDCTDetails.VersionDate.
 6. Diff each response against the fixture's recorded response body; or re-run replay_wire_corpus and observe the four comprehendmedical mismatch clusters.
+
+## Resolution
+
+What the rule behind this report asks for is served; what it asks for beyond a rule is
+recorded here as declined, so a later reader does not read this file as "the four fixtures
+match".
+
+Fixed. The clinical vocabulary this service reads is ONE vocabulary. A condition is
+detected by the written form the RECORD uses — the spelled-out name, the abbreviation a
+note writes it with, the clinical synonym — and every pass whose model reports that
+category reads the same forms, each linking the mention to its own ontology's candidates.
+The two lexicons had been authored per pass, so each read forms the other did not: a note
+writing "CKD", "CAD", "DKA", "T1DM", "AFib", "CVA", "cerebrovascular accident", "flu",
+"SOB", "pyrexia", "emesis", "acid reflux" or a bare "pain" was reported by `InferSNOMEDCT`
+and reported by `InferICD10CM` as NOTHING AT ALL — a missing diagnosis code for a
+condition the note states — and a note writing "COVID-19" or the spelled-out
+"gastroesophageal reflux disease" was reported by `InferICD10CM` and not by
+`InferSNOMEDCT`. The body-site vocabulary was likewise private to the ICD-10-CM pass, so a
+site written beside a mention ("renal", "cardiac", "cerebral", "pulmonary", "hepatic",
+"gastric", "ankle", "wrist", "elbow") was that mention's `SYSTEM_ORGAN_SITE` attribute
+there and absent from the SNOMED CT answer, although `SNOMEDCTAttributeType` carries
+`SYSTEM_ORGAN_SITE`. Both lexicons now hold every form of the conditions the service
+reads, the site vocabulary is shared by both passes, and the adjectival site forms are
+linked to the body structures this crate's SNOMED CT data already holds. Pinned by
+`tests/all/synchronous_inference_shape.rs`'s
+`a_condition_is_detected_by_every_written_form_a_record_writes_it_with` and
+`a_body_site_is_reported_as_the_site_of_a_mention_by_every_pass_that_models_it`.
+
+Already served in this checkout, against what the report describes (the report was filed
+against an older tree): `InferRxNorm` populates `RxNormConcepts` from its RxNorm concept
+table and numbers entities and their attributes from ONE response-wide sequence
+(`src/ops/infer_rx_norm.rs`), and `InferSNOMEDCT` links its attributes to the concepts
+their own written forms name (`tests/all/snomedct_attribute_concepts.rs`).
+
+Declined, with the reason each cannot be derived:
+
+* Every `Score` and `RelationshipScore` of the four operations, `DetectPHI`
+  `$.Entities[*].Score` included — the per-span floats of a trained model. The spans,
+  types, categories, offsets, ids, candidate ordering and list bounds agree; each
+  confidence is read off the evidence that placed the span and how fully its form is
+  written, each relationship off the tokens between the attribute and its mention, and each
+  candidate's off how well that candidate's own description names the form. No modelled or
+  documented rule fixes any of these floats and the replay withholds the recorded ones, so
+  the only ways to report them are to fit one recording or to synthesise a value out of a
+  digest of the span.
+* The MEMBERSHIP and the ORDER of a candidate list past the concepts the data links, and
+  the entities a recording carries for a note this crate's lexicons do not name
+  (`ICD10CMConcepts[*].Code`/`.Description`, `SNOMEDCTConcepts[*].Code`/`.Description`,
+  the length of a list below the five a recording carries) — the content of the CDC
+  ICD-10-CM, NLM RxNorm and SNOMED CT US Edition releases and of AWS's trained entity
+  model. The recorded order follows neither the published tabular order nor how well a
+  concept's own description names the form, so writing a recorded list into a table row
+  would be a table entry fitted to one recorded input.
+* `$.ModelVersion` and `$.SNOMEDCTDetails.VersionDate` — AWS's internal model release and
+  ontology revision strings, which the replay withholds and no model doc determines. The
+  modelled form is reported (`n.n.n`, a date, `Edition` "US" and `Language` "en"), and the
+  same constant the PHI pass reports MATCHES the recording there.
+* The `Id` numbering of `InferRxNorm` — `Entity$Id`/`Attribute$Id` is modelled as "a
+  monotonically increasing id unique within this response rather than a global unique
+  identifier", which 1..n over the spans the response reports satisfies. The report offers
+  AWS's wider numbering as a hypothesis about a detection pass this response does not
+  carry.
+* A fracture, which the SNOMED CT release holds one concept for and the ICD-10-CM tabular
+  list codes only BY SITE: the bare written form names no ICD-10-CM candidate, so the
+  ICD-10-CM pass places no mention for it.
+

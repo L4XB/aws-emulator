@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyFleet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyFleet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyFleet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: applies one modification to a stored EC2 Fleet of type `maintain` — its size,
+//! the launch template and overrides it places from, whether excess capacity is terminated and
+//! the context it carries — placing the additional instances a larger target capacity takes and
+//! giving up the ones a smaller one leaves it holding, then leaving the fleet in `modifying`
+//! until the clock returns it to `active`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +158,305 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyFleet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyFleetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyFleet"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK, DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND,
+            DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY, DEFAULT_TARGET_CAPACITY_TYPE_SPOT,
+            FLEET_TYPE_MAINTAIN, FleetModification, MAX_FLEET_POOLS,
+            MAX_FLEET_TARGET_CAPACITY, TARGET_CAPACITY_UNIT_TYPE_UNITS,
+            availability_zones_in_region, fleet_capacity_above_ceiling, fleet_not_modifiable,
+            fleet_template_pool_count, fleet_template_pools, fleet_type_not_modifiable,
+            missing_required_parameter, modelled_catalog_word, request_region, require_known_fleet,
+            require_service_state, require_well_formed_fleet_id, unsupported_operation,
+        };
+
+        // The Region of the request's SigV4 credential scope: the zone a launch template
+        // override names is resolved against that Region's zones, as it is when the fleet is
+        // created.
+        let region = request_region(ctx.parts());
+
+        // "The ID of the EC2 Fleet" (`$FleetId`), a `@required` member the model marks
+        // client-optional — so an absent one reaches this handler as an empty string rather than
+        // being refused at the boundary. Something that is not a fleet id AT ALL is refused
+        // before the store is read: there is nothing to look up, so it is a request that cannot
+        // be read rather than a fleet the account does not hold. The refusal for an absent one is
+        // the sentence the BOUNDARY answers for a `@required` member this surface left out, so
+        // the two sides of dispatch cannot word it differently.
+        let fleet_id = input.fleet_id.clone();
+        if fleet_id.is_empty() {
+            return Err(missing_required_parameter("FleetId"));
+        }
+        require_well_formed_fleet_id(&fleet_id)?;
+
+        // "The size of the EC2 Fleet" (`$TargetCapacitySpecification`). Every member of it is a
+        // plain modelled `Integer` with no `@range`, so this handler is the only place their
+        // floors and their relationship can be said — the same floors the create holds them to.
+        let target = input.target_capacity_specification.as_ref();
+        if let Some(target) = target {
+            for (member, capacity) in [
+                ("totalTargetCapacity", Some(target.total_target_capacity)),
+                (
+                    "onDemandTargetCapacity",
+                    target.on_demand_target_capacity,
+                ),
+                ("spotTargetCapacity", target.spot_target_capacity),
+            ] {
+                let Some(capacity) = capacity else {
+                    continue;
+                };
+                if capacity < 0 {
+                    return Err(Scaffolded::invalid_parameter_value(format!(
+                        "Invalid value '{capacity}' for {member}. It must not be negative"
+                    )));
+                }
+                // The CEILING this emulator holds one fleet's capacity to, asked here because
+                // the members carry no modelled `@range` and the capacity is what every
+                // placement this call makes is computed from: how much work and memory one call
+                // asks of this store must not be a caller's integer to choose. Asked before the
+                // state is read, so a request above it places nothing.
+                if capacity > MAX_FLEET_TARGET_CAPACITY {
+                    return Err(fleet_capacity_above_ceiling(member, capacity));
+                }
+            }
+            // "The number of units to request, filled using the default target capacity type"
+            // (`$TotalTargetCapacity`): the On-Demand and Spot capacities are parts OF the
+            // total, so together they cannot ask for more than it.
+            if target
+                .on_demand_target_capacity
+                .unwrap_or(0)
+                .saturating_add(target.spot_target_capacity.unwrap_or(0))
+                > target.total_target_capacity
+            {
+                return Err(Scaffolded::invalid_parameter_combination(
+                    "The sum of onDemandTargetCapacity and spotTargetCapacity must not exceed \
+                     totalTargetCapacity",
+                ));
+            }
+        }
+        // The members of the modelled catalogs this request carries, read out of the GENERATED
+        // `*_VALUES` constants so the store never holds the request's own text. A member the
+        // request leaves out leaves that part of the fleet exactly as it was stored, which is
+        // why none of these carries a default here.
+        let default_capacity_type = modelled_catalog_word(
+            target.and_then(|target| target.default_target_capacity_type.as_deref()),
+            DEFAULT_TARGET_CAPACITY_TYPE_VALUES,
+            "defaultTargetCapacityType",
+            None,
+        )?;
+        // A Capacity Block and a Capacity Reservation are capacity this fleet would have to draw
+        // from a reservation the account holds, which this launch path does not place: refused
+        // rather than answered with Spot or On-Demand instances the request did not ask for — the
+        // answer the create gives for the same capacity type.
+        if default_capacity_type == Some(DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK)
+            || default_capacity_type == Some(DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY)
+        {
+            let named = default_capacity_type.unwrap_or_default();
+            return Err(unsupported_operation(format!(
+                "{} places {DEFAULT_TARGET_CAPACITY_TYPE_SPOT} and \
+                 {DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND} capacity; defaultTargetCapacityType \
+                 '{named}' draws its capacity from a reservation, which this service does not \
+                 place",
+                Self::NAME
+            )));
+        }
+        // "The unit for the target capacity. You can specify this parameter only when using
+        // attributed-based instance type selection. Default: `units` (the number of instances)"
+        // (`$TargetCapacityUnitType`) — and attribute-based selection is `InstanceRequirements`,
+        // which this launch path does not resolve, so a target capacity in any other unit has
+        // nothing to measure.
+        let capacity_unit_type = modelled_catalog_word(
+            target.and_then(|target| target.target_capacity_unit_type.as_deref()),
+            TARGET_CAPACITY_UNIT_TYPE_VALUES,
+            "targetCapacityUnitType",
+            None,
+        )?;
+        if capacity_unit_type.is_some_and(|unit| unit != TARGET_CAPACITY_UNIT_TYPE_UNITS) {
+            let named = capacity_unit_type.unwrap_or_default();
+            return Err(Scaffolded::invalid_parameter_combination(format!(
+                "targetCapacityUnitType '{named}' may be specified only with attribute-based \
+                 instance type selection, which names the instance types through \
+                 launchTemplateConfigs.overrides.instanceRequirements"
+            )));
+        }
+        // "Indicates whether running instances should be terminated if the total target capacity
+        // of the EC2 Fleet is decreased below the current size of the EC2 Fleet. Supported only
+        // for fleets of type `maintain`" (`$ExcessCapacityTerminationPolicy`) — and `maintain` is
+        // the only type a modification runs on at all, so there is no other type to refuse it
+        // for here.
+        let excess_capacity_termination_policy = modelled_catalog_word(
+            input.excess_capacity_termination_policy.as_deref(),
+            FLEET_EXCESS_CAPACITY_TERMINATION_POLICY_VALUES,
+            "excessCapacityTerminationPolicy",
+            None,
+        )?;
+
+        let launch_template_configs = input.launch_template_configs.clone().unwrap_or_default();
+        // A request that changes nothing about the fleet is not a modification: this operation
+        // modifies the fleet's size, the launch template and overrides it places from, or whether
+        // excess capacity is terminated — so one that names none of them has nothing to apply.
+        // `Context` is "Reserved" (`$Context`), so a request that names only it IS a modification
+        // of the stored configuration but is not one the sentence below offers a caller, which
+        // names the three members AWS documents.
+        if target.is_none()
+            && launch_template_configs.is_empty()
+            && excess_capacity_termination_policy.is_none()
+            && input.context.is_none()
+        {
+            return Err(Scaffolded::missing_parameter(
+                "The request must contain the parameter targetCapacitySpecification, \
+                 launchTemplateConfig or excessCapacityTerminationPolicy",
+            ));
+        }
+        // How many pools one call makes this handler resolve — each a launch template, a version,
+        // an AMI, a subnet and a zone lookup — is bounded before any of that work is done, by the
+        // bound the create holds the same list to.
+        let declared_pools = fleet_template_pool_count(&launch_template_configs);
+        if declared_pools > MAX_FLEET_POOLS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "The request describes {declared_pools} launch template overrides, above the \
+                 maximum of {MAX_FLEET_POOLS}"
+            )));
+        }
+
+        // Everything the REQUEST can be read for on its own — the id's form, the capacities'
+        // floors and their relationship, the catalog words and the pool count — is answered
+        // before the fleet is resolved, so a request that cannot be read is never answered for
+        // the state of a fleet instead.
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // The moves the CLOCK already owed are materialised before any state is read, so the
+        // fleet is modified from the state it is actually in: a `submitted` fleet whose `active`
+        // fell due is modified from `active`, and one whose deletion has completed is seen as
+        // deleted rather than modified after the fact.
+        store.materialize_due_transitions();
+
+        // The fleet the modification applies to, refusing a malformed id first and an id this
+        // account holds no fleet for second.
+        let record = require_known_fleet(&store, &fleet_id)?;
+        // "You can only modify an EC2 Fleet request of type `maintain`" (`ModifyFleet`): a fleet
+        // of type `request` or `instant` "places a one-time request" (`FleetData$Type`) and holds
+        // no capacity to scale, so the request is refused rather than answered a success that
+        // changed nothing.
+        if record.fleet_type() != FLEET_TYPE_MAINTAIN {
+            return Err(fleet_type_not_modifiable());
+        }
+        // A fleet that is being deleted, is deleted or failed is not one a modification runs
+        // from.
+        if !record.is_modifiable() {
+            return Err(fleet_not_modifiable(&fleet_id, record.fleet_state()));
+        }
+        let stored_target = record.fleet.target_capacity_specification.clone();
+
+        // "The size of the EC2 Fleet" as the modification leaves it: the capacities the request
+        // named, with the capacity type that fills the unassigned units and the unit it is
+        // measured in left exactly as the fleet was stored with them when the request names
+        // neither — a fleet's default capacity type is part of its configuration, not of one
+        // call.
+        let target_capacity_specification = target.map(|target| TargetCapacitySpecification {
+            total_target_capacity: Some(target.total_target_capacity),
+            on_demand_target_capacity: Some(target.on_demand_target_capacity.unwrap_or(0)),
+            spot_target_capacity: Some(target.spot_target_capacity.unwrap_or(0)),
+            default_target_capacity_type: Some(
+                default_capacity_type
+                    .map(str::to_string)
+                    .or_else(|| {
+                        stored_target
+                            .as_ref()
+                            .and_then(|stored| stored.default_target_capacity_type.clone())
+                    })
+                    .unwrap_or_else(|| DEFAULT_TARGET_CAPACITY_TYPE_SPOT.to_string()),
+            ),
+            target_capacity_unit_type: Some(
+                capacity_unit_type
+                    .map(str::to_string)
+                    .or_else(|| {
+                        stored_target
+                            .as_ref()
+                            .and_then(|stored| stored.target_capacity_unit_type.clone())
+                    })
+                    .unwrap_or_else(|| TARGET_CAPACITY_UNIT_TYPE_UNITS.to_string()),
+            ),
+        });
+
+        // "The launch template and overrides" (`$LaunchTemplateConfigs`): each (launch template,
+        // override) pair is one pool the fleet places capacity in from now on, resolved against
+        // the account's own launch templates through the one resolution of that list this crate
+        // has — so a template the account does not hold, a version it does not have, an AMI it
+        // cannot see, a subnet it has none of or a zone the Region does not have refuses the
+        // whole request, with that resource's own error code.
+        let resolved = if launch_template_configs.is_empty() {
+            None
+        } else {
+            let zones = availability_zones_in_region(&region);
+            Some(fleet_template_pools(
+                &store,
+                &region,
+                &zones,
+                &launch_template_configs,
+                Self::NAME,
+            )?)
+        };
+
+        // DryRun sits AFTER every parameter has been read and every named resource resolved, and
+        // BEFORE the first write: the flag asks whether the request WOULD have succeeded, so one
+        // that would have been refused is refused with that reason instead, and one that would
+        // have succeeded leaves the fleet exactly as it was.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        let change = FleetModification {
+            target_capacity_specification,
+            excess_capacity_termination_policy,
+            context: input.context.clone(),
+            launch_template_configs: resolved
+                .as_ref()
+                .map(|resolved| resolved.configs.clone()),
+            pools: resolved.map(|resolved| resolved.pools),
+        };
+        // The modification itself, applied to the fleet just resolved under this same lock,
+        // answering the instances it MOVED: a scale-down that terminates the excess capacity
+        // moves them towards `terminated`.
+        let Some(moved) = store.modify_fleet(&fleet_id, &change) else {
+            return Err(Scaffolded::internal_error(format!(
+                "the EC2 Fleet '{fleet_id}' could not be modified after it was resolved"
+            )));
+        };
+
+        // The moves this call made, published for whatever watches instances: the
+        // `shutting-down` each terminated instance is in now and the `terminated` the clock owes
+        // it, each when that move falls due ([`crate::state::InstanceStateNotification`]) — the
+        // same publication `TerminateInstances` makes, because the event is about the instance's
+        // move rather than about the call that made it. The instances the modification LAUNCHED
+        // are announced the same way, through the same rendering. Rendered from the STORED
+        // instances and handed on with the guard already given back: a lock of this store is
+        // never held while another service is called.
+        let placed: Vec<String> = store
+            .fleets
+            .get(&fleet_id)
+            .map(|record| {
+                record
+                    .instances
+                    .iter()
+                    .map(|launched| launched.instance_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let announced: Vec<String> = placed.into_iter().chain(moved).collect();
+        let notifications =
+            store.instance_state_change_notifications(&announced, ::std::time::Instant::now());
+        drop(store);
+        for notification in notifications {
+            notification.publish_when_due(state.clone(), ctx.callback().clone());
+        }
+
+        // "If the request succeeds, the response returns `true`. If the request fails, no
+        // response is returned, and instead an error message is returned"
+        // (`ModifyFleetResult$Return`) — the modification was applied to the stored fleet, which
+        // a `DescribeFleets` now reports.
+        Ok(ModifyFleetOutput {
+            r#return: Some(true),
+        })
     }
 }

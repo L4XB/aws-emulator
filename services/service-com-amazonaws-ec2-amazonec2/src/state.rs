@@ -3232,6 +3232,18 @@ mod fleet_placements;
 /// declares is re-exported below, so a handler reaches it as `crate::state::delete_fleet`
 /// like any helper of this module.
 mod fleet_deletion;
+/// The pools an EC2 Fleet's launch template configurations describe and the allocation of a
+/// target capacity across them, read both when a fleet is created and when its configurations
+/// or its size are modified — in a file of its own rather than as more lines here. Everything
+/// it declares is re-exported below, so a handler reaches it as
+/// `crate::state::fleet_template_pools` like any helper of this module.
+mod fleet_pools;
+/// What a `ModifyFleet` changes about a stored EC2 Fleet — the states a modification runs
+/// from, the capacity the fleet holds toward its target, and the one writer that scales a
+/// fleet up and down — in a file of its own rather than as more lines here. Everything it
+/// declares is re-exported below, so a handler reaches it as `crate::state::modify_fleet` like
+/// any helper of this module.
+mod fleet_modification;
 /// The EVENT HISTORY one EC2 Fleet has been through: the stored event, the words it carries,
 /// how far back a report of them reaches, the order a report pages over and the writers that
 /// record one — in a file of its own rather than as more lines beside the fleet record.
@@ -3681,6 +3693,8 @@ pub use network_insights::*;
 pub use fleets::*;
 pub use fleet_placements::*;
 pub use fleet_deletion::*;
+pub use fleet_pools::*;
+pub use fleet_modification::*;
 pub use fleet_history::*;
 pub use network_acl_store::*;
 pub use account_attributes::*;

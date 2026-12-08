@@ -116,10 +116,36 @@ pub struct FleetRecord {
     pub fleet: crate::ops::types::FleetData,
     /// The instances the fleet has launched, in launch order.
     pub instances: Vec<FleetInstanceRecord>,
-    /// The pools the fleet places its capacity in, in the order the request described them:
-    /// one per launch template and override combination, named by
-    /// [`FleetInstanceRecord::pool`].
+    /// The pools the fleet has placed capacity in, in the order it placed them: one per launch
+    /// template, override and capacity type combination, named by
+    /// [`FleetInstanceRecord::pool`]. APPEND-ONLY — a modification that scales the fleet up
+    /// adds the pools it placed in
+    /// ([`ComAmazonawsEc2Amazonec2State::modify_fleet`]), so every instance keeps reporting the
+    /// launch it was really made from.
     pub pools: Vec<FleetPoolView>,
+    /// The pools the fleet places FURTHER capacity in: what its current launch template
+    /// configuration ([`crate::ops::types::FleetData`]'s `launch_template_configs`) resolves to
+    /// ([`fleet_template_pools`]).
+    ///
+    /// Kept beside [`Self::pools`] because the two answer different questions: these are the
+    /// launches a scale-up is placed from, while those are the pools the fleet's existing
+    /// instances were placed in — which a modification of the launch template configurations
+    /// leaves exactly as they were.
+    pub resolved: Vec<ResolvedFleetPool>,
+    /// The Region the fleet's instances are placed in: the Region of the request that created
+    /// it, so a scale-up places capacity in the Region the fleet's own capacity is in.
+    pub region: String,
+    /// The member of the fleet's own modelled Spot allocation-strategy catalog its options
+    /// resolved to ([`fleet_allocation_strategy`]) — the word every allocation of its Spot
+    /// capacity DECIDES by, which is not always the token the fleet reads back.
+    pub spot_allocation_strategy: &'static str,
+    /// The same for its On-Demand allocation strategy.
+    pub on_demand_allocation_strategy: &'static str,
+    /// The tags the fleet's `instance` tag specifications assign to every instance it launches:
+    /// "specify a resource type of … `instance` to tag the instances at launch"
+    /// (`CreateFleetRequest$TagSpecifications`), so the instances a later scale-up launches
+    /// carry them exactly as the ones the create launched do.
+    pub instance_tags: BTreeMap<String, String>,
     /// The move the clock owes this fleet, while one is owed: the
     /// [`FLEET_STATE_SUBMITTED`] -> [`FLEET_STATE_ACTIVE`] move an asynchronous fleet makes
     /// once AWS has taken its request on, or the [`FLEET_STATE_DELETED`] a deleted fleet
@@ -130,6 +156,11 @@ pub struct FleetRecord {
     /// [`ComAmazonawsEc2Amazonec2State::materialize_due_fleets`] is the one place a move is
     /// applied.
     pub pending: Option<FleetTransition>,
+    /// The `EventInformation$EventSubType` the clock-owed move records, for a move whose event
+    /// is not named by the state word the fleet reaches: the `modify_succeeded` a completed
+    /// modification records ([`FleetRecord::begin_modification`]). `None` for every other move,
+    /// which records the state word itself.
+    pub pending_event_sub_type: Option<&'static str>,
     /// The events this fleet has been through, in the order they were recorded — what
     /// `DescribeFleetHistory` reports. Each event ([`FleetHistoryEvent`]) is recorded at the
     /// instant it happened, by the writer that made it happen, so a report of the history
@@ -159,6 +190,22 @@ impl FleetRecord {
         self.fleet.fleet_state.as_deref().unwrap_or_default()
     }
 
+    /// The caller-chosen bytes this fleet retains, by the one definition of that charge
+    /// ([`fleet_payload_bytes`]).
+    ///
+    /// Read by the writer that MODIFIES a fleet, which charges what its change added, so the
+    /// charge a modification makes and the charge the create made are the same arithmetic over
+    /// the same stored parts.
+    pub fn payload_bytes(&self) -> usize {
+        fleet_payload_bytes(
+            &self.fleet,
+            &self.instances,
+            &self.pools,
+            &self.instance_tags,
+            &self.resolved,
+        )
+    }
+
     /// Apply what the clock owes this fleet: the state move that has fallen due, the event that
     /// move is, and the activity status it leaves the fleet reporting.
     ///
@@ -185,11 +232,13 @@ impl FleetRecord {
         if let Some((to, at)) = due {
             self.fleet.fleet_state = Some(to.to_string());
             self.pending = None;
+            let sub_type = self.pending_event_sub_type.take().unwrap_or(to);
             // A change in the status of the fleet is an event of its history, recorded at the
             // instant the change FELL DUE rather than the instant somebody read it — the state
             // changed when the move fell due. Its sub type is the state word the fleet entered,
-            // which is what `EventInformation$EventSubType` publishes for a fleet change.
-            self.history.push(fleet_change_event(to, at));
+            // which is what `EventInformation$EventSubType` publishes for a fleet change —
+            // unless the move carries its own ([`Self::pending_event_sub_type`]).
+            self.history.push(fleet_change_event(sub_type, at));
         }
         // "For fleets of type `instant`, the status is `fulfilled` after all requests are
         // placed, regardless of whether target capacity is met (this is the only possible
@@ -264,6 +313,18 @@ pub struct FleetSpec {
     pub on_demand_options: Option<crate::ops::types::OnDemandOptions>,
     /// The pools the fleet places its capacity in ([`FleetRecord::pools`]).
     pub pools: Vec<FleetPoolView>,
+    /// The pools the fleet places FURTHER capacity in ([`FleetRecord::resolved`]).
+    pub resolved: Vec<ResolvedFleetPool>,
+    /// The Region its instances are placed in ([`FleetRecord::region`]).
+    pub region: String,
+    /// The member of its own modelled Spot allocation-strategy catalog its options resolved to
+    /// ([`FleetRecord::spot_allocation_strategy`]).
+    pub spot_allocation_strategy: &'static str,
+    /// The same for its On-Demand allocation strategy.
+    pub on_demand_allocation_strategy: &'static str,
+    /// The tags its `instance` tag specifications assign to every instance it launches
+    /// ([`FleetRecord::instance_tags`]).
+    pub instance_tags: BTreeMap<String, String>,
     /// The instances the fleet has launched, in launch order.
     pub instances: Vec<FleetInstanceRecord>,
 }
@@ -280,6 +341,8 @@ pub fn fleet_payload_bytes(
     fleet: &crate::ops::types::FleetData,
     instances: &[FleetInstanceRecord],
     pools: &[FleetPoolView],
+    instance_tags: &BTreeMap<String, String>,
+    resolved: &[ResolvedFleetPool],
 ) -> usize {
     let text = |value: Option<&String>| value.map_or(0, String::len);
     let template_bytes: usize = fleet
@@ -341,6 +404,13 @@ pub fn fleet_payload_bytes(
             pools
                 .iter()
                 .map(FleetPoolView::payload_bytes)
+                .fold(0usize, usize::saturating_add),
+        )
+        .saturating_add(tag_bytes(instance_tags))
+        .saturating_add(
+            resolved
+                .iter()
+                .map(resolved_fleet_pool_bytes)
                 .fold(0usize, usize::saturating_add),
         )
 }
@@ -426,7 +496,13 @@ impl ComAmazonawsEc2Amazonec2State {
             context: spec.context,
         };
         let charge = STORED_RECORD_OVERHEAD_BYTES
-            + fleet_payload_bytes(&fleet, &spec.instances, &spec.pools);
+            + fleet_payload_bytes(
+                &fleet,
+                &spec.instances,
+                &spec.pools,
+                &spec.instance_tags,
+                &spec.resolved,
+            );
         // The byte ceiling is asked before the record is stored, not after: a fleet carries
         // caller-chosen text (its tags, its client token, its launch-template overrides), so
         // a write that would cross [`MAX_STORED_BYTES`] stores nothing at all and its caller
@@ -460,9 +536,17 @@ impl ComAmazonawsEc2Amazonec2State {
                 // can store a `submitted` fleet that never becomes active.
                 pending: (fleet.fleet_state.as_deref() == Some(FLEET_STATE_SUBMITTED))
                     .then(|| FleetTransition::starting_now(FLEET_STATE_ACTIVE)),
+                // A fleet stored `submitted` reaches `active`, which is the event that move
+                // records: only a modification's move carries a sub type of its own.
+                pending_event_sub_type: None,
                 fleet,
                 instances: spec.instances,
                 pools: spec.pools,
+                resolved: spec.resolved,
+                region: spec.region,
+                spot_allocation_strategy: spec.spot_allocation_strategy,
+                on_demand_allocation_strategy: spec.on_demand_allocation_strategy,
+                instance_tags: spec.instance_tags,
                 history,
             },
         );

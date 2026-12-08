@@ -126,6 +126,14 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The option structures this operation resolves — the Spot and On-Demand configuration the
+/// fleet is stored with, and the members only a fleet of one type may name — in a file of its
+/// own rather than as more lines here. The `#[path]` names it relative to this crate's `ops`
+/// directory, because the module that declares the operations is itself an included file.
+#[path = "create_fleet/launch_options.rs"]
+mod launch_options;
+use launch_options::*;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -198,18 +206,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK, DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND,
             DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY, DEFAULT_TARGET_CAPACITY_TYPE_SPOT,
             FLEET_ACTIVITY_STATUS_FULFILLED, FLEET_ACTIVITY_STATUS_PENDING_FULFILLMENT,
-            FLEET_EXCESS_CAPACITY_TERMINATION_POLICY_TERMINATION,
-            FLEET_ON_DEMAND_ALLOCATION_STRATEGY_PRIORITIZED, FLEET_STATE_ACTIVE,
-            FLEET_STATE_SUBMITTED, FLEET_TYPE_INSTANT, FLEET_TYPE_MAINTAIN,
-            FleetPlacementSpec, FleetPoolPlacement, FleetSpec,
-            INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE, INSTANCE_LIFECYCLE_ON_DEMAND,
-            INSTANCE_LIFECYCLE_SPOT, MAX_CLIENT_TOKEN_CHARS, MAX_FLEET_INSTANCES, MAX_FLEET_POOLS,
-            MAX_STORED_BYTES, MAX_STORED_INSTANCES, MAX_STORED_SPOT_INSTANCE_REQUESTS,
-            SPOT_ALLOCATION_STRATEGY_DIVERSIFIED, SPOT_INSTANCE_TYPE_ONE_TIME,
+            FLEET_EXCESS_CAPACITY_TERMINATION_POLICY_TERMINATION, FLEET_STATE_ACTIVE,
+            FLEET_STATE_SUBMITTED, FLEET_TYPE_INSTANT, FLEET_TYPE_MAINTAIN, FleetCapacityPlan,
+            FleetPlacementSpec, FleetSpec, INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE,
+            MAX_CLIENT_TOKEN_CHARS, MAX_FLEET_INSTANCES, MAX_FLEET_POOLS,
+            MAX_FLEET_TARGET_CAPACITY, MAX_STORED_BYTES, MAX_STORED_INSTANCES,
+            MAX_STORED_SPOT_INSTANCE_REQUESTS, SPOT_INSTANCE_TYPE_ONE_TIME,
             SPOT_INSTANCE_TYPE_PERSISTENT, TARGET_CAPACITY_UNIT_TYPE_UNITS,
-            availability_zones_in_region, date_time_to_system_time,
-            modelled_catalog_word, request_region, require_service_state, resource_count_exceeded,
-            unsupported_operation,
+            availability_zones_in_region, date_time_to_system_time, fleet_capacity_above_ceiling,
+            fleet_capacity_split, fleet_template_pool_count, fleet_template_pools,
+            modelled_catalog_word, plan_fleet_placements, request_region, require_service_state,
+            resource_count_exceeded, unsupported_operation,
         };
 
         // The Region of the request's SigV4 credential scope: the zone a launch template
@@ -274,6 +281,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "The sum of onDemandTargetCapacity and spotTargetCapacity must not exceed \
                  totalTargetCapacity",
             ));
+        }
+        // The CEILING this emulator holds one fleet's capacity to, asked here because the
+        // members carry no modelled `@range` and the capacity is what every placement this call
+        // makes is computed from: how much work and memory one call asks of this store must not
+        // be a caller's integer to choose — the bound a modification of a fleet's size is held
+        // to as well, so the two cannot admit different capacities. Asked before the state is
+        // read, so a request above it places nothing.
+        for (member, capacity) in [
+            ("totalTargetCapacity", total_target),
+            ("onDemandTargetCapacity", on_demand_target),
+            ("spotTargetCapacity", spot_target),
+        ] {
+            if capacity > MAX_FLEET_TARGET_CAPACITY {
+                return Err(fleet_capacity_above_ceiling(member, capacity));
+            }
         }
         let default_capacity_type = modelled_catalog_word(
             target.default_target_capacity_type.as_deref(),
@@ -400,10 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // How many pools one call makes this handler resolve — each a launch template, a
         // version, an AMI, a subnet and a zone lookup — is bounded before any of that work
         // is done, by the bound the overrides publish.
-        let declared_pools = configs
-            .iter()
-            .map(|config| config.overrides.as_ref().map_or(1, Vec::len).max(1))
-            .fold(0usize, usize::saturating_add);
+        let declared_pools = fleet_template_pool_count(configs);
         if declared_pools > MAX_FLEET_POOLS {
             return Err(Scaffolded::invalid_parameter_value(format!(
                 "The request describes {declared_pools} launch template overrides, above \
@@ -425,20 +444,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it has none of or a zone the Region does not have refuses the whole request, with
         // that resource's own error code.
         let zones = availability_zones_in_region(&region);
-        let resolved = resolve_pools(&store, &region, &zones, configs)?;
+        let resolved = fleet_template_pools(&store, &region, &zones, configs, Self::NAME)?;
 
-        // "Amazon EC2 calculates the difference between the total capacity and On-Demand
-        // capacity, and launches the difference as Spot capacity" (`RequestSpotFleet`): the
-        // capacity no member assigned is placed as the default target capacity type names.
-        let unassigned = total_target
-            .saturating_sub(on_demand_target)
-            .saturating_sub(spot_target);
+        // "The number of units to request, filled using the default target capacity type"
+        // (`$TotalTargetCapacity`): the capacity no member assigned is placed as the default
+        // target capacity type names, read through the one reading of that split.
+        let target_capacity_specification = TargetCapacitySpecification {
+            total_target_capacity: Some(total_target),
+            on_demand_target_capacity: Some(on_demand_target),
+            spot_target_capacity: Some(spot_target),
+            default_target_capacity_type: Some(default_capacity_type.to_string()),
+            target_capacity_unit_type: Some(capacity_unit_type.to_string()),
+        };
         let (on_demand_capacity, spot_capacity) =
-            if default_capacity_type == DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND {
-                (on_demand_target.saturating_add(unassigned), spot_target)
-            } else {
-                (on_demand_target, spot_target.saturating_add(unassigned))
-            };
+            fleet_capacity_split(&target_capacity_specification);
 
         // What this store has room to place: a target capacity the model leaves unbounded can
         // ask for more instances than any store holds, so the fleet places what it can and
@@ -448,112 +467,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_STORED_SPOT_INSTANCE_REQUESTS.saturating_sub(store.spot_instance_requests.len()),
         );
 
-        // The On-Demand pools first, in the order the On-Demand allocation strategy puts
-        // them in: "`prioritized` - EC2 Fleet uses the priority that you assigned to each
-        // launch template override, launching the highest priority first", and the lower the
-        // number the higher the priority (`OnDemandOptionsRequest$AllocationStrategy`,
-        // `FleetLaunchTemplateOverridesRequest$Priority`).
-        let prioritized =
-            on_demand.allocation_strategy == FLEET_ON_DEMAND_ALLOCATION_STRATEGY_PRIORITIZED;
-        let mut on_demand_pools: Vec<&ResolvedPool> = resolved.pools.iter().collect();
-        if prioritized {
-            on_demand_pools.sort_by(|left, right| {
-                left.priority
-                    .partial_cmp(&right.priority)
-                    .unwrap_or(::std::cmp::Ordering::Equal)
-            });
-        }
-        // "Indicates that the fleet uses a single instance type to launch all Spot
-        // Instances" / "all Spot Instances into a single Availability Zone"
-        // (`SpotOptionsRequest$SingleInstanceType` / `$SingleAvailabilityZone`): either one
-        // keeps the whole Spot capacity in ONE pool, whatever the allocation strategy says,
-        // because every pool here is one instance type in one zone.
-        let single_pool = spot.options.single_instance_type == Some(true)
-            || spot.options.single_availability_zone == Some(true);
-        // "The number of Spot pools across which to allocate your target Spot capacity …
-        // EC2 Fleet selects the cheapest Spot pools and evenly allocates your target Spot
-        // capacity across the number of Spot pools that you specify"
-        // (`SpotOptionsRequest$InstancePoolsToUseCount`): the capacity is drawn from that
-        // many pools and spread evenly over them. This emulator holds no Spot price history,
-        // so the pools it draws from are the FIRST that many the request gave — the order
-        // every other member of a launch template configuration is read in, and the same
-        // reading that decides which single pool an undiversified fleet draws from.
-        let spot_pools_to_use = spot
-            .options
-            .instance_pools_to_use_count
-            .and_then(|count| usize::try_from(count).ok());
-        let every_spot_pool: Vec<&ResolvedPool> = resolved.pools.iter().collect();
-        let drawn_from = if single_pool {
-            1
-        } else {
-            spot_pools_to_use.unwrap_or(every_spot_pool.len())
-        };
-        let spot_pools: &[&ResolvedPool] = every_spot_pool
-            .get(..drawn_from.min(every_spot_pool.len()))
-            .unwrap_or(&every_spot_pool);
-        // The capacity is spread evenly across the pools it is drawn from whenever the
-        // request asked for more than one of them — `diversified` draws from every pool, a
-        // pool count from that many — and otherwise all of it is placed in the first.
-        let spread_spot = !single_pool
-            && (spot_pools_to_use.is_some()
-                || spot.allocation_strategy == SPOT_ALLOCATION_STRATEGY_DIVERSIFIED);
-
-        let mut pools: Vec<FleetPoolPlacement> = Vec::new();
-        // The On-Demand capacity is allocated first and the Spot capacity gets the room it
-        // leaves, so the two together never place more instances than this store holds.
-        let on_demand_placements = pool_placements(
-            &on_demand_pools,
-            INSTANCE_LIFECYCLE_ON_DEMAND,
-            f64::from(on_demand_capacity),
-            false,
+        // The capacity itself, allocated across the pools the fleet may place in through the
+        // ONE allocation of an EC2 Fleet's capacity, so a fleet created at a capacity and one
+        // scaled up to it place in the same pools.
+        let pools = plan_fleet_placements(&FleetCapacityPlan {
+            pools: &resolved.pools,
+            spot_options: &spot.options,
+            on_demand_options: &on_demand.options,
+            spot_allocation_strategy: spot.allocation_strategy,
+            on_demand_allocation_strategy: on_demand.allocation_strategy,
+            on_demand_capacity: f64::from(on_demand_capacity),
+            spot_capacity: f64::from(spot_capacity),
+            // A fleet being created holds no capacity yet, so everything the minimum target
+            // capacities measure is what these pools place.
+            held_on_demand_capacity: 0.0,
+            held_spot_capacity: 0.0,
             room,
-        );
-        let planned_on_demand: usize = on_demand_placements
-            .iter()
-            .map(|pool| pool.count)
-            .fold(0usize, usize::saturating_add);
-        let spot_placements = pool_placements(
-            spot_pools,
-            INSTANCE_LIFECYCLE_SPOT,
-            f64::from(spot_capacity),
-            spread_spot,
-            spot_room.saturating_sub(planned_on_demand),
-        );
-        pools.extend(on_demand_placements);
-        pools.extend(spot_placements);
-
-        // "The minimum target capacity for Spot Instances in the fleet. If this minimum
-        // capacity isn't reached, no instances are launched" (`$MinTargetCapacity`, and the
-        // same sentence on the On-Demand options): what has to reach the minimum is the
-        // capacity the pools can ACTUALLY place, so a fleet this store has no room for
-        // launches nothing at all rather than part of what was asked for.
-        let planned_capacity = |lifecycle: &str| -> f64 {
-            pools
-                .iter()
-                .filter(|pool| pool.view.lifecycle == lifecycle)
-                .map(|pool| pool.weighted_capacity * pool.count as f64)
-                .sum()
-        };
-        let below_minimum = [
-            (spot.options.min_target_capacity, INSTANCE_LIFECYCLE_SPOT),
-            (
-                on_demand.options.min_target_capacity,
-                INSTANCE_LIFECYCLE_ON_DEMAND,
-            ),
-        ]
-        .into_iter()
-        .any(|(minimum, lifecycle)| {
-            minimum.is_some_and(|minimum| planned_capacity(lifecycle) < f64::from(minimum))
+            spot_room,
         });
-        if below_minimum {
-            for pool in &mut pools {
-                pool.count = 0;
-            }
-        }
-        // A pool that places nothing is not a pool the fleet has: the instances name their
-        // pool by index ([`crate::state::FleetInstanceRecord::pool`]), so only the pools
-        // that place capacity are stored.
-        pools.retain(|pool| pool.count > 0);
 
         // DryRun sits AFTER every parameter has been validated and every named resource
         // resolved, and BEFORE the first write: the flag asks whether the request WOULD have
@@ -660,13 +591,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_token: input.client_token.clone(),
                 create_time: ::std::time::SystemTime::now(),
                 launch_template_configs: resolved.configs,
-                target_capacity_specification: Some(TargetCapacitySpecification {
-                    total_target_capacity: Some(total_target),
-                    on_demand_target_capacity: Some(on_demand_target),
-                    spot_target_capacity: Some(spot_target),
-                    default_target_capacity_type: Some(default_capacity_type.to_string()),
-                    target_capacity_unit_type: Some(capacity_unit_type.to_string()),
-                }),
+                target_capacity_specification: Some(target_capacity_specification),
                 fulfilled_capacity: Some(fulfilled),
                 fulfilled_on_demand_capacity: Some(fulfilled_on_demand),
                 // "Indicates whether running instances should be terminated when the EC2
@@ -700,6 +625,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 spot_options: Some(spot.options),
                 on_demand_options: Some(on_demand.options),
                 pools: pools.iter().map(|pool| pool.view.clone()).collect(),
+                // The pools the fleet places FURTHER capacity in, and the words every such
+                // allocation decides by: a modification of its size scales it up through the
+                // same pools and the same strategies this create placed its first capacity
+                // through.
+                resolved: resolved.pools,
+                region: region.clone(),
+                spot_allocation_strategy: spot.allocation_strategy,
+                on_demand_allocation_strategy: on_demand.allocation_strategy,
+                instance_tags: instance_tags.clone(),
                 instances: placed.clone(),
             })
             .ok_or_else(|| {
@@ -737,630 +671,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         answer
     }
-}
-
-/// One pool the request described, resolved against the store: the launch its instances are
-/// placed from, what one of them provides, how it is ordered against the other pools, and
-/// the launch template and overrides the fleet reports for it.
-///
-/// A pool is one (launch template, override) pair — "any parameters that you specify
-/// override the same parameters in the launch template"
-/// (`FleetLaunchTemplateConfigRequest$Overrides`) — and a configuration with no overrides is
-/// ONE pool: the template version as it stands.
-#[derive(Debug, Clone)]
-struct ResolvedPool {
-    /// The launch, as the modelled shape every placement of this crate takes.
-    launch: LaunchSpecification,
-    /// "The number of units provided by the specified instance type"
-    /// (`FleetLaunchTemplateOverridesRequest$WeightedCapacity`).
-    weighted_capacity: f64,
-    /// "The priority for the launch template override. The highest priority is launched
-    /// first" (`$Priority`), with the lowest priority there is for a pool that names none.
-    priority: f64,
-    /// "The maximum price per unit hour that you are willing to pay for a Spot Instance"
-    /// (`$MaxPrice`).
-    max_price: Option<String>,
-    /// What the fleet reports about the pool.
-    view: LaunchTemplateAndOverridesResponse,
-}
-
-/// What a request's `LaunchTemplateConfigs` resolved to.
-#[derive(Debug, Clone)]
-struct ResolvedConfigs {
-    /// One pool per (launch template, override) pair, in the order the request gave them.
-    pools: Vec<ResolvedPool>,
-    /// The configurations as the fleet stores and reports them
-    /// (`FleetData$LaunchTemplateConfigs`), with the launch template id and version
-    /// resolved.
-    configs: Vec<FleetLaunchTemplateConfig>,
-}
-
-/// Resolve every pool the request's `LaunchTemplateConfigs` describe, refusing the whole
-/// request for any resource the account cannot resolve.
-///
-/// A launch that names a launch template the account does not hold, a version it does not
-/// have, an AMI it cannot see, a subnet it has none of or a zone the signed Region does not
-/// have describes a launch that could never happen, so it is refused with that resource's
-/// own error code — the answer `RunInstances` gives for the same launch. Nothing is written
-/// here: this runs before the fleet's `DryRun` is answered.
-fn resolve_pools(
-    store: &crate::state::ComAmazonawsEc2Amazonec2State,
-    region: &str,
-    zones: &[crate::state::AvailabilityZoneRecord],
-    configs: &[FleetLaunchTemplateConfigRequest],
-) -> Result<ResolvedConfigs, CreateFleetError> {
-    use crate::scaffolded::Scaffolded;
-    use crate::state::{
-        DEFAULT_FLEET_INSTANCE_WEIGHT, LAUNCH_TEMPLATE_VERSION_DEFAULT,
-        LOWEST_FLEET_OVERRIDE_PRIORITY, LaunchOverrides, availability_zone_of_region,
-        invalid_launch_template_name_not_found, invalid_subnet_id_not_found,
-        launch_from_template_data, launch_template_id_is_well_formed, require_visible_image,
-        resolve_launch_template_version, specified_launch_template_id_is_malformed,
-        validate_hourly_price,
-    };
-
-    let mut pools: Vec<ResolvedPool> = Vec::new();
-    let mut stored: Vec<FleetLaunchTemplateConfig> = Vec::with_capacity(configs.len());
-    for config in configs {
-        // "The launch template to use. You must specify either the launch template ID or
-        // launch template name in the request"
-        // (`FleetLaunchTemplateConfigRequest$LaunchTemplateSpecification`): a configuration
-        // with no template names no launch at all.
-        let Some(specification) = config.launch_template_specification.as_ref() else {
-            return Err(Scaffolded::missing_parameter(
-                "Each launchTemplateConfig must contain the parameter \
-                 launchTemplateSpecification",
-            ));
-        };
-        let template_id = match (
-            specification.launch_template_id.as_deref(),
-            specification.launch_template_name.as_deref(),
-        ) {
-            // "You must specify either the launch template ID or launch template name in the
-            // request" (`$LaunchTemplateSpecification`), so naming both is refused as a
-            // parameter combination and naming neither as a missing parameter.
-            (Some(_), Some(_)) => {
-                return Err(Scaffolded::invalid_parameter_combination(
-                    "Either the launch template ID or the launch template name may be \
-                     specified for a launchTemplateConfig, but not both",
-                ));
-            }
-            (None, None) => {
-                return Err(Scaffolded::missing_parameter(
-                    "Each launchTemplateSpecification must contain either the parameter \
-                     LaunchTemplateId or the parameter LaunchTemplateName",
-                ));
-            }
-            // A launch template id is one the SERVICE minted, so an id this account holds no
-            // template under is not a launch template id at all — the refusal this operation
-            // answers for one, recorded by `ec2.create-fleet-contract`, and the same verdict
-            // the describes of the account's launch templates give an unminted id.
-            (Some(id), None) => {
-                if !launch_template_id_is_well_formed(id)
-                    || !store.launch_templates.contains_key(id)
-                {
-                    return Err(specified_launch_template_id_is_malformed(id));
-                }
-                id.to_string()
-            }
-            (None, Some(name)) => store
-                .launch_template_id_for_name(name)
-                .ok_or_else(invalid_launch_template_name_not_found)?,
-        };
-        let Some(record) = store.launch_templates.get(&template_id) else {
-            return Err(specified_launch_template_id_is_malformed(&template_id));
-        };
-        // "The launch template version number, `$Latest`, or `$Default`"
-        // (`FleetLaunchTemplateSpecificationRequest$Version`): a configuration that names
-        // none launches the template's default version, which is the version a launch with
-        // no version named gets everywhere in this API.
-        let version = specification
-            .version
-            .as_deref()
-            .unwrap_or(LAUNCH_TEMPLATE_VERSION_DEFAULT);
-        let number = resolve_launch_template_version(record, version)?;
-        let Some(data) = record.versions.get(&number).map(|held| held.data.clone()) else {
-            return Err(Scaffolded::internal_error(format!(
-                "launch template '{template_id}' version '{version}' could not be read back"
-            )));
-        };
-        // The template as the fleet reports it: the id and the version the request RESOLVED
-        // to, so a report names the version the instances were launched from rather than the
-        // alias that selected it.
-        let template_view = FleetLaunchTemplateSpecification {
-            launch_template_id: Some(template_id.clone()),
-            launch_template_name: specification.launch_template_name.clone(),
-            version: Some(number.to_string()),
-        };
-
-        let overrides: Vec<Option<&FleetLaunchTemplateOverridesRequest>> =
-            match config.overrides.as_deref() {
-                None | Some([]) => vec![None],
-                Some(entries) => entries.iter().map(Some).collect(),
-            };
-        let mut stored_overrides: Vec<FleetLaunchTemplateOverrides> = Vec::new();
-        for over in overrides {
-            if let Some(over) = over {
-                // "If you specify `InstanceRequirements`, you can't specify `InstanceType`"
-                // (`FleetLaunchTemplateOverridesRequest$InstanceRequirements`): an override
-                // carrying both says which instance type its pool launches twice. Asked
-                // FIRST, through the one place that rule lives, so a request that names both
-                // is told about the combination rather than about the member below.
-                if over.instance_type.is_some() && over.instance_requirements.is_some() {
-                    return Err(crate::state::create_fleet_requirements_with_instance_type());
-                }
-                // The override members this launch path does not apply to the instance it
-                // launches. Refused rather than accepted and dropped: an instance that does
-                // not carry the profile, the metadata options or the volumes the caller
-                // asked for is not the instance the request described.
-                for (member, named) in [
-                    (
-                        "instanceRequirements",
-                        over.instance_requirements.is_some(),
-                    ),
-                    ("blockDeviceMappings", over.block_device_mappings.is_some()),
-                    ("iamInstanceProfile", over.iam_instance_profile.is_some()),
-                    ("metadataOptions", over.metadata_options.is_some()),
-                ] {
-                    if named {
-                        return Err(crate::state::unsupported_operation(format!(
-                            "CreateFleet launches the instances a launch template and the \
-                             instance type, subnet, Availability Zone, key pair and AMI of \
-                             an override describe; the override member '{member}' is not \
-                             one this service applies"
-                        )));
-                    }
-                }
-            }
-
-            // "Either `AvailabilityZone` or `AvailabilityZoneId` must be specified in the
-            // request, but not both" (`$AvailabilityZone`), and the zone has to be one the
-            // signed Region has.
-            // An optional member carrying the EMPTY STRING names no value, so an override that
-            // left either member empty names no zone at all — the pair rule below does not
-            // fire for it, and nothing is resolved for it.
-            let zone = match (
-                over.and_then(|over| over.availability_zone.as_deref())
-                    .filter(|zone_name| !zone_name.is_empty()),
-                over.and_then(|over| over.availability_zone_id.as_deref())
-                    .filter(|zone_id| !zone_id.is_empty()),
-            ) {
-                (Some(_), Some(_)) => {
-                    return Err(Scaffolded::invalid_parameter_combination(
-                        "Either availabilityZone or availabilityZoneId may be specified for \
-                         a launch template override, not both",
-                    ));
-                }
-                (Some(zone_name), None) => Some(availability_zone_of_region(
-                    zones,
-                    region,
-                    "availabilityZone",
-                    zone_name,
-                    |zone| zone.zone_name.as_str(),
-                )?),
-                (None, Some(zone_id)) => Some(availability_zone_of_region(
-                    zones,
-                    region,
-                    "availabilityZoneId",
-                    zone_id,
-                    |zone| zone.zone_id.as_str(),
-                )?),
-                (None, None) => None,
-            };
-            if let Some(subnet_id) = over.and_then(|over| over.subnet_id.as_deref()) {
-                if !store.subnets.contains_key(subnet_id) {
-                    return Err(invalid_subnet_id_not_found(subnet_id));
-                }
-            }
-            let max_price = over.and_then(|over| over.max_price.clone());
-            validate_hourly_price("maxPrice", max_price.as_deref())?;
-
-            // "The ID of the AMI" (`$ImageId`) an override names, falling back to the
-            // template version's own: a pool with no AMI has nothing to launch.
-            let image_id = over
-                .and_then(|over| over.image_id.clone())
-                .or_else(|| data.image_id.clone());
-            let Some(image_id) = image_id else {
-                return Err(Scaffolded::missing_parameter(format!(
-                    "Launch template '{template_id}' names no imageId, so the EC2 Fleet has \
-                     no AMI to launch from"
-                )));
-            };
-            require_visible_image(store, &image_id)?;
-
-            // "If this value is not specified, the default is 1" (`$WeightedCapacity`). A
-            // weight of zero or less would make a pool provide nothing however many
-            // instances it launched, so it is refused rather than letting a fleet ask for an
-            // unbounded number of instances.
-            let weighted_capacity = over
-                .and_then(|over| over.weighted_capacity)
-                .unwrap_or(DEFAULT_FLEET_INSTANCE_WEIGHT);
-            if !weighted_capacity.is_finite() || weighted_capacity <= 0.0 {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Invalid value '{weighted_capacity}' for weightedCapacity. \
-                     It must be the number of units one instance provides"
-                )));
-            }
-            // "Valid values are whole numbers starting at `0`. The lower the number, the
-            // higher the priority. If no number is set, the launch template override has the
-            // lowest priority" (`$Priority`).
-            let priority = match over.and_then(|over| over.priority) {
-                None => LOWEST_FLEET_OVERRIDE_PRIORITY,
-                Some(priority) if priority.is_finite() && priority >= 0.0 => priority,
-                Some(priority) => {
-                    return Err(Scaffolded::invalid_parameter_value(format!(
-                        "Invalid value '{priority}' for priority. \
-                         Valid values are whole numbers starting at 0"
-                    )));
-                }
-            };
-
-            let override_view = FleetLaunchTemplateOverrides {
-                instance_type: over.and_then(|over| over.instance_type.clone()),
-                max_price: max_price.clone(),
-                subnet_id: over.and_then(|over| over.subnet_id.clone()),
-                // The zone the request named, as the Region's own name and id for it, so a
-                // report names one zone the same way however the request spelled it.
-                availability_zone: zone.map(|zone| zone.zone_name.clone()),
-                availability_zone_id: zone.map(|zone| zone.zone_id.clone()),
-                weighted_capacity: Some(weighted_capacity),
-                priority: over.and_then(|over| over.priority),
-                placement: over
-                    .and_then(|over| over.placement.as_ref())
-                    .map(|placement| PlacementResponse {
-                        group_name: placement.group_name.clone(),
-                    }),
-                // Both are refused above, so no pool carries either.
-                instance_requirements: None,
-                block_device_mappings: None,
-                image_id: over.and_then(|over| over.image_id.clone()),
-            };
-            let launch = launch_from_template_data(
-                &data,
-                &LaunchOverrides {
-                    instance_type: over.and_then(|over| over.instance_type.as_deref()),
-                    subnet_id: over.and_then(|over| over.subnet_id.as_deref()),
-                    availability_zone: zone.map(|zone| zone.zone_name.as_str()),
-                    key_name: over.and_then(|over| over.key_name.as_deref()),
-                    image_id: Some(&image_id),
-                },
-            );
-            // The type this pool's instances are PLACED as has to be one the catalog holds.
-            // An override names it on this request, where the model's own value set holds it
-            // to the catalog, but a type the pool took from the template VERSION reached here
-            // without passing it: a template stores launch PARAMETERS, so such a type is a
-            // finding on the write that stored it and a refusal on every placement that tries
-            // to use it — through the one writer of that refusal, which the launch and the
-            // Spot Fleet pools answer from as well, so no fleet reports an instance of a type
-            // that does not exist.
-            if let Some(refusal) =
-                crate::state::unplaceable_instance_type(launch.instance_type.as_deref())
-            {
-                return Err(refusal);
-            }
-            // A configuration that gave no overrides reports none: the pool IS the template
-            // version, so there is nothing an override replaced in it.
-            let reported_override = over.is_some().then(|| override_view.clone());
-            if let Some(reported) = reported_override.clone() {
-                stored_overrides.push(reported);
-            }
-            pools.push(ResolvedPool {
-                launch,
-                weighted_capacity,
-                priority,
-                max_price,
-                view: LaunchTemplateAndOverridesResponse {
-                    launch_template_specification: Some(template_view.clone()),
-                    overrides: reported_override,
-                },
-            });
-        }
-        stored.push(FleetLaunchTemplateConfig {
-            launch_template_specification: Some(template_view),
-            overrides: (!stored_overrides.is_empty()).then_some(stored_overrides),
-        });
-    }
-    Ok(ResolvedConfigs {
-        pools,
-        configs: stored,
-    })
-}
-
-/// The pools `capacity` units of ONE capacity type are placed in, with the number of
-/// instances each places.
-///
-/// `pools` are the resolved pools in the order the capacity type's allocation strategy puts
-/// them in, and `spread` says whether the capacity is spread across all of them or drawn
-/// from the first; the arithmetic is the one allocation of a target capacity across weighted
-/// pools this crate has ([`crate::state::fleet_placement_counts`]). `room` is what this
-/// store can still place, so a target capacity the model leaves unbounded cannot ask for
-/// more instances than there is room for.
-fn pool_placements(
-    pools: &[&ResolvedPool],
-    lifecycle: &str,
-    capacity: f64,
-    spread: bool,
-    room: usize,
-) -> Vec<crate::state::FleetPoolPlacement> {
-    use crate::state::{FleetPoolPlacement, FleetPoolView, fleet_placement_counts};
-
-    let weights: Vec<f64> = pools.iter().map(|pool| pool.weighted_capacity).collect();
-    let counts = fleet_placement_counts(&weights, capacity, spread, room);
-    pools
-        .iter()
-        .zip(counts)
-        .map(|(pool, count)| FleetPoolPlacement {
-            launch: pool.launch.clone(),
-            weighted_capacity: pool.weighted_capacity,
-            priority: pool.priority,
-            max_price: pool.max_price.clone(),
-            view: FleetPoolView {
-                launch_template_and_overrides: Some(pool.view.clone()),
-                lifecycle: lifecycle.to_string(),
-                planned: count,
-            },
-            count,
-        })
-        .collect()
-}
-
-/// A fleet's option structure as it will be STORED, beside the member of the fleet's own
-/// modelled allocation-strategy catalog that structure's strategy names.
-///
-/// The two are kept apart because they answer different questions: the stored structure
-/// carries the token the fleet READS BACK — which may be the Spot Fleet spelling of the
-/// strategy ([`crate::state::fleet_allocation_strategy`]) — while every placement decision
-/// below is made on the modelled word.
-struct ResolvedOptions<T> {
-    /// The option structure the fleet is stored with.
-    options: T,
-    /// The member of the fleet's own modelled catalog the structure's strategy names.
-    allocation_strategy: &'static str,
-}
-
-/// The fleet's Spot configuration as it will be STORED: every word out of its own modelled
-/// catalog, with the documented defaults filled in, so a describe reports the configuration
-/// EC2 read rather than the request's text.
-///
-/// The members `SpotOptionsRequest` documents as "supported only for fleets of type
-/// `instant`" are refused for a fleet of any other type, rather than accepted as a
-/// preference nothing of its kind acts on.
-fn resolved_spot_options(
-    request: Option<&SpotOptionsRequest>,
-    fleet_type: &str,
-) -> Result<ResolvedOptions<SpotOptions>, CreateFleetError> {
-    use crate::scaffolded::Scaffolded;
-    use crate::state::{
-        DEFAULT_SPOT_ALLOCATION_STRATEGY, DEFAULT_SPOT_INSTANCE_POOLS_TO_USE_COUNT,
-        INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE, SPOT_ALLOCATION_STRATEGY_LOWEST_PRICE,
-        fleet_allocation_strategy, modelled_catalog_word, validate_hourly_price,
-    };
-
-    // "Default: `lowest-price`" (`SpotOptionsRequest$AllocationStrategy`), with the token the
-    // fleet reads it back as resolved beside it.
-    let allocation_strategy = fleet_allocation_strategy(
-        request.and_then(|options| options.allocation_strategy.as_deref()),
-        SPOT_ALLOCATION_STRATEGY_VALUES,
-        "spotOptions.allocationStrategy",
-        DEFAULT_SPOT_ALLOCATION_STRATEGY,
-    )?;
-    // "The behavior when a Spot Instance is interrupted. Default: `terminate`"
-    // (`SpotOptionsRequest$InstanceInterruptionBehavior`).
-    let interruption_behavior = modelled_catalog_word(
-        request.and_then(|options| options.instance_interruption_behavior.as_deref()),
-        SPOT_INSTANCE_INTERRUPTION_BEHAVIOR_VALUES,
-        "spotOptions.instanceInterruptionBehavior",
-        Some(INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE),
-    )?;
-    // "The number of Spot pools across which to allocate your target Spot capacity"
-    // (`$InstancePoolsToUseCount`): a count of no pools allocates across nothing.
-    if let Some(count) = request.and_then(|options| options.instance_pools_to_use_count) {
-        if count < 1 {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{count}' for spotOptions.instancePoolsToUseCount. \
-                 It must be at least 1"
-            )));
-        }
-        // "Supported only when Spot `AllocationStrategy` is set to `lowest-price`"
-        // (`$InstancePoolsToUseCount`): every other strategy decides which pools the
-        // capacity is drawn from itself, so a count given beside one is refused rather than
-        // accepted and left unapplied.
-        if allocation_strategy.canonical != SPOT_ALLOCATION_STRATEGY_LOWEST_PRICE {
-            return Err(Scaffolded::invalid_parameter_combination(format!(
-                "spotOptions.instancePoolsToUseCount is supported only when \
-                 spotOptions.allocationStrategy is \
-                 {SPOT_ALLOCATION_STRATEGY_LOWEST_PRICE}"
-            )));
-        }
-    }
-    validate_hourly_price(
-        "spotOptions.maxTotalPrice",
-        request.and_then(|options| options.max_total_price.as_deref()),
-    )?;
-    let single_instance_type = request.and_then(|options| options.single_instance_type);
-    let single_availability_zone = request.and_then(|options| options.single_availability_zone);
-    let min_target_capacity = request.and_then(|options| options.min_target_capacity);
-    instant_only_fleet_options(
-        "spotOptions",
-        fleet_type,
-        single_instance_type,
-        single_availability_zone,
-        min_target_capacity,
-    )?;
-    // "The strategies for managing your Spot Instances that are at an elevated risk of being
-    // interrupted" (`$MaintenanceStrategies`): a preference the fleet keeps, with its one
-    // word read out of the modelled `FleetReplacementStrategy` catalog.
-    let maintenance_strategies = match request.and_then(|options| options.maintenance_strategies.as_ref())
-    {
-        None => None,
-        Some(strategies) => {
-            let rebalance = match strategies.capacity_rebalance.as_ref() {
-                None => None,
-                Some(rebalance) => Some(FleetSpotCapacityRebalance {
-                    replacement_strategy: modelled_catalog_word(
-                        rebalance.replacement_strategy.as_deref(),
-                        FLEET_REPLACEMENT_STRATEGY_VALUES,
-                        "spotOptions.maintenanceStrategies.capacityRebalance.replacementStrategy",
-                        None,
-                    )?
-                    .map(str::to_string),
-                    termination_delay: rebalance.termination_delay,
-                }),
-            };
-            Some(FleetSpotMaintenanceStrategies {
-                capacity_rebalance: rebalance,
-            })
-        }
-    };
-    Ok(ResolvedOptions {
-        options: SpotOptions {
-            allocation_strategy: Some(allocation_strategy.reported.to_string()),
-            maintenance_strategies,
-            instance_interruption_behavior: interruption_behavior.map(str::to_string),
-            // The number of Spot pools the capacity is allocated across, where the strategy
-            // in force allocates across a number of them at all: the count the request
-            // asked for, or the service's own where it asked for none.
-            instance_pools_to_use_count: (allocation_strategy.canonical
-                == SPOT_ALLOCATION_STRATEGY_LOWEST_PRICE)
-                .then(|| {
-                    request
-                        .and_then(|options| options.instance_pools_to_use_count)
-                        .unwrap_or(DEFAULT_SPOT_INSTANCE_POOLS_TO_USE_COUNT)
-                }),
-            single_instance_type,
-            single_availability_zone,
-            min_target_capacity,
-            max_total_price: request.and_then(|options| options.max_total_price.clone()),
-        },
-        allocation_strategy: allocation_strategy.canonical,
-    })
-}
-
-/// The fleet's On-Demand configuration as it will be STORED, on the same contract as
-/// [`resolved_spot_options`].
-fn resolved_on_demand_options(
-    request: Option<&OnDemandOptionsRequest>,
-    fleet_type: &str,
-) -> Result<ResolvedOptions<OnDemandOptions>, CreateFleetError> {
-    use crate::state::{
-        DEFAULT_FLEET_ON_DEMAND_ALLOCATION_STRATEGY, fleet_allocation_strategy,
-        modelled_catalog_word, validate_hourly_price,
-    };
-
-    // "Default: `lowest-price`" (`OnDemandOptionsRequest$AllocationStrategy`), read the same
-    // way the Spot options' own strategy is.
-    let allocation_strategy = fleet_allocation_strategy(
-        request.and_then(|options| options.allocation_strategy.as_deref()),
-        FLEET_ON_DEMAND_ALLOCATION_STRATEGY_VALUES,
-        "onDemandOptions.allocationStrategy",
-        DEFAULT_FLEET_ON_DEMAND_ALLOCATION_STRATEGY,
-    )?;
-    validate_hourly_price(
-        "onDemandOptions.maxTotalPrice",
-        request.and_then(|options| options.max_total_price.as_deref()),
-    )?;
-    let single_instance_type = request.and_then(|options| options.single_instance_type);
-    let single_availability_zone = request.and_then(|options| options.single_availability_zone);
-    let min_target_capacity = request.and_then(|options| options.min_target_capacity);
-    instant_only_fleet_options(
-        "onDemandOptions",
-        fleet_type,
-        single_instance_type,
-        single_availability_zone,
-        min_target_capacity,
-    )?;
-    // "The strategy for using unused Capacity Reservations for fulfilling On-Demand
-    // capacity. Supported only for fleets of type `instant`"
-    // (`OnDemandOptionsRequest$CapacityReservationOptions`), with its one word read out of
-    // the modelled `FleetCapacityReservationUsageStrategy` catalog.
-    let capacity_reservation_options =
-        match request.and_then(|options| options.capacity_reservation_options.as_ref()) {
-            None => None,
-            Some(options) => {
-                if fleet_type != crate::state::FLEET_TYPE_INSTANT {
-                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
-                        format!(
-                            "onDemandOptions.capacityReservationOptions is supported only \
-                             for fleets of type {}",
-                            crate::state::FLEET_TYPE_INSTANT
-                        ),
-                    ));
-                }
-                Some(CapacityReservationOptions {
-                    usage_strategy: modelled_catalog_word(
-                        options.usage_strategy.as_deref(),
-                        FLEET_CAPACITY_RESERVATION_USAGE_STRATEGY_VALUES,
-                        "onDemandOptions.capacityReservationOptions.usageStrategy",
-                        None,
-                    )?
-                    .map(str::to_string),
-                })
-            }
-        };
-    Ok(ResolvedOptions {
-        options: OnDemandOptions {
-            allocation_strategy: Some(allocation_strategy.reported.to_string()),
-            capacity_reservation_options,
-            single_instance_type,
-            single_availability_zone,
-            min_target_capacity,
-            max_total_price: request.and_then(|options| options.max_total_price.clone()),
-        },
-        allocation_strategy: allocation_strategy.canonical,
-    })
-}
-
-/// Hold the three option members both option structures document as "supported only for
-/// fleets of type `instant`" to that rule, and the minimum target capacity to the bound and
-/// the combination its own documentation publishes.
-///
-/// `member` names the option structure the refusal is about, so one rule is stated once for
-/// the Spot and the On-Demand options rather than twice.
-fn instant_only_fleet_options(
-    member: &str,
-    fleet_type: &str,
-    single_instance_type: Option<bool>,
-    single_availability_zone: Option<bool>,
-    min_target_capacity: Option<i32>,
-) -> Result<(), CreateFleetError> {
-    use crate::scaffolded::Scaffolded;
-    use crate::state::{FLEET_TYPE_INSTANT, MAX_FLEET_MIN_TARGET_CAPACITY};
-
-    let instant = fleet_type == FLEET_TYPE_INSTANT;
-    for (named, asked) in [
-        ("singleInstanceType", single_instance_type == Some(true)),
-        (
-            "singleAvailabilityZone",
-            single_availability_zone == Some(true),
-        ),
-        ("minTargetCapacity", min_target_capacity.is_some()),
-    ] {
-        if asked && !instant {
-            return Err(Scaffolded::invalid_parameter_combination(format!(
-                "{member}.{named} is supported only for fleets of type {FLEET_TYPE_INSTANT}"
-            )));
-        }
-    }
-    if let Some(minimum) = min_target_capacity {
-        // "The minimum target capacity … If this minimum capacity isn't reached, no
-        // instances are launched. Constraints: Maximum value of `1000`"
-        // (`SpotOptionsRequest$MinTargetCapacity`).
-        if !(1..=MAX_FLEET_MIN_TARGET_CAPACITY).contains(&minimum) {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{minimum}' for {member}.minTargetCapacity. \
-                 It must be between 1 and {MAX_FLEET_MIN_TARGET_CAPACITY}"
-            )));
-        }
-        // "At least one of the following must be specified: `SingleAvailabilityZone` |
-        // `SingleInstanceType`" (the same sentence on both option structures).
-        if single_instance_type != Some(true) && single_availability_zone != Some(true) {
-            return Err(Scaffolded::invalid_parameter_combination(format!(
-                "{member}.minTargetCapacity requires {member}.singleAvailabilityZone or \
-                 {member}.singleInstanceType"
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// The tags one `CreateFleet` assigns: the fleet's own, and the ones every instance it

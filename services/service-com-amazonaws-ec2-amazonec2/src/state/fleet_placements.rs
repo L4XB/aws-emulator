@@ -179,6 +179,36 @@ pub const MAX_FLEET_INSTANCES: usize = MAX_INSTANCES_PER_RUN as usize;
 /// (`FleetLaunchTemplateConfigRequest$Overrides`).
 pub const MAX_FLEET_POOLS: usize = 300;
 
+/// The most capacity units ONE EC2 Fleet may be asked for in this emulator.
+///
+/// Every member of `TargetCapacitySpecificationRequest` is a plain modelled `Integer` with no
+/// `@range`, and the total is the number every placement this store makes for the fleet is
+/// computed from — so a bound on it is what keeps the work and the memory one call asks for
+/// from being chosen by a caller's integer, exactly as [`MAX_FLEET_POOLS`] bounds the per-pool
+/// work one call asks for.
+///
+/// A chosen ceiling of this store rather than an AWS limit, the same one a Spot Fleet request's
+/// capacity is held to ([`MAX_SPOT_FLEET_TARGET_CAPACITY`]): it is far above the capacity the
+/// instances one fleet may place ([`MAX_FLEET_INSTANCES`]) can provide at any weight a pool
+/// realistically carries, so nothing a caller can usefully ask of this emulator is refused by
+/// it.
+pub const MAX_FLEET_TARGET_CAPACITY: i32 = MAX_SPOT_FLEET_TARGET_CAPACITY;
+
+/// Refuse a capacity a request names above what this store holds one EC2 Fleet to
+/// ([`MAX_FLEET_TARGET_CAPACITY`]), naming the member it was sent under and the value the
+/// request sent — the shape every bound this crate puts on an unbounded modelled `Integer` is
+/// refused with ([`spot_fleet_capacity_above_ceiling`]).
+///
+/// Asked by the create and by the modification BEFORE either reads the store, so a request that
+/// asks for more capacity than this emulator holds one fleet to places nothing and is never
+/// answered for the state of a fleet instead.
+pub fn fleet_capacity_above_ceiling<E>(member: &str, value: i32) -> Scaffolded<E> {
+    Scaffolded::invalid_parameter_value(format!(
+        "Invalid value '{value}' for {member}. This emulator holds one EC2 Fleet to at most \
+         {MAX_FLEET_TARGET_CAPACITY} capacity units"
+    ))
+}
+
 /// The largest minimum target capacity a fleet's Spot or On-Demand options may ask for:
 /// "Constraints: Maximum value of `1000`" (`SpotOptionsRequest$MinTargetCapacity`, and the
 /// same sentence on `OnDemandOptionsRequest$MinTargetCapacity`).
@@ -202,6 +232,11 @@ pub struct FleetPoolView {
     /// [`INSTANCE_LIFECYCLE_ON_DEMAND`], the member of the modelled `InstanceLifecycle`
     /// catalog this pool's capacity type names.
     pub lifecycle: String,
+    /// "The number of units provided by the specified instance type"
+    /// (`FleetLaunchTemplateOverridesRequest$WeightedCapacity`), stored with the pool because
+    /// the capacity the fleet HOLDS is counted over its instances, each providing what one
+    /// instance of its own pool does ([`fleet_held_capacity`]).
+    pub weighted_capacity: f64,
     /// How many instances the fleet asked this pool for, which is the pool's share of the
     /// target capacity ([`fleet_placement_counts`]).
     ///

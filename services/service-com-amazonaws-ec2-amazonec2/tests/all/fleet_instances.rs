@@ -34,10 +34,11 @@ use std::time::{Duration, SystemTime};
 
 use ec2::ops::types::INSTANCE_HEALTH_STATUS_VALUES;
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, FLEET_ACTIVITY_STATUS_FULFILLED, FLEET_ID_PREFIX,
-    FLEET_STATE_ACTIVE, FLEET_TYPE_INSTANT, FLEET_TYPE_MAINTAIN, FLEET_TYPE_VALUES,
-    FleetInstanceRecord, FleetSpec, INSTANCE_HEALTH_HEALTHY, InstanceStateName, MAX_PAGE_SIZE,
-    PendingTransition, TRANSITION_DELAY, fleet_id_is_well_formed,
+    ComAmazonawsEc2Amazonec2State as Ec2State, FLEET_ACTIVITY_STATUS_FULFILLED,
+    FLEET_ID_PREFIX, FLEET_ON_DEMAND_ALLOCATION_STRATEGY_LOWEST_PRICE, FLEET_STATE_ACTIVE,
+    FLEET_TYPE_INSTANT, FLEET_TYPE_MAINTAIN, FLEET_TYPE_VALUES, FleetInstanceRecord, FleetSpec,
+    INSTANCE_HEALTH_HEALTHY, InstanceStateName, MAX_PAGE_SIZE, PendingTransition,
+    SPOT_ALLOCATION_STRATEGY_LOWEST_PRICE, TRANSITION_DELAY, fleet_id_is_well_formed,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -122,6 +123,14 @@ fn seed_fleet(
             spot_options: None,
             on_demand_options: None,
             pools: Vec::new(),
+            // This suite is about the REPORT of the instances a fleet has launched, so it
+            // seeds no pools to place FURTHER capacity from and no Region or tags to place it
+            // with: the fleet it stores has launched everything it is going to.
+            resolved: Vec::new(),
+            region: REGION.to_string(),
+            spot_allocation_strategy: SPOT_ALLOCATION_STRATEGY_LOWEST_PRICE,
+            on_demand_allocation_strategy: FLEET_ON_DEMAND_ALLOCATION_STRATEGY_LOWEST_PRICE,
+            instance_tags: BTreeMap::new(),
             instances,
         })
         .expect("the store must have room for one more fleet")

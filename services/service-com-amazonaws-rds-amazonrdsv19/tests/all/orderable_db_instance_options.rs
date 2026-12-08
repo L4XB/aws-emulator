@@ -45,7 +45,9 @@ const ENGINES: [&str; 7] = [
 /// The serverless CAPACITY class, which has no family-and-size form: a cluster member ordered
 /// with it takes capacity rather than a host of a published size, so it is not offered per
 /// Availability Zone.
-const SERVERLESS_CLASS: &str = "db.serverless";
+///
+/// `pub(crate)` so every suite that reads an option's zones reads the same class name.
+pub(crate) const SERVERLESS_CLASS: &str = "db.serverless";
 
 /// The storage types a MULTI-AZ DB CLUSTER is provisioned on: General Purpose SSD `gp3` and
 /// the two Provisioned IOPS SSD types, as the "Multi-AZ DB cluster deployments" section of the
@@ -83,6 +85,20 @@ pub(crate) fn options(xml: &str) -> Vec<OrderableOption> {
             xml: entry,
         })
         .collect()
+}
+
+/// The Availability Zones an option of `class` reports in `region`: the zones that Region
+/// publishes for a class ordered as a HOST in one of them, and NONE for the serverless
+/// capacity class, which the report offers no zone list for because nothing of it is ordered
+/// per zone.
+///
+/// `pub(crate)` so the suite that spans this rule over several engines, classes and Regions
+/// ([`crate::orderable_option_cluster_engine_member_set`]) states it through this one reader.
+pub(crate) fn zones_of_an_option_in(class: &str, region: &str) -> Vec<String> {
+    match class.eq_ignore_ascii_case(SERVERLESS_CLASS) {
+        true => Vec::new(),
+        false => ::service_common::aws_availability_zones::availability_zones(region),
+    }
 }
 
 /// `DescribeOrderableDBInstanceOptions` with `params`, asserted to answer 200.

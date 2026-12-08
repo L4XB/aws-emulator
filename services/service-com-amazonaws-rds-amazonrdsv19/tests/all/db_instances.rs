@@ -374,6 +374,45 @@ pub(crate) fn subtrees(xml: &str, tag: &str) -> Vec<String> {
         .collect()
 }
 
+/// The member names one element carries, in reported order: the tags nested ONE level inside
+/// the element `subtree`, so a member's own children (a zone's `Name`, a list's `member`) are
+/// not read as members of the element itself.
+///
+/// `pub(crate)` beside the readers above, so a suite that asserts WHICH members a record
+/// carries reads them through this one scanner rather than its own copy of the same walk.
+pub(crate) fn member_names(subtree: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut rest = subtree;
+    while let Some(start) = rest.find('<') {
+        let Some(end) = rest[start..].find('>').map(|at| start + at) else {
+            break;
+        };
+        let tag = &rest[start + 1..end];
+        rest = &rest[end + 1..];
+        if tag.starts_with('?') || tag.starts_with('!') {
+            continue;
+        }
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        let self_closing = tag.ends_with('/');
+        let name = tag
+            .trim_end_matches('/')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
+        if depth == 1 && !name.is_empty() {
+            names.push(name.to_string());
+        }
+        if !self_closing {
+            depth += 1;
+        }
+    }
+    names
+}
+
 /// Whether the `<tag>` subtree `subtree` is the EMPTY element: one that carries no member at
 /// all, which is the form an element identifying nothing takes on the wire —
 /// `<PendingModifiedValues></PendingModifiedValues>` for an instance with nothing pending.

@@ -1689,18 +1689,25 @@ fn supports_kerberos_authentication(engine: &str) -> bool {
 /// Whether an option of `engine` reports the DB engine modes it can be ordered in
 /// (`SupportedEngineModes`, "a list of the supported DB engine modes").
 ///
-/// A DB engine mode is named at the DB CLUSTER's create, and the member that names it is
-/// "Valid for Cluster Type: Aurora DB clusters only"
+/// A DB engine mode is a property of the DB CLUSTER an instance of the engine joins, and the
+/// member that names one at a create is "Valid for Cluster Type: Aurora DB clusters only"
 /// (`smithy_query(query="doc",shape="CreateDBClusterMessage",member="EngineMode")`): an
-/// engine of THIS control plane whose create takes no mode is ordered in none, so an option of
-/// it has no engine mode to report and leaves the member ABSENT — the reading every capability
-/// member of this report gets whose facility the engine publishes no form of
+/// engine of THIS control plane whose DB INSTANCE owns its own storage joins no cluster, is
+/// ordered in no mode, and its options carry no such member at all — the reading every
+/// capability member of this report gets whose facility the engine publishes no form of
 /// (`SupportsStorageAutoscaling` on an engine whose cluster owns the storage is the same
 /// case), rather than reporting a mode of a facility that engine's own control plane has none
-/// of. An engine of ANOTHER control plane answers from its own catalog instead
-/// ([`docdb_modes`]).
+/// of.
+///
+/// The engines of the SIBLING control planes this one door serves (`src/service.rs`) are
+/// cluster engines as well, and the door answers the capability for them too: the recorded
+/// wire of this report for the GRAPH engine carries `SupportedEngineModes` on EVERY option,
+/// naming the one mode that engine's cluster members are ordered with — which is why the
+/// predicate is the one both reports share, and why the value is read from the engine-version
+/// catalogue, so the two reports cannot disagree about the modes a version is offered in. The
+/// DOCUMENT engine answers from its own control plane's catalog instead ([`docdb_modes`]).
 fn offers_a_db_engine_mode(engine: &str) -> bool {
-    crate::state::is_aurora(engine)
+    is_cluster_engine(engine)
 }
 
 /// The capacity modes the DOCUMENT engine's own catalog publishes for an option of it, or

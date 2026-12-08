@@ -12,12 +12,14 @@
 //!    publishes the facility that member names, and carries no such member at all where the
 //!    engine publishes no form of it — the reading `SupportsStorageAutoscaling` already gets
 //!    on an engine whose cluster owns the storage. Two members of the shape are scoped that
-//!    way: a DB engine mode is named at a cluster's create and is "Valid for Cluster Type:
-//!    Aurora DB clusters only" (`CreateDBClusterMessage$EngineMode`), so an option reports
-//!    `SupportedEngineModes` for an Aurora engine of this control plane — and for an engine of
-//!    a SIBLING control plane whose own catalog publishes the capacity mode a cluster member
-//!    of it is ordered in, which the document engine's does; and a DB cluster group takes one
-//!    engine for every member cluster, out of the two `CreateDBClusterGroup$Engine` admits
+//!    way: a DB engine mode is a property of the DB CLUSTER an instance joins and is "Valid
+//!    for Cluster Type: Aurora DB clusters only" (`CreateDBClusterMessage$EngineMode`), so an
+//!    option reports `SupportedEngineModes` for an Aurora engine of this control plane — and
+//!    for the cluster engines of the SIBLING control planes this one door serves, whose
+//!    members are ordered in the one capacity mode their own catalog or their engine-version
+//!    report publishes — while an engine whose DB instance owns its storage reports none; and
+//!    a DB cluster group takes one engine for every member cluster, out of the two
+//!    `CreateDBClusterGroup$Engine` admits
 //!    (`aurora-mysql`, `aurora-postgresql`), so only an Aurora option reports
 //!    `SupportsDBClusterGroup`. The members that are facts about every orderable combination
 //!    are reported either way, which is what keeps this rule from reading as "report less".
@@ -67,7 +69,7 @@ struct PresenceRow {
     class: Option<&'static str>,
     /// Whether an option of this engine reports `SupportedEngineModes` at all: the capacity
     /// mode a cluster member is ordered in, published for the Aurora engines of this control
-    /// plane and by the own catalog of the document engine of a sibling one.
+    /// plane and for the cluster engines of the sibling ones this door serves.
     publishes_engine_modes: bool,
     /// Whether an option of this engine reports `SupportsDBClusterGroup` at all: published
     /// for the Aurora engines and for no other engine this front door serves.
@@ -76,8 +78,8 @@ struct PresenceRow {
 
 /// The rows: both Aurora editions (the engines that publish a DB engine mode and a DB
 /// cluster group), two engines whose DB INSTANCE owns its storage, a core-licensed engine,
-/// and one engine of each sibling control plane this one front door serves — whose own
-/// option shapes declare neither member at all.
+/// and one engine of each sibling control plane this one front door serves — whose cluster
+/// members are ordered in a mode and whose clusters no DB cluster group admits.
 const PRESENCE_ROWS: &[PresenceRow] = &[
     PresenceRow {
         case: "Aurora MySQL on a family-and-size class",
@@ -132,7 +134,7 @@ const PRESENCE_ROWS: &[PresenceRow] = &[
         case: "the graph engine of a sibling control plane",
         engine: "neptune",
         class: None,
-        publishes_engine_modes: false,
+        publishes_engine_modes: true,
         publishes_db_cluster_group: false,
     },
 ];

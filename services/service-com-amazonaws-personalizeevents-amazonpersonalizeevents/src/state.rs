@@ -6,9 +6,12 @@
 //! answers an EMPTY 200 body, so the only things a call can be judged by are what it
 //! PERSISTS here and the status it computes from what is already here. This module is
 //! therefore the whole observable surface of the service, and it also holds the few
-//! rules the five handlers share — the registry lookups, the `properties` JSON rule and
-//! the server-generated event id — so the operation files agree on one implementation
-//! of each instead of carrying five copies that can drift apart.
+//! rules the five handlers share — the registry lookups, the `properties` JSON rule, the
+//! server-generated event id and the whole ingestion pass of each kind of put
+//! ([`put_metadata_records`] for the three metadata puts,
+//! [`ingest_event_stream_records`] for the two event streams) — so the operation files
+//! agree on one implementation of each instead of carrying five copies that can drift
+//! apart.
 //!
 //! ## What is "known"
 //!
@@ -69,6 +72,12 @@ use std::time::SystemTime;
 /// plane recorded with the dataset.
 mod schema;
 
+/// The ingestion pass both event-stream puts share: validate the whole batch, stamp a
+/// generated `eventId` onto a record that omitted one, skip a record the stream already
+/// holds, push the rest.
+mod event_stream;
+
+pub use event_stream::*;
 pub use schema::*;
 
 /// The most event trackers this store holds. Only the registry seam creates one (no

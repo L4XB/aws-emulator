@@ -212,44 +212,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Validate every interaction BEFORE storing any of it: the call has one
-        // status, so a batch carrying one unusable interaction ingests none of it.
-        let mut validated = Vec::with_capacity(input.action_interactions.len());
-        for interaction in &input.action_interactions {
-            let properties = match interaction.properties.as_deref() {
-                Some(raw) => Some(
-                    crate::state::parse_properties("ActionInteraction.properties", raw, true)
-                        .map_err(invalid_input)?,
-                ),
-                None => None,
-            };
-            validated.push((interaction, properties));
-        }
-
-        for (interaction, properties) in validated {
-            let event_id = interaction
-                .event_id
-                .clone()
-                .unwrap_or_else(|| crate::state::generate_event_id(generated_event_ids));
-            if !tracker.claim_action_interaction_event_id(&event_id) {
-                // An interaction this tracker's action-interaction stream already holds
-                // under that id: the first one stands, this one is not a second record.
-                continue;
-            }
-            tracker
-                .push_action_interaction(crate::state::StoredActionInteraction {
-                    event_id,
-                    action_id: interaction.action_id.clone(),
-                    session_id: interaction.session_id.clone(),
-                    user_id: interaction.user_id.clone(),
-                    event_type: interaction.event_type.clone(),
-                    timestamp: interaction.timestamp,
-                    received_at,
-                    recommendation_id: interaction.recommendation_id.clone(),
-                    impression: interaction.impression.clone().unwrap_or_default(),
-                    properties,
-                });
-        }
+        // The same pass `PutEvents` ingests its batch by, over this tracker's
+        // action-interaction stream: `crate::state` holds the one implementation of the
+        // validate-whole-batch, generate-or-reuse-the-id and de-duplicate rules, and
+        // this operation states only what its own stream holds.
+        crate::state::ingest_event_stream_records(
+            tracker,
+            generated_event_ids,
+            &input.action_interactions,
+            |interaction| crate::state::SubmittedEventStreamRecord {
+                event_id: interaction.event_id.as_deref(),
+                properties: interaction.properties.as_deref(),
+            },
+            |interaction, event_id, properties| crate::state::StoredActionInteraction {
+                event_id,
+                action_id: interaction.action_id.clone(),
+                session_id: interaction.session_id.clone(),
+                user_id: interaction.user_id.clone(),
+                event_type: interaction.event_type.clone(),
+                timestamp: interaction.timestamp,
+                received_at,
+                recommendation_id: interaction.recommendation_id.clone(),
+                impression: interaction.impression.clone().unwrap_or_default(),
+                properties,
+            },
+        )
+        .map_err(invalid_input)?;
 
         Ok(PutActionInteractionsOutput)
     }

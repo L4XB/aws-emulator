@@ -3566,6 +3566,290 @@ async fn an_unrecognised_type_name_still_requires_a_value_and_accepts_any() {
 }
 
 // ---------------------------------------------------------------------------
+// ONE ingestion pass, shared by both event streams
+// ---------------------------------------------------------------------------
+
+/// One submitted event-stream record as the ingestion pass itself sees it: the caller's
+/// `eventId` (`None` when the caller omitted one) and the raw `properties` string (`None`
+/// when the record carries none).
+#[derive(Debug, Clone, Copy)]
+struct StreamRecord {
+    event_id: Option<&'static str>,
+    properties: Option<&'static str>,
+}
+
+fn record(event_id: Option<&'static str>, properties: Option<&'static str>) -> StreamRecord {
+    StreamRecord {
+        event_id,
+        properties,
+    }
+}
+
+/// The `properties` member of the record each stream holds, as the model spells the shape
+/// and the member: a value that is not a JSON object is refused against the member it was
+/// submitted in, and that member is the one thing about the refusal that is per stream.
+fn properties_member(route: &str) -> &'static str {
+    match route {
+        "/events" => "Event.properties",
+        "/action-interactions" => "ActionInteraction.properties",
+        other => panic!("no properties member for {other}"),
+    }
+}
+
+/// A request for `route` carrying `batch`, written in the record shape of that route's
+/// stream.
+fn stream_batch_body(route: &str, batch: &[StreamRecord]) -> Value {
+    let records: Vec<Value> = batch
+        .iter()
+        .enumerate()
+        .map(|(index, held)| {
+            let mut extra = serde_json::Map::new();
+            if let Some(event_id) = held.event_id {
+                extra.insert("eventId".to_string(), json!(event_id));
+            }
+            if let Some(properties) = held.properties {
+                extra.insert("properties".to_string(), json!(properties));
+            }
+            let extra = Value::Object(extra);
+            let at = 1_764_000_000.0 + index as f64;
+            match route {
+                "/events" => event("click", at, extra),
+                "/action-interactions" => interaction(&format!("action-{index}"), at, extra),
+                other => panic!("no record builder for {other}"),
+            }
+        })
+        .collect();
+    match route {
+        "/events" => put_events_body("tracker-1", "session-1", records),
+        "/action-interactions" => put_interactions_body("tracker-1", records),
+        other => panic!("no body builder for {other}"),
+    }
+}
+
+/// The event ids the `route` stream of `tracking_id` holds, in ingestion order.
+fn stream_event_ids(emulator: &Emulator, route: &str, tracking_id: &str) -> Vec<String> {
+    match route {
+        "/events" => event_ids(&emulator.stored_events(tracking_id)),
+        "/action-interactions" => emulator
+            .stored_interactions(tracking_id)
+            .iter()
+            .map(|held| held.event_id.clone())
+            .collect(),
+        other => panic!("no stream for {other}"),
+    }
+}
+
+/// What one batch earns from the pass.
+#[derive(Debug)]
+enum Outcome {
+    /// Accepted: the caller's ids, once each in arrival order, plus this many records
+    /// that were stamped with a generated id.
+    Ingested {
+        supplied: Vec<&'static str>,
+        generated: usize,
+    },
+    /// Refused with the service's reserved-keyword sentence for this keyword.
+    ReservedKey(&'static str),
+    /// Refused as a `properties` value that is not a JSON object, named against the
+    /// stream's own member.
+    NotAnObject,
+}
+
+/// RULE: both event streams ingest a batch by ONE pass — the batch is validated whole
+/// before any of it is stored, a record whose caller omitted `eventId` is stamped with a
+/// generated one, and a record whose id its own stream already holds is ingested once —
+/// so the same batch earns the same outcome on either stream, differing only in the
+/// `properties` member a refusal names.
+///
+/// The rows differ along batch size, where an omitted and a repeated id sit, and where in
+/// the batch an unusable `properties` value sits (including in a record the store loop
+/// would have skipped as a repeat, which is still a refusal because validation precedes
+/// every claim).
+#[tokio::test]
+async fn both_event_streams_ingest_a_batch_by_one_pass() {
+    let cases: [(&str, Vec<StreamRecord>, Outcome); 8] = [
+        (
+            "one id, sent once",
+            vec![record(Some("e-1"), None)],
+            Outcome::Ingested {
+                supplied: vec!["e-1"],
+                generated: 0,
+            },
+        ),
+        (
+            "omitted ids around a repeated one",
+            vec![
+                record(Some("e-1"), None),
+                record(None, None),
+                record(Some("e-1"), None),
+                record(None, None),
+            ],
+            Outcome::Ingested {
+                supplied: vec!["e-1"],
+                generated: 2,
+            },
+        ),
+        (
+            "every id omitted, one record carrying properties",
+            vec![
+                record(None, None),
+                record(None, Some(r#"{"numberOfRatings":"12"}"#)),
+                record(None, None),
+            ],
+            Outcome::Ingested {
+                supplied: vec![],
+                generated: 3,
+            },
+        ),
+        (
+            "a full batch of ten, half of them repeats",
+            vec![
+                record(Some("a"), None),
+                record(Some("b"), None),
+                record(Some("c"), None),
+                record(Some("d"), None),
+                record(Some("e"), None),
+                record(Some("a"), None),
+                record(Some("b"), None),
+                record(Some("c"), None),
+                record(Some("d"), None),
+                record(Some("e"), None),
+            ],
+            Outcome::Ingested {
+                supplied: vec!["a", "b", "c", "d", "e"],
+                generated: 0,
+            },
+        ),
+        (
+            "a reserved keyword in the FIRST record of the batch",
+            vec![
+                record(Some("e-1"), Some(r#"{"sessionId":"x"}"#)),
+                record(Some("e-2"), None),
+            ],
+            Outcome::ReservedKey("sessionId"),
+        ),
+        (
+            "a reserved keyword in the LAST record of the batch",
+            vec![
+                record(Some("e-1"), None),
+                record(None, None),
+                record(Some("e-2"), Some(r#"{"IMPRESSION":"x"}"#)),
+            ],
+            Outcome::ReservedKey("impression"),
+        ),
+        (
+            "a reserved keyword in a record the store loop would skip as a repeat",
+            vec![
+                record(Some("e-1"), None),
+                record(Some("e-1"), Some(r#"{"timestamp":"x"}"#)),
+            ],
+            Outcome::ReservedKey("timestamp"),
+        ),
+        (
+            "properties that are not a JSON object",
+            vec![
+                record(None, None),
+                record(Some("e-1"), Some(r#"["numberOfRatings"]"#)),
+            ],
+            Outcome::NotAnObject,
+        ),
+    ];
+
+    for route in EVENT_STREAM_ROUTES {
+        for (label, batch, outcome) in &cases {
+            let case = format!("{route} {label}");
+            // A fresh emulator per row, so the stream holds only this row's batch.
+            let emulator = Emulator::new();
+            emulator.seed_tracker("tracker-1");
+
+            let reply = emulator
+                .post(route, &stream_batch_body(route, batch))
+                .await;
+            let stored = stream_event_ids(&emulator, route, "tracker-1");
+
+            match outcome {
+                Outcome::Ingested {
+                    supplied,
+                    generated,
+                } => {
+                    assert_accepted(&case, &reply);
+                    assert_eq!(
+                        stored.len(),
+                        supplied.len() + generated,
+                        "case {case:?}: expected {} stored records, got {stored:?}",
+                        supplied.len() + generated
+                    );
+                    let held_supplied: Vec<String> = stored
+                        .iter()
+                        .filter(|id| supplied.contains(&id.as_str()))
+                        .cloned()
+                        .collect();
+                    assert_eq!(
+                        held_supplied,
+                        supplied
+                            .iter()
+                            .map(|id| (*id).to_string())
+                            .collect::<Vec<_>>(),
+                        "case {case:?}: expected the caller's ids once each, in arrival \
+                         order, got {stored:?}"
+                    );
+                    let minted: Vec<String> = stored
+                        .iter()
+                        .filter(|id| !supplied.contains(&id.as_str()))
+                        .cloned()
+                        .collect();
+                    assert_eq!(
+                        minted.len(),
+                        *generated,
+                        "case {case:?}: expected {generated} generated ids, got {minted:?}"
+                    );
+                    let mut distinct = minted.clone();
+                    distinct.sort();
+                    distinct.dedup();
+                    assert_eq!(
+                        distinct.len(),
+                        minted.len(),
+                        "case {case:?}: a generated event id must be unique, got {minted:?}"
+                    );
+                    assert!(
+                        minted.iter().all(|id| !id.is_empty() && id.len() <= 256),
+                        "case {case:?}: a generated id must satisfy length 1..256, got \
+                         {minted:?}"
+                    );
+                }
+                Outcome::ReservedKey(reserved) => {
+                    assert_refused(&case, &reply, 400, "InvalidInputException");
+                    let message = refusal_message(&reply);
+                    assert_eq!(
+                        message,
+                        reserved_keyword_message(reserved),
+                        "case {case:?}: both streams state one sentence for a reserved \
+                         keyword, got {message:?}"
+                    );
+                    assert!(
+                        stored.is_empty(),
+                        "case {case:?}: a refused batch stores none of itself, got {stored:?}"
+                    );
+                }
+                Outcome::NotAnObject => {
+                    assert_refused(&case, &reply, 400, "InvalidInputException");
+                    let message = refusal_message(&reply);
+                    assert!(
+                        message.starts_with(properties_member(route)),
+                        "case {case:?}: expected the refusal to name {:?}, got {message:?}",
+                        properties_member(route)
+                    );
+                    assert!(
+                        stored.is_empty(),
+                        "case {case:?}: a refused batch stores none of itself, got {stored:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // A dataset column is judged by its DECLARATION, never by what it is called
 // ---------------------------------------------------------------------------
 

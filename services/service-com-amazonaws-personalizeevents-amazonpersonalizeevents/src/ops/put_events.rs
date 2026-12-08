@@ -210,31 +210,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&input.tracking_id)
             .ok_or_else(|| invalid_input(crate::state::invalid_tracking_id_message()))?;
 
-        // Validate every event BEFORE storing any of it: the call has one status, so a
-        // batch carrying one unusable event ingests none of the batch.
-        let mut validated = Vec::with_capacity(input.event_list.len());
-        for event in &input.event_list {
-            let properties = match event.properties.as_deref() {
-                Some(raw) => Some(
-                    crate::state::parse_properties("Event.properties", raw, true)
-                        .map_err(invalid_input)?,
-                ),
-                None => None,
-            };
-            validated.push((event, properties));
-        }
-
-        for (event, properties) in validated {
-            let event_id = event
-                .event_id
-                .clone()
-                .unwrap_or_else(|| crate::state::generate_event_id(generated_event_ids));
-            if !tracker.claim_event_id(&event_id) {
-                // An event this tracker already holds under that id: the first one
-                // stands, this one is not a second record.
-                continue;
-            }
-            tracker.push_event(crate::state::StoredEvent {
+        // Both event streams ingest a batch by one pass — validate it whole, stamp a
+        // generated id onto a record that omitted one, skip a record the stream already
+        // holds, push the rest — so this operation states only what its own stream holds
+        // and `crate::state` holds that pass.
+        crate::state::ingest_event_stream_records(
+            tracker,
+            generated_event_ids,
+            &input.event_list,
+            |event| crate::state::SubmittedEventStreamRecord {
+                event_id: event.event_id.as_deref(),
+                properties: event.properties.as_deref(),
+            },
+            |event, event_id, properties| crate::state::StoredEvent {
                 event_id,
                 event_type: event.event_type.clone(),
                 sent_at: event.sent_at,
@@ -251,8 +239,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         event_attribution_source: attribution.event_attribution_source.clone(),
                     }
                 }),
-            });
-        }
+            },
+        )
+        .map_err(invalid_input)?;
 
         Ok(PutEventsOutput)
     }

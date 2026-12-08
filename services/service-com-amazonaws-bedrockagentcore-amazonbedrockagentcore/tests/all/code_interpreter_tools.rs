@@ -1267,7 +1267,8 @@ async fn the_whole_store_bounds_every_session_workspace_together() {
 }
 
 /// `executeCode` runs the script when the runtime named is one that runs the language
-/// named, and reports a tool-level failure for a pairing that names no run at all.
+/// named; a pairing that names no run at all — a runtime that does not run that language —
+/// is REFUSED as an argument the tool cannot run with, not answered with a tool result.
 #[tokio::test]
 async fn only_a_runtime_the_engine_serves_runs_the_script() {
     let (router, _engine) = emulator();
@@ -1286,22 +1287,32 @@ async fn only_a_runtime_the_engine_serves_runs_the_script() {
             arguments["runtime"] = json!(runtime);
         }
         let call = invoke(&router, Some(&session), "executeCode", arguments).await;
-        let result = result_event(case, &call);
         if runs {
+            let result = result_event(case, &call);
             assert_eq!(
                 structured(&result, "stdout").as_str(),
                 Some("ok\n"),
                 "case {case:?}: expected the script to run, got {result}"
             );
         } else {
-            assert!(
-                is_error(&result) && structured(&result, "stdout").is_null(),
-                "case {case:?}: expected nothing to have run, got {result}"
+            assert_eq!(
+                call.status, 400,
+                "case {case:?}: expected HTTP 400 for a pairing that names no run, got {} with \
+                 {:?}",
+                call.status,
+                call.json()
             );
-            assert!(
-                text_of(&result).starts_with("Error executing tool executeCode"),
-                "case {case:?}: expected the tool-failure lead-in, got {:?}",
-                text_of(&result)
+            assert_eq!(
+                call.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                call.json()
+            );
+            let message = call.json()["message"].as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                message, "Runtime must be one of [nodejs, deno] for javascript language.",
+                "case {case:?}: expected the refusal to name the runtimes that run the \
+                 language, got {message:?}"
             );
         }
     }

@@ -424,10 +424,11 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                         .ok_or_else(|| {
                             InvokeCodeInterpreterErrorModeled::ResourceNotFoundException(
                                 ResourceNotFoundException {
-                                    message: Some(format!(
-                                        "session {named} not found for code interpreter {}",
-                                        input.code_interpreter_identifier
-                                    )),
+                                    message: Some(
+                                        crate::state::code_interpreter_session_not_found(
+                                            &input.code_interpreter_identifier,
+                                        ),
+                                    ),
                                 },
                             )
                         })?;
@@ -598,7 +599,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         let store = state.lock();
         let session = store
             .code_interpreter_session(code_interpreter_identifier, session_id)
-            .ok_or_else(|| session_gone(code_interpreter_identifier, session_id))?;
+            .ok_or_else(|| session_gone(code_interpreter_identifier))?;
         Ok(tool(session))
     }
 
@@ -616,7 +617,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         let mut store = state.lock();
         let session = store
             .code_interpreter_session_mut(code_interpreter_identifier, session_id)
-            .ok_or_else(|| session_gone(code_interpreter_identifier, session_id))?;
+            .ok_or_else(|| session_gone(code_interpreter_identifier))?;
         Ok(tool(session))
     }
 
@@ -638,7 +639,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         let elsewhere = store.session_bytes_elsewhere(code_interpreter_identifier, session_id);
         let session = store
             .code_interpreter_session_mut(code_interpreter_identifier, session_id)
-            .ok_or_else(|| session_gone(code_interpreter_identifier, session_id))?;
+            .ok_or_else(|| session_gone(code_interpreter_identifier))?;
         Ok(write_files(session, arguments, now, elsewhere))
     }
 
@@ -677,14 +678,21 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 CodeEngine::Python
             }
             LANGUAGE_JAVASCRIPT | crate::state::LANGUAGE_PYTHON => {
-                let named = runtime.unwrap_or_default();
-                return Ok(tool_failed(
-                    "executeCode",
-                    format!(
-                        "the {named} runtime does not run {language}; a runtime names what the \
-                         code of that language runs under"
-                    ),
-                ));
+                // The `runtime` is Some here: a call that named none matched one of the
+                // arms above. A runtime that does not run the language the code is written
+                // in describes no run at all, so the call is REFUSED — an argument the tool
+                // cannot run with — rather than answered with a tool result for work
+                // nothing performed. The sentence names the runtimes that DO run the
+                // language, which is what the caller has to choose between.
+                let runs_it: &[&str] = if language == crate::state::LANGUAGE_PYTHON {
+                    &[crate::state::PYTHON_RUNTIME]
+                } else {
+                    &JAVASCRIPT_RUNTIMES
+                };
+                return Err(tool_argument(format!(
+                    "Runtime must be one of [{}] for {language} language.",
+                    runs_it.join(", ")
+                )));
             }
             other => {
                 return Ok(ToolOutcome::NothingRan(format!(
@@ -709,7 +717,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
             let mut store = state.lock();
             let session = store
                 .code_interpreter_session_mut(code_interpreter_identifier, session_id)
-                .ok_or_else(|| session_gone(code_interpreter_identifier, session_id))?;
+                .ok_or_else(|| session_gone(code_interpreter_identifier))?;
             if arguments.clear_context == Some(true) {
                 session.clear_context();
             }
@@ -900,7 +908,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         let seq = store.next_seq();
         let session = store
             .code_interpreter_session_mut(code_interpreter_identifier, session_id)
-            .ok_or_else(|| session_gone(code_interpreter_identifier, session_id))?;
+            .ok_or_else(|| session_gone(code_interpreter_identifier))?;
         // The tasks one session holds have a ceiling, and a caller chooses how many it
         // submits: a submission the session has no room for is refused in band, exactly as a
         // write a full workspace has no room for is.
@@ -962,10 +970,19 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
             session_id,
             |session| match session.tasks.get_mut(&task_id) {
                 Some(task) => {
-                    // A task that has already reached a terminal status is reported as it
-                    // stands: there is nothing left to cancel.
-                    task.cancel(now);
-                    task_outcome(task, now)
+                    // A task that has already reached a terminal status has nothing left to
+                    // cancel: the call asked for work to be stopped that is already over,
+                    // so it is reported as a tool-level FAILURE rather than answered with
+                    // the task's own report, which would read as a stop that happened.
+                    let status = task.status_as_of(now);
+                    if task.cancel(now) {
+                        task_outcome(task, now)
+                    } else {
+                        tool_failed(
+                            "stopTask",
+                            format!("Task {task_id} is already {status} and cannot be stopped."),
+                        )
+                    }
                 }
                 None => no_such_task("stopTask", &task_id),
             },
@@ -1395,13 +1412,12 @@ impl ToolOutcome {
 
 /// The 404 for a session that is no longer held — a stop that landed between this
 /// call's own steps.
-fn session_gone(
-    code_interpreter_identifier: &str,
-    session_id: &str,
-) -> InvokeCodeInterpreterErrorModeled {
+fn session_gone(code_interpreter_identifier: &str) -> InvokeCodeInterpreterErrorModeled {
+    // The session the call was serving is gone, which is the same condition a `sessionId`
+    // naming no session of this code interpreter is, so it is the same sentence.
     InvokeCodeInterpreterErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!(
-            "session {session_id} not found for code interpreter {code_interpreter_identifier}"
+        message: Some(crate::state::code_interpreter_session_not_found(
+            code_interpreter_identifier,
         )),
     })
 }

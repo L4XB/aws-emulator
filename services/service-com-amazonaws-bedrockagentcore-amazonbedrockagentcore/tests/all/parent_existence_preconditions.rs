@@ -665,15 +665,6 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             harness: false,
         },
         Invocation {
-            case: "InvokeAgentRuntime on a value that is no ARN at all",
-            method: "POST",
-            uri: format!("/runtimes/{}/invocations", label("not-an-arn")),
-            body: Some(json!({"prompt": "hello"})),
-            agent: "not-an-arn",
-            qualifier: "DEFAULT",
-            harness: false,
-        },
-        Invocation {
             case: "StopRuntimeSession on a runtime never created",
             method: "POST",
             uri: format!("/runtimes/{}/stopruntimesession", label(ghost_runtime)),
@@ -758,4 +749,45 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             message(&refused)
         );
     }
+
+    // A value that is no ARN is the runtime's `agentRuntimeId` instead, which names no
+    // account of its own: without the `accountId` the request may state beside it, it
+    // addresses nothing, so it is a refused VALUE rather than an agent that could not be
+    // found.
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://bedrock-agentcore.us-east-1.amazonaws.com/runtimes/{}/invocations",
+            label("not-an-arn")
+        ))
+        .header(
+            "authorization",
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/bedrock-agentcore/\
+             aws4_request, SignedHeaders=host, Signature=0",
+        )
+        .header("content-type", "application/json")
+        .header("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id", session)
+        .body(bytes::Bytes::from(json!({"prompt": "hello"}).to_string()))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let refused: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_eq!(
+        status, 400,
+        "case \"InvokeAgentRuntime on a value that is no ARN at all\": expected HTTP 400, got \
+         {status} with {refused:?}"
+    );
+    assert!(
+        error_code(&refused).ends_with("ValidationException"),
+        "case \"InvokeAgentRuntime on a value that is no ARN at all\": expected a \
+         ValidationException, got {refused:?}"
+    );
+    assert_eq!(
+        message(&refused),
+        "accountID is required when agentRuntimeArn is provided as agentId instead of \
+         agentRuntimeArn",
+        "case \"InvokeAgentRuntime on a value that is no ARN at all\": expected the account \
+         requirement, got {:?}",
+        message(&refused)
+    );
 }

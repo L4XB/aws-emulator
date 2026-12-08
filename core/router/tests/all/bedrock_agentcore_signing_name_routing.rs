@@ -490,7 +490,7 @@ async fn every_agentcore_signed_request_is_dispatched_instead_of_refused_as_ambi
     // modelled `404 ResourceNotFoundException`, and one whose work this emulator cannot do at
     // all — running a container image — answers its modelled `424 RuntimeClientError`; both
     // answers come from the service that owns the route, where the router's refusals do not.
-    let rows: [(&str, &str, String, Value, u16, &str); 9] = [
+    let rows: [(&str, &str, String, Value, u16, &str); 10] = [
         (
             "CreateGateway, the operation this issue was filed on",
             "POST",
@@ -576,9 +576,24 @@ async fn every_agentcore_signed_request_is_dispatched_instead_of_refused_as_ambi
             "RuntimeClientError",
         ),
         (
-            "InvokeAgentRuntime on an agent nothing created",
+            // The label takes the runtime's ARN or its `agentRuntimeId`; an id names no
+            // account of its own, so an id with no `accountId` beside it addresses nothing
+            // and the request is refused as a value rather than as a missing agent. What
+            // this row is about is WHICH service answered, which the modelled refusal shows.
+            "InvokeAgentRuntime on the data plane, addressed by an agent id alone",
             "POST",
             "/runtimes/probe-0123456789/invocations".to_string(),
+            json!({}),
+            400,
+            "ValidationException",
+        ),
+        (
+            "InvokeAgentRuntime on an agent nothing created",
+            "POST",
+            format!(
+                "/runtimes/{}/invocations",
+                label("arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/ghost-0123456789")
+            ),
             json!({}),
             404,
             "ResourceNotFoundException",

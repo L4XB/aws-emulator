@@ -206,6 +206,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than applied to the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                BatchDeleteMemoryRecordsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         let memory_id = crate::state::normalize_memory_id(&input.memory_id);
         let now = ::std::time::SystemTime::now();

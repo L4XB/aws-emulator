@@ -840,31 +840,41 @@ fn collect_strings(value: &Value, into: &mut Vec<String>) {
 async fn an_absent_container_is_refused_with_the_memory_item_sentence() {
     let (engine, router) = emulator_with_engine();
 
-    // A container the control plane created, which took one event, and then deleted: this
-    // plane still holds that session's unit of work, and existence is still the owning
-    // component's answer.
+    // A container the control plane created, which took two events, and then deleted: this
+    // plane still holds those sessions' units of work, and existence is still the owning
+    // component's answer. A `nextToken` its OWN listing issued while it was still held lets
+    // a row resume a page against a container that no longer exists — a token is bound to
+    // the listing that issued it, so only that container's own token resumes it.
     create_memory(&engine, DELETED_MEMORY);
-    let (status, created) = create_event(
-        &router,
-        DELETED_MEMORY,
-        json!({
-            "actorId": "actor-orphan",
-            "sessionId": "session-orphan",
-            "eventTimestamp": 1_762_000_000,
-            "payload": [conversational("USER", "remember this")],
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "the fixture event of the container to be deleted must be created, got {status} \
-         {created}"
+    for session in ["session-orphan", "session-orphan-two"] {
+        let (status, created) = create_event(
+            &router,
+            DELETED_MEMORY,
+            json!({
+                "actorId": "actor-orphan",
+                "sessionId": session,
+                "eventTimestamp": 1_762_000_000,
+                "payload": [conversational("USER", "remember this")],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "the fixture event of the container to be deleted must be created, got {status} \
+             {created}"
+        );
+    }
+    let (_, page) = list_extraction_jobs(&router, DELETED_MEMORY, json!({"maxResults": 1})).await;
+    let resumable = text(&page, "nextToken");
+    assert!(
+        !resumable.is_empty(),
+        "the listing of the container to be deleted must offer a nextToken to resume with, got \
+         {page}"
     );
     delete_memory(&engine, DELETED_MEMORY);
 
-    // A `nextToken` this very operation issued, so a row can resume a page against a
-    // container that does not exist: two sessions make the live container's listing
-    // offer one at `maxResults` 1.
+    // Two sessions of the LIVE container, so the closing check can see that none of the
+    // refusals below touched it.
     for session in ["session-page-one", "session-page-two"] {
         event_id(
             &router,
@@ -875,18 +885,12 @@ async fn an_absent_container_is_refused_with_the_memory_item_sentence() {
         )
         .await;
     }
-    let (_, page) = list_extraction_jobs(&router, MEMORY, json!({"maxResults": 1})).await;
-    let resumable = text(&page, "nextToken");
-    assert!(
-        !resumable.is_empty(),
-        "the live listing must offer a nextToken to resume with, got {page}"
-    );
 
     // Rows: why the container is not held × the form the memory id arrived in × what the
     // request asked for (the whole filter, each published `maxResults` bound — the member
     // is `@range(1..50)`, source: smithy_query query="operation"
     // operation="ListMemoryExtractionJobs" — and a page resumed with a token this
-    // operation issued).
+    // operation issued for that very container).
     let cases: Vec<(&str, &str, Value)> = vec![
         ("never-created", ABSENT_MEMORY, json!({})),
         ("never-created-by-arn", ABSENT_MEMORY_ARN, json!({})),
@@ -911,8 +915,8 @@ async fn an_absent_container_is_refused_with_the_memory_item_sentence() {
             json!({"maxResults": 50}),
         ),
         (
-            "never-created-resuming-a-page-this-operation-issued",
-            ABSENT_MEMORY,
+            "created-then-deleted-resuming-a-page-its-own-listing-issued",
+            DELETED_MEMORY,
             json!({"nextToken": resumable}),
         ),
         ("created-then-deleted", DELETED_MEMORY, json!({})),
@@ -964,17 +968,22 @@ async fn the_memory_item_and_event_surfaces_word_an_absent_container_differently
     let session = "session-contrast";
 
     for memory in [ABSENT_MEMORY, ABSENT_MEMORY_ARN] {
-        for (case, path) in [
+        for (case, path, body) in [
             (
                 "extraction-jobs",
                 format!("/memories/{}/extractionJobs", label(memory)),
+                json!({}),
             ),
             (
+                // A listing of a container's records is SCOPED, so this one states the
+                // namespace it would report from: what is under test is the CONTAINER
+                // sentence, which is reached once the request is one the surface can serve.
                 "memory-records",
                 format!("/memories/{}/memoryRecords", label(memory)),
+                json!({"namespace": "/support/facts/actor-1/"}),
             ),
         ] {
-            let (status, answer) = send(&router, "POST", &path, Some(json!({}))).await;
+            let (status, answer) = send(&router, "POST", &path, Some(body)).await;
             assert_eq!(
                 (status, error_code(&answer)),
                 (404, "ResourceNotFoundException"),

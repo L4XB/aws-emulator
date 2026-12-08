@@ -390,12 +390,12 @@ async fn ingested_content_becomes_a_record_every_memory_record_read_reports() {
         (
             "a template through the actor alone",
             "facts",
-            format!("/semantic/{ACTOR}"),
+            format!("/semantic/{ACTOR}/"),
         ),
         (
             "a template through the actor and the session",
             "turns",
-            format!("/semantic/{ACTOR}/{SESSION}"),
+            format!("/semantic/{ACTOR}/{SESSION}/"),
         ),
     ];
 
@@ -466,11 +466,11 @@ async fn deleting_a_derived_record_removes_it_from_every_read_and_leaves_its_sib
     let rows: [(&str, String); 2] = [
         (
             "a template through the actor alone",
-            format!("/semantic/{ACTOR}"),
+            format!("/semantic/{ACTOR}/"),
         ),
         (
             "a template through the actor and the session",
-            format!("/semantic/{ACTOR}/{SESSION}"),
+            format!("/semantic/{ACTOR}/{SESSION}/"),
         ),
     ];
 

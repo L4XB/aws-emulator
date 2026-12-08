@@ -32,7 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
-use super::harness::{create_memory, label};
+use super::harness::{create_memory_with_strategies, label};
 
 /// A memory id matching `MemoryId`'s pattern
 /// `^(arn:...:memory/)?[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`.
@@ -60,12 +60,21 @@ const RECORD_NOT_FOUND: &str = "Memory record not found";
 /// names no container (`crate::state::MEMORY_ITEM_CONTAINER_NOT_FOUND_MESSAGE`).
 const CONTAINER_NOT_FOUND: &str = "MemoryItem does not exist";
 
+/// The memory strategies the fixture container HAS, which are the only ones an entry of
+/// this suite may name: a create or update entry naming a strategy the container does not
+/// have is reported FAILED rather than applied.
+const FIXTURE_STRATEGIES: [&str; 3] = [
+    "userPreference-abc123",
+    "semantic_strategy-9",
+    "custom_strategy-2",
+];
+
 /// The emulator and the engine its state lives in, with request authentication off so a
 /// test signs nothing. The container this suite writes into is created first, through the
 /// shared inventory the CONTROL plane's `CreateMemory` writes.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    create_memory(&engine, MEMORY);
+    create_memory_with_strategies(&engine, MEMORY, &FIXTURE_STRATEGIES);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(agentcore::EmulatedService::new(Arc::clone(&engine)));
@@ -335,6 +344,29 @@ async fn an_update_writes_the_members_it_states_and_leaves_the_rest() {
             let expected = stated
                 .get(member)
                 .cloned()
+                .map(|stated| {
+                    // A namespace an update states is HELD in the plane's one canonical
+                    // form, exactly as the create that first stored one holds it, so what
+                    // is read back is the wrapped form of what the entry stated.
+                    if member == "namespaces" {
+                        Value::Array(
+                            stated
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|namespace| {
+                                    json!(format!(
+                                        "/{}/",
+                                        namespace.as_str().unwrap_or_default().trim_matches('/')
+                                    ))
+                                })
+                                .collect(),
+                        )
+                    } else {
+                        stated
+                    }
+                })
                 .unwrap_or_else(|| before[member].clone());
             assert_eq!(
                 after[member], expected,

@@ -529,7 +529,11 @@ impl Probe {
                     "POST",
                     &format!("/memories/{}/memoryRecords", label(GHOST_MEMORY)),
                     &[],
-                    Some(json!({"maxResults": 10})),
+                    // A listing of a container's records is SCOPED, so the probe states the
+                    // namespace it would report from: what is under test is the
+                    // authorization decision and then the container lookup, both of which
+                    // are reached only by a request the surface can serve.
+                    Some(json!({"maxResults": 10, "namespace": "/support/facts/actor-1/"})),
                 )
                 .await
             }

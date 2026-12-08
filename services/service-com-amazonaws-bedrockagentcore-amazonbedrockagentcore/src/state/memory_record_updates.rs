@@ -114,7 +114,12 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             record.content = content;
         }
         if let Some(namespaces) = update.namespaces.clone() {
-            record.namespaces = namespaces;
+            // A namespace is held in the plane's one canonical form, whichever spelling
+            // the entry stated it in, exactly as the create that first stored one holds it.
+            record.namespaces = namespaces
+                .iter()
+                .map(|namespace| super::normalized_namespace(namespace))
+                .collect();
         }
         if let Some(memory_strategy_id) = update.memory_strategy_id.clone() {
             record.memory_strategy_id = memory_strategy_id;

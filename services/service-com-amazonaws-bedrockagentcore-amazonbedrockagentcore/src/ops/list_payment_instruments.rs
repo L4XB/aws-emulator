@@ -197,11 +197,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
 
+        // The page this listing issues a token for is the one it computed over THIS
+        // manager, connector and user, so the token is bound to them rather than resuming
+        // at an offset into a differently narrowed list.
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &[
+                &input.payment_manager_arn,
+                input.payment_connector_id.as_deref().unwrap_or_default(),
+                input.user_id.as_deref().unwrap_or_default(),
+            ],
+        );
         let offset = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
                 ListPaymentInstrumentsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
+                    message: crate::state::PAYMENT_PAGE_TOKEN_MESSAGE.to_string(),
                     reason: "CannotParse".to_string(),
                     field_list: None,
                 })
@@ -223,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instruments the manager owns.
         let (payment_instruments, next_token) = crate::state::paginate_with(
             &instruments,
-            PAGE_KIND,
+            &page_kind,
             offset,
             max_results,
             |instrument| instrument.summary(now),

@@ -29,21 +29,13 @@
 use std::cmp::Ordering;
 
 use super::{
-    normalize_memory_id, ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState,
+    normalize_memory_id, normalized_namespace, ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState,
     StoredMemoryRecord,
 };
 use crate::ops::types::{
     MemoryMetadataFilterExpression, MemoryRecordLeftExpression, MemoryRecordMetadataValue,
     MemoryRecordRightExpression, MemoryRecordSummary,
 };
-
-/// The character that separates one level of a namespace from the next.
-///
-/// `Namespace`'s pattern (`^[a-zA-Z0-9/*][a-zA-Z0-9-_/*]*(?::[a-zA-Z0-9-_/*]+)*...$`)
-/// admits `/` inside a level-separated path and `:` between whole paths, and the member
-/// documented "for hierarchical retrievals" is read against that path, so a level boundary
-/// is a `/`.
-const NAMESPACE_SEPARATOR: char = '/';
 
 /// The most metadata filter expressions one request carries.
 ///
@@ -112,24 +104,30 @@ impl StoredMemoryRecord {
     }
 
     /// Whether this record is stored under the namespace `namespace` names exactly.
+    ///
+    /// Both sides are read in the plane's canonical form
+    /// ([`super::normalized_namespace`]), so the comparison is between the two PATHS and
+    /// not between two spellings of one.
     #[must_use]
     pub fn in_namespace(&self, namespace: &str) -> bool {
+        let wanted = normalized_namespace(namespace);
         self.namespaces
             .iter()
-            .any(|stored| stored.as_str() == namespace)
+            .any(|stored| normalized_namespace(stored) == wanted)
     }
 
     /// Whether this record's namespace falls under the hierarchy `path` names: that level
     /// itself, or any level beneath it.
+    ///
+    /// A hierarchy is a PREFIX of a namespace at a level boundary, which is what the
+    /// canonical form makes it: `/support/facts/` is a prefix of `/support/facts/actor-1/`
+    /// and of itself, and of no sibling level (`/support/factsheets/`).
     #[must_use]
     pub fn under_namespace_path(&self, path: &str) -> bool {
-        let parent = path.trim_end_matches(NAMESPACE_SEPARATOR);
-        self.namespaces.iter().any(|stored| {
-            stored.as_str() == parent
-                || stored
-                    .strip_prefix(parent)
-                    .is_some_and(|beneath| beneath.starts_with(NAMESPACE_SEPARATOR))
-        })
+        let parent = normalized_namespace(path);
+        self.namespaces
+            .iter()
+            .any(|stored| normalized_namespace(stored).starts_with(&parent))
     }
 }
 
@@ -138,10 +136,10 @@ impl StoredMemoryRecord {
 ///
 /// Every member is optional on the wire, and an absent one narrows nothing; several
 /// members narrow TOGETHER, so a record is reported only when it satisfies all of them.
-/// The two namespace members are documented as alternatives of one another while the model
-/// marks neither required, so a request that states neither is answered with the
-/// container's records rather than refused: a refusal this service has no recorded wording
-/// for would be a worse answer than the listing the request asked for.
+/// Whether a request that states NEITHER namespace member is served at all is each
+/// operation's own question — the listing refuses one
+/// ([`super::NAMESPACE_SCOPE_REQUIRED_MESSAGE`]) — and the two namespace members are read
+/// here in the plane's canonical form whichever operation states them.
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryRecordSelection<'a> {
     /// The exact namespace a reported record is stored under.
@@ -208,6 +206,50 @@ impl MemoryRecordSelection<'_> {
                 .metadata_filters
                 .iter()
                 .all(|expression| metadata_satisfies(record, expression))
+    }
+
+    /// This selection as the parts a page token of it is bound to
+    /// ([`super::page_scope`]): every criterion that decides WHICH records a page was
+    /// taken from, in a fixed order, so two requests narrowing differently page under
+    /// different tokens and one narrowing identically resumes.
+    ///
+    /// Nothing about a page's SIZE is among them: `maxResults` chooses how much of the
+    /// same list a page carries, not which list it is.
+    #[must_use]
+    pub fn scope_parts(&self) -> Vec<String> {
+        let mut parts = vec![
+            format!("namespace={}", self.namespace.unwrap_or_default()),
+            format!("namespacePath={}", self.namespace_path.unwrap_or_default()),
+            format!("strategy={}", self.memory_strategy_id.unwrap_or_default()),
+        ];
+        for expression in self.metadata_filters {
+            let MemoryMetadataFilterExpression {
+                left: MemoryRecordLeftExpression::metadataKey(key),
+                operator,
+                right,
+            } = expression;
+            let value = match right {
+                Some(MemoryRecordRightExpression::metadataValue(value)) => metadata_value_text(value),
+                None => String::new(),
+            };
+            parts.push(format!("{key} {operator} {value}"));
+        }
+        parts
+    }
+}
+
+/// One metadata value as the text a page token's fingerprint is taken over: the kind of
+/// value and its content, so two values of different kinds that read the same (the number
+/// `1` and the string `1`) are still two values.
+fn metadata_value_text(value: &MemoryRecordMetadataValue) -> String {
+    use MemoryRecordMetadataValue as Value;
+    match value {
+        Value::stringValue(text) => format!("string:{text}"),
+        Value::stringListValue(list) => format!("stringList:{}", list.join("\u{1f}")),
+        Value::numberValue(number) => format!("number:{number}"),
+        Value::dateTimeValue(instant) => {
+            format!("dateTime:{}.{}", instant.secs(), instant.subsec_nanos())
+        }
     }
 }
 

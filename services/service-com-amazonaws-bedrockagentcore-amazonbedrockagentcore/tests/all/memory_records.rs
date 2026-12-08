@@ -49,6 +49,16 @@ const SECONDS_PER_DAY: f64 = 86_400.0;
 /// `memoryStrategyId` (`crate::state::CALLER_MANAGED_MEMORY_STRATEGY_ID`).
 const CALLER_MANAGED_STRATEGY: &str = "CUSTOM";
 
+/// The memory strategies the fixture container HAS, which are the only ones an entry of
+/// this suite may name: `memoryStrategyId` names "the memory strategy that defines how this
+/// memory record is grouped", so an entry naming a strategy the container does not have is
+/// reported FAILED rather than stored.
+const FIXTURE_STRATEGIES: [&str; 3] = [
+    "userPreference-abc123",
+    "semantic_strategy-9",
+    "custom_strategy-2",
+];
+
 /// The emulator, with request authentication off so a test signs nothing.
 ///
 /// The memory container this suite writes records into is created first, through the
@@ -56,7 +66,7 @@ const CALLER_MANAGED_STRATEGY: &str = "CUSTOM";
 /// that was never created is refused.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    super::harness::create_memory(&engine, MEMORY);
+    super::harness::create_memory_with_strategies(&engine, MEMORY, &FIXTURE_STRATEGIES);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(agentcore::EmulatedService::new(engine));
@@ -166,6 +176,26 @@ fn entry(request_identifier: &str, text: &str, namespace: &str) -> Value {
         "content": {"text": text},
         "timestamp": 1_700_000_000,
     })
+}
+
+/// The namespace a path is STORED under: this plane holds a namespace in one canonical
+/// form — the path wrapped in exactly one leading and one trailing `/` — whichever spelling
+/// the entry that wrote it stated, so a read reports the wrapped form of what was sent.
+fn wrapped(namespaces: &Value) -> Value {
+    Value::Array(
+        namespaces
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|namespace| {
+                json!(format!(
+                    "/{}/",
+                    namespace.as_str().unwrap_or_default().trim_matches('/')
+                ))
+            })
+            .collect(),
+    )
 }
 
 /// A record the server reports back, read through `GetMemoryRecord`.
@@ -315,8 +345,10 @@ async fn created_memory_records_round_trip_through_get_memory_record() {
                 record["content"]
             );
             assert_eq!(
-                record["namespaces"], sent["namespaces"],
-                "case {case:?}: expected the stored namespaces back unchanged, got {:?}",
+                record["namespaces"],
+                wrapped(&sent["namespaces"]),
+                "case {case:?}: expected the stored namespaces back in the one canonical form, \
+                 got {:?}",
                 record["namespaces"]
             );
             assert_eq!(
@@ -673,6 +705,11 @@ async fn list_records(router: &MultiServiceRouter, memory: &str, body: Value) ->
     .await
 }
 
+/// The namespace HIERARCHY every fixture record of this suite sits under, which is the
+/// scope a listing states when it narrows by something other than the namespace: a listing
+/// reports the records of one namespace or of one hierarchy, so every request carries one.
+const FIXTURE_HIERARCHY: &str = "support";
+
 /// One `MemoryMetadataFilterExpression`: the metadata key, the relationship, and the
 /// value to compare against (absent for the two operators that take none).
 fn metadata_filter(key: &str, operator: &str, value: Option<Value>) -> Value {
@@ -804,23 +841,36 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
     // (case, the request body, the fixture labels expected back in order)
     let cases: Vec<(&str, Value, Vec<&str>)> = vec![
         (
-            "no filter at all",
+            "no narrowing beyond the hierarchy scope",
             json!({}),
             vec!["root-summary", "preference", "tagged-fact", "travel-fact"],
         ),
         (
             "the exact namespace of one record",
+            json!({"namespace": "/support/facts/actor-1/"}),
+            vec!["travel-fact"],
+        ),
+        (
+            // A listing's `namespace` is a FILTER over the container's records rather than
+            // the address of one, so it selects the same records in whichever spelling of
+            // the path the request states it.
+            "the same namespace written as a bare path",
             json!({"namespace": "support/facts/actor-1"}),
             vec!["travel-fact"],
         ),
         (
+            "the same namespace written with a leading separator only",
+            json!({"namespace": "/support/facts/actor-1"}),
+            vec!["travel-fact"],
+        ),
+        (
             "an exact namespace is not a hierarchy: a parent selects only its own record",
-            json!({"namespace": "support"}),
+            json!({"namespace": "/support/"}),
             vec!["root-summary"],
         ),
         (
             "an exact namespace no record is stored under",
-            json!({"namespace": "support/facts/actor-9"}),
+            json!({"namespace": "/support/facts/actor-9/"}),
             vec![],
         ),
         (
@@ -1006,7 +1056,7 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
         (
             "a namespace and a metadata expression narrow together",
             json!({
-                "namespace": "support/facts/actor-2",
+                "namespace": "/support/facts/actor-2/",
                 "metadataFilters": [metadata_filter("tags", "EXISTS", None)],
             }),
             vec!["tagged-fact"],
@@ -1014,7 +1064,7 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
         (
             "filters that select disjoint records select none",
             json!({
-                "namespace": "support/facts/actor-1",
+                "namespace": "/support/facts/actor-1/",
                 "memoryStrategyId": "userPreference-abc123",
             }),
             vec![],
@@ -1022,6 +1072,13 @@ async fn a_listing_reports_the_records_the_request_s_filters_select() {
     ];
 
     for (case, request, expected) in cases {
+        // Every listing is SCOPED: a request states the exact namespace or the hierarchy it
+        // reports from, so a row that narrows by something else carries the hierarchy every
+        // fixture record sits under and narrows nothing by it.
+        let mut request = request;
+        if request.get("namespace").is_none() && request.get("namespacePath").is_none() {
+            request["namespacePath"] = json!(FIXTURE_HIERARCHY);
+        }
         let (status, listed) = list_records(&router, MEMORY, request.clone()).await;
         assert_eq!(
             status, 200,
@@ -1050,7 +1107,8 @@ async fn a_listed_summary_reports_what_was_stored() {
     let router = emulator();
     let fixture = listed_fixture(&router).await;
 
-    let (status, listed) = list_records(&router, MEMORY, json!({})).await;
+    let (status, listed) =
+        list_records(&router, MEMORY, json!({"namespacePath": FIXTURE_HIERARCHY})).await;
     assert_eq!(
         status, 200,
         "expected HTTP 200 from ListMemoryRecords, got {status} with {listed:?}"
@@ -1114,7 +1172,8 @@ async fn a_listing_pages_over_every_page_size() {
         let mut token = Value::Null;
         let mut pages = 0;
         loop {
-            let mut request = json!({"maxResults": page_size});
+            let mut request =
+                json!({"maxResults": page_size, "namespacePath": FIXTURE_HIERARCHY});
             if let Some(value) = token.as_str() {
                 request["nextToken"] = json!(value);
             }
@@ -1156,7 +1215,12 @@ async fn a_listing_is_scoped_to_its_memory_container() {
     let fixture = listed_fixture(&router).await;
 
     // The ARN spelling of the same container addresses the same records.
-    let (status, listed) = list_records(&router, MEMORY_ARN, json!({})).await;
+    let (status, listed) = list_records(
+        &router,
+        MEMORY_ARN,
+        json!({"namespacePath": FIXTURE_HIERARCHY}),
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case \"the container's ARN spelling\": expected HTTP 200, got {status} with {listed:?}"
@@ -1174,7 +1238,8 @@ async fn a_listing_is_scoped_to_its_memory_container() {
         status, 200,
         "case \"delete one record\": expected HTTP 200, got {status} with {deleted:?}"
     );
-    let (status, listed) = list_records(&router, MEMORY, json!({})).await;
+    let (status, listed) =
+        list_records(&router, MEMORY, json!({"namespacePath": FIXTURE_HIERARCHY})).await;
     assert_eq!(
         status, 200,
         "case \"list after the delete\": expected HTTP 200, got {status} with {listed:?}"
@@ -1198,7 +1263,12 @@ async fn a_listing_is_scoped_to_its_memory_container() {
     let mut empty_router = MultiServiceRouter::new();
     empty_router.set_request_authentication(false);
     empty_router.register_service(agentcore::EmulatedService::new(engine));
-    let (status, listed) = list_records(&empty_router, OTHER_MEMORY, json!({})).await;
+    let (status, listed) = list_records(
+        &empty_router,
+        OTHER_MEMORY,
+        json!({"namespacePath": FIXTURE_HIERARCHY}),
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case \"a container with nothing stored\": expected HTTP 200, got {status} with {listed:?}"
@@ -1211,7 +1281,8 @@ async fn a_listing_is_scoped_to_its_memory_container() {
 
     // A container the account does not hold is refused, with the sentence the memory
     // records API words its container level with.
-    let (status, body) = list_records(&router, OTHER_MEMORY, json!({})).await;
+    let (status, body) =
+        list_records(&router, OTHER_MEMORY, json!({"namespacePath": FIXTURE_HIERARCHY})).await;
     assert_eq!(
         status, 404,
         "case \"a container that was never created\": expected HTTP 404, got {status} with {body:?}"
@@ -1231,36 +1302,65 @@ async fn a_listing_is_scoped_to_its_memory_container() {
 }
 
 /// A listing refuses a request it cannot answer as asked: a `nextToken` it never issued,
-/// and a metadata expression whose operator compares against a value the request did not
-/// give it (`right` is "required for all operators except EXISTS and NOT_EXISTS").
+/// a request that states no namespace scope at all, and a metadata expression whose
+/// operator compares against a value the request did not give it (`right` is "required for
+/// all operators except EXISTS and NOT_EXISTS"). Each is refused with the error class its
+/// own condition carries: a token this listing did not issue is `InvalidInputException`, a
+/// refused value is `ValidationException`.
 #[tokio::test]
 async fn a_listing_refuses_a_request_it_cannot_answer() {
     let router = emulator();
     let _ = listed_fixture(&router).await;
 
     let other_lists_token = aws_smithy_types::base64::encode("events:1");
-    let cases: Vec<(&str, Value)> = vec![
-        ("a token that is not base64", json!({"nextToken": "not a token"})),
-        ("base64 that is not a cursor", json!({"nextToken": "YWJjZGU="})),
+    // (case, the request body, the error code the refusal carries)
+    let cases: Vec<(&str, Value, &str)> = vec![
         (
-            "a token another listing issued",
-            json!({"nextToken": other_lists_token.as_str()}),
+            "a token that is not base64",
+            json!({"namespacePath": FIXTURE_HIERARCHY, "nextToken": "not a token"}),
+            "InvalidInputException",
         ),
         (
+            "base64 that is not a cursor",
+            json!({"namespacePath": FIXTURE_HIERARCHY, "nextToken": "YWJjZGU="}),
+            "InvalidInputException",
+        ),
+        (
+            "a token another listing issued",
+            json!({
+                "namespacePath": FIXTURE_HIERARCHY,
+                "nextToken": other_lists_token.as_str(),
+            }),
+            "InvalidInputException",
+        ),
+        ("no namespace scope at all", json!({}), "ValidationException"),
+        (
             "EQUALS_TO with no value to compare against",
-            json!({"metadataFilters": [metadata_filter("topic", "EQUALS_TO", None)]}),
+            json!({
+                "namespacePath": FIXTURE_HIERARCHY,
+                "metadataFilters": [metadata_filter("topic", "EQUALS_TO", None)],
+            }),
+            "ValidationException",
         ),
         (
             "CONTAINS with no value to compare against",
-            json!({"metadataFilters": [metadata_filter("tags", "CONTAINS", None)]}),
+            json!({
+                "namespacePath": FIXTURE_HIERARCHY,
+                "metadataFilters": [metadata_filter("tags", "CONTAINS", None)],
+            }),
+            "ValidationException",
         ),
         (
             "BEFORE with no value to compare against",
-            json!({"metadataFilters": [metadata_filter("observedAt", "BEFORE", None)]}),
+            json!({
+                "namespacePath": FIXTURE_HIERARCHY,
+                "metadataFilters": [metadata_filter("observedAt", "BEFORE", None)],
+            }),
+            "ValidationException",
         ),
     ];
 
-    for (case, request) in cases {
+    for (case, request, expected_code) in cases {
         let (status, body) = list_records(&router, MEMORY, request).await;
         assert_eq!(
             status, 400,
@@ -1268,8 +1368,8 @@ async fn a_listing_refuses_a_request_it_cannot_answer() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {body:?}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body:?}"
         );
     }
 
@@ -1278,7 +1378,10 @@ async fn a_listing_refuses_a_request_it_cannot_answer() {
         let (status, body) = list_records(
             &router,
             MEMORY,
-            json!({"metadataFilters": [metadata_filter("topic", operator, None)]}),
+            json!({
+                "namespacePath": FIXTURE_HIERARCHY,
+                "metadataFilters": [metadata_filter("topic", operator, None)],
+            }),
         )
         .await;
         assert_eq!(

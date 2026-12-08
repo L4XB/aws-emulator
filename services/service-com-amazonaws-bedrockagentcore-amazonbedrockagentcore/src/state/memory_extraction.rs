@@ -66,8 +66,8 @@ use ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontro
 use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::EMULATED_COMPLETION_FLOOR;
 
 use super::{
-    extraction_job_id, mint_memory_record_id, normalize_memory_id, record_expires_at,
-    ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState, StoredMemoryRecord,
+    extraction_job_id, mint_memory_record_id, normalize_memory_id, normalized_namespace,
+    record_expires_at, ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState, StoredMemoryRecord,
 };
 use crate::ops::types::{Content, IngestPayloadType, MemoryContent, PayloadType};
 
@@ -504,8 +504,10 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                     // No batch entry asked for this record, so it tracks none.
                     request_identifier: None,
                     // `MemoryRecordSummary$namespaces` is `@length(max: 1)`, so a record
-                    // is stored under the ONE namespace the template resolved to.
-                    namespaces: vec![namespace],
+                    // is stored under the ONE namespace the template resolved to — held in
+                    // the plane's canonical form, as every stored namespace is, so a
+                    // derived record is read under the same namespaces a created one is.
+                    namespaces: vec![normalized_namespace(&namespace)],
                     content: MemoryContent::Text(text.clone()),
                     memory_strategy_id: strategy.strategy_id.clone(),
                     timestamp: latest_timestamp,

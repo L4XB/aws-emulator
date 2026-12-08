@@ -204,6 +204,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                GetMemoryRecordErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
+        // The namespace a read is SCOPED by is a stored key, so it is taken only in the one
+        // form this plane holds a namespace in.
+        if let Some(message) = crate::state::namespace_scope_refusal(input.namespace.as_deref()) {
+            return Err(
+                GetMemoryRecordErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         let memory_id = crate::state::normalize_memory_id(&input.memory_id);
         // The extraction the clock has already made due is materialised before any record
@@ -218,10 +245,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is gone whether or not anybody reads it, so it is not reported back.
         store.expire_memory_records(now);
 
-        // `namespace` is not a lookup key here: the model documents it as the value IAM
-        // condition key authorization reads, which the gate above took it as, and the
-        // record is addressed by its `memoryRecordId` alone.
-        match store.memory_record(&memory_id, &input.memory_record_id) {
+        // A read addresses ONE record of ONE namespace: the `namespace` the request carries
+        // SCOPES it, so a record the named namespace does not hold is not addressed by this
+        // request — a sibling namespace and the parent hierarchy of the one it is stored
+        // under both report the record as not found. A read naming no namespace addresses
+        // the record by its id alone.
+        match store
+            .memory_record(&memory_id, &input.memory_record_id)
+            .filter(|record| {
+                input
+                    .namespace
+                    .as_deref()
+                    .is_none_or(|namespace| record.in_namespace(namespace))
+            })
+        {
             Some(record) => Ok(GetMemoryRecordOutput {
                 memory_record: record.to_memory_record(),
             }),

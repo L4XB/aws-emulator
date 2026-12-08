@@ -47,12 +47,18 @@ const OTHER_MEMORY: &str = "absent-memory-9876543210";
 /// How close a reported `score` has to be to the share the rule computes.
 const SCORE_TOLERANCE: f64 = 1e-9;
 
+/// The memory strategies the fixture container HAS, which are the only ones an entry of
+/// this suite may name: `memoryStrategyId` names "the memory strategy that defines how this
+/// memory record is grouped", so an entry naming a strategy the container does not have is
+/// reported FAILED rather than stored.
+const FIXTURE_STRATEGIES: [&str; 1] = ["userPreference-abc123"];
+
 /// The emulator, with request authentication off so a test signs nothing, and the memory
 /// container this suite searches already created through the shared inventory the CONTROL
 /// plane's `CreateMemory` writes.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    super::harness::create_memory(&engine, MEMORY);
+    super::harness::create_memory_with_strategies(&engine, MEMORY, &FIXTURE_STRATEGIES);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(agentcore::EmulatedService::new(engine));
@@ -468,12 +474,20 @@ async fn a_search_narrows_by_the_scope_the_request_asks_for() {
         ),
         (
             "the exact namespace of one record",
+            json!({"namespace": "/support/facts/actor-1/"}),
+            vec!["window-seat"],
+        ),
+        (
+            // A search's `namespace` is a FILTER over the container's records rather than
+            // the address of one, so it selects the same records in whichever spelling of
+            // the path the request states it.
+            "the same namespace written as a bare path",
             json!({"namespace": "support/facts/actor-1"}),
             vec!["window-seat"],
         ),
         (
             "the exact namespace of another record",
-            json!({"namespace": "support/preferences/actor-1"}),
+            json!({"namespace": "/support/preferences/actor-1/"}),
             vec!["aisle-seat"],
         ),
         (
@@ -516,13 +530,13 @@ async fn a_search_narrows_by_the_scope_the_request_asks_for() {
         ),
         (
             "a scope no record satisfies",
-            json!({"namespace": "support/facts/actor-9"}),
+            json!({"namespace": "/support/facts/actor-9/"}),
             vec![],
         ),
         (
             "filters that select disjoint records select none",
             json!({
-                "namespace": "support/facts/actor-1",
+                "namespace": "/support/facts/actor-1/",
                 "memoryStrategyId": "userPreference-abc123",
             }),
             vec![],
@@ -704,7 +718,9 @@ async fn a_search_is_scoped_to_its_memory_container() {
 /// modelled `searchQuery` ceiling of 10000 characters, and the distinct-term count that
 /// length implies), and a metadata expression whose operator compares against a value the
 /// request did not give it (`right` is "required for all operators except EXISTS and
-/// NOT_EXISTS").
+/// NOT_EXISTS"). Each is refused with the error class its own condition carries: a token
+/// this search did not issue is `InvalidInputException`, a refused value is
+/// `ValidationException`.
 #[tokio::test]
 async fn a_search_refuses_a_request_it_cannot_answer() {
     let router = emulator();
@@ -715,41 +731,52 @@ async fn a_search_refuses_a_request_it_cannot_answer() {
     // (`@length(min: 1, max: 10000)`), which is the ceiling on the query text this plane
     // reads at all.
     let oversized: String = "a".repeat(10_001);
-    let cases: Vec<(&str, &str, Value)> = vec![
+    let cases: Vec<(&str, &str, Value, &str)> = vec![
         (
             "a token that is not base64",
             "window seats",
             json!({"nextToken": "not a token"}),
+            "InvalidInputException",
         ),
         (
             "base64 that is not a cursor",
             "window seats",
             json!({"nextToken": "YWJjZGU="}),
+            "InvalidInputException",
         ),
         (
             "a token the plain listing issued",
             "window seats",
             json!({"nextToken": listing_token.as_str()}),
+            "InvalidInputException",
         ),
         (
             "EQUALS_TO with no value to compare against",
             "window seats",
             json!({"metadataFilters": [metadata_filter("topic", "EQUALS_TO", None)]}),
+            "ValidationException",
         ),
         (
             "CONTAINS with no value to compare against",
             "window seats",
             json!({"metadataFilters": [metadata_filter("topic", "CONTAINS", None)]}),
+            "ValidationException",
         ),
         (
             "BEFORE with no value to compare against",
             "window seats",
             json!({"metadataFilters": [metadata_filter("observedAt", "BEFORE", None)]}),
+            "ValidationException",
         ),
-        ("a query past the length the plane reads", &oversized, json!({})),
+        (
+            "a query past the length the plane reads",
+            &oversized,
+            json!({}),
+            "ValidationException",
+        ),
     ];
 
-    for (case, query, extra) in cases {
+    for (case, query, extra, expected_code) in cases {
         let (status, body) = retrieve(&router, MEMORY, search(query, extra)).await;
         assert_eq!(
             status, 400,
@@ -758,8 +785,8 @@ async fn a_search_refuses_a_request_it_cannot_answer() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {body:?}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body:?}"
         );
     }
 
@@ -794,9 +821,10 @@ async fn a_search_refuses_a_request_it_cannot_answer() {
 #[tokio::test]
 async fn a_search_reports_every_record_just_written_to_the_namespace() {
     let router = emulator();
-    // A namespace of this suite's own, so the records below are the whole scope. Their texts
-    // share no term with one another, which is what a client's own notes look like.
-    let namespace = "fresh/facts/actor-7";
+    // A namespace of this suite's own, in the one form this plane holds a namespace in, so
+    // the records below are the whole scope. Their texts share no term with one another,
+    // which is what a client's own notes look like.
+    let namespace = "/fresh/facts/actor-7/";
     let written: Vec<(&str, &str)> = vec![
         ("first", "the parcel weighs eleven kilograms"),
         ("second", "delivery is expected on tuesday morning"),

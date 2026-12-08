@@ -171,6 +171,39 @@ fn on_branch(event: &StoredEvent, scope: &HashSet<&str>) -> bool {
     scope.contains(event.branch_name())
 }
 
+/// The CRITERIA one listing selected its events by, as the parts its page token is bound
+/// to.
+///
+/// A token is only meaningful for an otherwise identical request, so the parts are
+/// everything about this request that decides WHICH events the page was taken from: the
+/// branch the filter asked for and whether it widened to the parent branches, then each
+/// metadata expression in the order the request stated it, written as `key operator value`.
+/// Nothing about the page's SIZE is among them — `maxResults` chooses how much of the same
+/// list a page carries, not which list it is.
+fn filter_scope(filter: Option<&FilterInput>) -> Vec<String> {
+    let Some(filter) = filter else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    if let Some(branch) = filter.branch.as_ref() {
+        parts.push(format!(
+            "branch={} parents={}",
+            branch.name, branch.include_parent_branches
+        ));
+    }
+    for expression in filter.event_metadata.as_deref().unwrap_or(&[]) {
+        let LeftExpression::metadataKey(key) = &expression.left;
+        let value = match &expression.right {
+            Some(RightExpression::metadataValue(MetadataValue::stringValue(value))) => {
+                value.as_str()
+            }
+            None => "",
+        };
+        parts.push(format!("{key} {} {value}", expression.operator));
+    }
+    parts
+}
+
 /// Refuse an `eventMetadata` expression the model admits but that cannot be evaluated:
 /// `EQUALS_TO` has nothing to compare against without its right operand, which the
 /// model leaves optional because `EXISTS` / `NOT_EXISTS` take none.
@@ -298,15 +331,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The page this listing issues a token for is the one it computed over THESE
+        // inputs: the session the events were read from, which the token's kind carries,
+        // and the criteria that selected them ([`filter_scope`]), which it carries as its
+        // own part. So a caller that pages on and changes its filter is told THAT, and a
+        // token this listing never issued is told apart from it.
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &[
+                &crate::state::normalize_memory_id(&input.memory_id),
+                &input.actor_id,
+                &input.session_id,
+            ],
+        );
+        let criteria = filter_scope(input.filter.as_ref());
+        let criteria: Vec<&str> = criteria.iter().map(String::as_str).collect();
         let offset = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListEventsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
+            Some(token) => {
+                match crate::state::presented_page_token(&page_kind, &criteria, token) {
+                    crate::state::PresentedPageToken::Resumes(offset) => offset,
+                    crate::state::PresentedPageToken::OtherCriteria => {
+                        return Err(ListEventsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: crate::state::EVENT_PAGE_TOKEN_FILTER_MISMATCH_MESSAGE
+                                    .to_string(),
+                                reason: crate::service::validation::FIELD_VALIDATION_FAILED
+                                    .to_string(),
+                                field_list: None,
+                            },
+                        )
+                        .into())
+                    }
+                    crate::state::PresentedPageToken::Unissued => {
+                        return Err(ListEventsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
+                                reason: "CannotParse".to_string(),
+                                field_list: None,
+                            },
+                        )
+                        .into())
+                    }
+                }
+            }
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
@@ -356,6 +424,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(ListEventsErrorModeled::ValidationException(ValidationException {
+                message,
+                reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            })
+            .into());
+        }
 
         let store = state.lock();
         // A SESSION and an ACTOR are not addressable resources in this plane: both are
@@ -391,10 +472,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         selected.sort_by_key(|event| std::cmp::Reverse(event.order_key()));
 
         // Rendered page-first: only the events of this page are cloned into the
-        // response, however many the session holds.
+        // response, however many the session holds. The token it issues is coded under the
+        // same kind-and-criteria pairing a presented one was read against.
         let (events, next_token) = crate::state::paginate_with(
             &selected,
-            PAGE_KIND,
+            &crate::state::criteria_page_kind(&page_kind, &criteria),
             offset,
             max_results,
             |event| event.to_event(input.include_payloads),

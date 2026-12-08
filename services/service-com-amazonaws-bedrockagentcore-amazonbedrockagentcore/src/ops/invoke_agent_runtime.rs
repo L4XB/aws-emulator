@@ -314,6 +314,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.agent_runtime_arn)
             .map_err(InvokeAgentRuntimeErrorModeled::AccessDeniedException)?;
 
+        // WHAT the label addresses is next, ahead of the lookup: it is either the runtime's
+        // ARN or its `agentRuntimeId`, and an id names no account of its own — so a label
+        // that is no ARN, with no `accountId` beside it, addresses nothing and is a refused
+        // value rather than an agent that could not be found.
+        if let Some(message) = crate::state::agent_runtime_target_refusal(
+            &input.agent_runtime_arn,
+            input.account_id.as_deref(),
+        ) {
+            return Err(
+                InvokeAgentRuntimeErrorModeled::ValidationException(ValidationException {
+                    message: message.to_string(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
+
         // The endpoint this invocation is addressed to, read off the component that owns
         // agent runtimes: a payload cannot be handed to an agent that does not exist, and
         // an alias naming no endpoint on one addresses nothing either.
@@ -462,6 +480,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::AgentRunFailure::Stopped(reason) => runtime_client_error(reason),
             crate::state::AgentRunFailure::NotRun(reason) => internal(reason),
         })?;
+        // The agent answered, and what it answered with is a FAILURE of its own: a status
+        // outside the 2xx class is the agent reporting that it could not serve the
+        // invocation, so the caller is told the agent failed — the modelled
+        // `RuntimeClientError`, naming the status the agent answered with — rather than
+        // being handed that status as the invocation's own answer. The lines the agent
+        // wrote are already where its logs are read, which is what the sentence points at.
+        if let Some(message) = crate::state::runtime_answer_refusal(answered.status) {
+            return Err(runtime_client_error(message).into());
+        }
 
         Ok(InvokeAgentRuntimeOutput {
             // The session the invocation ran in, which a later call addresses it by.

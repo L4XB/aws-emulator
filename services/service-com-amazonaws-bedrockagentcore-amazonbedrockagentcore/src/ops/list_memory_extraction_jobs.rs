@@ -183,11 +183,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The page this listing issues a token for is the one it computed over THIS
+        // container and THIS filter, so the token is bound to them rather than resuming at
+        // an offset into a differently narrowed list.
+        let filter = input.filter.clone().unwrap_or_default();
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &[
+                &crate::state::normalize_memory_id(&input.memory_id),
+                filter.strategy_id.as_deref().unwrap_or_default(),
+                filter.session_id.as_deref().unwrap_or_default(),
+                filter.actor_id.as_deref().unwrap_or_default(),
+                filter.status.as_deref().unwrap_or_default(),
+            ],
+        );
         let offset = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
                 ListMemoryExtractionJobsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
+                    message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
                     reason: "CannotParse".to_string(),
                     field_list: None,
                 })
@@ -217,6 +231,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                ListMemoryExtractionJobsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         // The extraction the clock has already made due is materialised before the units
         // are composed: a unit is eligible to be STARTED exactly while no extraction has
@@ -239,7 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let (jobs, next_token) =
-            crate::state::paginate_with(&jobs, PAGE_KIND, offset, max_results, Clone::clone);
+            crate::state::paginate_with(&jobs, &page_kind, offset, max_results, Clone::clone);
 
         Ok(ListMemoryExtractionJobsOutput { jobs, next_token })
     }

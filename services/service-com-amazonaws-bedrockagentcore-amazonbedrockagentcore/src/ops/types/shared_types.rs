@@ -698,6 +698,9 @@ pub enum RecordExpirySpecification {
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#MemoryRecordOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct MemoryRecordOutput {
+    // `memoryRecordId` is `@required` on the shape, so every outcome carries it; an entry a
+    // batch create refused has no record to name, and carries it EMPTY (the generated shape
+    // cannot omit a member the model requires).
     pub memory_record_id: String,
     pub status: String,
     pub request_identifier: Option<String>,

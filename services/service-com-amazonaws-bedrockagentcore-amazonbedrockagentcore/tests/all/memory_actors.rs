@@ -487,6 +487,10 @@ async fn a_token_from_elsewhere_is_refused() {
         "case the sessions page: expected a nextToken to borrow, got {sessions:?}"
     );
 
+    // A token another paginated listing issued belongs to that list, not this one, and
+    // neither does a token that decodes to nothing: `ListActors` models
+    // `InvalidInputException` for a `nextToken` it did not issue, which is the error class
+    // and the sentence AWS publishes for this listing.
     for (case, token) in [
         ("a token from the sessions listing", foreign.as_str()),
         ("a token that decodes to nothing", "not-a-token"),
@@ -499,8 +503,13 @@ async fn a_token_from_elsewhere_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {body:?}"
+            "InvalidInputException",
+            "case {case:?}: expected InvalidInputException, got {body:?}"
+        );
+        assert_eq!(
+            body["message"], "Invalid next token",
+            "case {case:?}: expected this listing's own sentence, got {:?}",
+            body["message"]
         );
     }
 }

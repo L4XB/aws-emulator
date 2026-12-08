@@ -231,6 +231,23 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         )
         .map_err(InvokeAgentRuntimeCommandErrorModeled::AccessDeniedException)?;
 
+        // WHAT the label addresses is next, ahead of the lookup: it is either the runtime's
+        // ARN or its `agentRuntimeId`, and an id names no account of its own — so a label
+        // that is no ARN, with no `accountId` beside it, addresses nothing and is a refused
+        // value rather than an agent that could not be found.
+        if let Some(message) = crate::state::agent_runtime_target_refusal(
+            &input.agent_runtime_arn,
+            input.account_id.as_deref(),
+        ) {
+            return Err(InvokeAgentRuntimeCommandErrorModeled::ValidationException(
+                ValidationException {
+                    message: message.to_string(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                },
+            ));
+        }
+
         // The endpoint this command is addressed to, read off the component that owns agent
         // runtimes: a command cannot be performed on an agent that does not exist, and an
         // alias naming no endpoint on one addresses nothing either.

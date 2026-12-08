@@ -70,6 +70,67 @@ pub fn runtime_session_not_found(runtime_session_id: &str, agent_runtime_arn: &s
     )
 }
 
+/// How AWS words an invocation whose agent answered with a failure of its OWN: the status
+/// the agent's response carried, and where to read what it wrote.
+///
+/// Fixed text around the one variable part, which is the agent's own status code — not the
+/// invocation's, and not the identifier the request named.
+#[must_use]
+pub fn runtime_answered_error(status: u16) -> String {
+    format!(
+        "Received error ({status}) from runtime. Please check your CloudWatch logs for more \
+         information."
+    )
+}
+
+/// The refusal an invocation earns for the answer its agent gave, and `None` for an answer
+/// the invocation reports as its own.
+///
+/// An agent serves an invocation over HTTP, so the status it answers with is its verdict on
+/// that invocation: a 2xx is an answer the caller is handed (with the agent's own status on
+/// the response, which `statusCode` is bound to), and anything else is the agent reporting
+/// that it could not serve the call — which the caller is told as the modelled
+/// `RuntimeClientError` rather than being handed as the invocation's own answer.
+#[must_use]
+pub fn runtime_answer_refusal(status: u16) -> Option<String> {
+    (!(200..300).contains(&status)).then(|| runtime_answered_error(status))
+}
+
+/// How AWS refuses a runtime call whose `agentRuntimeArn` label is not an ARN and whose
+/// request names no account for the agent id it carries instead.
+///
+/// The label takes either the runtime's ARN or its `agentRuntimeId`; an id names no account
+/// of its own, so the `accountId` query is what says whose runtime it is, and a request that
+/// states neither addresses nothing. Fixed text: it names no value the request carried.
+pub const AGENT_ID_WITHOUT_ACCOUNT: &str =
+    "accountID is required when agentRuntimeArn is provided as agentId instead of \
+     agentRuntimeArn";
+
+/// The refusal a runtime call earns for the value its `agentRuntimeArn` label carries, and
+/// `None` for a value that addresses a runtime.
+///
+/// `InvokeAgentRuntime$agentRuntimeArn` targets a plain `String` with no `@pattern` (source:
+/// smithy_query query="operation" operation="InvokeAgentRuntime"), so the request boundary
+/// applies no form to it and the form is this plane's to read: a well-formed ARN addresses
+/// the runtime it names, and any other value is the `agentRuntimeId` alone, which addresses
+/// one only together with the `accountId` the request states ([`AGENT_ID_WITHOUT_ACCOUNT`]).
+/// RECORDED: a label that is no ARN, with no `accountId` beside it, is refused
+/// `ValidationException` while a well-formed ARN naming no runtime is the
+/// `ResourceNotFoundException` [`runtime_endpoint_not_found`] words.
+#[must_use]
+pub fn agent_runtime_target_refusal(
+    agent_runtime_arn: &str,
+    account_id: Option<&str>,
+) -> Option<&'static str> {
+    if ::service_common::arn::parse(agent_runtime_arn).is_some() {
+        return None;
+    }
+    account_id
+        .filter(|account| !account.is_empty())
+        .is_none()
+        .then_some(AGENT_ID_WITHOUT_ACCOUNT)
+}
+
 /// The sentence a call is refused with when the component that owns agent runtimes cannot
 /// be reached, which is this emulator's fault and not the request's.
 pub const RUNTIME_STORE_UNAVAILABLE: &str =
@@ -128,14 +189,21 @@ pub fn resolve_runtime_endpoint<Eng: Send + Sync + 'static>(
             agent_runtime_arn,
         ))
     };
-    // The `agentRuntimeArn` label addresses one runtime of one account: the id is the
-    // resource field of an `AgentRuntimeArn`, and a value that is no such ARN names no
-    // runtime at all.
-    let Some(agent_runtime_id) =
-        ::service_common::arn::resource_id_of_type(agent_runtime_arn, RUNTIME_ARN_RESOURCE)
-            .filter(|id| !id.is_empty())
-    else {
-        return Err(missing());
+    // The `agentRuntimeArn` label addresses one runtime: an ARN names it by its resource
+    // field, and any other value is the `agentRuntimeId` itself — which addresses a runtime
+    // of the account the request's own `accountId` names, checked by the caller before this
+    // ([`agent_runtime_target_refusal`]).
+    let addressed_by_arn = ::service_common::arn::parse(agent_runtime_arn).is_some();
+    let agent_runtime_id = if addressed_by_arn {
+        let Some(id) =
+            ::service_common::arn::resource_id_of_type(agent_runtime_arn, RUNTIME_ARN_RESOURCE)
+                .filter(|id| !id.is_empty())
+        else {
+            return Err(missing());
+        };
+        id
+    } else {
+        agent_runtime_arn
     };
     let Some(control) = control_plane::state::service_state(engine) else {
         return Err(RuntimeEndpointUnavailable::StoreUnavailable(
@@ -163,8 +231,10 @@ pub fn resolve_runtime_endpoint<Eng: Send + Sync + 'static>(
         return Err(missing());
     };
     // A runtime whose ARN names another account's runtime is not this account's, however
-    // well-formed the value is: the stored runtime's own ARN is the one that addresses it.
-    if runtime.agent_runtime_arn != agent_runtime_arn {
+    // well-formed the value is: the stored runtime's own ARN is the one that addresses it. A
+    // request that named the runtime by ID addressed it by that id alone, so there is no
+    // second spelling to agree with.
+    if addressed_by_arn && runtime.agent_runtime_arn != agent_runtime_arn {
         return Err(missing());
     }
     if !runtime.endpoints.contains_key(&endpoint_name) {
@@ -353,6 +423,79 @@ mod tests {
                 held, expected,
                 "case {case:?}: expected held={expected}, got {held}"
             );
+        }
+    }
+
+    /// RULE: the status an agent answers with decides whether the invocation reports its
+    /// answer or the agent's failure — every 2xx is an answer, everything else is the
+    /// modelled runtime-client failure naming that status.
+    #[test]
+    fn only_a_two_hundred_class_answer_is_the_invocations_own() {
+        // (case, the status the agent answered with, whether it is an answer)
+        let rows: [(&str, u16, bool); 9] = [
+            ("the bottom of the 2xx class", 200, true),
+            ("a 2xx with no content", 204, true),
+            ("the top of the 2xx class", 299, true),
+            ("below the class", 199, false),
+            ("a redirect", 302, false),
+            ("a request the agent refused", 400, false),
+            ("the recorded unprocessable answer", 422, false),
+            ("the agent's own server error", 500, false),
+            ("the agent reporting itself unavailable", 503, false),
+        ];
+        for (case, status, answered) in rows {
+            let refusal = runtime_answer_refusal(status);
+            assert_eq!(
+                refusal.is_none(),
+                answered,
+                "case {case:?} ({status}): expected answered={answered}, got {refusal:?}"
+            );
+            if let Some(message) = refusal {
+                assert_eq!(
+                    message,
+                    format!(
+                        "Received error ({status}) from runtime. Please check your CloudWatch \
+                         logs for more information."
+                    ),
+                    "case {case:?} ({status}): expected the sentence to name the agent's own \
+                     status, got {message:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the `agentRuntimeArn` label takes the runtime's ARN or its `agentRuntimeId`,
+    /// and an id addresses a runtime only together with the account the request names.
+    #[test]
+    fn an_agent_id_addresses_a_runtime_only_with_an_account() {
+        const ARN: &str =
+            "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/demo-1a2b3c4d5e";
+        // (case, the label the request carried, the account it named, whether it is refused)
+        let rows: [(&str, &str, Option<&str>, bool); 5] = [
+            ("an ARN, with no account named", ARN, None, false),
+            ("an ARN, with an account named too", ARN, Some("000000000000"), false),
+            (
+                "an agent id and an account",
+                "demo-1a2b3c4d5e",
+                Some("000000000000"),
+                false,
+            ),
+            ("an agent id and no account", "demo-1a2b3c4d5e", None, true),
+            ("an agent id and an empty account", "demo-1a2b3c4d5e", Some(""), true),
+        ];
+        for (case, spelled, account, refused) in rows {
+            let refusal = agent_runtime_target_refusal(spelled, account);
+            assert_eq!(
+                refusal.is_some(),
+                refused,
+                "case {case:?}: expected refused={refused}, got {refusal:?}"
+            );
+            if let Some(message) = refusal {
+                assert_eq!(
+                    message, AGENT_ID_WITHOUT_ACCOUNT,
+                    "case {case:?}: expected the account requirement, got {message:?}"
+                );
+            }
         }
     }
 }

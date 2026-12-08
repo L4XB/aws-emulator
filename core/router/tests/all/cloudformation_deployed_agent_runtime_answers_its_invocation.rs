@@ -1073,11 +1073,14 @@ async fn an_invocation_with_no_answer_from_the_deployment_is_refused_as_modelled
     }
 }
 
-/// RULE: the status the deployed code answered its invocation with is the invocation's own
-/// status, and the body is still that code's — the answer is passed through rather than
-/// restated by this emulator.
+/// RULE: the status the deployed code answered its invocation with decides what the caller
+/// is told: a 2xx is the invocation's own status, with that code's body passed through
+/// unrestated, and anything else is the agent reporting that it could NOT serve the
+/// invocation — surfaced as the modelled `RuntimeClientError` (424) naming the status the
+/// agent answered with, rather than handed back as the invocation's own answer. RECORDED: an
+/// agent's own 4xx reaches the caller as that error, not as the agent's status.
 #[tokio::test]
-async fn the_status_the_deployed_code_answered_is_the_invocations_own() {
+async fn the_status_the_deployed_code_answered_decides_what_the_caller_is_told() {
     let router = build_router();
     let case = "an agent whose handler answers a non-success status";
     create_bucket(&router, case).await;
@@ -1104,15 +1107,20 @@ async fn the_status_the_deployed_code_answered_is_the_invocations_own() {
     .await;
     let answered_text = answered.text();
     assert_eq!(
-        answered.status, 503,
-        "case {case:?}: expected the status the deployed code answered, got {} with \
-         {answered_text:?}",
+        (answered.status, answered.error_code().as_str()),
+        (424, "RuntimeClientError"),
+        "case {case:?}: expected the agent's own failure to surface as the modelled \
+         RuntimeClientError, got {} with {answered_text:?}",
         answered.status
     );
     let document: Value = serde_json::from_slice(&answered.body).unwrap_or(Value::Null);
     assert_eq!(
-        document,
-        json!({"error": "this agent is not ready"}),
-        "case {case:?}: expected the body the deployed code wrote, got {answered_text:?}"
+        document["message"].as_str(),
+        Some(
+            "Received error (503) from runtime. Please check your CloudWatch logs for more \
+             information."
+        ),
+        "case {case:?}: expected the sentence that names the status the agent answered, got \
+         {answered_text:?}"
     );
 }

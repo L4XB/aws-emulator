@@ -236,16 +236,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                RetrieveMemoryRecordsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
-        };
         // `@range(1..100)` on both members is refused at the boundary; the clamps keep this
         // arithmetic total rather than restating that refusal.
         let top_k = input.search_criteria.top_k.clamp(1, 100) as usize;
@@ -276,6 +266,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 field_list: None,
             })
         })?;
+
+        // The page this search issues a token for is the one it computed over THIS
+        // container, THIS selection and THIS query, so the token is bound to them: a caller
+        // that pages on and searches for something else is refused rather than served a
+        // page computed for the search it no longer asks for.
+        let mut scope = vec![
+            crate::state::normalize_memory_id(&input.memory_id),
+            format!("query={}", input.search_criteria.search_query),
+        ];
+        scope.extend(selection.scope_parts());
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &scope.iter().map(String::as_str).collect::<Vec<&str>>(),
+        );
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
+                RetrieveMemoryRecordsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: crate::state::MEMORY_RECORD_PAGE_TOKEN_MESSAGE.to_string(),
+                })
+            })?,
+        };
 
         // The QUERY is the caller's, and the ranking reads the container's records against
         // it, so its size is bounded BEFORE any work proportional to it runs — and before
@@ -308,6 +320,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                RetrieveMemoryRecordsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         // The extraction the clock has already made due is materialised before the search
         // ranks anything, so a search sees the records a listing would. The strategies come
@@ -332,7 +359,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Rendered page-first: only the records of this page are cloned into the response,
         // however many the ranking holds.
         let (memory_record_summaries, next_token) =
-            crate::state::paginate_with(&ranked, PAGE_KIND, offset, page_size, |scored| {
+            crate::state::paginate_with(&ranked, &page_kind, offset, page_size, |scored| {
                 scored.to_summary()
             });
 

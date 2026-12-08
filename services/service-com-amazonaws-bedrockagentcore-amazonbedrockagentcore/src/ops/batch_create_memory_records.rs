@@ -240,12 +240,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than written into the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                BatchCreateMemoryRecordsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         // The extraction the clock has already made due is materialised before this batch
         // reads or writes anything, so the container a replayed token is answered from
         // holds what it holds. The strategies come from the CONTROL plane that owns them,
         // read and released before this store is taken.
         let strategies = crate::state::memory_extraction_strategies(&*self.engine, &input.memory_id);
+        // WHICH strategies this container has is also what an entry naming one is resolved
+        // against, and that is every strategy it still holds rather than only the ones
+        // extraction runs under — read off the same owner, and released before this store
+        // is taken.
+        let strategy_ids = crate::state::memory_strategy_ids(&*self.engine, &input.memory_id)
+            .ok_or_else(|| {
+                BatchCreateMemoryRecordsErrorModeled::ServiceException(ServiceException {
+                    message: "the shared engine does not carry the AgentCore control plane's \
+                              state"
+                        .to_string(),
+                })
+            })?;
         let mut store = state.lock();
         store.settle_long_term_extraction(&memory_id, &strategies, now);
         // A record expiry is a time-to-live, so records the clock has already run out on
@@ -284,13 +311,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             expiry_duration_days.map(|days| crate::state::record_expires_at(created_at, days));
 
         let mut stored = Vec::with_capacity(input.records.len());
+        let mut failed_records: Vec<MemoryRecordOutput> = Vec::new();
+        // The identifiers the entries already taken were tracked by, so the FIRST entry
+        // carrying one is stored and every later repeat of it is refused.
+        let mut identifiers_taken: ::std::collections::HashSet<String> =
+            ::std::collections::HashSet::new();
         for record in &input.records {
+            // One outcome per entry: an entry this container cannot take is reported under
+            // `failedRecords` and stored nowhere, while the entries beside it are stored.
+            if let Some(refusal) = crate::state::memory_record_create_refusal(
+                record,
+                &memory_id,
+                &strategy_ids,
+                &identifiers_taken,
+            ) {
+                failed_records.push(crate::state::memory_record_create_failed_outcome(
+                    &record.request_identifier,
+                    &refusal,
+                ));
+                continue;
+            }
+            identifiers_taken.insert(record.request_identifier.clone());
             let seq = store.next_seq();
             stored.push(crate::state::StoredMemoryRecord {
                 memory_record_id: crate::state::mint_memory_record_id(created_at, seq),
                 memory_id: memory_id.clone(),
                 request_identifier: Some(record.request_identifier.clone()),
-                namespaces: record.namespaces.clone(),
+                // A namespace is held in the plane's one canonical form, whichever
+                // spelling the entry stated it in, so a record written under a path is
+                // read back under that path's one namespace.
+                namespaces: record
+                    .namespaces
+                    .iter()
+                    .map(|namespace| crate::state::normalized_namespace(namespace))
+                    .collect(),
                 content: record.content.clone(),
                 memory_strategy_id: record.memory_strategy_id.clone().unwrap_or_else(|| {
                     crate::state::CALLER_MANAGED_MEMORY_STRATEGY_ID.to_string()
@@ -305,10 +359,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Built from what is about to be stored, so the response and the store cannot
-        // disagree. Every record that reached this handler satisfied the modelled
-        // constraints the request walk enforces and is stored, so this emulator fails
-        // none of them: `failedRecords` is the channel for a record the service could
-        // not write, and nothing here could not be written.
+        // disagree: every entry reported under `successfulRecords` is one this call wrote,
+        // and every entry reported under `failedRecords` was written nowhere. A request
+        // whose every entry was refused is still answered, with no successful record.
         let successful_records = stored.iter().map(|record| record.to_output()).collect();
         // `insert_memory_records` registers the memory container — created through the
         // CONTROL plane, a different service — and holds every bound the store declares,
@@ -317,7 +370,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(BatchCreateMemoryRecordsOutput {
             successful_records,
-            failed_records: Vec::new(),
+            failed_records,
         })
     }
 }

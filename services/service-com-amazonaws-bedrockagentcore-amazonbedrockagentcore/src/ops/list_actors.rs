@@ -182,13 +182,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The page this listing issues a token for is the one it computed over THIS
+        // container, so the token is bound to it: a token from another container's listing
+        // resumes nothing here.
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &[&crate::state::normalize_memory_id(&input.memory_id)],
+        );
         let offset = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListActorsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
+                ListActorsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: crate::state::MEMORY_INDEX_PAGE_TOKEN_MESSAGE.to_string(),
                 })
             })?,
         };
@@ -221,6 +226,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(ListActorsErrorModeled::ValidationException(ValidationException {
+                message,
+                reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            })
+            .into());
+        }
 
         let store = state.lock();
         // Every actor the container holds, however it came into being (an event written
@@ -236,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // actors the container holds.
         let (actor_summaries, next_token) = crate::state::paginate_with(
             &actor_ids,
-            PAGE_KIND,
+            &page_kind,
             offset,
             max_results,
             |actor_id| ActorSummary {

@@ -222,26 +222,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListMemoryRecordsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
-                })
-            })?,
-        };
-        // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
-        // total rather than restating that refusal.
-        let max_results = input.max_results.clamp(1, 100) as usize;
-
         let selection = MemoryRecordSelection {
             namespace: input.namespace.as_deref(),
             namespace_path: input.namespace_path.as_deref(),
             memory_strategy_id: input.memory_strategy_id.as_deref(),
             metadata_filters: input.metadata_filters.as_deref().unwrap_or(&[]),
         };
+        // A listing of a container's records is SCOPED: it reports the records of one
+        // namespace or of one hierarchy, so a request that names neither is refused rather
+        // than answered with everything the container holds.
+        if selection.namespace.is_none() && selection.namespace_path.is_none() {
+            return Err(ListMemoryRecordsErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::NAMESPACE_SCOPE_REQUIRED_MESSAGE.to_string(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
         // A selection that cannot be evaluated as asked is refused whether or not the
         // container holds any record.
         selection.checked().map_err(|message| {
@@ -251,6 +250,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 field_list: None,
             })
         })?;
+
+        // The page this listing issues a token for is the one it computed over THIS
+        // container and THIS selection, so the token is bound to both: a caller that pages
+        // on and narrows differently is refused rather than served a page computed for the
+        // selection it no longer asks for.
+        let mut scope = vec![crate::state::normalize_memory_id(&input.memory_id)];
+        scope.extend(selection.scope_parts());
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &scope.iter().map(String::as_str).collect::<Vec<&str>>(),
+        );
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
+                ListMemoryRecordsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: crate::state::MEMORY_RECORD_PAGE_TOKEN_MESSAGE.to_string(),
+                })
+            })?,
+        };
+        // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
+        // total rather than restating that refusal.
+        let max_results = input.max_results.clamp(1, 100) as usize;
 
         // The OUTERMOST step of this path is the memory container, which is created
         // through the CONTROL plane: whether the account holds one is resolved against the
@@ -270,6 +291,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                ListMemoryRecordsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         // Long-term extraction is work the service owes after a container accepts a
         // message, so the records it has already made due exist whether or not anybody
@@ -289,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Rendered page-first: only the records of this page are cloned into the response,
         // however many the container holds.
         let (memory_record_summaries, next_token) =
-            crate::state::paginate_with(&selected, PAGE_KIND, offset, max_results, |record| {
+            crate::state::paginate_with(&selected, &page_kind, offset, max_results, |record| {
                 record.to_summary()
             });
 

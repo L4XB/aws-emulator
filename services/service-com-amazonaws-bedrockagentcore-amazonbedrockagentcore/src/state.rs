@@ -272,6 +272,23 @@ pub use extraction_jobs::*;
 mod memory_extraction;
 pub use memory_extraction::*;
 
+/// WHERE an ARN-spelled identifier's resource lives against where this endpoint is:
+/// [`arn_outside_endpoint_refusal`], the refusal a `memoryId` naming another Region or
+/// another partition earns.
+mod resource_scope;
+pub use resource_scope::*;
+
+/// PAGE TOKENS: [`page_scope`], what a `nextToken` is bound to, and the sentence each
+/// paginated surface refuses one it did not issue with.
+mod page_tokens;
+pub use page_tokens::*;
+
+/// The FORM a namespace of that plane is held and addressed in: [`normalized_namespace`],
+/// the one canonical spelling a stored namespace carries, and
+/// [`namespace_scope_refusal`], the refusal a request scoping by any other spelling earns.
+mod memory_namespaces;
+pub use memory_namespaces::*;
+
 /// The query side of the long-term memory RECORD plane: [`MemoryRecordSelection`], the
 /// namespace, strategy and metadata narrowing a listing of a container's records applies,
 /// and the order it reports them in.
@@ -283,6 +300,11 @@ pub use memory_record_queries::*;
 /// the score a search reports it with.
 mod memory_record_relevance;
 pub use memory_record_relevance::*;
+
+/// The CREATE side of that same plane: [`memory_record_create_refusal`], which entries of a
+/// batch create the container cannot take, and the per-entry outcome each one earns.
+mod memory_record_creates;
+pub use memory_record_creates::*;
 
 /// The UPDATE side of that same plane: [`RecordExpiryUpdate`], the record expiry one batch
 /// update applies, and how one stored record takes the attributes an update entry carries.
@@ -623,6 +645,20 @@ pub fn session_already_terminated(session_id: &str) -> String {
 /// run in — not a state the caller can resolve and retry.
 pub fn code_interpreter_session_not_active(session_id: &str) -> String {
     format!("Code interpreter session {session_id} is not active")
+}
+
+/// How AWS words the `ResourceNotFoundException` a tool invocation gets when the
+/// `sessionId` it names is not a session of the code interpreter it addressed: the code
+/// interpreter the request named, and nothing of the session.
+///
+/// Fixed text around the one variable part, which is the `codeInterpreterIdentifier` from
+/// the request. The session id is deliberately NOT in it: a session id a caller presents
+/// that addresses nothing is not echoed back.
+///
+/// One sentence for every caller that cannot resolve a session of a code interpreter, so
+/// two of them cannot word the same condition differently.
+pub fn code_interpreter_session_not_found(code_interpreter_identifier: &str) -> String {
+    format!("Session not found for code interpreter: {code_interpreter_identifier}")
 }
 
 /// Per-service state for com-amazonaws-bedrockagentcore-amazonbedrockagentcore. A handler reaches it through [`service_state`].
@@ -2588,17 +2624,25 @@ pub fn mint_named_resource_id(name: &str, created_at: SystemTime, seq: u64) -> S
 
 /// Mint a `memoryRecordId` for a record created at `created_at`.
 ///
-/// `MemoryRecordId`'s pattern is `^mem-[a-zA-Z0-9-_]*$` with length 40..50, so the id is
-/// the prefix the shape fixes followed by the record's creation instant in epoch
-/// milliseconds and the engine-wide sequence, both in lowercase hex (44 characters in
-/// all), which keeps two records minted inside the same millisecond apart. The instant
-/// comes from the batch that is writing the record, so an id cannot disagree with the
-/// `createdAt` reported beside it.
+/// `MemoryRecordId` is `@length(40..50)` with the pattern `^mem-[a-zA-Z0-9-_]*$`, and AWS
+/// mints the prefix the shape fixes followed by a lowercase UUID — 40 characters in all,
+/// the shortest id the shape admits. The UUID's layout is this tree's one rendering of
+/// sixteen bytes in that form ([`::service_common::uuid_from_random_bytes`]), so nothing
+/// here spells out group boundaries or version bits.
+///
+/// The sixteen bytes are the record's creation instant in epoch milliseconds and the
+/// engine-wide sequence, so two records minted inside the same millisecond differ and no id
+/// repeats; the instant comes from the batch that is writing the record, so an id cannot
+/// disagree with the `createdAt` reported beside it. The id is OPAQUE — the sequence is not
+/// readable off it, because the layout mixes the bytes it is rendered from.
 pub fn mint_memory_record_id(created_at: ::aws_smithy_types::DateTime, seq: u64) -> String {
     let millis = created_at
         .to_millis()
         .map_or(0, |millis| u64::try_from(millis).unwrap_or(0));
-    format!("mem-{millis:016x}{seq:024x}")
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&millis.to_be_bytes());
+    bytes[8..].copy_from_slice(&seq.to_be_bytes());
+    format!("mem-{}", ::service_common::uuid_from_random_bytes(bytes))
 }
 
 /// Mint an id for a session shape whose pattern is `^[0-9a-zA-Z]{1,40}$` —
@@ -2627,19 +2671,21 @@ pub fn mint_code_interpreter_session_id(seq: u64) -> String {
 ///
 /// The token is base64 (`aws_smithy_types::base64`, the codec the protocols already
 /// use) over `"<kind>:<offset>"`: opaque to a caller, and tied to the list it came
-/// from, so a token minted by one listing cannot silently resume another. It carries
-/// the POSITION only, not the request that produced it, so a caller that changes the
-/// other inputs between pages (a different `filter`, say) resumes at that offset into
-/// the newly described list — the same contract AWS documents for a pagination token,
-/// which is only meaningful for an otherwise identical request. An offset past the end
-/// of the list is a page with nothing on it and no further token, which is what a
-/// caller resuming a list that has since shrunk should see.
+/// from, so a token minted by one listing cannot silently resume another. `kind` is the
+/// listing it belongs to — the operation's own, bound to the selection the page was
+/// computed over ([`page_scope`]) — so a caller that changes what it asked for between
+/// pages presents a token of another kind, which that operation refuses rather than
+/// resuming at an offset into a list it never described. An offset past the end of the
+/// list is a page with nothing on it and no further token, which is what a caller resuming
+/// a list that has since shrunk should see.
 pub fn encode_next_token(kind: &str, offset: usize) -> String {
     ::aws_smithy_types::base64::encode(format!("{kind}:{offset}"))
 }
 
 /// Decode a `nextToken` minted by [`encode_next_token`] for `kind`, or `None` when
-/// it is not one (which a handler answers with a `ValidationException`).
+/// it is not one — a token this operation never issued, or one issued for another
+/// selection — which a handler answers with the refusal its own surface publishes
+/// ([`page_tokens`]).
 pub fn decode_next_token(kind: &str, token: &str) -> Option<usize> {
     let raw = ::aws_smithy_types::base64::decode(token).ok()?;
     let text = String::from_utf8(raw).ok()?;

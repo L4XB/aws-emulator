@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
-use super::harness::{create_memory, delete_memory, label};
+use super::harness::{create_memory, create_memory_with_strategies, delete_memory, label};
 
 /// The error code every refusal under test carries.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
@@ -90,7 +90,13 @@ const GHOST_MEMORY_ARN: &str =
 /// The namespace the fixture records are written under, and the one a refusal under test
 /// may carry on the optional `namespace` query (`Namespace`, pattern
 /// `^[a-zA-Z0-9/*][a-zA-Z0-9-_/*]*(?::[a-zA-Z0-9-_/*]+)*[a-zA-Z0-9-_/*]*$`).
-const NAMESPACE: &str = "support/facts/actor-1";
+const NAMESPACE: &str = "/support/facts/actor-1/";
+
+/// The memory strategy a row of this suite's batch creates names, which the container it is
+/// replayed into therefore has: `memoryStrategyId` names "the memory strategy that defines
+/// how this memory record is grouped", so an entry naming a strategy the container does not
+/// have is reported FAILED rather than stored.
+const FIXTURE_STRATEGIES: [&str; 1] = ["semanticMemoryStrategy"];
 
 /// The emulator with request authentication off, plus the two containers this suite starts
 /// from: both are created through the shared inventory the CONTROL plane's `CreateMemory`
@@ -214,9 +220,10 @@ impl Op {
     fn body(self, namespace: Option<&str>, request_identifier: &str) -> Option<Value> {
         match self {
             Self::Get | Self::Delete => None,
-            Self::List => Some(
-                namespace.map_or_else(|| json!({}), |namespace| json!({"namespace": namespace})),
-            ),
+            // A listing of a container's records is SCOPED — it reports the records of one
+                // namespace or of one hierarchy — so every row of it carries a namespace,
+                // the fixture one when the row states none of its own.
+            Self::List => Some(json!({"namespace": namespace.unwrap_or(NAMESPACE)})),
             Self::BatchCreate => {
                 Some(json!({"records": [one_record_payload(request_identifier)]}))
             }
@@ -854,12 +861,20 @@ fn batch_cases() -> Vec<BatchCase> {
         )
         .addressed_as(memory_arn("aws", "us-east-1", &row_memory_id(6)))
         .with_client_token(),
+        // `MemoryId`'s pattern admits an ARN of any of the three partitions, and a Region
+        // label of any family — but an ARN states WHERE its container is, and a request is
+        // answered by one regional endpoint, so a container of this endpoint's own Region is
+        // addressed by the ARN of that Region. The cross-Region and cross-partition
+        // refusals are the subject of their own suite.
         BatchCase::new(
-            "addressed-by-a-gov-partition-container-arn",
+            "addressed-by-the-container-arn-of-another-account",
             7,
-            vec![record_payload("by-gov-arn-1", None, None)],
+            vec![record_payload("by-other-account-arn-1", None, None)],
         )
-        .addressed_as(memory_arn("aws-us-gov", "us-gov-west-1", &row_memory_id(7))),
+        .addressed_as(format!(
+            "arn:aws:bedrock-agentcore:us-east-1:210987654321:memory/{}",
+            row_memory_id(7)
+        )),
         BatchCase::new(
             "a-container-the-control-plane-deleted",
             8,
@@ -898,7 +913,7 @@ async fn a_batch_create_into_an_absent_container_is_refused_and_stores_nothing()
         let body = case.request_body();
 
         if case.deleted_rather_than_never_created {
-            create_memory(&engine, &case.memory);
+            create_memory_with_strategies(&engine, &case.memory, &FIXTURE_STRATEGIES);
             delete_memory(&engine, &case.memory);
         }
 
@@ -930,7 +945,7 @@ async fn a_batch_create_into_an_absent_container_is_refused_and_stores_nothing()
         // The container now exists, and the SAME request is replayed: a refusal that had
         // written records, or memoised the `clientToken` it carried, would answer out of
         // what it never stored.
-        create_memory(&engine, &case.memory);
+        create_memory_with_strategies(&engine, &case.memory, &FIXTURE_STRATEGIES);
         let (status, created) = send(&router, "POST", &case.batch_create_path(), Some(body)).await;
         assert_eq!(
             status, 201,
@@ -1014,7 +1029,7 @@ async fn a_batch_create_into_an_absent_container_is_refused_and_stores_nothing()
             &router,
             "POST",
             &format!("/memories/{}/memoryRecords", label(&case.addressed_as)),
-            Some(json!({"maxResults": 100})),
+            Some(json!({"maxResults": 100, "namespace": NAMESPACE})),
         )
         .await;
         assert_eq!(

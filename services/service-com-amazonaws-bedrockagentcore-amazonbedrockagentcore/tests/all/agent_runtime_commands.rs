@@ -642,7 +642,7 @@ async fn a_command_naming_no_runtime_or_no_endpoint_is_refused_with_404() {
 
     // (case, the ARN the request addressed, the qualifier it named, the alias the refusal
     //  names)
-    let rows: [(&str, &str, Option<&str>, &str); 4] = [
+    let rows: [(&str, &str, Option<&str>, &str); 3] = [
         (
             "an ARN naming a runtime nothing created",
             ghost,
@@ -654,12 +654,6 @@ async fn a_command_naming_no_runtime_or_no_endpoint_is_refused_with_404() {
             ghost,
             Some("prod"),
             "prod",
-        ),
-        (
-            "a value that is no ARN at all",
-            "not-an-arn",
-            None,
-            "DEFAULT",
         ),
         (
             "a runtime the account holds, under an alias no endpoint of it answers",
@@ -705,6 +699,33 @@ async fn a_command_naming_no_runtime_or_no_endpoint_is_refused_with_404() {
             call.message()
         );
     }
+
+    // A value that is no ARN is the runtime's `agentRuntimeId` instead, which names no
+    // account of its own: without the `accountId` the request may state beside it, it
+    // addresses nothing, so it is a REFUSED VALUE rather than an agent that could not be
+    // found.
+    let malformed = invoke_command(
+        &router,
+        "not-an-arn",
+        None,
+        Some("command-refusal-session-0123456789"),
+        json!({"command": "echo hello"}),
+    )
+    .await;
+    assert_eq!(
+        (malformed.status, malformed.error_code()),
+        (400, "ValidationException".to_string()),
+        "case \"a value that is no ARN at all\": expected the modelled 400, got {} with {:?}",
+        malformed.status,
+        malformed.json()
+    );
+    assert_eq!(
+        malformed.message(),
+        "accountID is required when agentRuntimeArn is provided as agentId instead of \
+         agentRuntimeArn",
+        "case \"a value that is no ARN at all\": expected the account requirement, got {:?}",
+        malformed.message()
+    );
 }
 
 /// A runtime deployed from a container image runs no command here — this emulator starts no

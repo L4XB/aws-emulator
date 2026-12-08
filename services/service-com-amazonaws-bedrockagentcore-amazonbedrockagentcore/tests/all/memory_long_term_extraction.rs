@@ -162,7 +162,15 @@ async fn create_event(
 
 /// `ListMemoryRecords`: `POST /memories/{memoryId}/memoryRecords`, narrowed by whatever the
 /// case asks for. Answers the summaries it reported.
+///
+/// A listing is SCOPED — it reports the records of one namespace or of one hierarchy — so a
+/// narrowing that names neither is given the ROOT hierarchy, which every namespace of the
+/// container falls under.
 async fn list_records(router: &MultiServiceRouter, memory: &str, narrowing: Value) -> Vec<Value> {
+    let mut narrowing = narrowing;
+    if narrowing.get("namespace").is_none() && narrowing.get("namespacePath").is_none() {
+        narrowing["namespacePath"] = json!("/");
+    }
     let (status, body) = send(
         router,
         "POST",
@@ -353,14 +361,14 @@ async fn a_due_extraction_derives_one_record_per_namespace_a_strategy_resolves()
             "the summary strategy's default template",
             "recap",
             Some(format!(
-                "/strategies/{}/actors/{ACTOR}/sessions/{SESSION}",
+                "/strategies/{}/actors/{ACTOR}/sessions/{SESSION}/",
                 strategy_id(&minted, "recap")
             )),
         ),
         (
             "a template through the variable the event supplied",
             "prefs",
-            Some(format!("/t/acme/{ACTOR}")),
+            Some(format!("/t/acme/{ACTOR}/")),
         ),
         (
             "a template through a variable no request supplied",

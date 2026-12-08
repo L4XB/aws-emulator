@@ -196,25 +196,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The only modelled condition: keep the sessions that hold at least one event.
+        let event_filter = input
+            .filter
+            .as_ref()
+            .and_then(|filter| filter.event_filter.as_deref());
+        let has_events_only = event_filter == Some("HAS_EVENTS");
+        // The page this listing issues a token for is the one it computed over THESE
+        // inputs — the container, the actor and the condition — so the token is bound to
+        // them and a caller that changes any of them is resuming a list that was never
+        // described.
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &[
+                &crate::state::normalize_memory_id(&input.memory_id),
+                &input.actor_id,
+                event_filter.unwrap_or_default(),
+            ],
+        );
         let offset = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
-                ListSessionsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
-                    reason: "CannotParse".to_string(),
-                    field_list: None,
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
+                ListSessionsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: crate::state::MEMORY_INDEX_PAGE_TOKEN_MESSAGE.to_string(),
                 })
             })?,
         };
         // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
         // total rather than restating that refusal.
         let max_results = input.max_results.clamp(1, 100) as usize;
-        // The only modelled condition: keep the sessions that hold at least one event.
-        let has_events_only = input
-            .filter
-            .as_ref()
-            .and_then(|filter| filter.event_filter.as_deref())
-            == Some("HAS_EVENTS");
 
         // The same pre-condition `GetEvent` keeps, for the same reason: a Memory container
         // is created through the CONTROL plane, so its existence is resolved against the
@@ -232,6 +242,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                ListSessionsErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         let store = state.lock();
 
@@ -257,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sessions the actor holds.
         let (session_summaries, next_token) = crate::state::paginate_with(
             &sessions,
-            PAGE_KIND,
+            &page_kind,
             offset,
             max_results,
             |session| session.summary(),

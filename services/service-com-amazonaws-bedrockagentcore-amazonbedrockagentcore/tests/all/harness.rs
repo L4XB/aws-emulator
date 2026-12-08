@@ -35,6 +35,62 @@ pub(crate) fn create_memory(engine: &engine::InMemoryEngine, memory_id: &str) {
         .register_memory(memory_id);
 }
 
+/// Create an AgentCore Memory container WITH memory strategies, the way the CONTROL plane's
+/// `CreateMemory` does when the request asks for some: the container is registered in the
+/// shared inventory AND the plane that OWNS strategies holds its record, so a strategy a
+/// data-plane write names resolves to one the container has.
+///
+/// The strategies carry no namespace template, so nothing is derived from the container's
+/// messages: what this fixture adds is the strategy ASSOCIATION a record may be grouped
+/// under, not an extraction pipeline.
+pub(crate) fn create_memory_with_strategies(
+    engine: &engine::InMemoryEngine,
+    memory_id: &str,
+    strategy_ids: &[&str],
+) {
+    use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control;
+
+    create_memory(engine, memory_id);
+    let state = control::state::service_state(engine).expect("the control plane state");
+    let now = std::time::SystemTime::now();
+    let mut store = state.lock();
+    store.memories.insert(
+        memory_id.to_string(),
+        control::state::MemoryRecord {
+            id: memory_id.to_string(),
+            arn: control::state::memory_arn("us-east-1", memory_id),
+            name: memory_id.to_string(),
+            description: None,
+            encryption_key_arn: None,
+            memory_execution_role_arn: None,
+            event_expiry_duration: 7,
+            created_at: now,
+            updated_at: now,
+            transient_status: control::state::MEMORY_STATUS_ACTIVE.to_string(),
+            settled_status: control::state::MEMORY_STATUS_ACTIVE.to_string(),
+            settles_at: now,
+            strategies: strategy_ids
+                .iter()
+                .map(|strategy_id| {
+                    control::ops::types::MemoryStrategy {
+                        strategy_id: (*strategy_id).to_string(),
+                        name: (*strategy_id).to_string(),
+                        status: Some(control::state::MEMORY_STRATEGY_STATUS_ACTIVE.to_string()),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            creating_strategy_ids: std::collections::BTreeSet::new(),
+            deleting_strategy_ids: std::collections::BTreeMap::new(),
+            indexed_keys: None,
+            namespace_keys: None,
+            stream_delivery_resources: None,
+            tags: std::collections::BTreeMap::new(),
+            removal_due_at: None,
+        },
+    );
+}
+
 /// Delete an AgentCore Memory container the way the CONTROL plane's `DeleteMemory` does:
 /// the account no longer holds it, so every data-plane call addressing something inside it
 /// is refused however much this plane still has indexed under its id.

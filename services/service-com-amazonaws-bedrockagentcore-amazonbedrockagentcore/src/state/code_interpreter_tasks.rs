@@ -24,8 +24,6 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::mint_alphanumeric_session_id;
-
 /// `TaskStatus` for a task whose command has not been started yet.
 pub const TASK_STATUS_SUBMITTED: &str = "submitted";
 /// `TaskStatus` for a task whose command is being performed.
@@ -203,11 +201,16 @@ impl CommandTaskRecord {
 /// Mint a task id.
 ///
 /// `ToolResultStructuredContent$taskId` targets a plain `String` with no pattern (source:
-/// smithy_query query="shape" shape="ToolResultStructuredContent"), so the FORM is this
-/// emulator's: the `task-` prefix over the same unique-per-call body every id of this
-/// service's tools planes is built from, which keeps two tasks submitted in one millisecond
-/// apart.
+/// smithy_query query="shape" shape="ToolResultStructuredContent"); RECORDED, AWS answers a
+/// `startCommandExecution` with a lowercase UUID and no prefix, which is what this mints —
+/// in this tree's one rendering of sixteen bytes in that form
+/// ([`::service_common::uuid_from_random_bytes`]).
+///
+/// The sixteen bytes are the engine-wide sequence this call was handed, so two tasks
+/// submitted in one millisecond are still two ids and none repeats.
 #[must_use]
 pub fn mint_command_task_id(seq: u64) -> String {
-    format!("task-{}", mint_alphanumeric_session_id(seq))
+    let mut bytes = [0u8; 16];
+    bytes[8..].copy_from_slice(&seq.to_be_bytes());
+    ::service_common::uuid_from_random_bytes(bytes)
 }

@@ -52,8 +52,10 @@ const OTHER_MEMORY: &str = "other-memory-9876543210";
 
 /// The namespace the fixture records are written under, and the one a refusal under test
 /// may carry on the optional `namespace` query (`Namespace`, pattern
-/// `^[a-zA-Z0-9/*][a-zA-Z0-9-_/*]*(?::[a-zA-Z0-9-_/*]+)*[a-zA-Z0-9-_/*]*$`).
-const NAMESPACE: &str = "support/facts/actor-1";
+/// `^[a-zA-Z0-9/*][a-zA-Z0-9-_/*]*(?::[a-zA-Z0-9-_/*]+)*[a-zA-Z0-9-_/*]*$`), in the one
+/// form this plane holds and takes a namespace in: the path wrapped in exactly one leading
+/// and one trailing `/`.
+const NAMESPACE: &str = "/support/facts/actor-1/";
 
 /// The emulator, with request authentication off so a test signs nothing. Both memory
 /// containers are created first, through the shared inventory the CONTROL plane's

@@ -33,7 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bedrockagentcore_amazonbedrockagentcore as agentcore;
 
-use super::harness::{create_memory, label};
+use super::harness::{create_memory_with_strategies, label};
 
 /// A memory id matching `MemoryId`'s pattern
 /// `^(arn:...:memory/)?[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`.
@@ -56,12 +56,17 @@ const RECORD_NOT_FOUND: &str = "Memory record not found";
 /// names no container (`crate::state::MEMORY_ITEM_CONTAINER_NOT_FOUND_MESSAGE`).
 const CONTAINER_NOT_FOUND: &str = "MemoryItem does not exist";
 
+/// The memory strategy the fixture container HAS, which is the only one an entry of this
+/// suite may name: a create entry naming a strategy the container does not have is reported
+/// FAILED rather than stored.
+const FIXTURE_STRATEGIES: [&str; 1] = ["userPreference-abc123"];
+
 /// The emulator and the engine its state lives in, with request authentication off so a
 /// test signs nothing. The container this suite deletes from is created first, through the
 /// shared inventory the CONTROL plane's `CreateMemory` writes.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    create_memory(&engine, MEMORY);
+    create_memory_with_strategies(&engine, MEMORY, &FIXTURE_STRATEGIES);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(agentcore::EmulatedService::new(Arc::clone(&engine)));

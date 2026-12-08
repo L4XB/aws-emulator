@@ -230,11 +230,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The page this listing issues a token for is the one it computed over THIS code
+        // interpreter and THIS status filter, so the token is bound to them rather than
+        // resuming at an offset into a differently narrowed list.
+        let page_kind = crate::state::page_scope(
+            PAGE_KIND,
+            &[
+                &input.code_interpreter_identifier,
+                input.status.as_deref().unwrap_or_default(),
+            ],
+        );
         let offset = match input.next_token.as_deref() {
             None => 0,
-            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
+            Some(token) => crate::state::decode_next_token(&page_kind, token).ok_or_else(|| {
                 ListCodeInterpreterSessionsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this operation issued".to_string(),
+                    message: crate::state::EVENT_PAGE_TOKEN_MESSAGE.to_string(),
                     reason: "CannotParse".to_string(),
                     field_list: None,
                 })
@@ -269,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sessions the code interpreter holds.
         let (items, next_token) = crate::state::paginate_with(
             &sessions,
-            PAGE_KIND,
+            &page_kind,
             offset,
             max_results,
             |session| session.summary(now),

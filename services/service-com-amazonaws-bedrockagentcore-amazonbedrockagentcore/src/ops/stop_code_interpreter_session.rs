@@ -200,9 +200,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 StopCodeInterpreterSessionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!(
-                            "session {} not found for code interpreter {}",
-                            input.session_id, input.code_interpreter_identifier
+                        // The same condition the tool invocation cannot resolve a session
+                        // with, in the same sentence: it names the code interpreter the
+                        // request addressed and nothing of the session.
+                        message: Some(crate::state::code_interpreter_session_not_found(
+                            &input.code_interpreter_identifier,
                         )),
                     },
                 )

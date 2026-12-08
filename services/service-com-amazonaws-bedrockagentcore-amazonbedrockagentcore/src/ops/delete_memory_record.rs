@@ -202,6 +202,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             },
         )?;
+        // An ARN-spelled `memoryId` states WHERE its container is, and this endpoint serves
+        // one Region of one partition, so an identifier naming another Region or partition
+        // is refused rather than served from the container of that id here.
+        if let Some(message) =
+            crate::state::memory_id_outside_endpoint(ctx.parts(), &input.memory_id)
+        {
+            return Err(
+                DeleteMemoryRecordErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
+        // The namespace a delete is SCOPED by is a stored key, so it is taken only in the
+        // one form this plane holds a namespace in.
+        if let Some(message) = crate::state::namespace_scope_refusal(input.namespace.as_deref()) {
+            return Err(
+                DeleteMemoryRecordErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
 
         let memory_id = crate::state::normalize_memory_id(&input.memory_id);
         // A record a due extraction derived exists before this delete runs, so a caller can
@@ -215,10 +242,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deleting it is a delete of a record that no longer exists.
         store.expire_memory_records(now);
 
-        // `namespace` is not a lookup key here: the model documents it as the value IAM
-        // condition key authorization reads, which the gate above took it as. The delete
-        // addresses ONE record by its `memoryRecordId`, so every other record of this
-        // memory container stays.
+        // A delete addresses ONE record of ONE namespace: the `namespace` the request
+        // carries SCOPES it, so a record the named namespace does not hold is not addressed
+        // by this request and nothing is removed for it — the same answer a record the
+        // container does not hold earns. Every other record of this container stays.
+        let addressed = store
+            .memory_record(&memory_id, &input.memory_record_id)
+            .is_some_and(|record| {
+                input
+                    .namespace
+                    .as_deref()
+                    .is_none_or(|namespace| record.in_namespace(namespace))
+            });
+        if !addressed {
+            return Err(DeleteMemoryRecordErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::MEMORY_RECORD_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         match store.remove_memory_record(&memory_id, &input.memory_record_id) {
             Some(removed) => Ok(DeleteMemoryRecordOutput {
                 memory_record_id: removed.memory_record_id,

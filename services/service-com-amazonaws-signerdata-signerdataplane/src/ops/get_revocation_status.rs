@@ -20,7 +20,12 @@
 //! identifiers are malformed is told so rather than told that nothing it named is
 //! revoked. Each of them is judged here exactly as the control plane's endpoint judges
 //! it, and in the same order, so one request is answered one way at either endpoint of
-//! the route.
+//! the route. Ahead of every one of them sit the constraints the route's published
+//! contract declares — this model's `@pattern` on `platformId` and `@length` on the two
+//! ARNs, plus the required query parameters — which the framework's boundary walk
+//! refuses before this handler runs: the control plane's endpoint takes the ones its own
+//! copy of the model omits at that same point, so they preempt the rules below at either
+//! endpoint.
 //!
 //! ## Shape of an operation
 //!
@@ -246,12 +251,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every value this read is held to is judged before any record is read, in
         // the order the model declares the members — `signatureTimestamp`, `platformId`,
-        // the two ARNs, then `certificateHashes` — with one exception, noted where it
-        // is taken below: a `certificateHashes` that carries nothing is the SAME request
+        // the two ARNs, then `certificateHashes` — with two exceptions, each noted where
+        // it is taken: a `certificateHashes` that carries nothing is the SAME request
         // as one that omits the parameter, so it earns the required-member refusal,
-        // which the model's own walk would have taken before any of these rules. That
-        // is the order the control plane's endpoint takes them in too, so a request that
-        // miswrites two values is refused for the same one at either endpoint.
+        // which the model's own walk would have taken before any of these rules; and
+        // every constraint the route's published contract declares — the `platformId`
+        // character class and the two ARN lengths — is refused by the boundary walk
+        // before this handler runs at all, so it preempts each of the rules below
+        // (see the note above the records this read reports). The control plane's
+        // endpoint takes them at that same point — the published constraint its own
+        // copy of the model omits is taken at the top of its handler, where the
+        // boundary walk would have taken it — so a request that violates one of them
+        // beside a value a rule below judges is refused for the constraint at either
+        // endpoint, and one that miswrites two values the rules below judge is refused
+        // for the first of them at either endpoint.
         // `signatureTimestamp` names when the
         // artifact WAS signed, so an instant the service's present time has not reached
         // names no signature that can exist; the rule is one-sided, since nothing here

@@ -2182,7 +2182,9 @@ pub fn stated_value(value: &str) -> String {
 /// [`platform_not_found_message`] on the operations that resolve a platform): a
 /// value that is not a platform id at all names no platform, so it is never
 /// reported as an id that was well formed and unknown.
-/// It is therefore decided before anything the value might name is resolved.
+/// It is therefore decided where the boundary walk would have decided it: before
+/// any rule the handler takes, so an endpoint whose model carries the trait and
+/// one that states it here refuse one request for the same member.
 ///
 /// The sentence is the one the boundary validator writes for every constraint it
 /// refuses — the clause [`::aws_smithy_schema_server::Violation::message`]

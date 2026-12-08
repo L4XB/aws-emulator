@@ -23,7 +23,9 @@
 //! is the signing profile the request's `profileVersionArn` belongs to (see
 //! [`crate::state::authorization`]), and a caller whose identity-based policies
 //! refuse it is answered the modelled `AccessDeniedException` rather than a
-//! revocation list.
+//! revocation list. The one thing decided ahead of that is a constraint the
+//! route's published contract declares (below), because the framework refuses
+//! such a constraint before a handler of the route runs at all.
 //!
 //! `certificateHashes` is `@required` and bound to the query string, where a list
 //! carrying no entries and an absent one are the same request, so a request that
@@ -33,8 +35,13 @@
 //!
 //! A `platformId` outside the character class the route's published contract
 //! declares for it is refused for that constraint
-//! ([`crate::state::platform_id_pattern_refusal`]) before any platform is
-//! resolved, so the catalog only ever decides about ids that are platform ids.
+//! ([`crate::state::platform_id_pattern_refusal`]) before anything else this
+//! handler decides: a constraint the contract declares is refused by the
+//! framework's boundary walk before any handler of the route runs, and this
+//! service's own copy of the operation omits the trait, so the check is taken at
+//! that same point here — ahead of the rules below and ahead of the IAM
+//! decision, so the catalog only ever decides about ids that are platform ids
+//! and either endpoint of the route refuses one request for the same member.
 //!
 //! Every other value this read cannot act on is refused for the VALUE it
 //! carried, named by the member that carried it
@@ -195,6 +202,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // FIRST, before anything this handler decides: a constraint the ROUTE's
+        // published contract declares on a member is refused by the framework's
+        // boundary walk, which runs before any handler of that route — so it
+        // preempts every rule a handler takes, this operation's own rules and its
+        // IAM decision alike. The character class of `platformId` is such a
+        // constraint (`@pattern` on the data plane's copy of this operation,
+        // [`crate::state::REVOCATION_PLATFORM_ID_PATTERN`]) and this service's own
+        // copy of the model omits the trait, so the check the framework would have
+        // taken is taken here, at the same point in the order: a value outside the
+        // class is not a platform id at all, it names no platform, and one request
+        // is refused for the same member at either endpoint of the route.
+        if let Some(message) =
+            crate::state::platform_id_pattern_refusal(PLATFORM_ID_QUERY, &input.platform_id)
+        {
+            return Err(validation(message));
+        }
+
         // Signer is regional: the profile version and the signing job a request
         // names are the ones held by the region whose endpoint it was signed for,
         // and no other region's.
@@ -206,7 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // profile VERSION is not a resource IAM addresses on its own. A value
         // that is no version ARN of this service addresses no profile, so it is
         // judged against the all-resources form and then refused for the value
-        // it carried below.
+        // it carried below. The only thing decided ahead of it is the published
+        // constraint above, which the boundary walk refuses before a handler of
+        // this route runs at all.
         let authorized_resource = crate::state::authorization::profile_of_version_arn(
             &input.profile_version_arn,
         )
@@ -223,7 +249,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name is resolved, in the order the model declares the members —
         // `signatureTimestamp`, `platformId`, the two ARNs, then
         // `certificateHashes` — so a request that miswrites two of them is
-        // refused for the first one the model declares.
+        // refused for the first one the model declares. Ahead of all of them sit
+        // the constraints the route's published contract declares, taken at the
+        // top of this handler because the framework's boundary walk takes them
+        // before any handler runs.
         //
         // `signatureTimestamp` names when the artifact WAS signed, so an instant
         // the service's present time has not reached names no signature that can
@@ -233,16 +262,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.signature_timestamp,
             ::std::time::SystemTime::now(),
         ) {
-            return Err(validation(message));
-        }
-
-        // A `platformId` outside the character class the route's published
-        // contract declares is not a platform id at all: it names no platform, so
-        // it is refused for the syntax it violated rather than for the platform
-        // it failed to name.
-        if let Some(message) =
-            crate::state::platform_id_pattern_refusal(PLATFORM_ID_QUERY, &input.platform_id)
-        {
             return Err(validation(message));
         }
 

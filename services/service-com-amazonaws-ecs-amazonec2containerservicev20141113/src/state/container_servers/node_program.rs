@@ -499,8 +499,9 @@ impl ContainerNodeServer {
 }
 
 /// Publish `program` as the server of the container `serving` belongs to, on each of the `ports`
-/// it reported binding: it is reachable at the task's own address on that port until the handles
-/// answered are dropped, which is the program stopping.
+/// it reported binding: it is reachable at the address the task is reached at, on the port each of
+/// those is published under ([`ContainerServing::published`]), until the handles answered are
+/// dropped, which is the program stopping.
 ///
 /// A container whose task this emulator holds no address for is reached by nothing, so it has no
 /// `serving` and nothing is published for it — the program still runs, exactly as a program
@@ -515,8 +516,7 @@ pub fn published_node_server(
     ports
         .iter()
         .map(|port| {
-            serving.addresses.publish(
-                &serving.address,
+            serving.publish(
                 *port,
                 Arc::new(ContainerNodeServer {
                     program: Arc::clone(program),

@@ -22,7 +22,8 @@ impl ShellSession {
     /// utility's own. The value is written on one line, and the status is the utility's: "0 if
     /// the expression is neither null nor 0", 1 when it is, and the status it answers an
     /// expression it cannot evaluate with ("2 — invalid expression") — a word that is neither an
-    /// integer nor one of [`EXPRESSION_OPERATORS`], an expression past the bounds a program's
+    /// integer nor one of [`crate::posix_shell_numbers::EXPRESSION_OPERATORS`], an expression
+    /// past the bounds a program's
     /// text is read under, one the grammar does not read, and one with no value at all, a
     /// division by zero among them.
     ///
@@ -509,101 +510,14 @@ impl ShellSession {
     /// between them, one per line — "seq LAST", "seq FIRST LAST" and "seq FIRST INCREMENT
     /// LAST", which is the form a program written as "try this a few times" iterates over.
     ///
-    /// `-s` writes a separator of its own between the numbers instead of a line ending, and
-    /// `-w` pads them with leading zeros to a common width, as the utility does. A sequence
-    /// that does not reach its last number writes nothing and answers success, which is what
-    /// `seq 5 1` does.
-    ///
-    /// How many numbers one invocation writes is bounded by [`MAX_SEQUENCE_NUMBERS`], the
-    /// emulator's own number: the operands are a caller's text, so a sequence past it is one
-    /// this command does not perform rather than output this process holds. A non-integer
-    /// operand, and an option this command does not read, are the same closed failure: nothing
-    /// is written.
+    /// WHAT one invocation writes is this workspace's one reading of that utility
+    /// ([`crate::posix_shell_numbers::sequence_written`]), which is also what bounds how many
+    /// numbers it writes: a form that reading performs nothing of — a non-integer operand, an
+    /// option it does not read, a sequence past its bound — is the same closed failure here,
+    /// with nothing written.
     pub(super) fn run_sequence(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        let mut separator: Option<String> = None;
-        let mut equal_width = false;
-        let mut operands: Vec<i64> = Vec::new();
-        let mut words = arguments.iter();
-        while let Some(word) = words.next() {
-            if word == "--" {
-                for operand in words.by_ref() {
-                    match operand.parse::<i64>() {
-                        Ok(number) => operands.push(number),
-                        Err(_) => return self.config.statuses.could_not_run,
-                    }
-                }
-                break;
-            }
-            // A negative number is an operand, not an option, which is what makes the
-            // leading-dash test a test of the WHOLE word.
-            if word.parse::<i64>().is_ok() {
-                operands.push(word.parse::<i64>().unwrap_or_default());
-                continue;
-            }
-            if word == "-s" || word == "--separator" {
-                match words.next() {
-                    Some(given) => separator = Some(given.clone()),
-                    None => return self.config.statuses.could_not_run,
-                }
-                continue;
-            }
-            if let Some(given) = word
-                .strip_prefix("--separator=")
-                .or_else(|| word.strip_prefix("-s"))
-            {
-                separator = Some(given.to_string());
-                continue;
-            }
-            if word == "-w" || word == "--equal-width" {
-                equal_width = true;
-                continue;
-            }
-            // Anything else — an option this command does not read, and an operand that is no
-            // integer — is an invocation it performs nothing of.
+        let Some(text) = crate::posix_shell_numbers::sequence_written(arguments) else {
             return self.config.statuses.could_not_run;
-        }
-        let (first, increment, last) = match operands.as_slice() {
-            [last] => (1, 1, *last),
-            [first, last] => (*first, 1, *last),
-            [first, increment, last] => (*first, *increment, *last),
-            _ => return self.config.statuses.could_not_run,
-        };
-        if increment == 0 {
-            return self.config.statuses.could_not_run;
-        }
-        let mut numbers: Vec<i64> = Vec::new();
-        let mut at = first;
-        while (increment > 0 && at <= last) || (increment < 0 && at >= last) {
-            if numbers.len() >= MAX_SEQUENCE_NUMBERS {
-                return self.config.statuses.could_not_run;
-            }
-            numbers.push(at);
-            match at.checked_add(increment) {
-                Some(next) => at = next,
-                None => break,
-            }
-        }
-        let width = if equal_width {
-            numbers
-                .iter()
-                .map(|number| number.to_string().len())
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let written: Vec<String> = numbers
-            .iter()
-            .map(|number| format!("{:0>width$}", number.to_string()))
-            .collect();
-        // The sequence ends with a line ending whichever separator the invocation named, which
-        // is what the utility writes.
-        let text = match written.is_empty() {
-            true => String::new(),
-            false => format!(
-                "{}\n",
-                written.join(separator.as_deref().unwrap_or("\n"))
-            ),
         };
         if self.write_stdout(&text, redirections) {
             self.config.statuses.success

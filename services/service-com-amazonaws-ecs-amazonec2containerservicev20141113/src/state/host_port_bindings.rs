@@ -31,6 +31,15 @@
 //! bindings are stable for as long as it runs and two reads of the same task report the same
 //! ports.
 //!
+//! Those bindings are also WHERE such a task is reached, because the host is: a task that shares
+//! its container instance's networking is reached at that instance's own address on the host port
+//! each of its container ports was published on
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_at`] and
+//! [`published_host_ports`]), while a task holding an interface of its own is reached at that
+//! interface on the container port itself. That pair is what a server one of its containers
+//! starts is published at ([`super::container_servers`]) and what its programs' and the agent's
+//! own requests are made from and to ([`super::container_http_client`]).
+//!
 //! A mapping that declares a `containerPortRange` instead of a single port carries no single
 //! host port — `PortMapping$hostPort` says to "leave this field empty" for one — so no binding
 //! is recorded for it rather than one being invented.
@@ -216,6 +225,64 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .take(super::MAX_SERVED_PORT_RANGES)
             .collect()
     }
+
+    /// WHERE the containers of `task` are reached: the address of the elastic network interface
+    /// the task was allocated, else the private address of the container instance that hosts it.
+    ///
+    /// A task of the `awsvpc` network mode "is allocated its own elastic network interface"
+    /// (`RegisterTaskDefinition$networkMode`) and is reached at that interface's address, while a
+    /// task of any other mode SHARES the networking of the container instance it was placed on —
+    /// which is why such a task's containers are reached at ports of that host at all
+    /// ([`Self::bind_task_host_ports`]) and why a load balancer reaches one as an `instance`
+    /// target rather than an `ip` one ([`super::load_balancer_targets`]). So the one address such
+    /// a task's containers serve at, and make their own requests from, is the host's.
+    ///
+    /// The ONE reading of that, shared by every path that needs the address of a task: the
+    /// servers its containers publish ([`super::container_servers`]), the requests their programs
+    /// and the agent's probes make ([`super::container_http_client`]) and the instance a service
+    /// discovery registration names ([`super::service_discovery`]).
+    ///
+    /// `None` for a task this store holds neither address of: one whose own interface is not
+    /// attached yet, and one placed on an instance whose registration presented no address.
+    pub fn task_reached_at(&self, task: &TaskRecord) -> Option<String> {
+        task.attachments
+            .iter()
+            .find_map(AttachmentRecord::private_ipv4_address)
+            .map(str::to_string)
+            .or_else(|| self.task_host_address(task))
+    }
+
+    /// The private IPv4 address of the container instance hosting `task`, as that instance's own
+    /// registration reported it ([`ContainerInstanceRecord::private_ipv4_address`]) — `None` for
+    /// a task placed on no container instance, and for a host that presented no address.
+    pub fn task_host_address(&self, task: &TaskRecord) -> Option<String> {
+        self.container_instances
+            .get(task.container_instance_arn.as_deref()?)?
+            .private_ipv4_address
+            .clone()
+    }
+}
+
+/// The port each CONTAINER port of `container` is reached at on the address its task is reached
+/// at ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_at`]): the host
+/// port the placement bound that mapping to.
+///
+/// A task that shares its host's networking is reached at the HOST, so a port its container's
+/// program listens on inside the container is reached at the host port that container was
+/// published on and not at the port the program itself holds — "after a task reaches the RUNNING
+/// status, manual and automatic host and container port assignments are visible in the
+/// `networkBindings` section" (`NetworkBinding`), which is exactly the pair this reads back.
+///
+/// Empty for a container that reports no binding at all: one of a task holding its own elastic
+/// network interface is reached at the container port itself, as is a port no mapping of the
+/// container published.
+#[must_use]
+pub fn published_host_ports(container: &ContainerRecord) -> BTreeMap<i32, i32> {
+    container
+        .network_bindings
+        .iter()
+        .filter_map(|binding| Some((binding.container_port?, binding.host_port?)))
+        .collect()
 }
 
 /// The host port one mapping is bound to: the one it DECLARES, the container port itself under

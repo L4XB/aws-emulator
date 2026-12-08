@@ -258,12 +258,18 @@ pub fn files_under(files: &impl ShellFiles, root: &str) -> BTreeMap<String, Stri
 /// publishing it here ([`Self::start`]).
 #[derive(Debug, Clone)]
 pub struct ContainerServing {
-    /// The private address of the interface the task was allocated, which is where a load
-    /// balancer reaches the task.
+    /// The address the task is reached at — the interface it was allocated, else the container
+    /// instance that hosts it ([`super::host_port_bindings`]) — which is where a load balancer
+    /// and another workload reach the task.
     address: String,
     /// The records of the shared engine, where the server is published for the services that
     /// send this task traffic.
     addresses: ServedAddresses,
+    /// The port each CONTAINER port of this container is reached at on that address: the host
+    /// port the placement published it on, for a task that shares its host's networking
+    /// ([`super::published_host_ports`]). Empty for a task reached at an interface of its own,
+    /// whose container ports are reached as they stand.
+    published_ports: BTreeMap<i32, i32>,
     /// Where the bytes the servers it starts move are accounted for
     /// ([`super::container_consumption`]) — the accounting of the container's RUN, which the
     /// collections that report its network traffic sample.
@@ -278,10 +284,42 @@ impl ContainerServing {
         Self {
             address,
             addresses,
+            published_ports: BTreeMap::new(),
             accounting: ::std::sync::Arc::new(
                 super::container_consumption::ContainerConsumption::new(),
             ),
         }
+    }
+
+    /// This serving publishing each container port under the host port `published` maps it to —
+    /// the bindings the placement recorded for the container ([`super::published_host_ports`]).
+    #[must_use]
+    pub fn publishing(mut self, published: BTreeMap<i32, i32>) -> Self {
+        self.published_ports = published;
+        self
+    }
+
+    /// The port one CONTAINER port of this container is reached at on the task's address: the
+    /// host port it was published on, and the container port itself where no mapping published
+    /// one.
+    #[must_use]
+    pub(super) fn published(&self, container_port: i32) -> i32 {
+        self.published_ports
+            .get(&container_port)
+            .copied()
+            .unwrap_or(container_port)
+    }
+
+    /// Record `server` as listening for this container's `container_port`, at the address its
+    /// task is reached at on the port that container port is published under
+    /// ([`Self::published`]).
+    pub(super) fn publish(
+        &self,
+        container_port: i32,
+        server: ::std::sync::Arc<dyn ServesHttp>,
+    ) -> ServedAddressHandle {
+        self.addresses
+            .publish(&self.address, self.published(container_port), server)
     }
 
     /// Where the servers of this container are REACHED: the address of the interface the task
@@ -304,8 +342,8 @@ impl ContainerServing {
     }
 
     /// Start `server` over `files`, running the scripts of its CGI directory in `scripts`: the
-    /// server is reachable at the task's address on its own port until the handle answered is
-    /// dropped, which is the server stopping.
+    /// server is reachable at the task's address on the port its own port is published under
+    /// ([`Self::published`]) until the handle answered is dropped, which is the server stopping.
     ///
     /// `scripts` is the container the server EXECUTES a request under that directory in
     /// ([`super::container_cgi`]) — `None` for a server given no container to run one in, which
@@ -318,8 +356,7 @@ impl ContainerServing {
         scripts: Option<super::container_cgi::ContainerScripts>,
     ) -> ServedAddressHandle {
         let port = server.port;
-        self.addresses.publish(
-            &self.address,
+        self.publish(
             port,
             ::std::sync::Arc::new(ContainerStaticServer {
                 server,

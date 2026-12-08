@@ -61,25 +61,18 @@ pub(super) const RETURN_OUTSIDE_A_FUNCTION: &str = "can only `return' from a fun
 /// The utility that writes a SEQUENCE of numbers — "print numbers from FIRST to LAST, in steps
 /// of INCREMENT" — which is what a program written as "try this a few times" iterates over
 /// (`for i in $(seq 6)`). Its whole effect is the lines it writes, which is why every session
-/// performs it ([`ShellSession::run_sequence`]).
-pub(super) const SEQUENCE_COMMAND: &str = "seq";
+/// performs it ([`ShellSession::run_sequence`]), and WHAT one invocation writes is this
+/// workspace's one reading of that utility
+/// ([`crate::posix_shell_numbers::sequence_written`]).
+pub(super) const SEQUENCE_COMMAND: &str = crate::posix_shell_numbers::SEQUENCE_COMMAND;
 
 /// The utility that writes the VALUE of the expression its ARGUMENTS make: "expr — evaluate
 /// arguments as an expression", which is how a program written for a shell with no arithmetic
 /// expansion of its own computes one (`total=$(expr $total + $i)`). Its whole effect is the
 /// line it writes and the status it answers, which is why every session performs it
-/// ([`ShellSession::run_expression`]).
-pub(super) const EXPRESSION_COMMAND: &str = "expr";
-
-/// The words of that expression which are OPERATORS rather than values: the arithmetic ones and
-/// the grouping a program writes around them.
-///
-/// Every other word of the expression has to be an integer: a word that is neither is an
-/// expression this utility does not evaluate — its STRING operators (`:` and the ones that
-/// compare or join strings) are forms whose value does not follow from arithmetic at all — so
-/// the invocation answers the status the utility answers for one rather than a number read out
-/// of a word that is not one.
-pub(super) const EXPRESSION_OPERATORS: &[&str] = &["+", "-", "*", "/", "%", "(", ")"];
+/// ([`ShellSession::run_expression`]), and WHICH words such an expression is made of is that
+/// same one reading ([`crate::posix_shell_numbers::expression_text`]).
+pub(super) const EXPRESSION_COMMAND: &str = crate::posix_shell_numbers::EXPRESSION_COMMAND;
 
 /// The built-in utility that changes the OPTIONS the shell performs the rest of the program
 /// under ([`ShellOption`]), which is what a script's own first line does.
@@ -571,13 +564,6 @@ pub(super) const TEE_COMMAND: &str = "tee";
 /// answers `ls` out of that catalog.
 pub(super) const LIST_COMMAND: &str = "ls";
 
-/// How many numbers ONE invocation of [`SEQUENCE_COMMAND`] writes.
-///
-/// The EMULATOR's number: the operands are a caller's text, so what one of them can make this
-/// process build is bounded here rather than by the numbers it was given. Far above the few a
-/// retry loop iterates over and far below what would cost this process anything noticeable.
-pub(super) const MAX_SEQUENCE_NUMBERS: usize = 4_096;
-
 /// The variable a shell publishes the FIELD SEPARATORS in, which is what the result of an
 /// expansion performed on an unquoted word is split on.
 pub(super) const FIELD_SEPARATOR_VARIABLE: &str = "IFS";
@@ -588,24 +574,15 @@ pub(super) const FIELD_SEPARATOR_VARIABLE: &str = "IFS";
 pub(super) const DEFAULT_FIELD_SEPARATORS: &str = " \t\n";
 
 /// What the expression `arguments` make comes to, or `None` for one [`EXPRESSION_COMMAND`] does
-/// not evaluate ([`EXPRESSION_OPERATORS`]).
+/// not evaluate ([`crate::posix_shell_numbers::expression_text`], the one reading of which words
+/// such an expression is made of).
 ///
-/// The words are JOINED and read by the grammar this workspace reads an arithmetic expansion
-/// with, so one evaluator answers both — and the joined text is held to `bounds` first
+/// The text those words make is read by the grammar this workspace reads an arithmetic expansion
+/// with, so one evaluator answers both — and that text is held to `bounds` first
 /// ([`within_parse_bounds`]), which is what keeps the grammar's own recursion in range over text
-/// a program's expansions materialised. The expression carries no variable: a program's own
-/// values reach this utility already expanded, and a word that is not an integer is refused
-/// above rather than read as a name.
+/// a program's expansions materialised.
 pub(super) fn expression_value(arguments: &[String], bounds: &Bounds) -> Option<i64> {
-    if arguments.is_empty() {
-        return None;
-    }
-    for word in arguments {
-        if !EXPRESSION_OPERATORS.contains(&word.as_str()) && word.parse::<i64>().is_err() {
-            return None;
-        }
-    }
-    let written = arguments.join(" ");
+    let written = crate::posix_shell_numbers::expression_text(arguments)?;
     if !within_parse_bounds(&written, bounds) {
         return None;
     }

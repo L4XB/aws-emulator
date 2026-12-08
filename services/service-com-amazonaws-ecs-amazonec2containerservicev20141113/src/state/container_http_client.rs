@@ -42,6 +42,13 @@
 //! An address no interface of the account holds is on no network this emulator has, which stays
 //! a command this session could not run, exactly as a host that is no address at all is.
 //!
+//! A host written as a NAME is resolved the one way a container's session can resolve one: the
+//! account's own DNS, which answers the private hostname each address of its network publishes
+//! ([`super::task_reachability::TaskNetwork::resolved`]). The request is then made to that
+//! address like any other, so a workload is reached by its name exactly where it is reached by
+//! its address — and a name that network publishes for nothing is a command this session could
+//! not run either.
+//!
 //! # Where the document GOES
 //!
 //! Each client has its own default and its own way of being told otherwise, and a probe written
@@ -443,11 +450,19 @@ fn read_downloader_request(arguments: &[String]) -> Option<Request> {
 /// it, which is why it holds no mutable state of its own.
 #[derive(Debug, Clone)]
 pub struct ContainerHttpClient {
-    /// The private address of the interface the task was allocated, which is both the host a
-    /// request of this container reaches its own task's servers by and the SOURCE address a
-    /// request to another workload comes from — `None` for a task this emulator holds no
-    /// address for, whose containers reach no workload at all.
+    /// The address the task is reached at — the interface it was allocated, else the container
+    /// instance that hosts it ([`super::host_port_bindings`]) — which is both the host a request
+    /// of this container reaches its own task's servers by and the SOURCE address a request to
+    /// another workload comes from. `None` for a task this emulator holds no address for, whose
+    /// containers reach no workload at all.
     address: Option<String>,
+    /// The port each CONTAINER port of this container is reached at on that address: the host
+    /// port the placement published it on, for a task that shares its host's networking
+    /// ([`super::published_host_ports`]). A request this container makes to a port of its OWN
+    /// task is answered by the server published under that port, so the two sides read one map;
+    /// empty for a task reached at an interface of its own, whose container ports are reached as
+    /// they stand.
+    published_ports: ::std::collections::BTreeMap<i32, i32>,
     /// The TASK METADATA ENDPOINT of the container this client belongs to, which answers the
     /// requests it makes to the address that endpoint answers at
     /// ([`super::task_metadata_endpoint`]) —
@@ -482,6 +497,7 @@ impl ContainerHttpClient {
     pub fn new(address: String, addresses: ServedAddresses) -> Self {
         Self {
             address: Some(address),
+            published_ports: ::std::collections::BTreeMap::new(),
             metadata: None,
             credentials: None,
             addresses,
@@ -500,6 +516,7 @@ impl ContainerHttpClient {
     pub fn unaddressed(addresses: ServedAddresses) -> Self {
         Self {
             address: None,
+            published_ports: ::std::collections::BTreeMap::new(),
             metadata: None,
             credentials: None,
             addresses,
@@ -508,6 +525,16 @@ impl ContainerHttpClient {
                 super::container_consumption::ContainerConsumption::new(),
             ),
         }
+    }
+
+    /// This client reaching each port of its OWN task under the host port `published` maps it to
+    /// — the bindings the placement recorded for the container ([`super::published_host_ports`]),
+    /// which is where the servers of that container are published
+    /// ([`super::container_servers::ContainerServing::publishing`]).
+    #[must_use]
+    pub fn publishing(mut self, published: ::std::collections::BTreeMap<i32, i32>) -> Self {
+        self.published_ports = published;
+        self
     }
 
     /// This client with the TASK METADATA ENDPOINT of its own container on it, which is what
@@ -638,6 +665,19 @@ impl ContainerHttpClient {
         // The request line this client puts on the connection, which is what it sends.
         self.accounting
             .record_network_sent(request.method.len().saturating_add(path.len()));
+        // A port of the container's OWN task is reached at the port it was PUBLISHED under: a
+        // task that shares its host's networking is reached at the host, so the server its
+        // program started on a container port is listening at the host port that mapping bound
+        // ([`super::published_host_ports`]) — the very pair the server was published at
+        // ([`super::container_servers::ContainerServing::publishing`]). A request naming that
+        // host port itself names no container port of the map and is read as it stands, which is
+        // how a container reaches its own task at the address the rest of the account reaches it
+        // at. A task reached at an interface of its own publishes no mapping, so its container
+        // ports are reached as they stand.
+        let port = match &destination {
+            Destination::OwnTask => self.published_ports.get(&port).copied().unwrap_or(port),
+            _ => port,
+        };
         let answered = self
             .addresses
             .serve(&served_at, port, &request.method, &path);
@@ -739,10 +779,13 @@ impl ContainerHttpClient {
     /// query string is not part of the path and a URL written without a scheme is read as the
     /// scheme a client assumes for one.
     ///
-    /// A host that is the loopback inside the task or the task's own address is this task's own;
-    /// every other host written as an IP ADDRESS is another workload's, reached across the
-    /// account's network. A host written as a NAME is neither: nothing of a container's session
-    /// resolves one, so no request is made to it.
+    /// A host that is the loopback inside the task, or the address the task itself is reached at,
+    /// is this task's own; every other host is another workload's, reached across the account's
+    /// network at the address that host names — the address itself where it is written as one,
+    /// and otherwise the address the account's own DNS publishes that NAME for
+    /// ([`super::task_reachability::TaskNetwork::resolved`]). Nothing else of a container's
+    /// session resolves a name, so a name that network publishes for no address is a request this
+    /// session does not make.
     fn addressed(&self, url: &str) -> Option<(Destination, i32, String)> {
         let written = if url.contains("://") {
             url.to_string()
@@ -759,13 +802,6 @@ impl ContainerHttpClient {
         };
         let host = parsed.host()?.trim_matches(|bracket| bracket == '[' || bracket == ']');
         let port = parsed.port_u16().map_or(default_port, i32::from);
-        let own = LOOPBACK_HOSTS
-            .iter()
-            .any(|loopback| host.eq_ignore_ascii_case(loopback))
-            || self
-                .address
-                .as_deref()
-                .is_some_and(|address| host.eq_ignore_ascii_case(address));
         let destination = if is_task_metadata_host(host) && port == HTTP_PORT {
             // The one address inside a task that is no workload's: the link-local address
             // Amazon ECS serves the task's own endpoints at — its metadata
@@ -775,12 +811,30 @@ impl ContainerHttpClient {
             // another port is read below like any other address no workload of this emulator
             // holds.
             Destination::TaskLinkLocal
-        } else if own {
+        } else if LOOPBACK_HOSTS
+            .iter()
+            .any(|loopback| host.eq_ignore_ascii_case(loopback))
+        {
             Destination::OwnTask
-        } else if host.parse::<::std::net::IpAddr>().is_ok() {
-            Destination::Peer(host.to_string())
         } else {
-            return None;
+            // WHICH address this host names: the one it is written as, else the one the
+            // account's own DNS publishes the name for.
+            let address = if host.parse::<::std::net::IpAddr>().is_ok() {
+                host.to_string()
+            } else {
+                self.network.as_ref()?.resolved(host)?
+            };
+            // The address the TASK is reached at is its own however it was addressed, so a name
+            // of it reaches the servers of its own containers exactly as its loopback does.
+            if self
+                .address
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(&address))
+            {
+                Destination::OwnTask
+            } else {
+                Destination::Peer(address)
+            }
         };
         let path = parsed.path();
         Some((

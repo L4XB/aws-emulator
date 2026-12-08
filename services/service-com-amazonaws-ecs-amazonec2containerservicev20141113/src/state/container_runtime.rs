@@ -274,12 +274,17 @@ pub struct ContainerLaunch {
     /// and asking is a read of another service's store, so it is not made under this one's
     /// lock. `None` for a container whose record names no image.
     image: Option<String>,
-    /// The private address of the elastic network interface the TASK was allocated, which is
-    /// where a server this container's program starts is reached
-    /// ([`super::container_servers`]) — `None` for a task that holds no interface of its own,
-    /// whose containers are reached at their container instance's address instead, which this
-    /// store does not hold.
+    /// The address the TASK is reached at: the interface it was allocated, else the private
+    /// address of the container instance that hosts it
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_at`]). It is
+    /// where a server this container's program starts is published
+    /// ([`super::container_servers`]) and the address its own requests come from — `None` for a
+    /// task this store holds neither address of.
     address: Option<String>,
+    /// The port each CONTAINER port of this container is reached at on that address: the host
+    /// port the placement published it on ([`super::published_host_ports`]), which is empty for
+    /// a task reached at an interface of its own.
+    published_ports: BTreeMap<i32, i32>,
     /// The signals it answers.
     signals: Arc<ContainerSignals>,
     /// What the AWS calls this container's program makes PRESENT: the session of the task
@@ -449,6 +454,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .as_deref()
                 .and_then(|arn| self.container_instances.get(arn))
                 .map(|held| held.ec2_instance_id.clone());
+            // WHERE this task is reached, resolved once for the task: the interface it was
+            // allocated, else the private address of the container instance that hosts it — a
+            // task that shares its host's networking is reached at that host
+            // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_at`]). It
+            // is both where a server one of its containers starts is published and the address
+            // the requests their programs make come from.
+            let reached_at = self.task_reached_at(task);
             let Some(task) = self.tasks.get(&task_arn) else {
                 continue;
             };
@@ -507,9 +519,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     running_image.as_deref(),
                     container.image_declared_program.as_deref(),
                 );
-                // The address the task's own interface holds, which is both where a server
-                // this container starts is reached and what the container's HOSTNAME is read
-                // from ([`container_hostname`]).
+                // The address the task's own interface holds, which is what the container's
+                // HOSTNAME is read from ([`container_hostname`]) — the interface's own, since a
+                // container that shares its host's networking is named by neither its task's
+                // placement nor its host's name.
                 let address = task
                     .attachments
                     .iter()
@@ -657,9 +670,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // files that image carries where the run is started — a read of that
                     // service's store, which this pass cannot make under this one's lock.
                     image: running_image.clone(),
-                    // Where a server this container's program starts is reached: the address
-                    // of the interface the task holds, read off the task itself.
-                    address,
+                    // Where a server this container's program starts is reached, and where its
+                    // own requests come from: the address the TASK is reached at, resolved for
+                    // the task above.
+                    address: reached_at.clone(),
+                    // And the port each of this container's container ports is reached at
+                    // there: the host port the placement published it on, read off the
+                    // container's own bindings ([`super::published_host_ports`]).
+                    published_ports: published_host_ports(container),
                     signals,
                     credential: credential.clone(),
                     region: launch_region.clone(),
@@ -1037,14 +1055,16 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
         // stops is a task that has moved, and the run is the only component that knows the
         // instant it moved at ([`super::publish_data_plane_task_state_changes`]).
         let run_engine = ::std::sync::Arc::clone(engine);
-        // WHERE a server this container starts is reached, for a task that holds an interface
-        // of its own on an engine that vends the records.
+        // WHERE a server this container starts is reached, for a task this store holds an
+        // address for on an engine that vends the records — and on which port each of its
+        // container ports is published there ([`super::published_host_ports`]).
         let serving = launch
             .address
             .clone()
             .zip(addresses.clone())
             .map(|(address, addresses)| {
                 ContainerServing::new(address, addresses)
+                    .publishing(launch.published_ports.clone())
                     .accounting_into(Arc::clone(&launch.consumption))
             });
         // And the client its program reaches those same servers THROUGH, for a task reached at
@@ -1060,6 +1080,7 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
                 None => ContainerHttpClient::unaddressed(addresses),
             };
             client
+                .publishing(launch.published_ports.clone())
                 .on_network(network.clone())
                 .accounting_into(Arc::clone(&launch.consumption))
                 .with_task_metadata(TaskMetadataEndpoint::new(

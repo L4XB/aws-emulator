@@ -557,11 +557,17 @@ pub struct HealthProbeLaunch {
     /// container, so the files its command names are the ones the container's own program
     /// left there ([`super::container_filesystem::ContainerLayer`]).
     layer: ContainerLayer,
-    /// The private address of the interface the TASK was allocated, for that same reason: the
-    /// probe runs inside the container, so the server it asks for a document is one of its own
-    /// task ([`super::container_http_client`]). `None` for a task this store holds no address
-    /// for, whose containers reach no server of their own.
+    /// The address the TASK is reached at, for that same reason: the probe runs inside the
+    /// container, so the server it asks for a document is one of its own task
+    /// ([`super::container_http_client`]) — the interface the task was allocated, else the
+    /// container instance that hosts it
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_at`]). `None` for
+    /// a task this store holds neither address of, whose containers reach no server of their own.
     address: Option<String>,
+    /// The port each CONTAINER port of the container is reached at there: the host port the
+    /// placement published it on ([`super::published_host_ports`]), so a probe written as a
+    /// request to a port of its own container is answered by the server published under it.
+    published_ports: BTreeMap<i32, i32>,
     /// The PROCESS NAMESPACE the container's processes are in, for that same reason: the probe
     /// runs INSIDE the container, so its own process is one the container's program lists and
     /// the processes it lists are the container's ([`super::container_pid_namespace`]). A
@@ -846,14 +852,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     layer: self
                         .container_layer(&container.container_arn)
                         .unwrap_or_default(),
-                    // The address the task's own interface holds, which is where its
-                    // containers' servers are reached — the one a probe written as a request
-                    // to `localhost` is answered by ([`super::container_http_client`]).
-                    address: task
-                        .attachments
-                        .iter()
-                        .find_map(AttachmentRecord::private_ipv4_address)
-                        .map(str::to_string),
+                    // The address the task is reached at, which is where its containers'
+                    // servers are published — the one a probe written as a request to
+                    // `localhost` is answered by ([`super::container_http_client`]) — and the
+                    // port each container port of this container is published under there.
+                    address: self.task_reached_at(task),
+                    published_ports: published_host_ports(container),
                     // And the container's own process namespace, for the same reason its
                     // filesystem is the container's ([`super::container_pid_namespace`]).
                     pid_namespace: self
@@ -1201,6 +1205,7 @@ pub fn settle_container_health<Eng: Send + Sync + 'static>(
                 None => ContainerHttpClient::unaddressed(addresses),
             };
             client
+                .publishing(probe.published_ports.clone())
                 .on_network(network.clone())
                 .with_task_metadata(TaskMetadataEndpoint::new(
                     ::engine::ServiceState::clone(&state),

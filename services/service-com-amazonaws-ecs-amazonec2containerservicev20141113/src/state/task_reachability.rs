@@ -34,6 +34,11 @@
 //! no network for, which the caller reports as a request it did not make rather than as one
 //! that was dropped.
 //!
+//! The same records answer WHERE A NAME IS: Amazon VPC answers DNS inside a VPC for the private
+//! hostname of each address it holds, so a host written as a name is resolved to the address
+//! whose own record publishes that name ([`TaskNetwork::resolved`]) and is then the destination
+//! that address is.
+//!
 //! LOCK ORDER: the Amazon EC2 store's guard is taken and RELEASED inside each call here, and no
 //! guard of this service's store is held across one — the same contract every other read of
 //! that store from this crate has ([`super::awsvpc_interfaces`]).
@@ -133,6 +138,36 @@ impl TaskNetwork {
         } else {
             Reach::Dropped
         }
+    }
+
+    /// The private IPv4 address the account's own DNS answers for the host name `name` — `None`
+    /// for a name no record of that network publishes.
+    ///
+    /// Amazon VPC answers DNS inside a VPC for the private hostname of each address it holds: an
+    /// interface's own private-address record carries that name
+    /// (`NetworkInterfacePrivateIpAddress$PrivateDnsName`), which Amazon EC2 writes as
+    /// `ip-<address>.<region>.compute.internal` for the address it is assigned to. So a name is
+    /// resolved by reading the record that PUBLISHES it rather than by taking the name apart,
+    /// and a name no address of the account carries resolves to nothing: there is no resolver
+    /// here beyond the account's own records.
+    ///
+    /// A READ, under the same lock order as [`Self::reach`]: resolving a name moves no record of
+    /// either workload, and the guard is released before the answer is returned.
+    #[must_use]
+    pub fn resolved(&self, name: &str) -> Option<String> {
+        // The fully qualified form of a name ends in the root label, which names the same host.
+        let name = name.trim_end_matches('.');
+        let store = self.0.lock();
+        store
+            .network_interfaces
+            .values()
+            .flat_map(|interface| interface.private_ip_addresses.iter().flatten())
+            .find(|held| {
+                held.private_dns_name
+                    .as_deref()
+                    .is_some_and(|published| published.eq_ignore_ascii_case(name))
+            })
+            .and_then(|held| held.private_ip_address.clone())
     }
 }
 

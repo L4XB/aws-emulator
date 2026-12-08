@@ -833,6 +833,10 @@ pub mod posix_shell_awk;
 /// that stamps the window its work happened in reads the same instant, in the same form,
 /// whichever session performs it.
 pub mod posix_shell_clock;
+/// The two utilities of that session that write a NUMBER a program asked for (`seq`, `expr`) —
+/// the sequence a retry loop iterates over and the value an expression comes to — so a program
+/// that counts its attempts reads the same numbers whichever session performs it.
+pub mod posix_shell_numbers;
 /// The INSTANCE METADATA SERVICE an emulated node publishes to the programs inside it, and the
 /// HTTP client those programs read it with — one statement of that wire for every service that
 /// holds such a node.

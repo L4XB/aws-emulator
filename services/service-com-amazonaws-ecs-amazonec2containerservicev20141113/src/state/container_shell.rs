@@ -509,6 +509,23 @@ const RETURN_COMMAND: &str = "return";
 /// compound form nested past [`MAX_COMPOUND_DEPTH`] is.
 const MAX_FUNCTION_CALL_DEPTH: usize = 16;
 
+/// The utility that writes a SEQUENCE of numbers: "print numbers from FIRST to LAST, in steps
+/// of INCREMENT". Its whole effect is the container's own output, exactly as `echo`'s is, and
+/// what one invocation WRITES is this workspace's one reading of that utility
+/// ([`::service_common::posix_shell_numbers::sequence_written`]) — the same one every other
+/// session of this workspace performs it through, so a program written as a retry loop
+/// (`for i in $(seq 1 20)`) iterates over the same numbers wherever it runs.
+const SEQUENCE_COMMAND: &str = ::service_common::posix_shell_numbers::SEQUENCE_COMMAND;
+
+/// The utility that writes the VALUE of the expression its arguments make: "expr — evaluate
+/// arguments as an expression", which is how a program computes a number without an arithmetic
+/// expansion of its own (`total=$(expr $total + 1)`). Its whole effect is one line of the
+/// container's output and the status it answers; WHICH words such an expression is made of is
+/// that same one reading ([`::service_common::posix_shell_numbers::expression_text`]), and the
+/// value its text comes to is computed by the one evaluator this session reads an arithmetic
+/// expansion with, under this session's own bounds ([`ContainerShell::run_expression`]).
+const EXPRESSION_COMMAND: &str = ::service_common::posix_shell_numbers::EXPRESSION_COMMAND;
+
 /// The utility that WRITES a format with its arguments substituted: "the `printf` utility shall
 /// write formatted operands to the standard output". Its whole effect is the container's own
 /// output, exactly as `echo`'s is, and what one format WRITES is this workspace's one reading of
@@ -551,7 +568,9 @@ const EXEC_COMMAND: &str = "exec";
 /// ([`CLOCK_COMMAND`]), which is how a program whose contract is a measured span states the
 /// window its work happened in. `break` and `continue` leave the
 /// LOOP they stand in ([`BREAK_COMMAND`], [`CONTINUE_COMMAND`]), which is how a program written
-/// as a retry loop ends it.
+/// as a retry loop ends it. `seq` and `expr` write the NUMBERS such a loop counts with
+/// ([`SEQUENCE_COMMAND`], [`EXPRESSION_COMMAND`]) — the same two every other session of this
+/// workspace performs ([`::service_common::posix_shell_numbers`]).
 /// The commands that work over that filesystem are [`FILE_COMMANDS`]; a command outside either
 /// catalog and outside the text filters and the SERVERS the container's image ships
 /// ([`super::container_servers`]) needs a program or a network this container does not
@@ -562,6 +581,8 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     SLEEP_COMMAND,
     "wait", "test", "[", "set", "exec", "hostname", "pwd", "id", "ulimit", "df", CLOCK_COMMAND,
     PROCESS_LISTING_COMMAND,
+    SEQUENCE_COMMAND,
+    EXPRESSION_COMMAND,
     BREAK_COMMAND,
     CONTINUE_COMMAND, RETURN_COMMAND, "stty", "tput",
 ];
@@ -3480,6 +3501,25 @@ impl ContainerShell {
                 _ if TERMINAL_REPORT_COMMANDS.contains(&name) => {
                     self.run_terminal_report(name, arguments, redirections).await
                 }
+                // "seq — print numbers from FIRST to LAST, in steps of INCREMENT": the lines
+                // that sequence comes to ([`SEQUENCE_COMMAND`]). A form that reading performs
+                // nothing of writes nothing and is a command that did not run
+                // ([`Self::declined`]), exactly as an unread `date` form is.
+                SEQUENCE_COMMAND => {
+                    let Some(written) =
+                        ::service_common::posix_shell_numbers::sequence_written(arguments)
+                    else {
+                        return self.declined();
+                    };
+                    if self.write_stdout(&written, redirections).await {
+                        EXIT_SUCCESS
+                    } else {
+                        EXIT_FAILURE
+                    }
+                }
+                // "expr — evaluate arguments as an expression": the value its words come to
+                // ([`Self::run_expression`]).
+                EXPRESSION_COMMAND => self.run_expression(arguments, redirections).await,
                 _ => self.declined(),
             }
         })
@@ -3675,6 +3715,52 @@ impl ContainerShell {
             EXIT_SUCCESS
         } else {
             EXIT_FAILURE
+        }
+    }
+
+    /// `expr ARGUMENT…`: the value the expression its arguments make, on one line of the
+    /// container's standard output.
+    ///
+    /// WHICH words such an expression is made of is the workspace's one reading of that utility
+    /// ([`::service_common::posix_shell_numbers::expression_text`]), so one is read the same way
+    /// whichever session performs it. The text those words make is held to the SAME bounds a
+    /// line of this container's own program is read under ([`within_parse_bounds`]) before any
+    /// grammar reads it — reading an expression costs the grammar a level of recursion per group
+    /// it nests — and is then evaluated by the one evaluator this session reads an arithmetic
+    /// expansion with ([`::service_common::posix_shell_arithmetic`]), so `expr 1 + 2` and
+    /// `$((1 + 2))` come to one value.
+    ///
+    /// The statuses are the utility's own: "0 if the expression is neither null nor 0" and 1
+    /// when it is. An expression this session evaluates nothing of — a word that is no integer
+    /// and no operator of the utility, text past those bounds, a grammar it does not read, and
+    /// one with no value at all (a division by zero among them) — is a command that did not run
+    /// ([`Self::declined`]) rather than a value nothing stands behind.
+    async fn run_expression(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        let Some(written) = ::service_common::posix_shell_numbers::expression_text(arguments)
+        else {
+            return self.declined();
+        };
+        if !within_parse_bounds(&written) {
+            return self.declined();
+        }
+        let Ok(expression) = ::brush_parser::arithmetic::parse(&written) else {
+            return self.declined();
+        };
+        let Some(value) =
+            ::service_common::posix_shell_arithmetic::evaluate(&expression, MAX_WORD_DEPTH, self)
+        else {
+            return self.declined();
+        };
+        if !self
+            .write_stdout(&format!("{value}\n"), redirections)
+            .await
+        {
+            return EXIT_FAILURE;
+        }
+        if value == 0 {
+            EXIT_FAILURE
+        } else {
+            EXIT_SUCCESS
         }
     }
 

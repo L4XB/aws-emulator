@@ -6,16 +6,20 @@
 //! The rule under test: **the image a stack declares for a container reaches Amazon ECS as the
 //! value its declaration resolves to and is read back exactly that way; the only authority a
 //! deployment writes into such a value is the one the owning service published for a repository
-//! the same declaration REFERS to, and that authority names its registry by the labels AWS
-//! documents — the owning account's 12-digit id, the two fixed labels `dkr` and `ecr`, the
-//! registry's Region, and then at least one further label of the zone the registry is served
-//! in.** So a client that splits the described image at the first `/` reads the account and the
-//! Region holding the image out of the labels ahead of it, which is how deployment tooling
-//! derives the registry id and the Region for a login, for a cross-account pull decision, or
-//! for matching the revision against a repository policy scoped by the principal's account. An
-//! authority with fewer labels than that — a bare address of the process serving the API, say —
-//! answers none of those questions, and a value the declaration stated for a registry of its
-//! own that came back rewritten is a revision registered with an image nobody asked for.
+//! the same declaration REFERS to, and that authority is an address this emulator ANSWERS that
+//! registry at — the registry's own name by the labels AWS documents (the owning account's
+//! 12-digit id, the two fixed labels `dkr` and `ecr`, the registry's Region, and then at least
+//! one further label of the zone it is served in), or the loopback socket the owning service
+//! opened for it.** `Repository$repositoryUri` is "The URI for the repository. You can use this
+//! URI for container image `push` and `pull` operations", so the published value is an ADDRESS a
+//! client dials: where Amazon ECR serves a registry on a socket of its own, what it publishes is
+//! that socket's `host:port` — a DNS-shaped name in a zone no resolver outside this process
+//! answers would publish no address at all — and WHICH registry holds the image is reported
+//! beside the address by the members modelled for it (`Repository$registryId`, and
+//! `Repository$repositoryArn`, which names the Region). What a deployment may never write is an
+//! authority of neither form: a host this emulator answers nothing for leaves a revision whose
+//! image cannot be pulled, and a value the declaration stated for a registry of its own that came
+//! back rewritten is a revision registered with an image nobody asked for.
 //!
 //! `ContainerDefinition$image` is "The image used to start a container... Images in Amazon ECR
 //! repositories can be specified by either using the full `registry/repository:tag` or
@@ -376,6 +380,10 @@ fn authority_and_path(image: &str) -> Option<(&str, &str)> {
 ///
 /// This is what a client READS off an image to learn which account's and which Region's registry
 /// holds it, so the labels are checked in order and the zone is only required to be there.
+///
+/// It is ONE of the two forms a published authority takes ([`not_an_address_of_its_registry`]):
+/// where the owning service serves a registry on a socket of its own, what it publishes is that
+/// socket's address instead, and which registry holds the image is reported beside it.
 fn not_a_registry_authority(authority: &str, account: &str, region: &str) -> Option<String> {
     let labels: Vec<&str> = authority.split('.').collect();
     let [dkr, ecr] = REGISTRY_LABELS;
@@ -400,6 +408,53 @@ fn not_a_registry_authority(authority: &str, account: &str, region: &str) -> Opt
         ));
     }
     None
+}
+
+/// Why `authority` is NOT an address this emulator answers the registry of `account` in `region`
+/// at, or `None` when it is one: either the registry's own name in the layout AWS publishes
+/// ([`not_a_registry_authority`]), or the `host:port` of a socket on the loopback interface the
+/// core binds its listeners on ([`is_a_loopback_socket`]), which is what the owning service
+/// publishes for a registry it serves on a socket of its own.
+///
+/// Both are addresses a container client can open a connection to here; neither is a host this
+/// process answers nothing for. The complaint names both readings, so a failure says which forms
+/// were looked for.
+fn not_an_address_of_its_registry(
+    authority: &str,
+    account: &str,
+    region: &str,
+) -> Option<String> {
+    if is_a_loopback_socket(authority) {
+        return None;
+    }
+    not_a_registry_authority(authority, account, region).map(|complaint| {
+        format!(
+            "{complaint} — and it is no `host:port` of the loopback interface this emulator's \
+             listeners are bound on either"
+        )
+    })
+}
+
+/// Whether `authority` is the `host:port` of a socket on the loopback interface: a port after the
+/// last `:`, over the literal `localhost`, an IPv4 address of the `127.0.0.0/8` block or the IPv6
+/// loopback — the interface the core binds every listener it vends on, and so the only address a
+/// client out of this process reaches one at.
+///
+/// Source: RFC 6761 reserves `localhost` for the loopback interface, and `127.0.0.0/8` and `::1`
+/// are the loopback addresses of the two address families.
+fn is_a_loopback_socket(authority: &str) -> bool {
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    if port.is_empty() || !port.bytes().all(|digit| digit.is_ascii_digit()) {
+        return false;
+    }
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 /// Every row's revision is read back with the image its declaration asked for: one derived from
@@ -506,7 +561,7 @@ async fn a_deployed_revisions_image_names_the_registry_its_declaration_asked_for
                         row.case
                     )
                 });
-                let complaint = not_a_registry_authority(authority, ACCOUNT, REGION);
+                let complaint = not_an_address_of_its_registry(authority, ACCOUNT, REGION);
                 assert!(
                     complaint.is_none(),
                     "case {:?} addressed by {addressed}: {}",

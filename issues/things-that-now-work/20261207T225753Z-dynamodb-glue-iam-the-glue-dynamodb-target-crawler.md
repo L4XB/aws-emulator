@@ -7,6 +7,21 @@ Issue-Commit: dba3df56ff8e11733abf24111e2349f44d8bc6cf
 
 # dynamodb__glue__iam: the Glue DynamoDB-target crawler permission differential reaches no verdict — CreateCrawler with a role lacking dynamodb:DescribeTable never settles on its InvalidInputException refusal and the check is killed at the 60 s cap
 
+> _Worked and needs no further fixer: cause 1 of 1 was DECLINED as "no divergence on any graded
+> value", and this report lives under things-that-now-work/ for that reason. Every value the check
+> grades is already produced as recorded — the refusal's 400 and `InvalidInputException` with the
+> relayed DynamoDB `AccessDeniedException` sentence (its request id in that service's own
+> uppercase-alphanumeric form), the refused create leaving no crawler and no catalog table
+> (`GetTable` answering exactly "Entity Not Found"), the identical create admitted once the grant
+> is in force, `StartCrawler` driving the crawler back to `READY` with `LastCrawl.Status`
+> `SUCCEEDED`, and the catalog table carrying `Parameters.classification` `dynamodb`. What never
+> settles is the CHECK's own wrapper, quoted under ## Evidence: it retries while
+> `Error.Code == "InvalidInputException"` and the message contains "is not authorized to perform"
+> — the wording AWS itself uses for this refusal — for a 120 s window, which is twice the
+> harness's 60 s per-check cap, so no faithful answer can end that loop early. The evidence is
+> `core/router/tests/all/glue_dynamodb_crawler_grant_differential.rs`, which asserts every one of
+> those values over a table of grant forms and placements rather than the recorded input alone._
+
 > _Note: this issue was identified against the code base at commit `dba3df56ff8e11733abf24111e2349f44d8bc6cf`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

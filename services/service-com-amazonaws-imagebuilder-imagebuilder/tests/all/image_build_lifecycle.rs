@@ -60,7 +60,7 @@ const BUILD_DOCUMENT: &str = "name: HelloWorld\nschemaVersion: 1.0\nphases:\n  -
 /// `ImageStatus` enum that are not one of the three end states its own documentation names
 /// ("ends in the `AVAILABLE`, `FAILED`, or `CANCELLED` state"), in the order the enum declares
 /// them (`smithy_query(query="shape",shape="ImageStatus")`).
-const IN_FLIGHT_STATUSES: &[&str] = &[
+pub(crate) const IN_FLIGHT_STATUSES: &[&str] = &[
     "PENDING",
     "CREATING",
     "BUILDING",
@@ -74,10 +74,10 @@ const IN_FLIGHT_STATUSES: &[&str] = &[
 const TEST_STATUS: &str = "TESTING";
 
 /// The end state of a build that produced its image.
-const AVAILABLE_STATUS: &str = "AVAILABLE";
+pub(crate) const AVAILABLE_STATUS: &str = "AVAILABLE";
 
 /// The end state of a build whose work could not be done.
-const FAILED_STATUS: &str = "FAILED";
+pub(crate) const FAILED_STATUS: &str = "FAILED";
 
 /// The end state of a build something stopped.
 const CANCELLED_STATUS: &str = "CANCELLED";
@@ -96,10 +96,10 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// A security group id no group of the account has: the long-form shape the documentation's
 /// own examples use, which no group this emulator's EC2 ever issued carries.
-const ABSENT_SECURITY_GROUP: &str = "sg-0123456789abcdef0";
+pub(crate) const ABSENT_SECURITY_GROUP: &str = "sg-0123456789abcdef0";
 
 /// A subnet id no subnet of the account has, in the same long-form shape.
-const ABSENT_SUBNET: &str = "subnet-0123456789abcdef0";
+pub(crate) const ABSENT_SUBNET: &str = "subnet-0123456789abcdef0";
 
 /// How long a case waits for a condition it polls for before giving up. Generous: a build's
 /// own stages take a few seconds each (`crate::state::IMAGE_BUILD_SPAN`), and what a case
@@ -111,7 +111,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One emulator: imagebuilder and Amazon EC2 on a single shared engine behind the production
 /// router — what `build_router` assembles, narrowed to the two services under test.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -144,7 +144,7 @@ fn ec2_client(router: &MultiServiceRouter) -> ::aws_sdk_ec2::Client {
 
 /// One AMI id the account's own image catalog holds, read from EC2 rather than written here:
 /// the published images a fresh account already has are the ones it can build from.
-async fn held_ami_id(router: &MultiServiceRouter) -> String {
+pub(crate) async fn held_ami_id(router: &MultiServiceRouter) -> String {
     let answered = ec2_client(router)
         .describe_images()
         .owners("amazon")
@@ -161,7 +161,7 @@ async fn held_ami_id(router: &MultiServiceRouter) -> String {
 
 /// One security group id the account really has in this Region, read from EC2: the default
 /// security group of the account's default VPC.
-async fn held_security_group_id(router: &MultiServiceRouter) -> String {
+pub(crate) async fn held_security_group_id(router: &MultiServiceRouter) -> String {
     let answered = ec2_client(router)
         .describe_security_groups()
         .send()
@@ -177,7 +177,7 @@ async fn held_security_group_id(router: &MultiServiceRouter) -> String {
 
 /// One subnet id the account really has in this Region, read from EC2: a default subnet of the
 /// account's default VPC.
-async fn held_subnet_id(router: &MultiServiceRouter) -> String {
+pub(crate) async fn held_subnet_id(router: &MultiServiceRouter) -> String {
     let answered = ec2_client(router)
         .describe_subnets()
         .send()
@@ -216,7 +216,7 @@ fn request(method: &str, uri: &str, body: Option<&Value>) -> http::Request<bytes
 }
 
 /// Status and parsed body of one call. An empty body reads as `Value::Null`.
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -246,7 +246,7 @@ async fn call(
 }
 
 /// Read `name` out of an answer, panicking with the case when it is absent.
-fn text(case: &str, body: &Value, name: &str) -> String {
+pub(crate) fn text(case: &str, body: &Value, name: &str) -> String {
     body.get(name)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: expected text in {name} of {body}"))
@@ -254,7 +254,7 @@ fn text(case: &str, body: &Value, name: &str) -> String {
 }
 
 /// Assert the call succeeded and answer its body.
-fn assert_ok(case: &str, status: u16, body: Value) -> Value {
+pub(crate) fn assert_ok(case: &str, status: u16, body: Value) -> Value {
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200, got {status} with {body}"
@@ -294,12 +294,12 @@ fn assert_refused(case: &str, status: u16, body: &Value, expected: u16, code: &s
 }
 
 /// An ARN label as a signed request puts it in a URI query.
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 /// `CreateComponent` for one build version of `name`, answering its build version ARN.
-async fn create_component(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn create_component(router: &MultiServiceRouter, name: &str) -> String {
     let body = json!({
         "name": name,
         "semanticVersion": "1.0.0",
@@ -313,21 +313,23 @@ async fn create_component(router: &MultiServiceRouter, name: &str) -> String {
     text(&case, &answer, "componentBuildVersionArn")
 }
 
-/// `CreateImageRecipe` for `name` over `parent_image`, answering the recipe's own ARN.
-async fn create_recipe(
+/// `CreateImageRecipe` for `name` at `version` over `parent_image`, answering the recipe's own
+/// ARN.
+pub(crate) async fn create_recipe(
     router: &MultiServiceRouter,
     name: &str,
+    version: &str,
     parent_image: &str,
     component_arn: &str,
 ) -> String {
     let body = json!({
         "name": name,
-        "semanticVersion": "1.0.0",
+        "semanticVersion": version,
         "parentImage": parent_image,
-        "clientToken": format!("recipe-{name}"),
+        "clientToken": format!("recipe-{name}-{version}"),
         "components": [{ "componentArn": component_arn }],
     });
-    let case = format!("create the image recipe {name}");
+    let case = format!("create the image recipe {name} {version}");
     let (status, answer) = call(router, "PUT", "/CreateImageRecipe", Some(&body)).await;
     let answer = assert_ok(&case, status, answer);
     text(&case, &answer, "imageRecipeArn")
@@ -335,7 +337,7 @@ async fn create_recipe(
 
 /// `CreateInfrastructureConfiguration` for `name`, naming the security groups and the subnet
 /// its builds launch their instance with, answering its ARN.
-async fn create_configuration(
+pub(crate) async fn create_configuration(
     router: &MultiServiceRouter,
     name: &str,
     security_group_ids: &[&str],
@@ -361,7 +363,7 @@ async fn create_configuration(
 
 /// `CreateImagePipeline` for `name`, with the test settings its builds run under when the
 /// case names them, answering the pipeline's own ARN.
-async fn create_pipeline(
+pub(crate) async fn create_pipeline(
     router: &MultiServiceRouter,
     name: &str,
     recipe_arn: &str,
@@ -384,7 +386,11 @@ async fn create_pipeline(
 }
 
 /// `StartImagePipelineExecution` of `pipeline_arn`, answering the build version ARN it queued.
-async fn start_pipeline(router: &MultiServiceRouter, pipeline_arn: &str, token: &str) -> String {
+pub(crate) async fn start_pipeline(
+    router: &MultiServiceRouter,
+    pipeline_arn: &str,
+    token: &str,
+) -> String {
     let body = json!({ "imagePipelineArn": pipeline_arn, "clientToken": token });
     let case = format!("start the pipeline {pipeline_arn}");
     let (status, answer) = call(
@@ -470,7 +476,7 @@ async fn pipeline_last_run_status(router: &MultiServiceRouter, reference: &str) 
 }
 
 /// The `state.status` of an image a read answered.
-fn image_status(case: &str, image: &Value) -> String {
+pub(crate) fn image_status(case: &str, image: &Value) -> String {
     let state = image
         .get("state")
         .unwrap_or_else(|| panic!("case {case:?}: expected a state in {image}"));
@@ -479,7 +485,7 @@ fn image_status(case: &str, image: &Value) -> String {
 
 /// The AMIs an image reports as its output resources, or `None` when it reports none of that
 /// kind.
-fn output_amis(image: &Value) -> Option<Vec<Value>> {
+pub(crate) fn output_amis(image: &Value) -> Option<Vec<Value>> {
     image
         .get("outputResources")
         .and_then(|resources| resources.get("amis"))
@@ -492,7 +498,11 @@ fn output_amis(image: &Value) -> Option<Vec<Value>> {
 ///
 /// The condition is polled for — never waited out by a fixed sleep, and never asserted
 /// against the wall clock — so what the case asserts is the status the build settled on.
-async fn poll_for_end_status(router: &MultiServiceRouter, case: &str, reference: &str) -> Value {
+pub(crate) async fn poll_for_end_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    reference: &str,
+) -> Value {
     let deadline = Instant::now() + CONDITION_DEADLINE;
     loop {
         let image = read_image(router, reference).await;
@@ -539,7 +549,7 @@ async fn a_running_build_blocks_its_delete_until_it_has_ended() {
     let parent_image = held_ami_id(&router).await;
     let group = held_security_group_id(&router).await;
     let component = create_component(&router, "running-build-component").await;
-    let recipe = create_recipe(&router, "running-build", &parent_image, &component).await;
+    let recipe = create_recipe(&router, "running-build", "1.0.0", &parent_image, &component).await;
     let configuration =
         create_configuration(&router, "running-build-infra", &[&group], None).await;
 
@@ -642,7 +652,7 @@ async fn a_build_reports_the_stages_it_passes_through_in_order() {
     let parent_image = held_ami_id(&router).await;
     let group = held_security_group_id(&router).await;
     let component = create_component(&router, "staged-component").await;
-    let recipe = create_recipe(&router, "staged", &parent_image, &component).await;
+    let recipe = create_recipe(&router, "staged", "1.0.0", &parent_image, &component).await;
     let configuration = create_configuration(&router, "staged-infra", &[&group], None).await;
 
     // (case, whether the build runs its tests, the name its pipeline is created under)
@@ -731,7 +741,7 @@ async fn a_build_over_a_network_ec2_does_not_hold_ends_failed() {
     let group = held_security_group_id(&router).await;
     let subnet = held_subnet_id(&router).await;
     let component = create_component(&router, "network-component").await;
-    let recipe = create_recipe(&router, "network", &parent_image, &component).await;
+    let recipe = create_recipe(&router, "network", "1.0.0", &parent_image, &component).await;
 
     // (case, the security groups the configuration names, the subnet it names, the status its
     // build ends in, the id the failure reason names)

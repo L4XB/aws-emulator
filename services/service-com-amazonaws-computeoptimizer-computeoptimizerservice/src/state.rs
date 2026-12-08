@@ -1974,7 +1974,10 @@ pub struct EffectivePreferences {
     /// [`INFERRED_WORKLOAD_TYPES_ACTIVE`] because "the inferred workload type feature is
     /// active by default".
     pub inferred_workload_types: String,
-    /// `ExternalMetricsPreference`, reported only where a record sets it.
+    /// `ExternalMetricsPreference`, reported only where an ACCOUNT-level or
+    /// ORGANIZATION-level record sets it: its own documentation "considers all applicable
+    /// preferences that you might have set at the account and organization level", so a
+    /// record scoped to one resource does not set the preference in force for it.
     pub external_metrics_preference: Option<ExternalMetricsPreference>,
     /// `LookBackPeriodPreference`, which defaults to [`DEFAULT_LOOK_BACK_PERIOD`].
     pub look_back_period: String,
@@ -4400,6 +4403,10 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// resource, account, and organization level", each field independently, so a
     /// resource-level record that sets one preference still inherits the rest.
     ///
+    /// A field whose own documentation names a NARROWER set of scope levels is resolved
+    /// over those levels only: `externalMetricsPreference` considers "the account and
+    /// organization level", so no `ResourceArn`-scoped record sets it.
+    ///
     /// The ONE resolution in this service: `GetEffectiveRecommendationPreferences` reports
     /// it and every recommendation reader states the preferences it was generated under
     /// from it, so the two cannot disagree.
@@ -4436,6 +4443,18 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         let effective = |field: fn(&PreferenceRecord) -> bool| {
             applicable.iter().copied().find(|record| field(record))
         };
+        // The records a preference whose own documentation names only the ACCOUNT and
+        // ORGANIZATION levels resolves over, with no resource level in the walk at all
+        // ([`records_for_account`](Self::records_for_account)); the scope levels a
+        // preference considers are the ones that preference's own documentation names, not
+        // the operation's.
+        let account_and_organization = self.records_for_account(resource_type, account_id);
+        let effective_account_level = |field: fn(&PreferenceRecord) -> bool| {
+            account_and_organization
+                .iter()
+                .copied()
+                .find(|record| field(record))
+        };
         EffectivePreferences {
             enhanced_infrastructure_metrics: effective(|record| {
                 record.enhanced_infrastructure_metrics.is_some()
@@ -4445,7 +4464,14 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             inferred_workload_types: effective(|record| record.inferred_workload_types.is_some())
                 .and_then(|record| record.inferred_workload_types.clone())
                 .unwrap_or_else(|| INFERRED_WORKLOAD_TYPES_ACTIVE.to_string()),
-            external_metrics_preference: effective(|record| {
+            // "Considers all applicable preferences that you might have set at the account
+            // and organization level" — the one preference of this resolution whose own
+            // documentation leaves the resource level OUT, so a `ResourceArn`-scoped record
+            // takes no part in resolving it and, where no account-level or
+            // organization-level record sets it, nothing is in force to report ("if the
+            // preference isn't applied to the recommendations already, then this object
+            // doesn't appear in the response").
+            external_metrics_preference: effective_account_level(|record| {
                 record.external_metrics_preference.is_some()
             })
             .and_then(|record| record.external_metrics_preference.clone()),

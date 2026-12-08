@@ -7,7 +7,9 @@
 //! account default, then organization — and falling back to the service's documented
 //! default (`enhancedInfrastructureMetrics`, `lookBackPeriod`, `utilizationPreferences`,
 //! `preferredResources`), which the list members report as a list rather than as an absent
-//! member. A `resourceArn` whose
+//! member. `externalMetricsPreference` is resolved over the account-level and
+//! organization-level records alone, the scope levels its own member documentation names.
+//! A `resourceArn` whose
 //! account field names another account is refused, not resolved: this emulator answers for
 //! one standalone account and records no organization.
 //!
@@ -275,7 +277,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Considers all applicable preferences that you might have set at the resource,
         // account, and organization level": each field independently takes the value from
         // the most specific scope that sets it, and the service's documented default where
-        // no record sets it. The resolution lives in `crate::state`
+        // no record sets it — except for a field whose OWN documentation names a narrower
+        // set of scope levels (`externalMetricsPreference` below, which considers "the
+        // account and organization level" only). The resolution lives in `crate::state`
         // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_preferences`])
         // so the preferences this operation REPORTS are the same ones a recommendation
         // says it was generated under — and the account-level records it considers are
@@ -292,6 +296,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // isn't applied to the recommendations already, then this object doesn't appear
             // in the response".
             enhanced_infrastructure_metrics: Some(effective.enhanced_infrastructure_metrics),
+            // The provider in force, which "considers all applicable preferences that you
+            // might have set at the account and organization level": a record scoped to one
+            // resource does not set it, and with no account-level or organization-level
+            // record setting it the member is absent.
             external_metrics_preference: effective.external_metrics_preference,
             // "When this preference isn't specified, we use the default value DAYS_14."
             look_back_period: Some(effective.look_back_period),

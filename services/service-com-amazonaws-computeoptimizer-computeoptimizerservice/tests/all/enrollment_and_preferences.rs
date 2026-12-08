@@ -15,6 +15,7 @@
 //! report it one way.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::EXTERNAL_METRICS_SOURCE_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     MemberAccountEnrollment, DEFAULT_ENHANCED_INFRASTRUCTURE_METRICS, DEFAULT_LOOK_BACK_PERIOD,
     DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, MAX_PREFERENCE_RECORDS, ORGANIZATION_SCOPE_VALUE,
@@ -578,9 +579,13 @@ async fn effective_preferences_resolve_by_scope_precedence() {
         effective["enhancedInfrastructureMetrics"], "Inactive",
         "resource over account: the resource level wins, got {effective}"
     );
-    assert_eq!(
-        effective["externalMetricsPreference"]["source"], "Dynatrace",
-        "resource over account: the resource level value is reported, got {effective}"
+    // `externalMetricsPreference` considers "all applicable preferences that you might
+    // have set at the account and organization level", so this resource-scoped record does
+    // not set it and no account- or organization-level record does either.
+    assert!(
+        effective["externalMetricsPreference"].is_null(),
+        "resource over account: a resource-scoped external metrics preference is not in \
+         force, got {effective}"
     );
     assert_eq!(
         effective["lookBackPeriod"], "DAYS_32",
@@ -645,6 +650,360 @@ async fn effective_preferences_resolve_by_scope_precedence() {
         assert!(
             error_code(&body).contains("InvalidParameterValueException"),
             "resourceArn {unsupported:?}: expected InvalidParameterValueException, got {body}"
+        );
+    }
+}
+
+/// One row of the external-metrics table: the preference records written before the read,
+/// the resource whose effective preferences are then read, and the `ExternalMetricsSource`
+/// that must be in force for it — `None` where the member must not appear in the answer at
+/// all.
+struct ExternalMetricsRow {
+    case: &'static str,
+    writes: Vec<Value>,
+    resource_arn: String,
+    expected: Option<&'static str>,
+}
+
+/// A `PutRecommendationPreferences` request setting the external metrics provider at
+/// `scope` — `None` for the account-default record a request carrying no scope addresses.
+fn external_metrics_write(scope: Option<&Value>, source: &str) -> Value {
+    let mut request = json!({
+        "resourceType": "Ec2Instance",
+        "externalMetricsPreference": {"source": source},
+    });
+    if let Some(scope) = scope {
+        request["scope"] = scope.clone();
+    }
+    request
+}
+
+/// Every row of the external-metrics scope table, each run on its own emulator so no row
+/// inherits another's records.
+///
+/// The rows span what the rule generalises over: which scope level holds a record
+/// (organization, account, the account default, the resource itself, another resource),
+/// how many levels hold one at once, which provider each holds (every value of the model's
+/// own `ExternalMetricsSource` set — `EXTERNAL_METRICS_SOURCE_VALUES`), and which of the
+/// two resource ARN forms the read names.
+fn external_metrics_rows() -> Vec<ExternalMetricsRow> {
+    let instance = instance_arn("i-0e0e0e0e0e0e0e0e0");
+    let other_instance = instance_arn("i-0f0f0f0f0f0f0f0f0");
+    let group = auto_scaling_group_arn("external-metrics-tier");
+    let organization_scope = json!({"name": SCOPE_ORGANIZATION, "value": ORGANIZATION_SCOPE_VALUE});
+    let account_scope = json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT});
+    let resource_scope = json!({"name": SCOPE_RESOURCE_ARN, "value": instance});
+    let other_scope = json!({"name": SCOPE_RESOURCE_ARN, "value": other_instance});
+    // The providers come from the crate's generated value set, so each row names a value
+    // the model declares rather than one written out here.
+    let provider = |index: usize| EXTERNAL_METRICS_SOURCE_VALUES[index];
+
+    vec![
+        ExternalMetricsRow {
+            case: "nothing on record",
+            writes: vec![],
+            resource_arn: instance.clone(),
+            expected: None,
+        },
+        ExternalMetricsRow {
+            case: "a record that sets another preference only",
+            writes: vec![json!({
+                "resourceType": "Ec2Instance",
+                "scope": account_scope.clone(),
+                "lookBackPeriod": "DAYS_93",
+            })],
+            resource_arn: instance.clone(),
+            expected: None,
+        },
+        ExternalMetricsRow {
+            case: "the account scope alone",
+            writes: vec![external_metrics_write(Some(&account_scope), provider(0))],
+            resource_arn: instance.clone(),
+            expected: Some(provider(0)),
+        },
+        ExternalMetricsRow {
+            case: "the organization scope alone",
+            writes: vec![external_metrics_write(Some(&organization_scope), provider(1))],
+            resource_arn: instance.clone(),
+            expected: Some(provider(1)),
+        },
+        ExternalMetricsRow {
+            case: "the account-default record, written with no scope",
+            writes: vec![external_metrics_write(None, provider(2))],
+            resource_arn: instance.clone(),
+            expected: Some(provider(2)),
+        },
+        ExternalMetricsRow {
+            case: "the resource scope alone",
+            writes: vec![external_metrics_write(Some(&resource_scope), provider(3))],
+            resource_arn: instance.clone(),
+            expected: None,
+        },
+        ExternalMetricsRow {
+            case: "the resource scope beside the account scope",
+            writes: vec![
+                external_metrics_write(Some(&account_scope), provider(1)),
+                external_metrics_write(Some(&resource_scope), provider(2)),
+            ],
+            resource_arn: instance.clone(),
+            expected: Some(provider(1)),
+        },
+        ExternalMetricsRow {
+            case: "the resource scope beside the organization scope",
+            writes: vec![
+                external_metrics_write(Some(&organization_scope), provider(3)),
+                external_metrics_write(Some(&resource_scope), provider(0)),
+            ],
+            resource_arn: instance.clone(),
+            expected: Some(provider(3)),
+        },
+        ExternalMetricsRow {
+            case: "the resource scope beside the account-default record",
+            writes: vec![
+                external_metrics_write(None, provider(2)),
+                external_metrics_write(Some(&resource_scope), provider(1)),
+            ],
+            resource_arn: instance.clone(),
+            expected: Some(provider(2)),
+        },
+        ExternalMetricsRow {
+            case: "the account scope over the organization scope",
+            writes: vec![
+                external_metrics_write(Some(&organization_scope), provider(0)),
+                external_metrics_write(Some(&account_scope), provider(3)),
+            ],
+            resource_arn: instance.clone(),
+            expected: Some(provider(3)),
+        },
+        ExternalMetricsRow {
+            case: "the account scope over the account-default record",
+            writes: vec![
+                external_metrics_write(None, provider(1)),
+                external_metrics_write(Some(&account_scope), provider(2)),
+            ],
+            resource_arn: instance.clone(),
+            expected: Some(provider(2)),
+        },
+        ExternalMetricsRow {
+            case: "another instance's resource-scoped record",
+            writes: vec![external_metrics_write(Some(&other_scope), provider(0))],
+            resource_arn: instance,
+            expected: None,
+        },
+        ExternalMetricsRow {
+            case: "an auto scaling group with an Ec2Instance record on the account",
+            writes: vec![external_metrics_write(Some(&account_scope), provider(0))],
+            resource_arn: group,
+            expected: None,
+        },
+    ]
+}
+
+/// The external metrics provider in force "considers all applicable preferences that you
+/// might have set at the account and organization level"
+/// (`GetEffectiveRecommendationPreferencesResponse$externalMetricsPreference`), so the
+/// member reports the value of the most specific of THOSE levels that sets it, and no
+/// object at all when none does — a record scoped to one resource takes no part in it.
+#[tokio::test]
+async fn external_metrics_resolve_at_the_account_and_organization_levels_only() {
+    for ExternalMetricsRow {
+        case,
+        writes,
+        resource_arn,
+        expected,
+    } in external_metrics_rows()
+    {
+        // Some rows write at the organization-level scope, which the model admits "for
+        // management accounts of an organization only"
+        // (`PutRecommendationPreferences$scope`), so every row's caller manages one.
+        let (router, _engine) = management_account_emulator();
+        opt_in(&router).await;
+        for request in &writes {
+            put_preference(&router, request).await;
+        }
+
+        let effective = effective_for(&router, &resource_arn).await;
+        let reported = effective["externalMetricsPreference"]["source"].as_str();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the provider in force to be {expected:?}, got {effective}"
+        );
+        match expected {
+            // The member is ABSENT, not an empty object: "if the preference isn't applied to
+            // the recommendations already, then this object doesn't appear in the response".
+            None => assert!(
+                effective["externalMetricsPreference"].is_null(),
+                "case {case:?}: with no account- or organization-level record the object must \
+                 not appear, got {effective}"
+            ),
+            // Whatever is reported is a value of the preference's own modelled set.
+            Some(_) => assert!(
+                reported.is_some_and(|source| EXTERNAL_METRICS_SOURCE_VALUES.contains(&source)),
+                "case {case:?}: expected one of {EXTERNAL_METRICS_SOURCE_VALUES:?}, got \
+                 {effective}"
+            ),
+        }
+    }
+}
+
+/// A `ResourceArn`-scoped external metrics record is STORED and read back as a record —
+/// the write's only documented restriction is the resource type — and still sets nothing:
+/// once the account-level record it was written beside is deleted, no account- or
+/// organization-level preference is in force and the member leaves the answer.
+#[tokio::test]
+async fn a_resource_scoped_external_metrics_record_is_stored_but_sets_nothing() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    let instance = instance_arn("i-0c0c0c0c0c0c0c0c0");
+    let account_scope = json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT});
+    let resource_scope = json!({"name": SCOPE_RESOURCE_ARN, "value": instance});
+    let account_provider = EXTERNAL_METRICS_SOURCE_VALUES[0];
+    let resource_provider = EXTERNAL_METRICS_SOURCE_VALUES[1];
+
+    put_preference(
+        &router,
+        &external_metrics_write(Some(&account_scope), account_provider),
+    )
+    .await;
+    put_preference(
+        &router,
+        &external_metrics_write(Some(&resource_scope), resource_provider),
+    )
+    .await;
+
+    let effective = effective_for(&router, &instance).await;
+    assert_eq!(
+        effective["externalMetricsPreference"]["source"].as_str(),
+        Some(account_provider),
+        "case \"both levels written\": the account level is what this member considers, got \
+         {effective}"
+    );
+
+    let (status, body) = call(
+        &router,
+        "DeleteRecommendationPreferences",
+        json!({
+            "resourceType": "Ec2Instance",
+            "scope": account_scope,
+            "recommendationPreferenceNames": ["ExternalMetricsPreference"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"account record deleted\": expected 200, got {status}: {body}"
+    );
+
+    let effective = effective_for(&router, &instance).await;
+    assert!(
+        effective["externalMetricsPreference"].is_null(),
+        "case \"account record deleted\": no account- or organization-level record is left, so \
+         the object must not appear, got {effective}"
+    );
+
+    // The resource-scoped record itself is untouched: the rule is about what the preference
+    // RESOLVES over, not about which records a write may store.
+    let stored = get_preferences(&router, "Ec2Instance", Some(&resource_scope)).await;
+    assert_eq!(
+        stored["recommendationPreferencesDetails"][0]["externalMetricsPreference"]["source"]
+            .as_str(),
+        Some(resource_provider),
+        "case \"account record deleted\": the resource-scoped record is still stored, got \
+         {stored}"
+    );
+}
+
+/// The ONE resolution: the provider an instance recommendation says it was generated under
+/// is the provider the effective-preferences read reports for the same instance — with
+/// nothing on record, with a resource-scoped record only, and with an account-level one.
+#[tokio::test]
+async fn a_recommendation_reports_the_same_external_metrics_as_the_effective_read() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    // The analysis an enrollment starts has to be due before a recommendation is reported,
+    // which the suite waits for by POLLING for the recommendation rather than sleeping a span.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let instance = loop {
+        let (status, body) = call(&router, "GetEC2InstanceRecommendations", json!({})).await;
+        assert_eq!(
+            status, 200,
+            "polling instance recommendations: expected 200, got {status}: {body}"
+        );
+        if let Some(arn) = body["instanceRecommendations"]
+            .as_array()
+            .and_then(|reported| reported.first())
+            .and_then(|recommendation| recommendation["instanceArn"].as_str())
+        {
+            break arn.to_string();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "polling instance recommendations: the analysis must report one, last read {body}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let resource_scope = json!({"name": SCOPE_RESOURCE_ARN, "value": instance});
+    let account_scope = json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT});
+
+    // Each step writes one more record and states the provider both readers must then
+    // report: none for the resource-scoped record, the account-level one once it exists.
+    let steps: Vec<(&str, Option<Value>, Option<&str>)> = vec![
+        ("nothing on record", None, None),
+        (
+            "a resource-scoped record only",
+            Some(external_metrics_write(
+                Some(&resource_scope),
+                EXTERNAL_METRICS_SOURCE_VALUES[2],
+            )),
+            None,
+        ),
+        (
+            "an account-level record beside it",
+            Some(external_metrics_write(
+                Some(&account_scope),
+                EXTERNAL_METRICS_SOURCE_VALUES[3],
+            )),
+            Some(EXTERNAL_METRICS_SOURCE_VALUES[3]),
+        ),
+    ];
+    for (case, write, expected) in steps {
+        if let Some(request) = &write {
+            put_preference(&router, request).await;
+        }
+
+        let (status, body) = call(&router, "GetEC2InstanceRecommendations", json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading instance recommendations expected 200, got {status}: {body}"
+        );
+        let recommendation = body["instanceRecommendations"]
+            .as_array()
+            .and_then(|reported| {
+                reported
+                    .iter()
+                    .find(|recommendation| recommendation["instanceArn"] == json!(instance))
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a recommendation for {instance}: {body}")
+            });
+
+        let reported = recommendation["effectiveRecommendationPreferences"]
+            ["externalMetricsPreference"]["source"]
+            .as_str();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the recommendation to report {expected:?}, got \
+             {recommendation}"
+        );
+        let effective = effective_for(&router, &instance).await;
+        assert_eq!(
+            reported,
+            effective["externalMetricsPreference"]["source"].as_str(),
+            "case {case:?}: the two readers must report one resolution, got {effective} and \
+             {recommendation}"
         );
     }
 }

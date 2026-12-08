@@ -57,8 +57,8 @@ use smithy_server_runtime::MultiServiceRouter;
 /// to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The malformed-argument sentence this service words an identifier it cannot READ with, held
-/// here so the rows below can assert that no public key route reaches for it.
+/// The sentence this service words an identifier a route cannot READ with, held here so the rows
+/// that earn it are held to the WORDING.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// The sentence `PublicKeyAlreadyExists` carries when the NAME a create submits is one
@@ -601,17 +601,19 @@ async fn create_persists_the_configuration_every_read_then_reports() {
 
     // An id no public key holds, in the forms such a value takes: an id of this namespace
     // that was never minted, a bare digit, a word of no id shape at all and a well-formed
-    // identifier of another resource kind this service mints. These routes read nothing of the
-    // value's form, so each is resolved against the STORE and reported as the key that is
-    // ABSENT, under a sentence that is fixed text naming no part of the request, and BOTH
-    // readers of the one record answer the same way.
+    // identifier of another resource kind this service mints. One code carries two sentences and
+    // the value's own form chooses: a value written as an identifier a public key could have been
+    // ISSUED as is resolved against the STORE and reported as the key that is ABSENT, while one
+    // that could never have been issued as a public key's is the identifier the route reports it
+    // cannot READ. Both sentences are fixed text naming no part of the request, and BOTH readers
+    // of the one record answer the same way.
     // The wider table over this service's other namespaces is asserted in
     // `refusal_message_fidelity`.
     for (id, sentence) in [
         ("K1AAAAAAAAAAAA", NO_SUCH_PUBLIC_KEY),
-        ("not-an-id", NO_SUCH_PUBLIC_KEY),
         ("0", NO_SUCH_PUBLIC_KEY),
-        ("E1AAAAAAAAAAAA", NO_SUCH_PUBLIC_KEY),
+        ("not-an-id", UNREADABLE_IDENTIFIER),
+        ("E1AAAAAAAAAAAA", UNREADABLE_IDENTIFIER),
     ] {
         for (reader, missing) in [
             ("GetPublicKey", get_key(&router, id).await),
@@ -633,11 +635,6 @@ async fn create_persists_the_configuration_every_read_then_reports() {
             assert_eq!(
                 message, sentence,
                 "case {reader}/{id}: expected the sentence {sentence:?}, got {message:?}"
-            );
-            assert_ne!(
-                message, UNREADABLE_IDENTIFIER,
-                "case {reader}/{id}: this reader resolves every id against the store, so it may \
-                 not answer the malformed-argument sentence"
             );
             assert!(
                 !message.contains(id),

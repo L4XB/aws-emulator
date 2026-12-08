@@ -3710,19 +3710,17 @@ pub fn public_key_name_illegal_characters_message() -> String {
 /// public key — so nothing from the request belongs in the text and every path that raises
 /// this code reads the same.
 ///
-/// This is the answer an operation gives EVERY `Id` the store holds no key under. The routes
-/// addressed by a public key `Id` read nothing of the submitted value before they resolve it:
-/// `Id` is a plain `string` `@httpLabel` the model constrains no further (no `@pattern`, no
-/// `@length`) and they model no argument error at all, so there is no modelled form for a value
-/// to break, and WHICH identifier of this kind was ever issued is a property of the STORE rather
-/// than of the value. Their recorded answers report the key that is ABSENT for every identifier
-/// they cannot resolve — including one that IS an identifier CloudFront issued for another of
-/// this service's kinds (a key group's UUID, a distribution's entity id), which names that other
-/// kind's record and therefore resolves to no public key here either — never the identifier a
-/// route cannot READ ([`id_format_invalid_message`]), a malformed-argument sentence that tells a
-/// caller its own identifier handling is broken. A public key id borne by a submitted DOCUMENT
-/// rather than by the request's path addresses nothing, and is resolved against the store the
-/// same way.
+/// This is the answer a route ADDRESSED by a public key `Id` gives an `Id` that could have been
+/// issued as a public key's and that the store holds no key under
+/// ([`public_key_id_is_resolvable`]): WHICH identifier of that form was ever issued is a property
+/// of the STORE rather than of the value, so the key is simply not there. A value no public key
+/// could ever have been issued as — one written outside the identifier alphabet, or claiming a
+/// namespace of this mint another kind owns, which is how an identifier CloudFront issued for
+/// another of this service's kinds (a key group's UUID, a distribution's entity id) arrives on
+/// such a route — is the identifier the route reports it cannot READ instead
+/// ([`unresolved_public_key_id`]), under this same code and status. A public key id borne by a
+/// submitted DOCUMENT rather than by the request's path addresses nothing, and is resolved
+/// against the store alone.
 pub fn no_such_public_key() -> crate::ops::types::NoSuchPublicKey {
     crate::ops::types::NoSuchPublicKey {
         message: Some(NO_SUCH_PUBLIC_KEY_MESSAGE.to_string()),

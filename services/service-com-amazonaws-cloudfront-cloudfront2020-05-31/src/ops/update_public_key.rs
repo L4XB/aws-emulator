@@ -199,13 +199,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // The key being updated is looked up first: every refusal below is about the record
-        // this id names, and nothing is minted for an id the store does not hold. The value is
-        // resolved against the store whatever it is written as — the model constrains this
-        // label's form in no way — so every `Id` no key answers to is the key that is absent
-        // ([`crate::state::no_such_public_key`]).
+        // this id names, and nothing is minted for an id the store does not hold. The model
+        // constrains this label's form in no way, so the one thing the REQUEST settles is whether
+        // the value is written as an identifier a public key could have been ISSUED as
+        // ([`crate::state::unresolved_public_key_id`]): every such `Id` no key answers to is the
+        // key that is absent, and every other one is the identifier this route cannot read.
         let Some(stored) = store.public_key(&input.id) else {
             return Err(UpdatePublicKeyErrorModeled::NoSuchPublicKey(
-                crate::state::no_such_public_key(),
+                crate::state::unresolved_public_key_id(&input.id),
             )
             .into());
         };
@@ -248,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot miss. The `None` arm is the modelled 404 rather than a panic.
         let Some(stored) = store.apply_public_key_config(&input.id, config) else {
             return Err(UpdatePublicKeyErrorModeled::NoSuchPublicKey(
-                crate::state::no_such_public_key(),
+                crate::state::unresolved_public_key_id(&input.id),
             )
             .into());
         };

@@ -38,10 +38,16 @@
 //!   record and each is the identifier the route reports it cannot READ; that configuration's
 //!   resource read reads no form at all and reports every id it cannot resolve as the
 //!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
-//! * the PUBLIC KEY routes read NOTHING of the value at all: every `Id` they are addressed by is
-//!   carried through to the store, and the key the account holds none under is the key reported
-//!   ABSENT ([`super::no_such_public_key`]), whatever namespace, mint or alphabet the value is
-//!   written in — an identifier issued for another kind of this service included;
+//! * the PUBLIC KEY routes read whether the value is written as an identifier a key of theirs
+//!   could have been ISSUED as ([`public_key_id_is_resolvable`]): the identifier alphabet under
+//!   this kind's own namespace letter at the issued width, and that alphabet under a letter no
+//!   kind of this service issues an identifier under, are carried through to the store and the
+//!   key the account holds none under is the key reported ABSENT
+//!   ([`super::no_such_public_key`]), because WHICH identifier of that form was ever issued is a
+//!   property of the store — while a value written outside that alphabet or claiming another
+//!   kind's namespace, an identifier issued for another kind of this service included, was never
+//!   a public key's identifier and is the one the route reports it cannot READ
+//!   ([`unresolved_public_key_id`]);
 //! * the ANYCAST STATIC IP LIST reads whether the value is written in a form an identifier of
 //!   that kind could have been issued in — under a namespace label
 //!   ([`super::is_namespaced_resource_id`]), the form its own identifiers carry, or in the
@@ -71,12 +77,12 @@
 //! The same split, for the kinds whose identifier form IS decided by the value alone, is made
 //! by the free functions beside the refusals they answer with:
 //! [`super::unresolved_distribution_id`],
-//! [`super::unresolved_key_group_id`]
+//! [`super::unresolved_key_group_id`],
+//! [`unresolved_public_key_id`]
 //! and the two field-level encryption records'. A kind whose recorded contract
 //! makes NO such split reads nothing of the value at all and reports the absent resource for
-//! every identifier it cannot resolve, which is what the public key's routes
-//! ([`super::no_such_public_key`]) and the field-level encryption
-//! configuration's RESOURCE read do
+//! every identifier it cannot resolve, which is what the field-level encryption
+//! configuration's RESOURCE read does
 //! ([`super::no_such_field_level_encryption_config`]).
 //!
 //! Nothing here echoes the submitted value: both sentences are fixed text.
@@ -314,6 +320,57 @@ pub const ADDRESSED_BY_DISTRIBUTION_ID: &str = "DistributionId";
 /// disagree about what an identifier is.
 pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
     is_namespaced_resource_id(id) || could_be_an_identifier_of(None, id)
+}
+
+/// Whether a value submitted where a PUBLIC KEY `Id` bound to the request PATH belongs is
+/// resolved against the STORE, rather than reported as the identifier the route cannot READ
+/// ([`id_format_invalid_message`]).
+///
+/// `GetPublicKey$Id` and its siblings are plain `string` `@httpLabel`s the model constrains no
+/// further (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,\
+/// UpdatePublicKey,DeletePublicKey")` — no `@pattern`, no `@length`), and the routes model one
+/// not-found code and no argument error, so one code and one status cover two conditions and the
+/// MESSAGE is what tells them apart, exactly as [`super::unresolved_key_group_id`] tells them
+/// apart for the kind keyed by a UUID.
+///
+/// What the REQUEST alone settles is whether the value is written as an identifier this kind
+/// could have been issued as ([`could_be_an_identifier_of`] under the public key's own namespace
+/// letter): a value of the identifier alphabet under that letter at the issued width, and one
+/// under a letter no kind of this service issues an identifier under, could have named a key, so
+/// it is carried through to the store and the key the account holds none under is the key
+/// reported ABSENT ([`super::no_such_public_key`]) — WHICH identifier of that form was ever
+/// issued is a property of the store. Every other value could NEVER have been a public key's
+/// identifier — written outside that alphabet (in lower case, around a separator, as a UUID, as
+/// a word), or claiming a namespace of this mint that another kind owns, which is how an
+/// identifier issued for another kind of resource arrives here — so no stored key could answer to
+/// it and the route reports the identifier it cannot READ.
+///
+/// The ONE reading every route ADDRESSED by a public key `Id` shares, so no two of them can
+/// disagree about what an identifier is. A public key id borne by a submitted DOCUMENT
+/// (`EncryptionEntity$PublicKeyId`, `KeyGroupConfig$Items`) addresses no route, so it is resolved
+/// against the store alone and refused as that document's own unusable reference.
+pub fn public_key_id_is_resolvable(id: &str) -> bool {
+    could_be_an_identifier_of(Some(PUBLIC_KEY_ID_PREFIX), id)
+}
+
+/// The modelled `NoSuchPublicKey` (HTTP 404) an operation ADDRESSED by a public key `Id` in its
+/// path answers an `Id` it cannot resolve: the identifier it cannot READ
+/// ([`id_format_invalid_message`]) for a value no public key could have been issued as
+/// ([`public_key_id_is_resolvable`]), and the key that is ABSENT
+/// ([`super::no_such_public_key`]) for every other one the store holds no key under.
+///
+/// Both sentences are fixed text: neither echoes the submitted value.
+///
+/// Deciding the form is a property of the REQUEST, so a route answers this BEFORE it goes near
+/// the store; reporting either condition writes nothing.
+pub fn unresolved_public_key_id(id: &str) -> crate::ops::types::NoSuchPublicKey {
+    if public_key_id_is_resolvable(id) {
+        no_such_public_key()
+    } else {
+        crate::ops::types::NoSuchPublicKey {
+            message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
+        }
+    }
 }
 
 /// Whether a value submitted where a FIELD-LEVEL ENCRYPTION identifier of the kind this service

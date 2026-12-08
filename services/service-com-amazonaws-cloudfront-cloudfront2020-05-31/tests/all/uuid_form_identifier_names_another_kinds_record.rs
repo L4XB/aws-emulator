@@ -16,11 +16,12 @@
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
 //! hex around separators. A value of the UUID form opens under no namespace letter of the TOKEN
 //! mint, so it claims none for a route to read: the field-level encryption profile's routes, whose
-//! recorded answers read that claim, resolve it against the store, and so do the PUBLIC KEY's,
-//! which read nothing of the value at all — the record the account holds none of under it is the
-//! record reported ABSENT, a UUID another kind of
-//! this service was really issued included, since it names that kind's record and so names no
-//! public key or profile either.
+//! recorded answers read that claim alone, resolve it against the store and report the profile
+//! that is ABSENT, while the PUBLIC KEY's routes read whether the value is written as an
+//! identifier a key of theirs could have been ISSUED as — which a value around separators and in
+//! lower case is not — and report the identifier they cannot READ. A UUID another kind of this
+//! service was really issued earns the same answers as one nobody minted: the FORM is what rules
+//! the addressed kind out.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -30,9 +31,8 @@
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
-//!   identifiers — both readers, the update and the delete, each of which resolves the value
-//!   against the store — and a field-level encryption profile, whose routes read the namespace a
-//!   value claims.
+//!   identifiers — both readers, the update and the delete — and a field-level encryption
+//!   profile, whose routes read the namespace a value claims.
 //!
 //! The BOUNDARY of the form — a value that only looks like a UUID — is
 //! [`crate::uuid_form_identifier_is_resolved_against_the_store`]'s, which drives these same
@@ -45,6 +45,9 @@
 //!
 //! The wire harness and the create helpers are the crate's own, reused rather than copied.
 
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
+    ID_NAMESPACE_LETTERS, ISSUED_ENTITY_ID_LEN, PUBLIC_KEY_ID_PREFIX,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{call, emulator, is_minted_uuid, Answer, API_VERSION};
@@ -63,19 +66,48 @@ pub(crate) const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key
 pub(crate) const NO_SUCH_PROFILE: &str =
     "The specified field level encryption profile does not exist.";
 
-/// The sentence the kind behind `code` answers a value that IS an identifier CloudFront issued
-/// for another of this service's kinds, or that could be an identifier of neither form it issues
-/// one in.
+/// The sentence a route reports an identifier it cannot READ with, written out here for the same
+/// reason.
+pub(crate) const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
+
+/// Whether `id` is written as an identifier a public key could have been ISSUED as: the
+/// identifier alphabet (decimal digits and uppercase ASCII, carrying no separator) under a
+/// leading character that is no namespace letter of this service's token mint
+/// ([`ID_NAMESPACE_LETTERS`]), or the public key's own letter ([`PUBLIC_KEY_ID_PREFIX`]) over a
+/// body of the issued width ([`ISSUED_ENTITY_ID_LEN`]).
+///
+/// Written out from the mint's own constants rather than taken from the producer under test, so
+/// the rows are held to the rule rather than to the code that implements it.
+pub(crate) fn could_have_been_issued_as_a_public_key_id(id: &str) -> bool {
+    let alphabet =
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
+    if !alphabet {
+        return false;
+    }
+    match id.chars().next() {
+        Some(letter) if ID_NAMESPACE_LETTERS.contains(&letter) => {
+            letter == PUBLIC_KEY_ID_PREFIX && id.chars().count() == ISSUED_ENTITY_ID_LEN
+        }
+        _ => true,
+    }
+}
+
+/// The sentence the kind behind `code` answers the value `id`, which IS an identifier CloudFront
+/// issued for another of this service's kinds, or could be an identifier of neither form it
+/// issues one in.
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
-/// recorded contract, and neither kind here reads anything that a value of the UUID form claims:
-/// the field-level encryption profile's routes read the NAMESPACE a value claims, and a UUID opens
-/// under no namespace letter of this mint, while the public key's routes read nothing of the value
-/// at all — so both resolve it against the store and report the record they hold none of under it
-/// as ABSENT.
-pub(crate) fn absent(code: &str) -> &'static str {
+/// recorded contract. The field-level encryption profile's routes read the NAMESPACE a value
+/// claims, and a value of the UUID form opens under no namespace letter of this mint, so they
+/// carry it through to the store and report the profile that is ABSENT. The public key's routes
+/// read whether the value could have been ISSUED as one of their identifiers
+/// ([`could_have_been_issued_as_a_public_key_id`]): such a value is the store's to answer for and
+/// earns the absent-key sentence, and every other one is the identifier they report they cannot
+/// READ.
+pub(crate) fn sentence(code: &str, id: &str) -> &'static str {
     match code {
-        "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
+        "NoSuchPublicKey" if could_have_been_issued_as_a_public_key_id(id) => NO_SUCH_PUBLIC_KEY,
+        "NoSuchPublicKey" => UNREADABLE_IDENTIFIER,
         _ => NO_SUCH_PROFILE,
     }
 }
@@ -265,9 +297,11 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
 
 /// RULE: a value written in the UUID form CloudFront issues identifiers in IS an identifier of
 /// one of the kinds issued in that form, and it opens under no namespace letter of the kinds
-/// minted under one — so every route addressed by an identifier of the LETTER mint resolves it
-/// against its own store and reports the record that is ABSENT, whether or not the
-/// UUID really names a resource of another kind.
+/// minted under one — so a public key route, which reads whether a value could have been issued
+/// as one of its identifiers, reports the identifier it cannot READ, while the field-level
+/// encryption profile's routes, which read only the namespace a value claims, resolve it against
+/// their store and report the profile that is ABSENT — whether or not the UUID really names a
+/// resource of another kind.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();
@@ -304,7 +338,7 @@ async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                absent(code),
+                sentence(code, id),
                 id,
             );
         }

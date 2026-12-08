@@ -6,19 +6,24 @@
 //! `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
 //! — model one 404 error, `NoSuchPublicKey`, over an `Id` that is a plain `string` the model
-//! constrains no further, so they read NOTHING of the submitted value: EVERY value is resolved
-//! against the STORE and the key it holds none under is the key that is ABSENT, whatever
-//! characters it is written in — an identifier CloudFront really issued for another kind of this
-//! service included, which names that kind's record and so names no public key here. The sentence
-//! echoes nothing the request submitted.
+//! constrains no further, so that one code and one status carry TWO sentences and the value's own
+//! FORM chooses between them: a value written as an identifier a public key could have been
+//! ISSUED as — this kind's namespace letter over a body of the issued width, or the identifier
+//! alphabet under a letter no kind of this service issues an identifier under — is resolved
+//! against the STORE and the key it holds none under is the key that is ABSENT, because WHICH
+//! identifier of that form was ever issued is a property of the store; every other value was
+//! never a public key's identifier (written outside that alphabet, or claiming a namespace
+//! another kind of this mint owns, which is how an identifier CloudFront issued for another kind
+//! arrives here) and earns the identifier the route cannot READ. Both sentences echo nothing the
+//! request submitted.
 //!
 //! The rows span what the rule generalises over — a value's RELATION to this service's
 //! identifier namespaces. The point this suite adds to the
 //! sibling table in [`crate::refusal_message_fidelity`] is that the values it drives are ids
 //! that really do resolve: the key group id below names a key group `GetKeyGroup` answers 200
 //! for, and the public key id below names the key `GetPublicKey` answers 200 for, so each read
-//! is shown to resolve its OWN kind's id and to report every other as the key it holds none
-//! of.
+//! is shown to resolve its OWN kind's id and to answer every other with the sentence that value's
+//! form decides.
 //!
 //! The wire harness and the create helpers are the crate's own.
 
@@ -36,12 +41,12 @@ use crate::public_key_lifecycle::{create_key, get_key, pem, Key};
 /// rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The malformed-argument sentence this service words an identifier it cannot READ with,
-/// spelled out here so every row can assert this route never reaches for it.
+/// The sentence this service words an identifier it cannot READ with, spelled out here so the
+/// rows that earn it are held to the WORDING rather than to the crate's producer.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 #[tokio::test]
-async fn a_public_key_id_is_resolved_against_the_store_whatever_its_form() {
+async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
     let router = emulator();
 
     // The one public key the account holds, and the one key group: both ids are MINTED here
@@ -101,28 +106,29 @@ async fn a_public_key_id_is_resolved_against_the_store_whatever_its_form() {
     // (case, the `Id` the read is addressed with, the sentence the one code carries) — a live id
     // of another kind, each other
     // namespace this service mints ids in, a value in the public key namespace of no minted
-    // id's width, and ids that could have been public keys CloudFront issued. Every one of them
-    // is the STORE's to decide, and the key it holds none under earns the absent-key sentence.
+    // id's width, and ids that could have been public keys CloudFront issued. The last are the
+    // STORE's to decide and earn the absent-key sentence; the rest were never a public key's
+    // identifier at all and earn the one the route cannot read.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a key group id that really names a key group",
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key prefix with a body of no minted id's width",
             format!("{PUBLIC_KEY_ID_PREFIX}2AA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a field-level encryption profile id",
             format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}4AAAAAAAAAAAA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a field-level encryption configuration id",
             format!("{FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX}5AAAAAAAAAAAA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a public key id of this namespace that was never minted",
@@ -135,19 +141,25 @@ async fn a_public_key_id_is_resolved_against_the_store_whatever_its_form() {
             NO_SUCH_PUBLIC_KEY,
         ),
         (
+            "a value of the identifier alphabet under a letter no kind of this service issues an \
+             identifier under",
+            "W7777777777777".to_string(),
+            NO_SUCH_PUBLIC_KEY,
+        ),
+        (
             "the stored id in lower case",
             key_id.to_lowercase(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the caller reference rather than the id",
             key.caller_reference.clone(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a word of no CloudFront id shape at all",
             "..".to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
     ];
 
@@ -168,11 +180,6 @@ async fn a_public_key_id_is_resolved_against_the_store_whatever_its_form() {
         assert_eq!(
             message, *expected,
             "case {case:?} (Id {id:?}): expected {expected:?}, got {message:?}"
-        );
-        assert_ne!(
-            message, UNREADABLE_IDENTIFIER,
-            "case {case:?} (Id {id:?}): this route reads nothing of the identifier's form, so it \
-             may not answer the malformed-argument sentence"
         );
         assert!(
             !message.contains(id.as_str()),

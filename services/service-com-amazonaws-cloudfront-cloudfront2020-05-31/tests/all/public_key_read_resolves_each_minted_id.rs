@@ -8,13 +8,12 @@
 //! `NoSuchPublicKey`, beside `AccessDenied` and no argument error at all
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig")`), over an `Id`
 //! that is a plain `string` the model constrains no further. EVERY id the account really holds is
-//! served from that key's own
-//! record; EVERY id the account holds no key under is the key reported ABSENT, whatever the value
-//! is written as, because WHICH identifier was ever issued is the store's to say — an identifier
-//! CloudFront really issued for another kind of this service included, which names that kind's
-//! record and so names no public key. Neither reader answers the malformed-argument sentence,
-//! which tells a caller its own identifier handling is broken rather than that a resource is not
-//! there.
+//! served from that key's own record; an id the account holds no key under earns one of the two
+//! sentences that one code carries, and the value's own FORM chooses which: a value written as an
+//! identifier a public key could have been ISSUED as is the store's to answer for and is the key
+//! reported ABSENT, while a value that could never have been issued as one — written outside the
+//! identifier alphabet, or claiming a namespace another kind of this mint owns — is the identifier
+//! the reader reports it cannot READ.
 //!
 //! What this suite adds to its siblings, which drive ONE stored key
 //! ([`crate::public_key_absent_id_one_sentence`],
@@ -26,8 +25,8 @@
 //! values of no CloudFront identifier shape at all — beside the values written as another kind's
 //! identifier instead: another namespace letter, this kind's own letter at a width no identifier
 //! of it is issued at, and the two forms the kinds of another mint are issued in.
-//! None of them is an id the account holds, and each one earns the absent-key sentence from both
-//! readers.
+//! None of them is an id the account holds, and each one earns the sentence its own form decides
+//! from both readers.
 //!
 //! The wire harness, the configuration writer and the create and read helpers are the crate's
 //! own, reused rather than copied.
@@ -45,8 +44,8 @@ use crate::response_headers_policy_lifecycle::text;
 /// these rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The malformed-argument sentence that says a caller's own identifier handling is broken, held
-/// here so every row can assert that neither reader reaches for it.
+/// The sentence a reader reports an identifier it cannot READ with, held here so the rows that
+/// earn it are held to the WORDING.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// The one 404 code both readers model for an `Id` they cannot resolve.
@@ -202,15 +201,15 @@ async fn assert_served(router: &MultiServiceRouter, held: &Stored) {
     );
 }
 
-/// The ways a value can MISS the store: `(case, value)`.
+/// The ways a value can MISS the store: `(case, value, the sentence the one code carries)`.
 ///
 /// Every row is derived from `minted` rather than written out here, so none of them can drift
 /// from the form this service issues — the body's character classes (digits only), the case it is
-/// written in and a separator through it. None of them is written as an identifier issued for
-/// another kind: the two that carry a separator or lower case are written OUTSIDE the identifier
-/// alphabet, so they claim no namespace of this service at all, and the third is written exactly
-/// as a public key's own identifiers are issued. Each is the store's to answer for.
-fn near_misses(minted: &str) -> Vec<(String, String)> {
+/// written in and a separator through it. The first is written exactly as a public key's own
+/// identifiers are issued, so the store is what answers for it; the two that carry a separator or
+/// lower case are written OUTSIDE the identifier alphabet, so no key could ever have been issued
+/// as one and the reader reports the identifier it cannot read.
+fn near_misses(minted: &str) -> Vec<(String, String, &'static str)> {
     let (namespace, body) = minted.split_at(1);
     let shortened: String = body.chars().take(body.chars().count() - 1).collect();
 
@@ -218,11 +217,17 @@ fn near_misses(minted: &str) -> Vec<(String, String)> {
         (
             "the minted width over a digits-only body".to_string(),
             format!("{namespace}{}", "9".repeat(body.chars().count())),
+            NO_SUCH_PUBLIC_KEY,
         ),
-        ("the minted id in lower case".to_string(), minted.to_lowercase()),
+        (
+            "the minted id in lower case".to_string(),
+            minted.to_lowercase(),
+            UNREADABLE_IDENTIFIER,
+        ),
         (
             "the minted id's body broken by a separator".to_string(),
             format!("{namespace}{shortened}-9"),
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }
@@ -231,10 +236,11 @@ fn near_misses(minted: &str) -> Vec<(String, String)> {
 /// minted id: it is written in the identifier alphabet under the namespace letter of another
 /// kind, which makes it that kind's identifier, or under the public key's own
 /// letter at a width no identifier of this kind is issued at, which no key was ever issued as:
-/// `(case, value)`.
+/// `(case, value, the sentence the one code carries)`.
 ///
-/// These routes read none of that, so each value is resolved against the store like any other.
-fn another_kinds_forms(minted: &str) -> Vec<(String, String)> {
+/// No public key could have been issued as any of them, so each is the identifier the reader
+/// reports it cannot read rather than a key that is absent.
+fn another_kinds_forms(minted: &str) -> Vec<(String, String, &'static str)> {
     let (namespace, body) = minted.split_at(1);
     // The namespace letter this service does NOT mint a public key under, so a value carrying it
     // at the issued width is an identifier of that other kind however well-formed its body is.
@@ -245,51 +251,60 @@ fn another_kinds_forms(minted: &str) -> Vec<(String, String)> {
         (
             "the minted id under another namespace letter".to_string(),
             format!("{other_namespace}{body}"),
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the minted id one character short".to_string(),
             format!("{namespace}{shortened}"),
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the minted id one character longer".to_string(),
             format!("{minted}9"),
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }
 
-/// Values of no CloudFront identifier shape at all: `(case, value)`.
+/// Values of no CloudFront identifier shape at all: `(case, value, the sentence the one code
+/// carries)`.
 ///
-/// Values of no CloudFront identifier shape at all: `(case, value)`.
-///
-/// None of them is written as an identifier issued for another kind of this service, so each is
-/// resolved against the STORE — `Id` is a plain `string` the model constrains no further, so a
-/// value that claims no namespace of this mint says nothing about whether a key answers to it.
-fn values_of_no_identifier_shape() -> Vec<(String, String)> {
+/// Each is written outside the alphabet CloudFront writes an identifier in — around separators and
+/// in lower case — so no public key could ever have been issued as one and the reader reports the
+/// identifier it cannot read.
+fn values_of_no_identifier_shape() -> Vec<(String, String, &'static str)> {
     vec![
-        ("a bare word".to_string(), "not-an-identifier".to_string()),
+        (
+            "a bare word".to_string(),
+            "not-an-identifier".to_string(),
+            UNREADABLE_IDENTIFIER,
+        ),
         (
             "a dotted name, as a host is written".to_string(),
             "key.example.com".to_string(),
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }
 
 /// Values written exactly as this service issues an identifier for a kind of ANOTHER MINT — the
 /// UUID the key groups and the policy kinds are keyed by, and the namespace label over an opaque
-/// body a distribution tenant carries: `(case, value)`.
+/// body a distribution tenant carries: `(case, value, the sentence the one code carries)`.
 ///
-/// Each one IS an identifier of one of those kinds, so it names that kind's record and no public
-/// key — and these routes resolve it against their own store like any other value, reporting the
-/// key that is absent.
-fn identifiers_of_another_mint() -> Vec<(String, String)> {
+/// Each one IS an identifier of one of those kinds, written in neither the alphabet nor the
+/// namespace a public key's identifier is issued in, so the reader reports the identifier it
+/// cannot read.
+fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
     vec![
         (
             "a namespace-labelled opaque id".to_string(),
             "dt_3JO1OQa51Jb3BZh7XQh6pbvF3Wa".to_string(),
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID, the shape the policy kinds' ids take".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
+            UNREADABLE_IDENTIFIER,
         ),
     ]
 }
@@ -297,9 +312,13 @@ fn identifiers_of_another_mint() -> Vec<(String, String)> {
 /// Values the store is left to answer for, because the value alone says nothing that rules a
 /// public key out: one of the identifier alphabet under a leading character no kind of this
 /// service issues an identifier under, which could be one CloudFront wrote at another width:
-/// `(case, value)`.
-fn values_narrower_than_the_issued_width() -> Vec<(String, String)> {
-    vec![("a bare digit".to_string(), "7".to_string())]
+/// `(case, value, the sentence the one code carries)`.
+fn values_narrower_than_the_issued_width() -> Vec<(String, String, &'static str)> {
+    vec![(
+        "a bare digit".to_string(),
+        "7".to_string(),
+        NO_SUCH_PUBLIC_KEY,
+    )]
 }
 
 /// RULE: every id the account really holds is served from its OWN record, by both readers.
@@ -322,40 +341,24 @@ async fn every_minted_id_is_served_from_its_own_record() {
     );
 }
 
-/// RULE: an id the account holds no key under is the key reported ABSENT by both readers,
-/// whatever the value is written as — an identifier issued for another kind of this service
-/// included — under the one code and its one sentence.
+/// RULE: an id the account holds no key under earns, from both readers, the sentence its own form
+/// decides — the absent-key sentence for a value that could have been issued as a public key's
+/// identifier, and the unreadable-identifier sentence for one that could not, an identifier issued
+/// for another kind of this service included — under the one code they model for it.
 #[tokio::test]
-async fn every_id_the_account_holds_no_key_under_is_the_key_reported_absent() {
+async fn every_id_the_account_holds_no_key_under_is_refused_as_its_form_decides() {
     let router = emulator();
     let stored = seed(&router).await;
     let held: BTreeSet<String> = stored.iter().map(|key| key.id.clone()).collect();
 
     let mut rows: Vec<(String, String, &str)> = values_narrower_than_the_issued_width()
         .into_iter()
-        .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY))
-        .chain(
-            values_of_no_identifier_shape()
-                .into_iter()
-                .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
-        )
-        .chain(
-            identifiers_of_another_mint()
-                .into_iter()
-                .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
-        )
+        .chain(values_of_no_identifier_shape())
+        .chain(identifiers_of_another_mint())
         .collect();
     for key in &stored {
-        rows.extend(
-            near_misses(&key.id)
-                .into_iter()
-                .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
-        );
-        rows.extend(
-            another_kinds_forms(&key.id)
-                .into_iter()
-                .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
-        );
+        rows.extend(near_misses(&key.id));
+        rows.extend(another_kinds_forms(&key.id));
     }
 
     for (case, id, expected) in &rows {
@@ -384,11 +387,6 @@ async fn every_id_the_account_holds_no_key_under_is_the_key_reported_absent() {
                 message, *expected,
                 "case {case:?} ({reader}, Id {id:?}): expected {expected:?}, got \
                  {message:?}"
-            );
-            assert_ne!(
-                message, UNREADABLE_IDENTIFIER,
-                "case {case:?} ({reader}, Id {id:?}): this reader resolves every id against the \
-                 store, so it may not answer the malformed-argument sentence"
             );
             assert!(
                 !message.contains(id.as_str()),

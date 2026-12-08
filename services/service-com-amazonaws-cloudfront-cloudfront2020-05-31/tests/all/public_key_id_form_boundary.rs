@@ -7,22 +7,14 @@
 //! `DeletePublicKey` model one 404 error for an `Id` they cannot resolve — `NoSuchPublicKey`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`
 //! reports it and `AccessDenied` and no argument error) — over an `Id` that is a plain `string`
-//! `@httpLabel` the model constrains no further, so no width is a constraint these routes may
-//! refuse a value on: the width this service MINTS an identifier at is one width CloudFront
-//! writes one in rather than the only one, and WHICH identifier was ever issued is a property of
-//! the STORE. Every value is therefore carried through to the store, at any width and in any
-//! characters, and the key the store holds none under is the key reported ABSENT.
-//!
-//! The sibling suites span the NAMESPACE the value belongs to
-//! ([`crate::public_key_id_is_resolved_against_the_store`],
-//! [`crate::refusal_message_fidelity`]); what this one spans is the WIDTH: the body one
-//! character short of what this service mints, exactly that width, and one character past it,
-//! plus the alphabet at that exact width (a lower-cased body, one carrying a separator) and
-//! that width under another kind's letter. The
-//! width is not written out here — it is read off an id `CreatePublicKey` MINTED in this test,
-//! so the rows cannot drift from what the service issues.
-//!
-//! The wire harness and the create helpers are the crate's own.
+//! `@httpLabel` the model constrains no further, so one code and one status carry two sentences
+//! and the value's form chooses between them. Under this kind's OWN namespace letter the ISSUED
+//! width is the form an identifier of it is written in: a body of that width is carried through
+//! to the store, because WHICH identifier of that form was ever issued is a property of the
+//! STORE, and the key the store holds none under is the key reported ABSENT — while that letter
+//! over a body of any other width, or over characters the identifier alphabet does not admit, was
+//! written as no identifier this service ever issued and earns the identifier the route reports
+//! it cannot READ, as does a body of the issued width under another kind's letter.
 //!
 //! The sibling suites span the NAMESPACE the value belongs to
 //! ([`crate::public_key_id_is_resolved_against_the_store`],
@@ -47,8 +39,8 @@ use crate::public_key_lifecycle::{create_key, get_key, pem, Key};
 /// rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The malformed-argument sentence this service words an identifier it cannot READ with,
-/// spelled out here so every row can assert that no public key route reaches for it.
+/// The sentence this service words an identifier it cannot READ with, spelled out here so the
+/// rows that earn it are held to the WORDING.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// `GET /2020-05-31/public-key/{Id}/config` — the second reader of the one stored record.
@@ -76,12 +68,14 @@ async fn update_key(router: &MultiServiceRouter, id: &str, body: &str, if_match:
     .await
 }
 
-/// RULE: the width an identifier is written at decides nothing — a value of the alphabet under
-/// this kind's own letter, at the issued width or at any other, a value the alphabet does not
-/// admit and a value under another kind's letter are each resolved against the store and earn the
-/// absent-key sentence — and the key the account really holds is left alone by every row.
+/// RULE: under this kind's own namespace letter the ISSUED width is the form an identifier is
+/// written in — a body of that width is resolved against the store and earns the absent-key
+/// sentence, while any other width under that letter, a body the alphabet does not admit and a
+/// body of the issued width under another kind's letter were never a public key's identifier and
+/// earn the one the route cannot read — and the key the account really holds is left alone by
+/// every row.
 #[tokio::test]
-async fn the_width_of_an_id_decides_no_sentence_of_its_own() {
+async fn the_width_under_this_kinds_letter_decides_the_sentence() {
     let router = emulator();
 
     let present = Key {
@@ -117,7 +111,7 @@ async fn the_width_of_an_id_decides_no_sentence_of_its_own() {
         (
             "a body one character short of the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of exactly the minted width, never issued".to_string(),
@@ -132,12 +126,12 @@ async fn the_width_of_an_id_decides_no_sentence_of_its_own() {
         (
             "a body one character past the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width in lower case".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "a".repeat(body_width)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width carrying a separator".to_string(),
@@ -146,16 +140,23 @@ async fn the_width_of_an_id_decides_no_sentence_of_its_own() {
                 "A".repeat(body_width - 3),
                 "AA"
             ),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width under another namespace letter".to_string(),
             format!("E{}", "A".repeat(body_width)),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a body of the minted width under a letter no kind of this service issues an \
+             identifier under"
+                .to_string(),
+            format!("W{}", "A".repeat(body_width)),
             NO_SUCH_PUBLIC_KEY,
         ),
     ];
@@ -189,11 +190,6 @@ async fn the_width_of_an_id_decides_no_sentence_of_its_own() {
                 message, *expected,
                 "case {case:?} ({operation}, Id {id:?}): expected {expected:?}, got \
                  {message:?}"
-            );
-            assert_ne!(
-                message, UNREADABLE_IDENTIFIER,
-                "case {case:?} ({operation}, Id {id:?}): no width is a constraint this route may \
-                 refuse a value on, so it may not answer the malformed-argument sentence"
             );
             assert!(
                 !message.contains(id.as_str()),

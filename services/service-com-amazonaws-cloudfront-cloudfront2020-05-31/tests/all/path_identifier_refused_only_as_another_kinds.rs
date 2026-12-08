@@ -30,10 +30,11 @@
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record, while a value opening under no namespace letter of this mint claims none and is
 //! resolved against their store; the public
-//! key's routes read NOTHING of the value and resolve every `Id` against the store — a value
-//! written outside the alphabet, a UUID another kind of this service is keyed by, and an
-//! identifier another kind really holds a record under included, since the key the account holds
-//! none under is the key that is simply absent.
+//! key's routes read that same claim with the ALPHABET beside it, so a value written outside the
+//! alphabet — in lower case, around separators, as a UUID another kind of this service is keyed
+//! by — and an identifier another kind really holds a record under are each the identifier they
+//! report they cannot read, while a value that could have been issued as a public key's is
+//! resolved against their store and reported as the key that is simply absent.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -282,6 +283,13 @@ fn claims_another_namespace(letter: char, issued: usize, id: &str) -> bool {
         && !(id.starts_with(letter) && id.len() == issued)
 }
 
+/// Whether `id` is written in the characters CloudFront writes an entity identifier in: a
+/// non-empty run of decimal digits and uppercase ASCII letters, carrying no separator and no
+/// lower case. A value outside it claims no identifier of this mint at all.
+fn is_identifier_alphabet(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+}
+
 /// A body of `width` characters of the identifier alphabet, cycling its digits and uppercase
 /// letters so no row is a value this emulator ever minted.
 fn alphabet_body(width: usize) -> String {
@@ -317,13 +325,15 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
     );
 }
 
-/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: nothing of the submitted value's
-/// form is read before it is resolved — every value, in any characters, at any width, under any
-/// namespace letter, and an identifier this account really holds another kind's record under
-/// included, is resolved against the store, and the key it holds none under is the key reported
-/// ABSENT.
+/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read whether the
+/// submitted value could have been ISSUED as one of their identifiers — written in the identifier
+/// alphabet and claiming no namespace of this mint the public key does not own — so such a value
+/// is resolved against the store and the key it holds none under is the key reported ABSENT,
+/// while every other value (one outside that alphabet, one claiming another kind's namespace, and
+/// an identifier this account really holds another kind's record under) is the identifier the
+/// route reports it cannot READ.
 #[tokio::test]
-async fn a_public_key_route_resolves_every_identifier_against_the_store() {
+async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_in() {
     let router = emulator();
     let held = hold(&router).await;
     let letter = held
@@ -332,41 +342,54 @@ async fn a_public_key_route_resolves_every_identifier_against_the_store() {
         .next()
         .expect("a minted public key id");
     let issued = held.public_key.len();
+    // The sentence a public key route owes `id`: the store's answer for a value that could have
+    // been issued as one of its identifiers, and the unreadable-identifier sentence for one that
+    // could not — the same reading of a namespace claim the field-level encryption arm below
+    // makes, with the ALPHABET read beside it.
+    let sentence = |id: &str| {
+        if is_identifier_alphabet(id) && !claims_another_namespace(letter, issued, id) {
+            NO_SUCH_PUBLIC_KEY
+        } else {
+            UNREADABLE_IDENTIFIER
+        }
+    };
 
     let mut rows: Vec<(String, String, &str)> = carried_to_the_store(letter, issued)
         .into_iter()
         .chain(wider_than_issued(letter, issued))
-        .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY))
+        .map(|(case, id)| {
+            let expected = sentence(&id);
+            (case, id, expected)
+        })
         .collect();
     // The recorded probe class: a name a caller writes for a resource of its own, in lower case
-    // around separators, which claims no namespace of this service at all.
+    // around separators, which was never an identifier of this service at all.
     rows.push((
         "a lower-case hyphenated name of no identifier form".to_string(),
         format!("{REFERENCE}-nonexistent-pubkey"),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     rows.push((
         "the stored identifier in lower case".to_string(),
         held.public_key.to_lowercase(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     rows.push((
         "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
         UUID_FORM.to_string(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
-    // And the class a route that DID read the form would rule out: an identifier this account
-    // really holds for another kind of this service, which these routes still resolve against
-    // the public key store, where it names nothing.
+    // And the class the form rules out: an identifier this account really holds for another kind
+    // of this service, which claims that kind's namespace and so could never have named a key.
     rows.push((
         "the field-level encryption profile this account holds".to_string(),
         held.profile.clone(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     rows.push((
         "the field-level encryption configuration this account holds".to_string(),
         held.config.clone(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
 
     for (case, id, expected) in &rows {

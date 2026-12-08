@@ -6,47 +6,41 @@
 //! one 404 error for an `Id` they cannot resolve — `NoSuchPublicKey`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`
 //! reports it and `AccessDenied` and no argument error) — and `Id` is a plain `string`
-//! `@httpLabel` with no `@pattern` and no `@length`, so there is no modelled form for a value to
-//! break and these routes read nothing of the submitted value before they resolve it. WHICH
-//! identifier of this kind was ever issued is a property of the STORE, so EVERY value the account
-//! holds no key under is the key reported ABSENT, under that one code and its fixed absent-key
-//! sentence: a value of the identifier alphabet under any namespace letter and at any width, a
-//! value carrying lower case or a separator, a word of no identifier shape at all, and an
-//! identifier CloudFront really issued for another of this service's kinds (a key group's UUID, a
-//! distribution's entity id), which names that kind's record and so names no public key either.
-//! None of these routes answers the malformed-argument sentence, which tells a caller its own
-//! identifier handling is broken.
-//! The sentence is fixed text and echoes nothing the request sent.
+//! `@httpLabel` with no `@pattern` and no `@length`, so WHICH identifier of this kind was ever
+//! issued is a property of the STORE: every value written as an identifier a public key could
+//! have been ISSUED as — this kind's namespace letter over a body of the issued width, or the
+//! identifier alphabet under a letter no kind of this service issues an identifier under, at any
+//! width — is carried through to the store, and the key the account holds none under is the key
+//! reported ABSENT under that one code and its ONE fixed absent-key sentence, identically on all
+//! four routes. The sentence is fixed text and echoes nothing the request sent.
 //!
-//! The rows span what the rule generalises over — the RELATION a value has to the identifier
-//! namespaces this service mints in: a live distribution id, a live key group's UUID, both
-//! field-level encryption namespaces, the public key namespace at widths this service mints
-//! none at, a never-minted id of the right shape, the stored id recased and with a character
-//! appended, the caller reference, a bare digit and a word of no id
-//! shape at all. The key the account really holds is the control: it still answers 200 after
-//! every row, so none of them touched the record.
+//! The rows span what the rule generalises over — which value OF THAT FORM is submitted: a
+//! never-minted id of the issued shape, the stored id with its last character replaced, the
+//! issued width over the digits of the alphabet, a letter no kind of this service issues an
+//! identifier under, an uppercase word wider than any issued identifier, and a bare digit. The
+//! key the account really holds is the control: it still answers 200 after every row, so none of
+//! them touched the record.
+//!
+//! What a value that could NEVER have been issued as a public key's identifier earns from the
+//! same four routes — the identifier they report they cannot read — is the other half of this
+//! rule, and lives in [`crate::public_key_identifier_form_decides_the_sentence`].
 //!
 //! The wire harness and the create helpers are the crate's own.
 
-use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX, FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX,
-    PUBLIC_KEY_ID_PREFIX,
-};
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::PUBLIC_KEY_ID_PREFIX;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::distribution_lifecycle::{call, config, emulator, Answer, API_VERSION};
-use crate::key_group_lifecycle::{create_group, Group};
+use crate::distribution_lifecycle::{call, emulator, Answer, API_VERSION};
 use crate::public_key_delete::delete_key;
 use crate::public_key_lifecycle::{create_key, get_key, pem, Key};
-use crate::web_acl_association::create as create_distribution_returning_id;
 
 /// The sentence `NoSuchPublicKey` carries for an `Id` the account holds no key under, written
 /// out here rather than read off the crate under test: the WORDING is what these rows are held
 /// to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The malformed-argument sentence this service words an identifier it cannot READ with, written
-/// out here so every row can assert that no public key route ever reaches for it.
+/// The sentence a route reports an identifier it cannot READ with, written out here so every row
+/// can assert that a value of the ISSUED form never earns it.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// `GET /2020-05-31/public-key/{Id}/config` — the second reader of the one stored record.
@@ -78,9 +72,7 @@ async fn update_key(router: &MultiServiceRouter, id: &str, body: &str, if_match:
 async fn one_code_carries_one_sentence_over_every_public_key_route() {
     let router = emulator();
 
-    // The one key the account holds, plus a distribution and a key group whose ids are
-    // MINTED here rather than written by hand, so those rows carry real identifiers of this
-    // service's other kinds.
+    // The one key the account holds, which every row below must leave alone.
     let present = Key {
         case: "the one key the account holds".to_string(),
         caller_reference: "public-key-absent-id".to_string(),
@@ -96,67 +88,41 @@ async fn one_code_carries_one_sentence_over_every_public_key_route() {
     );
     let known = created.root().text_at("Id").unwrap_or_default().to_string();
     let etag = created.header("etag").to_string();
+    let body_width = known
+        .strip_prefix(PUBLIC_KEY_ID_PREFIX)
+        .unwrap_or_else(|| panic!("a minted public key id carries its namespace letter: {known:?}"))
+        .chars()
+        .count();
 
-    let (distribution_id, _) = create_distribution_returning_id(
-        &router,
-        "a distribution whose id is of another namespace",
-        &config("public-key-absent-id", "public-key-absent-id").xml(),
-    )
-    .await;
-    let group = Group {
-        case: "a key group whose id is a UUID".to_string(),
-        name: "public-key-absent-id".to_string(),
-        items: vec![known.clone()],
-        comment: None,
-    };
-    let group_answer = create_group(&router, &group.xml()).await;
-    assert_eq!(
-        group_answer.status, 201,
-        "expected HTTP 201 from CreateKeyGroup, got {} with {}",
-        group_answer.status, group_answer.raw
-    );
-    let group_id = group_answer
-        .root()
-        .text_at("Id")
-        .unwrap_or_default()
-        .to_string();
-
-    // (case, the `Id` each operation is addressed with) — every value the store holds no key
-    // under earns the one absent-key sentence, whatever it is written as.
+    // (case, the `Id` each operation is addressed with) — every value written as an identifier
+    // this kind could have been issued as, which the store alone decides, so each earns the one
+    // absent-key sentence on all four routes.
     let rows: Vec<(&str, String)> = vec![
-        ("a live distribution id", distribution_id),
-        ("a live key group id, drawn as a UUID", group_id),
-        (
-            "a field-level encryption profile id",
-            format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}6AAAAAAAAAAAA"),
-        ),
-        (
-            "a field-level encryption configuration id",
-            format!("{FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX}7AAAAAAAAAAAA"),
-        ),
-        (
-            "the public key prefix with too short a body",
-            format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-        ),
-        (
-            "the public key prefix with too long a body",
-            format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-        ),
         (
             "a public key id of this namespace that was never minted",
-            "K2NEVERMINTED1".to_string(),
-        ),
-        ("the stored id in lower case", known.to_lowercase()),
-        (
-            "the stored id with one character appended",
-            format!("{known}9"),
+            format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width)),
         ),
         (
-            "the caller reference rather than the id",
-            present.caller_reference.clone(),
+            "the stored id with its last character replaced",
+            format!(
+                "{}{}",
+                &known[..known.len() - 1],
+                if known.ends_with('Z') { '7' } else { 'Z' }
+            ),
+        ),
+        (
+            "the issued width over the digits of the alphabet",
+            format!("{PUBLIC_KEY_ID_PREFIX}{}", "9".repeat(body_width)),
+        ),
+        (
+            "a letter no kind of this service issues an identifier under",
+            format!("W{}", "7".repeat(body_width)),
+        ),
+        (
+            "an uppercase word wider than any identifier is issued at",
+            format!("NONEXISTENTRECORD{}", "8".repeat(body_width)),
         ),
         ("a bare digit", "0".to_string()),
-        ("a word of no CloudFront id shape at all", "..".to_string()),
     ];
 
     let body = Key {
@@ -166,6 +132,10 @@ async fn one_code_carries_one_sentence_over_every_public_key_route() {
     .xml();
 
     for (case, id) in &rows {
+        assert_ne!(
+            *id, known,
+            "case {case:?}: the value submitted must not be the id the store holds"
+        );
         for (operation, answer) in [
             ("GetPublicKey", get_key(&router, id).await),
             ("GetPublicKeyConfig", get_key_config(&router, id).await),
@@ -191,8 +161,9 @@ async fn one_code_carries_one_sentence_over_every_public_key_route() {
             );
             assert_ne!(
                 message, UNREADABLE_IDENTIFIER,
-                "case {case:?} ({operation}, Id {id:?}): this route reads nothing of the \
-                 identifier's form, so it may not answer the malformed-argument sentence"
+                "case {case:?} ({operation}, Id {id:?}): the value is written as an identifier \
+                 this kind could have been issued as, so the store decides the answer and the \
+                 unreadable-identifier sentence may not be answered"
             );
             assert!(
                 !message.contains(id.as_str()),

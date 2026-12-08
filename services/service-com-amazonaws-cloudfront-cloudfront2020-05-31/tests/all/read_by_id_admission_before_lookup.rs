@@ -19,11 +19,12 @@
 //!   of this service's other MINT is issued in (a UUID, a namespace label over an opaque body) —
 //!   names that other kind's record, so it names no record of the addressed kind either;
 //! * HOW MUCH of the value a route reads is the addressed kind's own recorded contract: the
-//!   PUBLIC KEY's routes read NOTHING of it and resolve every identifier against their store,
+//!   PUBLIC KEY's routes read both the identifier ALPHABET and the NAMESPACE a value claims
+//!   within it, so a value written outside that alphabet or claiming a namespace another kind of
+//!   this mint owns is the identifier they report they cannot read ("Id format is invalid"),
 //!   the
 //!   distribution's read the identifier ALPHABET,
-//!   so a value written OUTSIDE it is the identifier they report they cannot read ("Id format is
-//!   invalid"), while
+//!   so a value written OUTSIDE it is the identifier they report they cannot read, while
 //!   a value written in it reaches their store — and the field-level encryption records' routes
 //!   read the NAMESPACE a value CLAIMS: another kind's namespace letter, or their own letter over
 //!   a body no identifier of this mint is issued in, is the identifier they report they cannot
@@ -43,7 +44,8 @@
 //! identifier comes from the namespace its kind SHARES with three others (`E`), so neither the
 //! letter nor the width says which of them issued it and `GetDistributionConfig` reads the
 //! ALPHABET and nothing more — a reading neither the field-level encryption records' routes nor
-//! the public key's give their identifiers.
+//! the public key's give their identifiers, each of which reads the namespace a value claims as
+//! well.
 //!
 //! The rows span what the rule generalises over, derived from identifiers these creates really
 //! minted so no width or letter is written out by hand:
@@ -143,8 +145,8 @@ impl Kind {
     /// one, so no record of the addressed kind could ever answer to it. The field-level encryption
     /// records' routes do; the distribution's read the ALPHABET
     /// alone, as `distribution_identifier_reads_no_form.rs` pins from their own recorded answers,
-    /// and the public key's read nothing of the value at all, so both carry such a value through
-    /// to their store.
+    /// and the public key's read the form an identifier of theirs is ISSUED in rather than the
+    /// store, so neither adds this reading to it.
     fn refuses_another_kinds_record(self) -> bool {
         matches!(
             self,
@@ -153,25 +155,26 @@ impl Kind {
     }
 
     /// Whether this kind's routes refuse a value written OUTSIDE the alphabet CloudFront writes
-    /// an identifier in, as their recorded answers report: the distribution's do, while the public
-    /// key's carry such a value through to the store and
-    /// report the record it holds none under as absent, and so do the field-level encryption
-    /// records', whose routes read only the NAMESPACE a value claims
-    /// ([`Self::reads_the_claimed_namespace`]).
+    /// an identifier in, as their recorded answers report: the distribution's and the public
+    /// key's do, while the field-level encryption records' carry such a value through to the store
+    /// and report the record it holds none under as absent, their routes reading only the
+    /// NAMESPACE a value claims ([`Self::reads_the_claimed_namespace`]).
     fn reads_the_alphabet(self) -> bool {
-        self == Self::Distribution
+        matches!(self, Self::Distribution | Self::PublicKey)
     }
 
     /// Whether this kind's routes refuse a value that CLAIMS a
     /// namespace of this mint the addressed kind does not own — another kind's namespace letter,
     /// or the kind's own letter over a body no identifier of this mint is issued in — as their
-    /// recorded answers report: the field-level encryption records' do,
-    /// while the distribution's, whose letter is SHARED by four kinds, and the public key's,
-    /// which read nothing of the value, carry such a value through to the store.
+    /// recorded answers report: the field-level encryption records' and the public key's do,
+    /// while the distribution's, whose letter is SHARED by four kinds, carries such a value
+    /// through to the store.
     fn reads_the_claimed_namespace(self) -> bool {
         matches!(
             self,
-            Self::FieldLevelEncryptionProfile | Self::FieldLevelEncryptionConfig
+            Self::FieldLevelEncryptionProfile
+                | Self::FieldLevelEncryptionConfig
+                | Self::PublicKey
         )
     }
 
@@ -337,11 +340,6 @@ struct Row {
     /// letter at a width no identifier of this mint is issued at — which the routes whose kind
     /// reads that claim refuse it for.
     claims_another_namespace: bool,
-    /// `true` where the value IS an identifier CloudFront issued for another kind of this
-    /// service: that alphabet at the issued width under another kind's namespace letter, or the
-    /// form a kind of the other mint is issued in — which no route here refuses on its own, and
-    /// which the public key's read is asserted below to resolve against its store.
-    issued_for_another_kind: bool,
 }
 
 /// The rows this suite submits where an identifier of `kind` belongs, each derived from the
@@ -374,7 +372,6 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: format!("{letter}{}", "0".repeat(body_width)),
             outside_the_alphabet: false,
             claims_another_namespace: false,
-            issued_for_another_kind: false,
         },
         // Within the alphabet, a value under the kind's own letter at any OTHER width claims a
         // namespace of this mint without being written as one of its identifiers.
@@ -383,14 +380,12 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: format!("{letter}{}", &body[..body_width - 1]),
             outside_the_alphabet: false,
             claims_another_namespace: true,
-            issued_for_another_kind: false,
         },
         Row {
             case: "the kind's own namespace letter with no body at all".to_string(),
             id: letter.to_string(),
             outside_the_alphabet: false,
             claims_another_namespace: true,
-            issued_for_another_kind: false,
         },
         // Carried through: a letter no kind of this service issues an identifier under claims no
         // namespace for a route to read, at any width.
@@ -401,21 +396,18 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: format!("W{body}"),
             outside_the_alphabet: false,
             claims_another_namespace: false,
-            issued_for_another_kind: false,
         },
         Row {
             case: "the kind's own letter over a body one character too long".to_string(),
             id: format!("{letter}{body}A"),
             outside_the_alphabet: false,
             claims_another_namespace: true,
-            issued_for_another_kind: false,
         },
         Row {
             case: "the kind's own letter over a body twice the issued width".to_string(),
             id: format!("{letter}{body}{body}"),
             outside_the_alphabet: false,
             claims_another_namespace: true,
-            issued_for_another_kind: false,
         },
         // An uppercase word wider than any identifier is issued at, under a letter no kind
         // issues one under: nothing about it says it could not have been issued, so it is
@@ -425,7 +417,6 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: "NONEXISTENTIDENTIFIER".to_string(),
             outside_the_alphabet: false,
             claims_another_namespace: false,
-            issued_for_another_kind: false,
         },
         // Outside the alphabet an identifier is written in at all.
         Row {
@@ -433,17 +424,15 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: minted.to_lowercase(),
             outside_the_alphabet: true,
             claims_another_namespace: false,
-            issued_for_another_kind: false,
         },
         Row {
             case: "a UUID, the shape the policy kinds' identifiers take".to_string(),
-            id: "00000000-0000-0000-0000-000000000000".to_string(),
-            outside_the_alphabet: true,
-            claims_another_namespace: false,
             // The form the kinds of this service's OTHER mint are issued in, so the value IS an
             // identifier of one of them however it reads to a route that only weighs the
             // alphabet.
-            issued_for_another_kind: true,
+            id: "00000000-0000-0000-0000-000000000000".to_string(),
+            outside_the_alphabet: true,
+            claims_another_namespace: false,
         },
         Row {
             case: "the issued width with its body broken by a separator".to_string(),
@@ -452,14 +441,12 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             // It still opens with the addressed kind's own namespace letter, so it claims that
             // namespace while being written as no identifier the kind is issued.
             claims_another_namespace: true,
-            issued_for_another_kind: false,
         },
         Row {
             case: "the caller reference rather than an identifier".to_string(),
             id: REFERENCE.to_string(),
             outside_the_alphabet: true,
             claims_another_namespace: false,
-            issued_for_another_kind: false,
         },
         // Ruled out within the alphabet by the LEADING CHARACTER alone, at the issued width: the
         // value IS an identifier of another kind, which the kinds that read the claimed namespace
@@ -469,17 +456,15 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: live.another_kinds(kind).to_string(),
             outside_the_alphabet: false,
             claims_another_namespace: claims(live.another_kinds(kind)),
-            issued_for_another_kind: true,
         },
         Row {
             case: "the namespace letter the shared-form family is drawn from, at the issued width"
                 .to_string(),
+            // Where the addressed kind is itself of that family the letter is its OWN, and a
+            // value under it is one only the store can answer for.
             id: format!("E{body}"),
             outside_the_alphabet: false,
             claims_another_namespace: claims(&format!("E{body}")),
-            // Where the addressed kind is itself of that family the letter is its OWN, and a
-            // value under it is one only the store can answer for.
-            issued_for_another_kind: letter != 'E',
         },
     ];
     for row in &rows {
@@ -495,11 +480,12 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// The sentence `kind`'s read owes `row`.
 ///
 /// How much of a value a route reads is the addressed kind's own recorded contract. The public
-/// key's routes read NOTHING of the value: every identifier is resolved against their store, so
-/// the key it holds none under is the key that is absent, an identifier issued for another kind
-/// of this service included. The distribution's routes read the identifier ALPHABET, so a value
-/// written outside it is unreadable to them while every value written in it — another kind's
-/// issued identifier included — is carried through to their store; the field-level encryption
+/// key's routes read whether the value could have been ISSUED as one of their identifiers — the
+/// identifier ALPHABET, and the NAMESPACE the value claims within it — so a value outside that
+/// alphabet or claiming another kind's namespace is unreadable to them, while every value that
+/// could have been issued as a key's is resolved against their store. The distribution's routes
+/// read the alphabet alone, so every value written in it — another kind's issued identifier
+/// included — is carried through to their store; the field-level encryption
 /// records' routes read the NAMESPACE a value claims instead, so a value
 /// claiming a namespace they do not own — another kind's letter, or their own letter over a body
 /// no identifier of this mint is issued in — is unreadable to them, while a value opening under
@@ -509,7 +495,7 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — is written in lower-case hex around separators, so
 /// it is outside the alphabet an entity identifier is written in and under no namespace letter of
-/// this mint: the distribution's routes refuse it for the alphabet, while the public key's and the
+/// this mint: the distribution's routes and the public key's refuse it for the alphabet, while the
 /// field-level encryption records' resolve it against their store.
 fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
     if live.names_another_kinds_record(kind, &row.id) && kind.refuses_another_kinds_record() {
@@ -527,8 +513,7 @@ fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
 /// RULE: a read addressed by an identifier answers the unreadable-identifier sentence for every
 /// value its own kind's contract rules out as an identifier of that kind, and the absent-record
 /// sentence for every other value the store holds nothing under — one status and one code either
-/// way, and for the public key, whose routes rule out nothing, the absent-record sentence for
-/// every value.
+/// way.
 #[tokio::test]
 async fn an_unresolvable_identifier_earns_the_sentence_its_own_form_decides() {
     let router = emulator();
@@ -537,19 +522,6 @@ async fn an_unresolvable_identifier_earns_the_sentence_its_own_form_decides() {
     for kind in KINDS {
         for row in rows(*kind, &live) {
             let expected = expected(*kind, &row, &live);
-            // The public key's routes read nothing of the value, so even a value that IS an
-            // identifier CloudFront issued for another of this service's kinds is resolved
-            // against their store and reported as the key that is absent.
-            if row.issued_for_another_kind && *kind == Kind::PublicKey {
-                assert_eq!(
-                    expected,
-                    kind.absent(),
-                    "case {kind:?} with {} ({:?}): an identifier issued for another kind is \
-                     resolved against the public key store",
-                    row.case,
-                    row.id
-                );
-            }
             let case = format!("{kind:?} with {} ({:?})", row.case, row.id);
             let answer = kind.read(&router, &row.id).await;
             // The status, the code and the sentence are asserted by the crate's own refusal
@@ -607,9 +579,9 @@ async fn every_minted_identifier_is_served_before_and_after_every_refusal() {
 /// RULE, at the boundary the two contracts differ on: the distribution's configuration read
 /// carries an identifier another kind of this account
 /// really holds through to the store, because it reads the identifier ALPHABET and nothing more,
-/// and the public key's read carries one through for reading nothing of the value at all, while
-/// the field-level encryption records', whose recorded answers read the namespace a value claims,
-/// report the same class of value as the identifier they cannot read.
+/// while the field-level encryption records' and the public key's, whose recorded answers read the
+/// namespace a value claims as well, report the same class of value as the identifier they cannot
+/// read.
 #[tokio::test]
 async fn another_kinds_identifier_is_refused_only_where_the_kind_reads_that_claim() {
     let router = emulator();
@@ -639,23 +611,16 @@ async fn another_kinds_identifier_is_refused_only_where_the_kind_reads_that_clai
         );
     }
 
-    // And the distribution's own identifier, submitted to the public key read, is resolved
-    // against the public key store and reported as the key that is absent: the two contracts are
-    // not the same rule read twice.
+    // And the distribution's own identifier, submitted to the public key read, claims the
+    // namespace of the family that letter marks and so could never have named a key: the read
+    // reports the identifier it cannot read, while the SAME value is the distribution's own to
+    // resolve — the two contracts are not the same rule read twice.
     let answer = Kind::PublicKey.read(&router, &live.distribution).await;
     let message = answer.root().find_text("Message").unwrap_or_default();
     assert_eq!(
-        message,
-        Kind::PublicKey.absent(),
-        "case GetPublicKey with a distribution identifier ({:?}): expected the sentence {:?}, got \
-         {message:?}",
-        live.distribution,
-        Kind::PublicKey.absent()
-    );
-    assert_ne!(
         message, UNREADABLE_IDENTIFIER,
-        "case GetPublicKey with a distribution identifier ({:?}): this read weighs no form, so it \
-         may not answer the malformed-argument sentence",
+        "case GetPublicKey with a distribution identifier ({:?}): expected the sentence \
+         {UNREADABLE_IDENTIFIER:?}, got {message:?}",
         live.distribution
     );
 }

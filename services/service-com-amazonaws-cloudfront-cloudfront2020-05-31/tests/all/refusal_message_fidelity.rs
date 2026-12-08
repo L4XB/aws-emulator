@@ -63,8 +63,8 @@ use crate::web_acl_association::create as create_distribution_returning_id;
 /// these rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The malformed-argument sentence this service words an identifier it cannot READ with, spelled
-/// out here so the rows below can assert that no public key route reaches for it.
+/// The sentence this service words an identifier a route cannot READ with, spelled out here so
+/// the rows that earn it are held to the WORDING.
 const UNREADABLE_PUBLIC_KEY_ID: &str = "Id format is invalid";
 
 /// The sentence an `IpCount` outside the documented value set is refused with: it names the
@@ -437,16 +437,17 @@ struct IdRow {
 }
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
-/// `Id` it cannot resolve, under ONE sentence — the key reported ABSENT — because these routes
-/// read nothing of the submitted value's form before they resolve it: this kind's
-/// own letter over a body of any width, a value of the alphabet claiming any namespace of
-/// this mint or none, anything written outside that alphabet, and a well-formed identifier of
-/// another resource kind this service mints (a
-/// distribution, a key group's UUID, a field-level encryption profile or configuration), which
-/// names that other kind's record and so names no public key here. No refusal touches the
-/// key the account really holds.
+/// `Id` it cannot resolve, under the one of its TWO sentences the value's own form decides: the
+/// key reported ABSENT for a value written as an identifier a public key could have been ISSUED
+/// as — this kind's own letter over a body of the issued width, or the identifier alphabet under a
+/// letter no kind of this service issues an identifier under — and the identifier the route
+/// reports it cannot READ for a value that could never have been issued as one: this kind's letter
+/// at another width, a value claiming another namespace of this mint, a well-formed identifier of
+/// another resource kind this service mints (a distribution, a key group's UUID, a field-level
+/// encryption profile or configuration), and anything written outside that alphabet. No refusal
+/// touches the key the account really holds.
 #[tokio::test]
-async fn every_id_the_store_holds_no_public_key_for_is_reported_absent() {
+async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decides() {
     let router = emulator();
 
     // The one public key the account holds, and the two other namespaces whose ids are MINTED
@@ -503,48 +504,48 @@ async fn every_id_the_store_holds_no_public_key_for_is_reported_absent() {
         IdRow {
             case: "a distribution id where a public key id belongs",
             id: distribution_id,
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
             // groups and its policy kinds — so a value written as one IS an identifier of one of
-            // them, which names that kind's record and no public key.
+            // them and could never have been issued as a public key's.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under
             // (`FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX`), followed by a body of the id
-            // alphabet, as `P280MFCLSYOCVU` is.
+            // alphabet, as `P280MFCLSYOCVU` is: the value claims that kind's namespace.
             case: "a field-level encryption profile id",
             id: format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}2AAAAAAAAAAAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // The sibling field-level encryption CONFIG namespace
             // (`FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX`).
             case: "a field-level encryption configuration id",
             id: format!("{FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX}3AAAAAAAAAAAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // In the public key namespace (`PUBLIC_KEY_ID_PREFIX`) though narrower than any
-            // identifier of it is issued: no width is a constraint this route may refuse a value
-            // on, so the store is what answers for it.
+            // identifier of it is issued: the value claims this kind's namespace without being
+            // written as one of its identifiers, so no key was ever issued as it.
             case: "the public key prefix with too short a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the public key prefix with too long a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the stored id with one character appended",
             id: format!("{known}9"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "a public key id of this namespace that was never minted",
@@ -564,12 +565,12 @@ async fn every_id_the_store_holds_no_public_key_for_is_reported_absent() {
         IdRow {
             case: "the stored id in lower case",
             id: known.to_lowercase(),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the caller reference rather than the id",
             id: present.caller_reference.clone(),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "a bare digit",
@@ -579,7 +580,7 @@ async fn every_id_the_store_holds_no_public_key_for_is_reported_absent() {
         IdRow {
             case: "a word of no CloudFront id shape at all",
             id: "not-a-public-key-id".to_string(),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
     ];
 
@@ -620,12 +621,6 @@ async fn every_id_the_store_holds_no_public_key_for_is_reported_absent() {
                 message, row.message,
                 "case {:?} ({operation}, Id {:?}): expected {:?}, got {message:?}",
                 row.case, row.id, row.message
-            );
-            assert_ne!(
-                message, UNREADABLE_PUBLIC_KEY_ID,
-                "case {:?} ({operation}, Id {:?}): this route reads nothing of the identifier's \
-                 form, so it may not answer the malformed-argument sentence",
-                row.case, row.id
             );
             assert!(
                 !message.contains(&row.id),

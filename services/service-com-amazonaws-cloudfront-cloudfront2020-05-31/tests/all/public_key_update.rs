@@ -613,9 +613,10 @@ async fn a_comment_past_the_documented_bound_is_refused() {
     .await;
 }
 
-/// An id no stored key holds is `NoSuchPublicKey` (HTTP 404) under the absent-key sentence — for
-/// every value, this route reading nothing of the identifier's form before it resolves it — and
-/// the refused update creates nothing under it.
+/// An id no stored key holds is `NoSuchPublicKey` (HTTP 404) under the sentence the value's own
+/// FORM decides — the absent-key sentence for a value that could have been issued as a public
+/// key's identifier, the unreadable-identifier sentence for one that could not — and the refused
+/// update creates nothing under it.
 #[tokio::test]
 async fn an_id_no_key_holds_is_refused() {
     let router = emulator();
@@ -650,17 +651,17 @@ async fn an_id_no_key_holds_is_refused() {
         (
             "the existing id in lower case",
             id.to_lowercase(),
-            NO_SUCH_PUBLIC_KEY_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
         (
             "a token of no public key id's shape",
             "not-a-key".to_string(),
-            NO_SUCH_PUBLIC_KEY_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
         (
             "an identifier issued for another kind of this service",
             "EDFDVBD6EXAMPL".to_string(),
-            NO_SUCH_PUBLIC_KEY_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
     ];
 
@@ -682,12 +683,6 @@ async fn an_id_no_key_holds_is_refused() {
             *sentence,
             "case {case}: expected {sentence:?}, got {}",
             answer.raw
-        );
-        assert_ne!(
-            answer.root().find_text("Message").unwrap_or_default(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
-            "case {case}: this route reads nothing of the identifier's form, so {candidate:?} may \
-             not be refused as an identifier it cannot read"
         );
         assert_eq!(
             get_key(&router, candidate).await.status,

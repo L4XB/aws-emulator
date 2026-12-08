@@ -451,9 +451,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // count, and the cores a license has to cover), so they are recomputed before
         // the summary is built.
         state.recompute_environment_checks();
+        // The environment the host was added TO, as it stands after the add: the one
+        // closing step every handler that changes a record an environment holds ends on
+        // ([`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::environment_summary_in_region`]).
+        // All this operation adds is which of ITS modelled errors carries the miss the
+        // held lock makes unreachable.
         let environment_summary = state
-            .environment_in_region(&region, &input.environment_id)
-            .map(|environment| environment.to_summary())
+            .environment_summary_in_region(&region, &input.environment_id)
             .ok_or_else(|| {
                 CreateEnvironmentHostErrorModeled::InternalServerException(
                     InternalServerException {

@@ -3735,6 +3735,44 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
             .filter(|environment| environment.region == region)
     }
 
+    /// The `EnvironmentSummary` an operation that has just changed a record ONE
+    /// environment holds answers with — the closing step every child-mutating handler
+    /// of this service ends on, stated once.
+    ///
+    /// A response that carries the environment reports it AS IT STANDS after the change,
+    /// so the record is resolved again by the Region scope every lookup of an
+    /// environment applies ([`Self::environment_in_region`]) and projected through the
+    /// one projection the summary shape has ([`StoredEnvironment::to_summary`]); it
+    /// lives beside both halves it joins, so no two of these operations can disagree
+    /// about which record the summary they answer with describes or about what it
+    /// reports. A record that is on its way out is reported as it stands, exactly as
+    /// `ListEnvironments` reports it, because the change these handlers just made is
+    /// part of the environment this describes.
+    ///
+    /// `None` is the environment having gone between the change and the projection,
+    /// which cannot happen while the store's lock the change was made under is still
+    /// held; a handler lifts it into whichever of ITS modelled errors it answers with.
+    pub fn environment_summary_in_region(
+        &self,
+        region: &str,
+        environment_id: &str,
+    ) -> Option<EnvironmentSummary> {
+        self.environment_in_region(region, environment_id)
+            .map(StoredEnvironment::to_summary)
+    }
+
+    /// The same closing step as [`Self::environment_summary_in_region`], for an
+    /// operation whose response carries the whole `Environment` the change was made to
+    /// rather than its summary ([`StoredEnvironment::to_wire`]).
+    pub fn environment_wire_in_region(
+        &self,
+        region: &str,
+        environment_id: &str,
+    ) -> Option<Environment> {
+        self.environment_in_region(region, environment_id)
+            .map(StoredEnvironment::to_wire)
+    }
+
     /// The environment an environment-scoped LIST operation reports from, or the refusal
     /// that read answers instead of a page.
     ///

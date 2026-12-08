@@ -286,10 +286,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The environment's health checks read its hosts — the host count, and the cores
         // a license has to cover — so they are recomputed before the summary is built.
         state.recompute_environment_checks();
-        // The environment the host was deleted FROM, as it stands after the delete.
+        // The environment the host was deleted FROM, as it stands after the delete: the
+        // one closing step every handler that changes a record an environment holds ends
+        // on
+        // ([`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::environment_summary_in_region`]),
+        // with this operation's own error for the miss the held lock makes unreachable.
         let environment_summary = state
-            .environment_in_region(&region, &input.environment_id)
-            .map(|environment| environment.to_summary())
+            .environment_summary_in_region(&region, &input.environment_id)
             .ok_or_else(|| {
                 DeleteEnvironmentHostErrorModeled::ResourceNotFoundException(
                     crate::state::environment_not_found(&input.environment_id),

@@ -325,10 +325,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // after the delete changed that population and before the summary is built: a
         // connector that is being torn down decides nothing.
         state.recompute_environment_checks();
-        // The environment the connector was deleted FROM, as it stands after the delete.
+        // The environment the connector was deleted FROM, as it stands after the delete:
+        // the one closing step every handler that changes a record an environment holds
+        // ends on
+        // ([`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::environment_summary_in_region`]),
+        // with this operation's own error for the miss the held lock makes unreachable.
         let environment_summary = state
-            .environment_in_region(&region, &input.environment_id)
-            .map(|environment| environment.to_summary())
+            .environment_summary_in_region(&region, &input.environment_id)
             .ok_or_else(|| {
                 DeleteEnvironmentConnectorErrorModeled::ResourceNotFoundException(
                     crate::state::environment_not_found(&input.environment_id),

@@ -311,9 +311,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // derived from that state, so they are recomputed before it is reported: an
         // environment that is going away reports no check.
         state.recompute_environment_checks();
+        // The environment the deletion was accepted for, as it stands after it: the same
+        // closing step the child-mutating handlers end on, projected into the whole
+        // `Environment` this operation answers with
+        // ([`crate::state::ComAmazonawsEvsAmazonelasticvmwareserviceState::environment_wire_in_region`]),
+        // with this operation's own error for the miss the held lock makes unreachable.
         let deleted = state
-            .environment_in_region(&region, &input.environment_id)
-            .map(|environment| environment.to_wire())
+            .environment_wire_in_region(&region, &input.environment_id)
             .ok_or_else(|| {
                 DeleteEnvironmentErrorModeled::ResourceNotFoundException(
                     crate::state::environment_not_found(&input.environment_id),

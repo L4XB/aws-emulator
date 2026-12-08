@@ -71,7 +71,7 @@ const ENGINE_TYPE: &str = "ACTIVEMQ";
 /// The emulator: EventBridge Scheduler, the service a universal target's call is made to,
 /// the queue service a dead-letter message is delivered through, and IAM, on ONE engine —
 /// the shape `core/router/src/lib.rs` mounts them in.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -94,7 +94,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// One restJson1 call against the message-broker service, the way a signed SDK call is
 /// addressed: the service's own host and credential scope, which is what routes it.
-async fn mq(
+pub(crate) async fn mq(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -130,13 +130,27 @@ async fn mq(
 
 /// A configuration of that service called `name`: the ARN a tag write addresses it by.
 async fn given_configuration(router: &MultiServiceRouter, case: &str, name: &str) -> String {
-    let (status, created) = mq(
-        router,
-        "POST",
-        "/v1/configurations",
-        Some(json!({ "engineType": ENGINE_TYPE, "name": name })),
-    )
-    .await;
+    given_tagged_configuration(router, case, name, None).await
+}
+
+/// The same configuration, created carrying `tags` — the tags it holds before any occurrence
+/// writes one of its own.
+///
+/// `pub(crate)` with the call and the tag reader beside it: the sibling suite that asserts what
+/// a REFUSED write leaves a schedule firing
+/// (`crate::refused_write_keeps_the_universal_target_firing`) creates its configurations the
+/// same way, so the create is spelled once.
+pub(crate) async fn given_tagged_configuration(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    tags: Option<Value>,
+) -> String {
+    let mut body = json!({ "engineType": ENGINE_TYPE, "name": name });
+    if let Some(tags) = tags {
+        body["tags"] = tags;
+    }
+    let (status, created) = mq(router, "POST", "/v1/configurations", Some(body)).await;
     assert_eq!(
         status, 200,
         "case {case:?}: CreateConfiguration answered {status} {created}"
@@ -148,7 +162,7 @@ async fn given_configuration(router: &MultiServiceRouter, case: &str, name: &str
 }
 
 /// The tags that service's own reader reports for the resource `arn`.
-async fn tags_of(router: &MultiServiceRouter, case: &str, arn: &str) -> Value {
+pub(crate) async fn tags_of(router: &MultiServiceRouter, case: &str, arn: &str) -> Value {
     let (status, read) = mq(
         router,
         "GET",

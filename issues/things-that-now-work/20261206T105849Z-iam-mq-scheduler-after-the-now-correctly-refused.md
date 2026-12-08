@@ -63,3 +63,33 @@ Requirement vs per-run values: the HTTP 400, the error code ValidationException 
 8. After the fire instant, poll mq.ListTags(ResourceArn=<cfg arn>).
    Expect: Tags contains "scheduled-marker" with the value from the schedule's Input, because the surviving schedule invoked mq:CreateTags.
    Observe: the tag never appears — the universal aws-sdk target is never invoked, and nothing is refused or dead-lettered to indicate it.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value, the fire instant the check itself asks for.
+
+The claim above — that the occurrence dispatch for a universal `aws-sdk:<service>:<action>`
+target never issues the call — does not hold against the code base. The dispatch is
+implemented in `services/service-com-amazonaws-scheduler-awschronosservice/src/state/invocation.rs`
+(the invocation clock, and `perform`) over
+`src/state/universal_target.rs` (`universal_call`), which assumes `Target.RoleArn`, decides the
+access request the invoked operation publishes over the resource its own request names, and
+makes the call in-process with `Target.Input` as the request body; a failure is reported
+through the retry policy and `Target.DeadLetterConfig`. Run with a lead time inside the
+harness cap, exactly as the Observation caveat above asks a fixer to do, the surviving
+schedule's occurrence DOES call `mq:CreateTags` and the configuration carries the tag the
+`Input` named.
+
+What the recorded check reaches no verdict on is therefore the lead instant it states: it arms
+its one occurrence at `at(now+75s)` while the per-check cap is 60 s, so the instant the
+request asked for falls past the whole window in which anything is observable. An
+`at(<instant>)` occurrence is due when the caller said and never earlier, so no faithful
+change makes that check reach its assertion.
+
+The rule the check's last leg states is pinned instead by
+`services/service-com-amazonaws-scheduler-awschronosservice/tests/all/refused_write_keeps_the_universal_target_firing.rs`:
+a table over the class of refused writes (a reading operation, an operation the service does
+not declare, the capitalised spelling, a service named by its endpoint prefix, an `Input`
+missing a required member, an unreadable expression, a colliding create), each asserting the
+refusal's status, code and message and then the occurrence's own effect in the called service,
+beside one write the service serves, which re-points the call.

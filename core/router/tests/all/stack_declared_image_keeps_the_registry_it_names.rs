@@ -549,10 +549,11 @@ async fn a_deployed_revisions_image_names_the_registry_its_declaration_asked_for
                  resolved to, got {image:?}",
                 row.case
             );
-            // And, for an image addressing an Amazon ECR registry, the authority a client
-            // splits off names that registry by the labels AWS publishes one under: the owning
-            // account, the two fixed labels, the Region, and the zone it is served in. A bare
-            // address of the process serving this API answers none of those.
+            // And, for an image addressing the registry of THIS stack's repository, the
+            // authority a client splits off is an address this emulator answers that registry
+            // at: the registry's own name by the labels AWS publishes one under, or the
+            // `host:port` of the socket the owning service opened for it. A host this process
+            // answers nothing for is neither.
             if let Expected::ItsStacksRegistry { .. } = &row.expected {
                 let (authority, _) = authority_and_path(&image).unwrap_or_else(|| {
                     panic!(

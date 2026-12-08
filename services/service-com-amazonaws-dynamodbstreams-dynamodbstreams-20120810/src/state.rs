@@ -42,14 +42,17 @@ pub const RECORD_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 /// DynamoDB enables a stream asynchronously, which is why the model documents
 /// `StreamStatus` `ENABLING` ("Streams is currently being enabled on the DynamoDB
 /// table") beside `ENABLED`. The real wait is not documented, so the span is this
-/// emulator's: it is the ONE span every clock-owed transition of this project takes,
-/// three seconds, which is long enough that a caller walking a whole sequence of
-/// calls after the one that registered the stream still observes the transient
-/// status rather than having it settle between two of its own requests. It is also
-/// never shorter than the table's own transition
-/// (`service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION`),
-/// which the seam that registers a stream asserts at compile time.
-pub const STREAM_ENABLE_DELAY: Duration = Duration::from_secs(3);
+/// emulator's, and it is the span the TABLE's own transition takes
+/// (`service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION`; the
+/// value is restated here because that crate depends on this one and not the other way
+/// about, and the seam that registers a stream asserts the two agree at compile time).
+/// The stream half of a table is registered by the very call that creates the table, so
+/// it comes up over the same window rather than over one of its own: a client that
+/// waited for the table to report `ACTIVE` finds the stream it published `ENABLED`. The
+/// span is long enough that a caller walking a whole sequence of calls after the one
+/// that registered the stream still observes the transient status rather than having it
+/// settle between two of its own requests.
+pub const STREAM_ENABLE_DELAY: Duration = Duration::from_secs(2);
 
 /// How long after a disable request a stream reports `DISABLED` instead of
 /// `DISABLING`.

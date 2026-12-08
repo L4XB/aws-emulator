@@ -161,25 +161,32 @@ pub const EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE: &str =
 /// ([`EventSourceMappingRecord::is_being_stood_up`]) and one applying a change it accepted
 /// withholds its teardown ([`EventSourceMappingRecord::is_settling`]), each because the
 /// model's own sentence pairs that call with that phase — not because the clock still owes
-/// the mapping a move. It is SEVERAL seconds and not a fraction of
+/// the mapping a move. It is SECONDS and not a fraction of
 /// one for the same reason [`EVENT_SOURCE_MAPPING_DELETE_DELAY`] is: every observation of
 /// the window costs the client a round trip, so a window shorter than one round trip is a
-/// state no client can act on. The instant the move becomes due is stored on the record and
-/// nothing sleeps for it.
-pub const EVENT_SOURCE_MAPPING_SETTLE_DELAY: Duration = Duration::from_secs(3);
+/// state no client can act on. It sits at the FLOOR of that band, because a client pays one
+/// such window per DEPENDENCY LEVEL on the way up and one per level on the way down — a
+/// stack declaring a mapping over a stream-enabled table pays the table's window and then
+/// this one, and its teardown pays them again in the other order — each of them at whatever
+/// cadence the waiting client probes on. The instant the move becomes due is stored on the
+/// record and nothing sleeps for it.
+pub const EVENT_SOURCE_MAPPING_SETTLE_DELAY: Duration = Duration::from_secs(2);
 
 /// How long after `DeleteEventSourceMapping` the mapping's REMOVAL becomes due.
 ///
 /// That operation documents the wait itself — "When you delete an event source mapping,
 /// it enters a Deleting state and might not be completely deleted for several seconds" —
-/// without stating a duration, so the span is EMULATOR-CHOSEN. It is SEVERAL seconds and
+/// without stating a duration, so the span is EMULATOR-CHOSEN. It is SECONDS and
 /// not a fraction of one, because the `Deleting` state the delete answers with is a state
 /// the model enumerates and a client watches for: every observation of it costs the client
 /// another round trip, so a window shorter than one round trip is a transient state no
 /// client can ever see, and a client that waits for the mapping to report it waits for
-/// something that has already gone. The instant the removal becomes due is stored on the
+/// something that has already gone. It sits at the FLOOR of that band, for the reason
+/// [`EVENT_SOURCE_MAPPING_SETTLE_DELAY`] does: a teardown pays one such window per
+/// DEPENDENCY LEVEL it unwinds — this one, and then the event source's own. The instant the
+/// removal becomes due is stored on the
 /// record and nothing sleeps for it (see [`EventSourceMappingRecord::begin_delete`]).
-pub const EVENT_SOURCE_MAPPING_DELETE_DELAY: Duration = Duration::from_secs(3);
+pub const EVENT_SOURCE_MAPPING_DELETE_DELAY: Duration = Duration::from_secs(2);
 
 /// The most event source mappings this emulator keeps.
 ///

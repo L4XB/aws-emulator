@@ -378,9 +378,9 @@ pub const MAX_VALUES_PER_CONDITION: usize = 20;
 pub const CRON_FIELD_COUNTS: &[usize] = &[5, 6];
 
 /// How many client tokens the idempotency ledger remembers. Reached only by
-/// distinct caller-supplied tokens; the oldest entry is evicted to make room, so
-/// the ledger cannot grow without bound. A replay window that has been evicted
-/// simply behaves as a fresh token.
+/// distinct caller-supplied tokens; the least recently recorded entry is
+/// evicted to make room, so the ledger cannot grow without bound. A replay
+/// window that has been evicted simply behaves as a fresh token.
 pub const MAX_IDEMPOTENCY_ENTRIES: usize = 1024;
 
 /// How long a client token stays replayable when the operation that recorded it
@@ -3721,9 +3721,16 @@ pub struct ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationservi
     /// `clientToken` -> what the call that first used it did. Bounded by
     /// [`MAX_IDEMPOTENCY_ENTRIES`] and by the recording operation's
     /// [`idempotency_ttl`].
+    ///
+    /// This map is the ledger's ONLY record of where a token stands: both
+    /// evictions read each entry's own [`IdempotencyRecord::recorded_at`] and
+    /// the window [`idempotency_ttl`] gives the operation that recorded it, so
+    /// neither a token re-recorded after its window passed nor two operations
+    /// with different windows can make the ledger forget an entry a retry can
+    /// still ask about. A side index of the order entries ARRIVED in would say
+    /// neither, since arrival order is not expiry order when the windows
+    /// differ, and a re-recorded token arrives twice.
     pub idempotency: HashMap<String, IdempotencyRecord>,
-    /// The tokens in `idempotency`, oldest first, so the ledger can evict.
-    idempotency_order: VecDeque<String>,
     /// Monotonic counter mixed into a minted id, so two resources created in
     /// the same nanosecond still get different ids.
     id_sequence: u64,
@@ -4290,42 +4297,57 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         let now = SystemTime::now();
         // Drop what no retry can still ask about, then make room for this entry.
         self.evict_expired_tokens(now);
-        if self
-            .idempotency
-            .insert(
-                token.to_string(),
-                IdempotencyRecord {
-                    operation,
-                    request_fingerprint: request_fingerprint.to_string(),
-                    subject,
-                    recorded_at: now,
-                },
-            )
-            .is_none()
-        {
-            self.idempotency_order.push_back(token.to_string());
-        }
-        while self.idempotency_order.len() > MAX_IDEMPOTENCY_ENTRIES {
-            if let Some(oldest) = self.idempotency_order.pop_front() {
-                self.idempotency.remove(&oldest);
-            }
-        }
+        // A token recorded again — the same call retried, or a token whose
+        // window had passed and which is therefore being used afresh — is as
+        // young as THIS call, which is what the cap below judges it by.
+        self.idempotency.insert(
+            token.to_string(),
+            IdempotencyRecord {
+                operation,
+                request_fingerprint: request_fingerprint.to_string(),
+                subject,
+                recorded_at: now,
+            },
+        );
+        self.evict_tokens_over_cap();
     }
 
     /// Forget every token past the replay window of the operation that recorded
     /// it ([`idempotency_ttl`]).
+    ///
+    /// Each entry carries its own window, so an entry recorded later can expire
+    /// earlier and the expired entries are not a prefix of anything: the whole
+    /// ledger is inspected and every expired entry goes.
     fn evict_expired_tokens(&mut self, now: SystemTime) {
-        while let Some(oldest) = self.idempotency_order.front() {
-            let expired = self
-                .idempotency
-                .get(oldest)
-                .is_none_or(|record| record.is_expired_at(now));
-            if !expired {
-                return;
-            }
-            if let Some(oldest) = self.idempotency_order.pop_front() {
-                self.idempotency.remove(&oldest);
-            }
+        self.idempotency
+            .retain(|_, record| !record.is_expired_at(now));
+    }
+
+    /// Keep the ledger within [`MAX_IDEMPOTENCY_ENTRIES`] by forgetting its
+    /// least recently recorded entries, which are the ones whose windows are
+    /// closest to passing and so the ones a retry is least likely to still ask
+    /// about.
+    ///
+    /// Age is read off each entry's `recorded_at`, never off the order tokens
+    /// arrived in, so an entry recorded seconds ago keeps its slot while an
+    /// older one yields it. Ties are broken on the token itself, so the ledger
+    /// evicts the same entry whatever order the map happens to iterate in.
+    fn evict_tokens_over_cap(&mut self) {
+        let over_cap = self
+            .idempotency
+            .len()
+            .saturating_sub(MAX_IDEMPOTENCY_ENTRIES);
+        if over_cap == 0 {
+            return;
+        }
+        let mut by_age: Vec<(SystemTime, String)> = self
+            .idempotency
+            .iter()
+            .map(|(token, record)| (record.recorded_at, token.clone()))
+            .collect();
+        by_age.sort_unstable();
+        for (_, token) in by_age.into_iter().take(over_cap) {
+            self.idempotency.remove(&token);
         }
     }
 }

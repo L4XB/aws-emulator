@@ -756,31 +756,32 @@ async fn one_member_name_declared_by_two_structures_is_named_once() {
 #[tokio::test]
 async fn an_exclusion_is_named_by_itself_in_either_place_a_request_states_it() {
     let router = emulator();
-    // `Exclusions$ExcludeTags` is "[Default policies for EBS-backed AMIs only]",
-    // so a default policy for EBS snapshots — which targets volumes — is refused
-    // for it, whichever of the two places states it.
-    let exclusions = json!({"ExcludeTags": [{"Key": "backup", "Value": "never"}]});
+    // `Exclusions$ExcludeBootVolumes` is "[Default and MultiAvailabilityZone
+    // policies for EBS snapshots only]", so a default policy for EBS-backed AMIs
+    // — which targets instances — is refused for it, whichever of the two places
+    // states it.
+    let exclusions = json!({"ExcludeBootVolumes": true});
 
-    let case = "ExcludeTags stated in the request body";
+    let case = "ExcludeBootVolumes stated in the request body";
     let answer = create(
         &router,
         "body exclusions",
-        json!({"DefaultPolicy": VOLUME_TARGET, "Exclusions": exclusions.clone()}),
+        json!({"DefaultPolicy": INSTANCE_TARGET, "Exclusions": exclusions.clone()}),
     )
     .await;
     let in_the_body = refused_names(case, &answer, Listing::AfterTheDecidingValue);
     assert_eq!(
         in_the_body,
-        vec!["ExcludeTags".to_string()],
+        vec!["ExcludeBootVolumes".to_string()],
         "case {case:?}: expected the refusal to name the member alone, got {in_the_body:?}"
     );
 
-    let case = "ExcludeTags stated inside PolicyDetails";
+    let case = "ExcludeBootVolumes stated inside PolicyDetails";
     let answer = create(
         &router,
         "details exclusions",
         json!({
-            "DefaultPolicy": VOLUME_TARGET,
+            "DefaultPolicy": INSTANCE_TARGET,
             "PolicyDetails": {
                 "PolicyLanguage": DEFAULT_POLICY_LANGUAGE,
                 "Exclusions": exclusions,

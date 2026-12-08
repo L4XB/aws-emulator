@@ -314,8 +314,9 @@ struct Row {
 /// and snapshot policies that target instances only]"), `CreateRule$Scripts` and
 /// `Parameters$ExcludeBootVolume` ("[Custom snapshot policies that target
 /// instances only]"), `Schedule$ArchiveRule` ("[Custom snapshot policies that
-/// target volumes only]"), `Exclusions$ExcludeTags` ("[Default policies for
-/// EBS-backed AMIs only]"), `CrossRegionCopyRule$Target` and
+/// target volumes only]"), `Exclusions$ExcludeBootVolumes` ("[Default and
+/// MultiAvailabilityZone policies for EBS snapshots only]"),
+/// `CrossRegionCopyRule$Target` and
 /// `Schedule$FastRestoreRule` ("[Custom snapshot policies only]"),
 /// `Schedule$DeprecateRule` and `Parameters$NoReboot` ("[Custom AMI policies
 /// only]").
@@ -431,33 +432,33 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // The exclusions of a DEFAULT policy, stated in the request BODY.
-            case: "ExcludeTags in the request body of a default volume policy",
+            case: "ExcludeBootVolumes in the request body of a default instance policy",
             deciding_member: BY_RESOURCE_TYPE,
-            stated: VOLUME_TARGET,
+            stated: INSTANCE_TARGET,
             request: || {
                 json!({
-                    "DefaultPolicy": VOLUME_TARGET,
-                    "Exclusions": {"ExcludeTags": [{"Key": "backup", "Value": "never"}]},
+                    "DefaultPolicy": INSTANCE_TARGET,
+                    "Exclusions": {"ExcludeBootVolumes": true},
                 })
             },
-            members: &["ExcludeTags"],
+            members: &["ExcludeBootVolumes"],
         },
         Row {
             // The same member of the same structure, stated in the OTHER place a
             // request may carry it: the member is named alike.
-            case: "ExcludeTags inside the PolicyDetails of a default volume policy",
+            case: "ExcludeBootVolumes inside the PolicyDetails of a default instance policy",
             deciding_member: BY_RESOURCE_TYPE,
-            stated: VOLUME_TARGET,
+            stated: INSTANCE_TARGET,
             request: || {
                 json!({
-                    "DefaultPolicy": VOLUME_TARGET,
+                    "DefaultPolicy": INSTANCE_TARGET,
                     "PolicyDetails": {
                         "PolicyLanguage": DEFAULT_POLICY_LANGUAGE,
-                        "Exclusions": {"ExcludeTags": [{"Key": "backup", "Value": "never"}]},
+                        "Exclusions": {"ExcludeBootVolumes": true},
                     },
                 })
             },
-            members: &["ExcludeTags"],
+            members: &["ExcludeBootVolumes"],
         },
         Row {
             // The other dimension: a member of a cross-Region copy rule, two

@@ -233,7 +233,7 @@ struct Parameter {
     /// The create members that state the same parameter for a policy of no class,
     /// which is a default policy and admits it.
     classless: Value,
-    /// Whether a policy of the class admits it: true for the one member whose
+    /// Whether a policy of the class admits it: true for the members whose own
     /// sentence names that class beside the default ones.
     admitted_by_the_class: bool,
 }
@@ -243,8 +243,9 @@ struct Parameter {
 ///
 /// Source: `smithy_query(query="shape", shape="CreateLifecyclePolicyRequest")` and
 /// `smithy_query(query="shape", shape="PolicyDetails")`. Each member's
-/// documentation opens "[Default policies only]" bar `Exclusions`, which is
-/// "[Default and MultiAvailabilityZone policies only]". The type of default policy
+/// documentation opens "[Default policies only]" bar `CopyTags` and `Exclusions`,
+/// which are both "[Default and MultiAvailabilityZone policies only]". The type of
+/// default policy
 /// to create is `DefaultPolicy` in the request body and `ResourceType` inside the
 /// structure.
 fn default_policy_only_parameters() -> Vec<(&'static str, &'static str, Value, bool)> {
@@ -253,7 +254,7 @@ fn default_policy_only_parameters() -> Vec<(&'static str, &'static str, Value, b
         ("DefaultPolicy", "ResourceType", json!("VOLUME"), false),
         ("CreateInterval", "CreateInterval", json!(3), false),
         ("RetainInterval", "RetainInterval", json!(7), false),
-        ("CopyTags", "CopyTags", json!(true), false),
+        ("CopyTags", "CopyTags", json!(true), true),
         (
             "CrossRegionCopyTargets",
             "CrossRegionCopyTargets",
@@ -322,7 +323,7 @@ fn with(base: &Value, extra: &Value) -> Value {
 
 /// RULE — a create stating a `[Default policies only]` parameter beside a class is
 /// refused naming it, the type member `DefaultPolicy` included, and stores
-/// nothing; the one member the class's own sentence admits is accepted. The same
+/// nothing; the members the class's own sentence admits are accepted. The same
 /// parameter stated for a policy that names no class is accepted, so what the
 /// refusal turns on is the class and not the parameter.
 #[tokio::test]

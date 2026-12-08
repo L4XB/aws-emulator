@@ -357,8 +357,3 @@ pub(super) fn exclude_boot_volumes_stated(configuration: &WrittenConfiguration<'
 pub(super) fn exclude_volume_types_stated(configuration: &WrittenConfiguration<'_>) -> bool {
     configuration.in_exclusions(|exclusions| exclusions.exclude_volume_types.is_some())
 }
-
-/// Whether the configuration's `Exclusions` states `ExcludeTags`.
-pub(super) fn exclude_tags_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration.in_exclusions(|exclusions| exclusions.exclude_tags.is_some())
-}

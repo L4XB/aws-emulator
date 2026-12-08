@@ -351,9 +351,10 @@ async fn a_created_policy_is_read_back_from_what_was_stored() {
     // One row per `DefaultPolicyTypeValues` member, each stating its
     // configuration in the request body rather than in `PolicyDetails`. The
     // exclusions are the ones the kind of default policy admits: `Exclusions`
-    // documents `ExcludeBootVolumes` for "[Default policies for EBS snapshots
-    // only]" and `ExcludeTags` for "[Default policies for EBS-backed AMIs
-    // only]" (`smithy_query(query="shape", shape="Exclusions")`), which
+    // documents `ExcludeBootVolumes` for "[Default and MultiAvailabilityZone
+    // policies for EBS snapshots only]" and `ExcludeTags` for "[Default and
+    // MultiAvailabilityZone policies only]", naming no target of its own
+    // (`smithy_query(query="shape", shape="Exclusions")`), which
     // `policy_configuration_validation.rs` owns the rule for.
     for (default_type, _) in DEFAULT_POLICY_TYPES {
         let exclusions = if *default_type == "VOLUME" {
@@ -1674,8 +1675,8 @@ fn no_member_update_subjects() -> Vec<(&'static str, Value)> {
                 "ExtendDeletion": true,
                 "CrossRegionCopyTargets": [{"TargetRegion": OTHER_REGION}],
                 // `ExcludeTags` is the exclusion `Exclusions` documents for
-                // "[Default policies for EBS-backed AMIs only]", which is what
-                // an `INSTANCE` default policy is.
+                // "[Default and MultiAvailabilityZone policies only]", naming no
+                // target of its own, so a policy of either kind admits it.
                 "Exclusions": {"ExcludeTags": [{"Key": "backup", "Value": "never"}]},
             }),
         ),

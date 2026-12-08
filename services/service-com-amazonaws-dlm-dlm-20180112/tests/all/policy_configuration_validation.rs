@@ -48,10 +48,11 @@
 //! instances, `Schedule$ArchiveRule` for volumes; and for a DEFAULT policy,
 //! whose target is the kind of default policy it is (`DefaultPolicy` /
 //! `PolicyDetails$ResourceType`): `Exclusions$ExcludeBootVolumes` and
-//! `Exclusions$ExcludeVolumeTypes` for the EBS-snapshot kind (`VOLUME`) and
-//! `Exclusions$ExcludeTags` for the EBS-backed-AMI kind (`INSTANCE`) — are
+//! `Exclusions$ExcludeVolumeTypes` for the EBS-snapshot kind (`VOLUME`) — are
 //! refused for a policy that targets the other, naming the target stated and the
-//! members refused, before anything is stored or changed.
+//! members refused, before anything is stored or changed. A member whose own
+//! sentence names no target, `Exclusions$ExcludeTags` among them, is refused for
+//! neither.
 //!
 //! Each table spans the class rather than the requests an issue cited: every
 //! policy kind, every member each kind is built from (one at a time and all at
@@ -1589,27 +1590,31 @@ impl Place {
     }
 }
 
-/// One `Exclusions` member the documentation admits for one kind of default
-/// policy only, with the kind it admits and a value its target shape accepts.
+/// One `Exclusions` member, with the kinds of default policy its own
+/// documentation admits it for and a value its target shape accepts.
 struct ExclusionRestricted {
     case: &'static str,
     /// The member's own wire name, which is how a refusal names it whichever of
     /// the two places the request stated the structure in.
     member: &'static str,
-    /// The `DefaultPolicyTypeValues` member its documentation admits.
-    admitted: &'static str,
+    /// The `DefaultPolicyTypeValues` members its documentation admits — every
+    /// one of them for a member whose sentence names no target at all.
+    admitted: &'static [&'static str],
     /// The value a request states for it.
     value: Value,
 }
 
-/// Every `Exclusions` member documented for one kind of default policy only.
+/// Every `Exclusions` member, with the kinds of default policy its own sentence
+/// admits.
 ///
 /// Source: `smithy_query(query="shape", shape="Exclusions")` —
 /// `ExcludeBootVolumes` ("Indicates whether to exclude volumes that are attached
 /// to instances as the boot volume") and `ExcludeVolumeTypes` ("Specifies the
-/// volume types to exclude") both open "[Default policies for EBS snapshots
-/// only]", and `ExcludeTags` ("Specifies whether to exclude volumes that have
-/// specific tags") opens "[Default policies for EBS-backed AMIs only]".
+/// volume types to exclude") both open "[Default and MultiAvailabilityZone
+/// policies for EBS snapshots only]", which is the kind of default policy that
+/// targets volumes; `ExcludeTags` opens "[Default and MultiAvailabilityZone
+/// policies only] Specifies the tags of the volumes or instances to exclude",
+/// naming no target, so both kinds admit it.
 ///
 /// The rows differ along what the rule generalises over: each of the three
 /// members, both kinds of default policy, the value's type (boolean, list of
@@ -1621,20 +1626,20 @@ fn exclusion_restricted_members() -> Vec<ExclusionRestricted> {
         ExclusionRestricted {
             case: "boot volumes excluded",
             member: "ExcludeBootVolumes",
-            admitted: "VOLUME",
+            admitted: VOLUMES_ONLY,
             value: json!(true),
         },
         ExclusionRestricted {
             // A stated `false` is a stated member, so it is judged too.
             case: "boot volumes explicitly not excluded",
             member: "ExcludeBootVolumes",
-            admitted: "VOLUME",
+            admitted: VOLUMES_ONLY,
             value: json!(false),
         },
         ExclusionRestricted {
             case: "one volume type excluded",
             member: "ExcludeVolumeTypes",
-            admitted: "VOLUME",
+            admitted: VOLUMES_ONLY,
             value: json!(["gp3"]),
         },
         ExclusionRestricted {
@@ -1642,19 +1647,19 @@ fn exclusion_restricted_members() -> Vec<ExclusionRestricted> {
             // types one request may name.
             case: "six volume types excluded, the list's published maximum",
             member: "ExcludeVolumeTypes",
-            admitted: "VOLUME",
+            admitted: VOLUMES_ONLY,
             value: json!(["standard", "gp2", "gp3", "io1", "io2", "st1"]),
         },
         ExclusionRestricted {
             case: "one tag excluded",
             member: "ExcludeTags",
-            admitted: "INSTANCE",
+            admitted: &DEFAULT_POLICY_KINDS,
             value: json!([{"Key": "backup", "Value": "never"}]),
         },
         ExclusionRestricted {
             case: "two tags excluded",
             member: "ExcludeTags",
-            admitted: "INSTANCE",
+            admitted: &DEFAULT_POLICY_KINDS,
             value: json!([
                 {"Key": "backup", "Value": "never"},
                 {"Key": "tier", "Value": "scratch"},
@@ -1662,6 +1667,10 @@ fn exclusion_restricted_members() -> Vec<ExclusionRestricted> {
         },
     ]
 }
+
+/// The one kind of default policy the two EBS-snapshot-only members admit: the
+/// default policy for EBS snapshots, which targets volumes.
+const VOLUMES_ONLY: &[&str] = &["VOLUME"];
 
 /// A create of a default policy of `kind` stating `exclusions` in `place`.
 fn default_policy_create(case: &str, kind: &str, place: Place, exclusions: &Value) -> Value {
@@ -1692,10 +1701,11 @@ fn default_policy_patch(kind: &str, place: Place, exclusions: &Value) -> Value {
     }
 }
 
-/// RULE — an `Exclusions` member the documentation admits for one kind of
-/// default policy only is refused by a create for a default policy of the other
-/// kind, naming what the policy targets and the member, and is accepted and
-/// reported back by a default policy of the kind it admits.
+/// RULE — an `Exclusions` member is admitted for exactly the kinds of default
+/// policy its own documented sentence names: a create for a kind it names
+/// accepts it and every later read reports it, and a create for a kind outside
+/// that sentence is refused naming what the policy targets and the member. A
+/// member whose sentence names no target is admitted by both kinds.
 ///
 /// The rows span every such member, both kinds of default policy and both places
 /// a request may state the member in.
@@ -1719,7 +1729,7 @@ async fn a_create_refuses_an_exclusion_the_default_policy_kind_does_not_admit() 
                 )
                 .await;
 
-                if kind == row.admitted {
+                if row.admitted.contains(&kind) {
                     assert_owed(case, &answer, &Owed::Accepted);
                     let pointer = format!("/PolicyDetails/Exclusions/{}", row.member);
                     let read = get(&router, &answer.policy_id()).await;
@@ -1776,30 +1786,17 @@ async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admi
         &["ExcludeBootVolumes", "ExcludeVolumeTypes"],
     );
 
-    // And the other direction: the EBS-backed-AMI-only member on an EBS-snapshot
-    // default policy, stated inside the configuration structure.
-    let case = "a default VOLUME policy stating the EBS-backed-AMI-only exclusion";
+    // The member whose sentence names no target at all is NOT among them: an
+    // EBS-backed-AMI default policy stating it beside the two is refused for
+    // those two alone, and the structure it was stated inside makes no
+    // difference.
+    let case = "a default INSTANCE policy stating the exclusions of both kinds";
     let answer = create(
         &router,
         default_policy_create(
             case,
-            "VOLUME",
+            "INSTANCE",
             Place::Details,
-            &json!({"ExcludeTags": [{"Key": "backup", "Value": "never"}]}),
-        ),
-    )
-    .await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["ExcludeTags"]);
-
-    // A policy stating the members of BOTH kinds is refused for the ones its own
-    // kind does not admit, and for those alone.
-    let case = "a default VOLUME policy stating the exclusions of both kinds";
-    let answer = create(
-        &router,
-        default_policy_create(
-            case,
-            "VOLUME",
-            Place::Body,
             &json!({
                 "ExcludeBootVolumes": true,
                 "ExcludeVolumeTypes": ["gp3"],
@@ -1808,7 +1805,12 @@ async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admi
         ),
     )
     .await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["ExcludeTags"]);
+    assert_refused_for_target(
+        case,
+        &answer,
+        "INSTANCE",
+        &["ExcludeBootVolumes", "ExcludeVolumeTypes"],
+    );
 
     assert_eq!(
         policy_count(&router).await,
@@ -1820,8 +1822,8 @@ async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admi
 /// `UpdateLifecyclePolicy` follows the same rule, so an accepted default policy
 /// cannot be mutated into one carrying an exclusion its kind admits nowhere: a
 /// request adding such a member is refused and the stored policy is left exactly
-/// as it was, while the same member is applied to a default policy of the kind
-/// that admits it.
+/// as it was, while a member the policy's kind admits is applied and reported
+/// back.
 ///
 /// The rows span every member, both kinds and both places an update may state
 /// the member in.
@@ -1853,7 +1855,7 @@ async fn an_update_refuses_an_exclusion_the_default_policy_kind_does_not_admit()
                     update(&router, &id, default_policy_patch(kind, place, &exclusions)).await;
                 let pointer = format!("/PolicyDetails/Exclusions/{}", row.member);
 
-                if kind == row.admitted {
+                if row.admitted.contains(&kind) {
                     assert_eq!(
                         answer.status, 200,
                         "case {case:?}: expected HTTP 200, got {} with {:?}",

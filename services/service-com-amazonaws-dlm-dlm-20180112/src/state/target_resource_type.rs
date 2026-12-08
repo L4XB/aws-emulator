@@ -50,19 +50,22 @@
 //! * `Parameters$ExcludeDataVolumeTags` — "[Custom snapshot policies that target
 //!   instances only] The tags used to identify data (non-root) volumes to
 //!   exclude from multi-volume snapshot sets";
-//! * `Exclusions$ExcludeBootVolumes` — "[Default policies for EBS snapshots
-//!   only] Indicates whether to exclude volumes that are attached to instances
-//!   as the boot volume", so the policies that take it are the default policies
-//!   for EBS snapshots, which target volumes;
-//! * `Exclusions$ExcludeVolumeTypes` — "[Default policies for EBS snapshots
-//!   only] Specifies the volume types to exclude", by that same reading;
-//! * `Exclusions$ExcludeTags` — "[Default policies for EBS-backed AMIs only]
-//!   Specifies whether to exclude volumes that have specific tags", so the
-//!   policies that take it are the default policies for EBS-backed AMIs, which
-//!   target instances.
+//! * `Exclusions$ExcludeBootVolumes` — "[Default and MultiAvailabilityZone
+//!   policies for EBS snapshots only] Indicates whether to exclude volumes that
+//!   are attached to instances as the boot volume", so the policies that take it
+//!   are the ones for EBS snapshots, which target volumes;
+//! * `Exclusions$ExcludeVolumeTypes` — "[Default and MultiAvailabilityZone
+//!   policies for EBS snapshots only] Specifies the volume types to exclude", by
+//!   that same reading.
 //!
 //! Those are every member a policy's configuration carries whose own
-//! documentation names one of the two targets: the shapes it is built from
+//! documentation names one of the two targets. The third member of `Exclusions`
+//! names NEITHER target: `ExcludeTags` is "[Default and MultiAvailabilityZone
+//! policies only] Specifies the tags of the volumes or instances to exclude", a
+//! sentence that restricts the member by the KIND of policy alone and names both
+//! resources, so no target refuses it and it is no entry of the table — which is
+//! what the "for EBS snapshots only" its two siblings carry says about them and
+//! not about it. The shapes a configuration is built from
 //! (`PolicyDetails`, `Schedule`, the `CreateRule`, the `Parameters` and the
 //! `Exclusions` a configuration nests, and the rules each of those nests in
 //! turn) carry no other such sentence, so an entry joins the list only when the
@@ -131,7 +134,7 @@ const DECIDING_MEMBER: &str = "Resource Type";
 /// No entry of this table contains another: every member it judges is stated
 /// inside a structure whose own documentation names no target, so none of them
 /// is reported through a container instead.
-const TARGET_RESTRICTED_MEMBERS: [RestrictedMember; 8] = [
+const TARGET_RESTRICTED_MEMBERS: [RestrictedMember; 7] = [
     RestrictedMember {
         name: "VariableTags",
         admitted: INSTANCES_ONLY,
@@ -173,12 +176,6 @@ const TARGET_RESTRICTED_MEMBERS: [RestrictedMember; 8] = [
         admitted: VOLUMES_ONLY,
         container: None,
         stated: exclude_volume_types_stated,
-    },
-    RestrictedMember {
-        name: "ExcludeTags",
-        admitted: INSTANCES_ONLY,
-        container: None,
-        stated: exclude_tags_stated,
     },
 ];
 

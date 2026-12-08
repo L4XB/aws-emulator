@@ -680,43 +680,48 @@ async fn the_cross_region_copy_configuration_belongs_to_a_multi_availability_zon
     );
 }
 
-/// RULE, the other member the class admits — `Exclusions` is "[Default and
-/// MultiAvailabilityZone policies only]", so a policy of the class states and
-/// reports it while the rest of that set, `CrossRegionCopyTargets` included,
-/// stays refused for one ("Use CrossRegionCopyConfiguration instead").
+/// RULE, the other members the class admits — `CopyTags` and `Exclusions` are
+/// both "[Default and MultiAvailabilityZone policies only]", so a policy of the
+/// class states and reports each of them while the rest of that set,
+/// `CrossRegionCopyTargets` included, stays refused for one ("Use
+/// CrossRegionCopyConfiguration instead").
 #[tokio::test]
-async fn a_policy_of_the_class_states_the_exclusions_of_that_set_and_none_of_the_rest() {
+async fn a_policy_of_the_class_states_the_members_of_that_set_its_sentence_admits() {
     let router = emulator();
     let class = POLICY_CLASSES[0];
-    let exclusions = json!({"ExcludeBootVolumes": true, "ExcludeVolumeTypes": ["gp2"]});
 
-    let region = "us-east-1";
-    let created = create_in(
-        &router,
-        region,
-        create_request(
-            "a policy of the class stating its exclusions",
-            json!({
-                "PolicyClass": class,
-                "PolicyDetails": snapshot_details(),
-                "Exclusions": exclusions,
-            }),
+    // The two admitted members, each with the Region its case is signed for —
+    // the class is bounded per Region, so each row gets one of its own — and the
+    // value the create states for it; a boolean is stated at both its values,
+    // since a stated `false` is a stated member.
+    let admitted: Vec<(&str, &str, Value)> = vec![
+        (
+            "Exclusions",
+            "us-east-1",
+            json!({"ExcludeBootVolumes": true, "ExcludeVolumeTypes": ["gp2"]}),
         ),
-    )
-    .await;
-    assert_eq!(
-        created.status, 200,
-        "a policy of the class must take its exclusions, got {} with {:?}",
-        created.status, created.body
-    );
-    assert_eq!(
-        at(
-            get_in(&router, region, &created.policy_id()).await.policy(),
-            "/PolicyDetails/Exclusions"
-        ),
-        exclusions,
-        "the read must report the exclusions the create stated"
-    );
+        ("CopyTags", "us-west-1", json!(true)),
+        ("CopyTags", "eu-north-1", json!(false)),
+    ];
+    for (member_name, region, value) in admitted {
+        let case = format!("a policy of the class stating {member_name} as {value}");
+        let mut extra = json!({"PolicyClass": class, "PolicyDetails": snapshot_details()});
+        extra[member_name] = value.clone();
+        let created = create_in(&router, region, create_request(&case, extra)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: a policy of the class must take the member, got {} with {:?}",
+            created.status, created.body
+        );
+        let pointer = format!("/PolicyDetails/{member_name}");
+        let read = get_in(&router, region, &created.policy_id()).await;
+        assert_eq!(
+            at(read.policy(), &pointer),
+            value,
+            "case {case:?}: expected {pointer} to report {value:?}, got {:?}",
+            at(read.policy(), &pointer)
+        );
+    }
 
     // The rest of that set belongs to a default policy alone, whichever place a
     // request states it in.
@@ -724,7 +729,6 @@ async fn a_policy_of_the_class_states_the_exclusions_of_that_set_and_none_of_the
         ("CrossRegionCopyTargets", "us-west-2", json!([{"TargetRegion": "us-east-1"}])),
         ("CreateInterval", "eu-west-1", json!(2)),
         ("RetainInterval", "eu-central-1", json!(7)),
-        ("CopyTags", "ap-northeast-1", json!(true)),
         ("ExtendDeletion", "ca-central-1", json!(true)),
     ];
     for (member_name, region, value) in others {

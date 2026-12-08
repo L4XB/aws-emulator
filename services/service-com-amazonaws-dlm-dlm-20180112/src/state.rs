@@ -909,8 +909,11 @@ impl LifecyclePolicyRecord {
     ///
     /// A CUSTOM policy therefore reports its stored structure, plus the members
     /// of that set a policy which is not a default policy can hold: a
-    /// MultiAvailabilityZone policy's `CrossRegionCopyConfiguration` and its
-    /// `Exclusions`, which such a request may state at the request-body level
+    /// MultiAvailabilityZone policy's `CrossRegionCopyConfiguration`, and the
+    /// members of the `[Default policies only]` set whose own sentence names
+    /// that class beside the default ones — its `CopyTags` and its `Exclusions`
+    /// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]) —
+    /// which such a request may state at the request-body level
     /// too, so the one stored copy is reported from the record here as well.
     /// Nothing else is lost: every other field below is left unset on a custom
     /// record, because a create or an update that states one for a policy that
@@ -920,11 +923,15 @@ impl LifecyclePolicyRecord {
     pub fn effective_policy_details(&self) -> Option<PolicyDetails> {
         if !self.default_policy {
             let mut details = self.policy_details.clone();
-            if self.cross_region_copy_configuration.is_some() || self.exclusions.is_some() {
+            if self.cross_region_copy_configuration.is_some()
+                || self.exclusions.is_some()
+                || self.copy_tags.is_some()
+            {
                 let reported = details.get_or_insert_with(PolicyDetails::default);
                 reported.cross_region_copy_configuration =
                     self.cross_region_copy_configuration.clone();
                 reported.exclusions = self.exclusions.clone();
+                reported.copy_tags = self.copy_tags;
             }
             return details;
         }
@@ -1595,10 +1602,11 @@ pub const POLICY_DETAILS_PREFIX: &str = "PolicyDetails.";
 /// `CreateLifecyclePolicyRequest`, `UpdateLifecyclePolicyRequest` and
 /// `PolicyDetails` all declare the same configuration members, and the model's
 /// `[... only]` sentence on each is what says which policies take it: every
-/// member below opens `[Default policies only]`, except `Exclusions`, which is
-/// "[Default and MultiAvailabilityZone policies only]" and is therefore the one
-/// of them a MultiAvailabilityZone policy may state as well
-/// ([`DefaultPolicyOnlyRequest::violation`], which is where that is read).
+/// member below opens `[Default policies only]`, bar the ones whose sentence
+/// names the MultiAvailabilityZone class beside the default ones, which a
+/// policy of that class may state as well
+/// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`], read by
+/// [`DefaultPolicyOnlyRequest::violation`]).
 /// `ResourceType` is declared by `PolicyDetails` alone — the request body states
 /// the same thing as `CreateLifecyclePolicyRequest$DefaultPolicy`, which is the
 /// member that MAKES a request a default-policy request — so a request-body set
@@ -1619,6 +1627,36 @@ pub struct DefaultPolicyOnlyParameters {
 }
 
 impl DefaultPolicyOnlyParameters {
+    /// The members of this set whose own `[... only]` sentence names the
+    /// MultiAvailabilityZone class BESIDE the default policies, so a policy of
+    /// that class states them as well: `CopyTags` ("[Default and
+    /// MultiAvailabilityZone policies only] Indicates whether the policy should
+    /// copy tags from the source resource to the snapshot or AMI") and
+    /// `Exclusions` ("[Default and MultiAvailabilityZone policies only]
+    /// Specifies exclusion parameters for volumes or instances for which you do
+    /// not want to create snapshots or AMIs"), both carrying that same sentence
+    /// in the request body and inside `PolicyDetails`
+    /// (`smithy_query(query="shape", shape="CreateLifecyclePolicyRequest")`,
+    /// `smithy_query(query="shape", shape="UpdateLifecyclePolicyRequest")` and
+    /// `smithy_query(query="shape", shape="PolicyDetails")`).
+    ///
+    /// Every other member of the set is refused for such a policy:
+    /// `CreateInterval`, `RetainInterval` and `ExtendDeletion` name the default
+    /// policies alone, the resource type is the member that states which kind of
+    /// DEFAULT policy to create, and `CrossRegionCopyTargets` names the class
+    /// only to send it elsewhere ("[MultiAvailabilityZone policies only] Use
+    /// `CrossRegionCopyConfiguration` instead"), which is the member such a
+    /// policy states its copies in ([`MultiAvailabilityZoneOnlyRequest`]).
+    pub const MULTI_AVAILABILITY_ZONE_ADMITTED: Self = Self {
+        resource_type: false,
+        create_interval: false,
+        retain_interval: false,
+        copy_tags: true,
+        cross_region_copy_targets: false,
+        extend_deletion: false,
+        exclusions: true,
+    };
+
     /// Which of them `details` states.
     pub fn in_policy_details(details: Option<&PolicyDetails>) -> Self {
         let Some(details) = details else {
@@ -1632,6 +1670,22 @@ impl DefaultPolicyOnlyParameters {
             cross_region_copy_targets: details.cross_region_copy_targets.is_some(),
             extend_deletion: details.extend_deletion.is_some(),
             exclusions: details.exclusions.is_some(),
+        }
+    }
+
+    /// This set without the members `admitted` names, member by member — the
+    /// members a request states that the policy it writes does not admit, when
+    /// `admitted` is the subset that policy does.
+    pub fn without(&self, admitted: &Self) -> Self {
+        Self {
+            resource_type: self.resource_type && !admitted.resource_type,
+            create_interval: self.create_interval && !admitted.create_interval,
+            retain_interval: self.retain_interval && !admitted.retain_interval,
+            copy_tags: self.copy_tags && !admitted.copy_tags,
+            cross_region_copy_targets: self.cross_region_copy_targets
+                && !admitted.cross_region_copy_targets,
+            extend_deletion: self.extend_deletion && !admitted.extend_deletion,
+            exclusions: self.exclusions && !admitted.exclusions,
         }
     }
 
@@ -1756,9 +1810,9 @@ pub struct DefaultPolicyOnlyRequest<'details> {
     /// statement of the resource type when the structure states one as well.
     pub body_resource_type: bool,
     /// Whether the policy this request writes carries the MultiAvailabilityZone
-    /// class ([`multi_availability_zone_policy`]), which admits the one member of
+    /// class ([`multi_availability_zone_policy`]), which admits the members of
     /// this set whose documentation names that kind of policy beside the default
-    /// ones: `Exclusions` is "[Default and MultiAvailabilityZone policies only]".
+    /// ones ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]).
     /// Read from the request's `PolicyClass` by a create and from the addressed
     /// policy by an update, which cannot change the class.
     pub multi_availability_zone: bool,
@@ -1784,9 +1838,11 @@ impl DefaultPolicyOnlyRequest<'_> {
     ///   so a create naming it for a policy the class makes a
     ///   MultiAvailabilityZone policy is refused for it too, rather than storing
     ///   a record that is a default policy and a MultiAvailabilityZone policy at
-    ///   once. `Exclusions` is the one member of the set the documentation gives
-    ///   to another kind of policy too ("[Default and MultiAvailabilityZone
-    ///   policies only]"), so it is not refused for a policy of that class, and
+    ///   once. The members of the set the documentation gives to another kind of
+    ///   policy too — "[Default and MultiAvailabilityZone policies only]", which
+    ///   is `CopyTags` and `Exclusions`
+    ///   ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]) —
+    ///   are not refused for a policy of that class, and
     ///   the rest of the set still is — `CrossRegionCopyTargets` most of all,
     ///   which such a policy is told to state as `CrossRegionCopyConfiguration`
     ///   instead ([`policy_class_configuration`]);
@@ -1832,14 +1888,15 @@ impl DefaultPolicyOnlyRequest<'_> {
     }
 
     /// `stated` without the members the policy this request writes admits even
-    /// though it is not a default policy — `Exclusions` for a
-    /// MultiAvailabilityZone policy, by its own documented sentence.
+    /// though it is not a default policy: the members whose own sentence names
+    /// the MultiAvailabilityZone class beside the default ones, for a policy of
+    /// that class ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]).
     fn admitted_nowhere(
         &self,
-        mut stated: DefaultPolicyOnlyParameters,
+        stated: DefaultPolicyOnlyParameters,
     ) -> DefaultPolicyOnlyParameters {
         if self.multi_availability_zone {
-            stated.exclusions = false;
+            return stated.without(&DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED);
         }
         stated
     }
@@ -2106,8 +2163,10 @@ pub fn carry_over_policy_type(policy: &LifecyclePolicyRecord, details: &mut Poli
 /// request the policy it writes does not admit them for.
 ///
 /// Every member [`DefaultPolicyOnlyParameters`] lists is documented `[Default
-/// policies only]` bar `Exclusions`, whose sentence names the
-/// MultiAvailabilityZone class beside the default ones, so a policy of any other
+/// policies only]` bar the ones whose sentence names the MultiAvailabilityZone
+/// class beside the default ones
+/// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]), so a
+/// policy of any other
 /// kind has nowhere to carry one of them and no read of one could report it: the
 /// request states a configuration the service cannot apply, which is exactly the
 /// "invalid parameters" the operation models `InvalidRequestException` for. The

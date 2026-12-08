@@ -319,8 +319,9 @@ fn replacements() -> Vec<Replacement> {
         },
         Replacement {
             // Both values stay inside what an EBS-snapshot default policy
-            // admits: `Exclusions$ExcludeTags` is documented "[Default policies
-            // for EBS-backed AMIs only]", so a `VOLUME` policy may not state it
+            // admits: `Exclusions$ExcludeVolumeTypes` is documented "[Default
+            // and MultiAvailabilityZone policies for EBS snapshots only]", which
+            // is the kind of default policy this row creates
             // (`policy_configuration_validation.rs` owns that rule).
             case: "exclusions by volume type, one type in place of two",
             member: "Exclusions",

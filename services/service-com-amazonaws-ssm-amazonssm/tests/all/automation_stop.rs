@@ -426,7 +426,8 @@ async fn a_stop_ends_the_execution_and_the_step_it_stands_at() {
 /// completion is a request only an `Interactive` automation admits, because only such an
 /// automation is waiting for its caller to run the rest of its steps. A completion of an
 /// automation running in any other mode is the modelled invalid status update, worded with
-/// the execution it named and the mode that automation is running in.
+/// the execution it named and the mode that automation is running in; so is a completion of
+/// one that has already reached an outcome of its own.
 #[tokio::test]
 async fn a_completion_is_only_supported_for_an_interactive_automation() {
     let (router, engine) = service();
@@ -470,8 +471,9 @@ async fn a_completion_is_only_supported_for_an_interactive_automation() {
     );
 
     // An INTERACTIVE automation waits for its caller before each step, so completing it is
-    // saying the rest will not be run: the automation ends completed, with the step it was
-    // waiting at never run and nothing after it entered.
+    // saying the rest will not be run: the automation ends completed — and because such an
+    // automation's steps run when its caller starts them, a step no caller ever started is
+    // no step execution it reports at all.
     let case = "a completion of an interactive automation";
     let interactive = standing_at_in_mode(
         &router,
@@ -492,16 +494,11 @@ async fn a_completion_is_only_supported_for_an_interactive_automation() {
     assert_eq!(
         (
             text(&completed, "AutomationExecutionStatus"),
-            text(&step(&completed, "stand"), "StepStatus"),
-            text(&step(&completed, "after"), "StepStatus"),
+            completed["StepExecutions"].as_array().map(Vec::len),
         ),
-        (
-            "Success".to_string(),
-            "Cancelled".to_string(),
-            "Pending".to_string(),
-        ),
-        "case {case:?}: expected the automation completed with the step it waited at ended \
-         and nothing after it entered, got {completed}"
+        ("Success".to_string(), Some(0)),
+        "case {case:?}: expected the automation completed with no step of it ever started, \
+         got {completed}"
     );
     assert!(
         !completed["ExecutionEndTime"].is_null(),
@@ -518,13 +515,62 @@ async fn a_completion_is_only_supported_for_an_interactive_automation() {
         "Success",
         "case {case:?}: a completed automation stays completed"
     );
+
+    // A COMPLETION of an automation that has already ended asks for an outcome of its own
+    // for an automation that has reached one: that is the modelled invalid status update,
+    // with the fixed sentence of its class, and it changes nothing.
+    let case = "a completion of an automation that has already ended";
+    let (status, refused) = stop(&router, &interactive, Some("Complete")).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&refused).as_str(),
+            error_message(&refused).as_str()
+        ),
+        (
+            400,
+            "InvalidAutomationStatusUpdateException",
+            STATUS_UPDATE_NOT_VALID
+        ),
+        "case {case:?}: expected the modelled refusal and its fixed sentence, got {status} \
+         with {refused}"
+    );
+    assert_eq!(
+        text(
+            &read(&router, case, &interactive).await,
+            "AutomationExecutionStatus"
+        ),
+        "Success",
+        "case {case:?}: a refused completion must change nothing"
+    );
 }
+
+/// One row of [`a_stop_of_an_execution_that_is_running_nothing_is_refused`]: the case, the id
+/// to stop, the Region to stop it through, the `Type` the request names, and the code and
+/// message the refusal carries.
+type RefusedStopRow<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    &'a str,
+);
 
 /// RULE: a stop of an execution this endpoint is not running names nothing to stop — an id
 /// no execution was minted under and the endpoint of another Region are the modelled miss,
-/// and an execution that has already reached a terminal status is the modelled invalid
-/// status update. Each refusal carries the fixed sentence AWS words its class with, and
-/// changes nothing.
+/// and each refusal carries the fixed sentence AWS words its class with and changes nothing.
+/// For an execution that has ENDED, the stop type decides: the one that asks for an outcome of
+/// its OWN is the modelled invalid status update, while a CANCELLATION asks for an automation
+/// not to run — and one that has ended is running nothing, so it is answered with that success
+/// and moves nothing, whichever way the execution ended.
+///
+/// RECORDED BEHAVIOUR for the cancellation half (corpus `simparity-behavioral-aws-v1`, units
+/// `ssm.cancelled-automation-never-runs-its-pending-step` and
+/// `ssm.stopped-automation-cancels-running-step-and-never-starts-the-next`): both checks send
+/// a `Cancel` to an execution that has already ended — one within 25 ms of its own first
+/// cancel, the other to an execution they had let run to `Success` — and neither expects a
+/// refusal.
 #[tokio::test]
 async fn a_stop_of_an_execution_that_is_running_nothing_is_refused() {
     let (router, engine) = service();
@@ -567,12 +613,14 @@ async fn a_stop_of_an_execution_that_is_running_nothing_is_refused() {
         "the execution whose only step ran out must have succeeded first"
     );
 
-    // (case, the id to stop, the Region to stop it through, the code and message expected)
-    let rows: Vec<(&str, &str, &str, &str, &str)> = vec![
+    // (case, the id to stop, the Region to stop it through, the `Type` the request names,
+    // the code and the message expected)
+    let rows: Vec<RefusedStopRow> = vec![
         (
             "an id nothing minted",
             UNKNOWN_EXECUTION_ID,
             REGION,
+            None,
             "AutomationExecutionNotFoundException",
             EXECUTION_NOT_FOUND,
         ),
@@ -580,33 +628,38 @@ async fn a_stop_of_an_execution_that_is_running_nothing_is_refused() {
             "another Region's endpoint",
             stopped.as_str(),
             OTHER_REGION,
+            None,
             "AutomationExecutionNotFoundException",
             EXECUTION_NOT_FOUND,
         ),
+        // The stop type that asks for an outcome of its OWN, for an execution that has
+        // already reached one: the modelled invalid status update, over each terminal status
+        // reached a different way.
         (
-            "an execution already stopped",
+            "a completion of an execution already stopped",
             stopped.as_str(),
             REGION,
+            Some("Complete"),
             "InvalidAutomationStatusUpdateException",
             STATUS_UPDATE_NOT_VALID,
         ),
         (
-            "an execution that succeeded",
+            "a completion of an execution that succeeded",
             succeeded.as_str(),
             REGION,
+            Some("Complete"),
             "InvalidAutomationStatusUpdateException",
             STATUS_UPDATE_NOT_VALID,
         ),
     ];
 
-    for (case, execution_id, region, expected_code, expected_message) in rows {
-        let (status, refused) = call_in_region(
-            &router,
-            region,
-            "StopAutomationExecution",
-            &json!({"AutomationExecutionId": execution_id}),
-        )
-        .await;
+    for (case, execution_id, region, stop_type, expected_code, expected_message) in rows {
+        let mut body = json!({"AutomationExecutionId": execution_id});
+        if let Some(stop_type) = stop_type {
+            body["Type"] = json!(stop_type);
+        }
+        let (status, refused) =
+            call_in_region(&router, region, "StopAutomationExecution", &body).await;
         let message = error_message(&refused);
         assert_eq!(
             (status, error_code(&refused).as_str(), message.as_str()),
@@ -621,19 +674,34 @@ async fn a_stop_of_an_execution_that_is_running_nothing_is_refused() {
         );
     }
 
-    // The statuses the refusals were measured against are untouched.
+    // A CANCELLATION of an execution that has already ended asks for an automation not to
+    // run, and neither of these is running: each is answered with that success, however many
+    // times it arrives, and leaves the execution exactly as it was — including the status it
+    // ended with and the instant it ended at, which a later stop does not move.
     for (case, id, expected) in [
         ("an execution already stopped", &stopped, "Cancelled"),
         ("an execution that succeeded", &succeeded, "Success"),
     ] {
-        assert_eq!(
-            text(
-                &read(&router, case, id).await,
-                "AutomationExecutionStatus"
-            ),
-            expected,
-            "case {case:?}: a refused stop must change nothing"
-        );
+        let ended_at = read(&router, case, id).await["ExecutionEndTime"].clone();
+        for round in ["the first later stop", "the second later stop"] {
+            let (status, answered) = stop(&router, id, None).await;
+            assert_eq!(
+                (status, &answered),
+                (200, &json!({})),
+                "case {case:?} / {round:?}: expected an empty 200 for a cancellation of an \
+                 execution that has ended, got {status} with {answered}"
+            );
+            let execution = read(&router, case, id).await;
+            assert_eq!(
+                (
+                    text(&execution, "AutomationExecutionStatus"),
+                    execution["ExecutionEndTime"].clone(),
+                ),
+                (expected.to_string(), ended_at.clone()),
+                "case {case:?} / {round:?}: expected the ended execution left exactly as it \
+                 was, got {execution}"
+            );
+        }
     }
 }
 

@@ -179,17 +179,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|value| !value.is_empty())
                 .cloned()
         };
-        // "The signal isn't valid for the current Automation execution": every refusal of
-        // this class carries that sentence, with the signal the request named in front of
-        // it (`crate::state::automation::signal_not_valid_message`). WHY it is not valid —
-        // the status the execution is in, the step it waits at, the payload member the
-        // signal needs — is not worded into the message, because the wording of this class
-        // is the service's and not this emulator's; it is recorded beside the refusal
-        // instead.
+        // "The signal isn't valid for the current Automation execution": a refusal of this
+        // class carries the modelled error's own sentence with the automation the signal was
+        // sent to named in front of it, so a caller handling several executions can tell
+        // which one refused the signal
+        // (`crate::state::automation::signal_not_valid_message`). WHY the state does not
+        // admit the signal — the status the execution is in, the step it waits at, the
+        // principals the gate it waits at names — is not worded into the message, because
+        // the wording of that is the service's and not this emulator's; it is recorded
+        // beside the refusal instead.
         //
-        // The ONE thing this class does word is the payload member a signal that is about
-        // one STEP needs: a signal type that names a step and a payload that names none is
-        // refused by the member it wants
+        // The ONE refusal of this class that is about the REQUEST rather than about the
+        // execution's state is the payload member a signal that is about one STEP needs: a
+        // signal type that names a step and a payload that names none is refused by the
+        // member it wants
         // (`crate::state::automation::signal_step_name_required_message`).
         let step_name_required = || {
             SendAutomationSignalError::from(
@@ -204,12 +207,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         };
-        let not_valid = |why: &str| {
+        let not_valid = |status: &str, why: &str| {
             ::tracing::debug!(
                 operation = "SendAutomationSignal",
                 region = %region,
                 execution = %input.automation_execution_id,
                 signal = %signal_type,
+                status = %status,
                 refused = why,
                 "an automation signal is not valid for the execution it named"
             );
@@ -218,6 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     InvalidAutomationSignalException {
                         message: Some(crate::state::automation::signal_not_valid_message(
                             signal_type,
+                            &input.automation_execution_id,
                         )),
                     },
                 ),
@@ -247,6 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let document_name = execution.document_name.clone();
             let document_version = execution.document_version.clone();
+            let status = execution.status.clone();
 
             match signal_type {
                 // "For StartStep and Resume signal types, you must send the name of the
@@ -278,19 +284,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .into(),
                         );
                     }
-                    // "The signal isn't valid for the current Automation execution": an
-                    // execution that is not waiting for a signal has nothing to carry on
-                    // from, and one waiting at another step is not waiting at this one.
+                    // An execution that is not waiting for a signal has nothing to carry on
+                    // from, and one waiting at another step is not waiting at this one:
+                    // neither state admits the signal.
                     let Some(waiting) = execution.waiting_step() else {
-                        return Err(not_valid("the execution is waiting for no signal"));
+                        return Err(not_valid(
+                            &status,
+                            "the execution is waiting for no signal",
+                        ));
                     };
                     if waiting.definition.name != step_name {
-                        return Err(not_valid("the execution waits at another step"));
+                        return Err(not_valid(&status, "the execution waits at another step"));
                     }
                     let Some(execution) =
                         store.automation_execution_mut(&region, &input.automation_execution_id)
                     else {
-                        return Err(not_valid(NO_LONGER_HELD));
+                        return Err(not_valid(&status, NO_LONGER_HELD));
                     };
                     execution.resume_waiting_step(now);
                 }
@@ -302,25 +311,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         step.definition.action == crate::state::automation::ACTION_APPROVE
                     });
                     let Some(waiting) = waiting else {
-                        return Err(not_valid("the execution is waiting for no approval"));
+                        return Err(not_valid(
+                            &status,
+                            "the execution is waiting for no approval",
+                        ));
                     };
                     let step_name = waiting.definition.name.clone();
+                    // "Approvers — a list of Amazon Web Services authenticated principals
+                    // able to either approve or reject the action": the step the execution
+                    // waits at is what says WHO may answer it, so a principal that step does
+                    // not name is not able to, and the gate stays waiting for one that is
+                    // (`crate::state::automation::approver_names_caller`). The identity the
+                    // request signed as is the one `sts:GetCallerIdentity` reports, so a
+                    // caller acting as a session of a role the step names answers for that
+                    // role — and the decision is recorded against the approver AS THE STEP
+                    // NAMES IT, which is the principal the gate was waiting for.
+                    let approvers = waiting.approvers();
+                    let caller =
+                        crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
+                    let matched = approvers
+                        .iter()
+                        .find(|approver| {
+                            crate::state::automation::approver_names_caller(approver, &caller)
+                        })
+                        .cloned();
+                    if matched.is_none() && !approvers.is_empty() {
+                        return Err(not_valid(
+                            &status,
+                            "the step does not name the principal that signalled",
+                        ));
+                    }
+                    let principal = matched.unwrap_or(caller);
                     // "For Approve and Reject signal types, the payload is an optional
                     // comment that you can send with the signal type."
                     let comment = named(COMMENT_PAYLOAD);
                     let Some(execution) =
                         store.automation_execution_mut(&region, &input.automation_execution_id)
                     else {
-                        return Err(not_valid(NO_LONGER_HELD));
+                        return Err(not_valid(&status, NO_LONGER_HELD));
                     };
                     if signal_type == SIGNAL_APPROVE {
-                        execution.resume_waiting_step(now);
+                        // The gate is released once it has the approvals it requires, and
+                        // records this one otherwise: "MinRequiredApprovals — the minimum
+                        // number of approvals required to resume the automation".
+                        execution.approve_waiting_step(&principal, comment.as_deref(), now);
                     } else {
-                        let comment = comment
+                        let rejected = comment
+                            .as_deref()
                             .map(|comment| format!(": {comment}"))
                             .unwrap_or_default();
                         execution.reject_waiting_step(
-                            format!("Step {step_name} was rejected{comment}"),
+                            &principal,
+                            comment.as_deref(),
+                            format!("Step {step_name} was rejected{rejected}"),
                             now,
                         );
                     }
@@ -346,7 +389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // "The signal isn't valid for the current Automation execution": an
                     // execution that has ended is running no step for a stop to reach.
                     if execution.ended() {
-                        return Err(not_valid("the execution has ended"));
+                        return Err(not_valid(&status, "the execution has ended"));
                     }
                     // A step execution this execution holds none of is no step there is to
                     // stop, which is its own refusal: the step the caller asked to stop is in
@@ -379,7 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let Some(execution) =
                         store.automation_execution_mut(&region, &input.automation_execution_id)
                     else {
-                        return Err(not_valid(NO_LONGER_HELD));
+                        return Err(not_valid(&status, NO_LONGER_HELD));
                     };
                     if !execution.stop_step(&step_name, now) {
                         return Err(
@@ -400,7 +443,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `StartAutomationExecution` is no change request
                 // (`AutomationExecution$AutomationSubtype` is unset for it), so there is no
                 // approval of one to withdraw.
-                _ => return Err(not_valid("the execution is no change request")),
+                _ => return Err(not_valid(&status, "the execution is no change request")),
             }
         }
 

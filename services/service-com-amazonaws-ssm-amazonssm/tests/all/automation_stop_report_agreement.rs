@@ -402,14 +402,20 @@ async fn every_reader_agrees_on_what_a_stop_left_behind() {
         );
 
         // The step report: the step the automation stood at is ended with it, and the step
-        // after it was never entered.
+        // after it was never entered. An `Interactive` automation's steps run when its
+        // caller starts them, so one no caller ever started is no step execution it reports
+        // at all.
         let steps = step_report(&router, case, &id).await;
-        assert_eq!(
-            steps,
+        let expected_steps: Vec<(String, String)> = if mode == Some("Interactive") {
+            Vec::new()
+        } else {
             vec![
                 ("stand".to_string(), "Cancelled".to_string()),
                 ("after".to_string(), "Pending".to_string()),
-            ],
+            ]
+        };
+        assert_eq!(
+            steps, expected_steps,
             "case {case:?}: expected the step it stood at ended and nothing after it entered, \
              got {steps:?}"
         );

@@ -133,8 +133,7 @@ pub const STATUS_SUCCESS: &str = "Success";
 /// The `AutomationExecutionStatus` of an execution a critical step failed in (same enum).
 pub const STATUS_FAILED: &str = "Failed";
 
-/// The `AutomationExecutionStatus` of an execution that was stopped before it ran (same
-/// enum).
+/// The `AutomationExecutionStatus` of an execution a stop ended (same enum).
 pub const STATUS_CANCELLED: &str = "Cancelled";
 
 /// The `AutomationExecutionStatus` of an execution a step outlived its own
@@ -267,6 +266,52 @@ pub const ACTION_PAUSE: &str = "aws:pause";
 /// principals either approve or reject the action" (same reference) — so, like
 /// [`ACTION_PAUSE`], the walk stops at it with the step waiting for a caller's signal.
 pub const ACTION_APPROVE: &str = "aws:approve";
+
+/// The `aws:approve` input listing the principals that may answer its gate: "a list of
+/// Amazon Web Services authenticated principals able to either approve or reject the
+/// action", named as an IAM user name, a user ARN, a role ARN or an assumed-role user ARN
+/// (the Systems Manager Automation action reference for `aws:approve`).
+pub const APPROVERS_INPUT: &str = "Approvers";
+
+/// The `aws:approve` input saying how many of those principals have to approve before the
+/// automation carries on: "the minimum number of approvals required to resume the
+/// automation" (same reference).
+pub const MIN_REQUIRED_APPROVALS_INPUT: &str = "MinRequiredApprovals";
+
+/// How many approvals an `aws:approve` step that declares no [`MIN_REQUIRED_APPROVALS_INPUT`]
+/// requires: "If you don't specify a value, the system defaults to one" (same reference).
+pub const DEFAULT_MIN_REQUIRED_APPROVALS: usize = 1;
+
+/// The output an `aws:approve` step reports its decision under: "ApprovalStatus — the
+/// approval status of the step" (same reference), which is what a runbook branching on the
+/// outcome reads and what an audit of who decided reads.
+pub const APPROVAL_STATUS_OUTPUT: &str = "ApprovalStatus";
+
+/// The [`APPROVAL_STATUS_OUTPUT`] value of a gate its approvers released (same reference).
+pub const APPROVAL_STATUS_APPROVED: &str = "Approved";
+
+/// The [`APPROVAL_STATUS_OUTPUT`] value of a gate an approver turned down (same reference).
+pub const APPROVAL_STATUS_REJECTED: &str = "Rejected";
+
+/// The output an `aws:approve` step reports the DECISIONS it was answered with under: "a
+/// JSON map that includes the approval decision of each approver" (same reference) — so an
+/// audit of who decided what, and with which comment, reads it off the step beside the
+/// status the gate came to.
+pub const APPROVER_DECISIONS_OUTPUT: &str = "ApproverDecisions";
+
+/// The member of one such decision naming the principal that made it: the identity the
+/// signal was sent by, as `sts:GetCallerIdentity` reports it.
+pub const DECISION_APPROVER_MEMBER: &str = "Approver";
+
+/// The member carrying what that principal decided: [`APPROVAL_STATUS_APPROVED`] or
+/// [`APPROVAL_STATUS_REJECTED`].
+pub const DECISION_MEMBER: &str = "Decision";
+
+/// The member carrying the comment the signal sent with the decision: "For Approve and
+/// Reject signal types, the payload is an optional comment that you can send with the signal
+/// type" (`SendAutomationSignalRequest$Payload`), so a decision sent without one carries no
+/// such member.
+pub const DECISION_COMMENT_MEMBER: &str = "Comment";
 
 /// The `aws:executeAwsApi` action: it "calls and runs a single Amazon Web Services API
 /// action" (same reference), which is what [`actions`] dispatches for it.
@@ -703,6 +748,12 @@ pub struct StepExecutionRecord {
     /// to, so the loop decides whether another iteration runs. `None` for every step the
     /// runbook's own order answers for.
     pub returns_to: Option<usize>,
+    /// The principals that have APPROVED this step, for the one action that waits for an
+    /// approval ([`ACTION_APPROVE`]): each principal counted once, so a principal signalling
+    /// twice does not answer for two of the approvals the step requires
+    /// ([`StepExecutionRecord::min_required_approvals`]). Empty for every other step and for
+    /// an approval step nobody has approved.
+    pub approvals: Vec<String>,
 }
 
 /// The host run one step is parked for: what to run it with, and whether a call is running
@@ -741,6 +792,7 @@ impl StepExecutionRecord {
             parent: None,
             loop_run: None,
             returns_to: None,
+            approvals: Vec::new(),
         }
     }
 
@@ -843,6 +895,82 @@ impl StepExecutionRecord {
             ),
             _ => false,
         }
+    }
+
+    /// The principals an `aws:approve` step admits an answer from: the step's own resolved
+    /// [`APPROVERS_INPUT`], read back out of the values the walk resolved into it, so a
+    /// runbook that names its approvers through a parameter is read at the values this
+    /// execution was started with. Empty for every step that declares none — which is every
+    /// step of every other action.
+    ///
+    /// The member is a list, and a declaration carrying one principal as a bare string is
+    /// read as the one-entry list it means.
+    pub fn approvers(&self) -> Vec<String> {
+        let Some(rendered) = self.inputs.get(APPROVERS_INPUT) else {
+            return Vec::new();
+        };
+        match ::serde_json::from_str::<Value>(rendered) {
+            Ok(Value::Array(values)) => values
+                .iter()
+                .filter_map(|value| match value {
+                    Value::String(named) => Some(named.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Ok(Value::String(named)) => vec![named],
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many of those principals have to approve before the walk carries on past this
+    /// step: the step's own resolved [`MIN_REQUIRED_APPROVALS_INPUT`], or
+    /// [`DEFAULT_MIN_REQUIRED_APPROVALS`] where it declares none.
+    ///
+    /// A value above the number of principals the step admits an answer from would be a gate
+    /// no set of approvals could ever release, so it is held to that number: the step is
+    /// released once every principal it names has approved.
+    pub fn min_required_approvals(&self) -> usize {
+        let approvers = self.approvers().len().max(DEFAULT_MIN_REQUIRED_APPROVALS);
+        self.inputs
+            .get(MIN_REQUIRED_APPROVALS_INPUT)
+            .and_then(|rendered| ::serde_json::from_str::<Value>(rendered).ok())
+            .and_then(|value| match value {
+                Value::Number(count) => count.as_u64(),
+                Value::String(count) => count.parse::<u64>().ok(),
+                _ => None,
+            })
+            .and_then(|count| usize::try_from(count).ok())
+            .filter(|count| *count > 0)
+            .unwrap_or(DEFAULT_MIN_REQUIRED_APPROVALS)
+            .min(approvers)
+    }
+
+    /// Record the DECISION `principal` answered this approval step with, as one entry of its
+    /// own [`APPROVER_DECISIONS_OUTPUT`]: who decided, what they decided and the comment they
+    /// sent with it, as the JSON object each entry of that output is.
+    ///
+    /// One entry per decision, in the order the signals arrived, so a gate several principals
+    /// answered reports each of them.
+    fn record_decision(&mut self, principal: &str, decision: &str, comment: Option<&str>) {
+        let mut recorded = ::serde_json::Map::new();
+        recorded.insert(
+            DECISION_APPROVER_MEMBER.to_string(),
+            Value::String(principal.to_string()),
+        );
+        recorded.insert(
+            DECISION_MEMBER.to_string(),
+            Value::String(decision.to_string()),
+        );
+        if let Some(comment) = comment {
+            recorded.insert(
+                DECISION_COMMENT_MEMBER.to_string(),
+                Value::String(comment.to_string()),
+            );
+        }
+        self.outputs
+            .entry(APPROVER_DECISIONS_OUTPUT.to_string())
+            .or_default()
+            .push(Value::Object(recorded).to_string());
     }
 
     /// The modelled `StepExecution` for this step: the runbook's own declaration beside
@@ -1058,6 +1186,25 @@ impl AutomationExecutionRecord {
         is_terminal(&self.status)
     }
 
+    /// The step executions this execution REPORTS, in the runbook's own order: the step
+    /// records a read of it carries at all.
+    ///
+    /// An `Interactive` execution's steps run when its caller starts them — "you must
+    /// manually start each step" — so which step runs next is the caller's to decide rather
+    /// than a plan the service holds: a step execution of such an execution exists once a
+    /// `StartStep` signal has started that step, and a step no signal has started is
+    /// reported for nothing. An execution that walks the runbook ITSELF holds the whole plan
+    /// from the start, so every step of it is reported, the steps the walk never reached
+    /// included.
+    fn reported_steps(&self) -> Vec<&StepExecutionRecord> {
+        self.steps
+            .iter()
+            .filter(|step| {
+                self.mode != EXECUTION_MODE_INTERACTIVE || step.started_at.is_some()
+            })
+            .collect()
+    }
+
     /// This execution's step executions in the order a report reads them: the order the
     /// walk started them in, with the steps nothing has started yet after those, in the
     /// runbook's own order.
@@ -1069,7 +1216,7 @@ impl AutomationExecutionRecord {
     /// page of it resumable.
     pub fn step_executions_in_order(&self, reverse: bool) -> Vec<&StepExecutionRecord> {
         let mut ordered: Vec<(usize, &StepExecutionRecord)> =
-            self.steps.iter().enumerate().collect();
+            self.reported_steps().into_iter().enumerate().collect();
         ordered.sort_by(|(left_at, left), (right_at, right)| {
             match (left.started_at, right.started_at) {
                 (Some(left_start), Some(right_start)) => left_start.cmp(&right_start),
@@ -1259,6 +1406,16 @@ impl AutomationExecutionRecord {
                 }
                 Walked::Moved(next) => self.current = next,
             }
+        }
+        // "Interactive … you must manually start each step": such an automation is its
+        // CALLER's to carry on and to END — the walk running out of steps leaves it waiting
+        // for the caller, and what finishes it is the caller's own completion ([`Self::stop`]
+        // with [`STOP_TYPE_COMPLETE`], the stop type only this mode admits) or a
+        // cancellation. An automation whose walk FAILED is ended by that failure whatever
+        // mode it runs in: there is no step left for a caller to start.
+        if self.mode == EXECUTION_MODE_INTERACTIVE && self.failure_message.is_none() {
+            self.status = STATUS_WAITING.to_string();
+            return;
         }
         self.status = if self.failure_message.is_some() {
             // A step that outlived its own window is what `TimedOut` reports, and an
@@ -2133,12 +2290,76 @@ impl AutomationExecutionRecord {
         self.carry_on(walked, now);
     }
 
+    /// The caller's signal APPROVED the step this execution is waiting at: `true` once that
+    /// step has the approvals it requires and the walk has carried on from it, `false` while
+    /// the gate is still waiting for another principal to answer.
+    ///
+    /// "aws:approve … temporarily pauses an automation until designated principals either
+    /// approve or reject the action", and how many of them have to approve is the step's own
+    /// [`MIN_REQUIRED_APPROVALS_INPUT`] — so one principal's approval releases a gate that
+    /// requires one and is recorded against a gate that requires more. A principal is counted
+    /// ONCE however many times it signals, so a gate requiring two approvals is not released
+    /// by one principal signalling twice. The decision is recorded as the step's own
+    /// [`APPROVAL_STATUS_OUTPUT`] when it is reached, so a runbook branching on the outcome
+    /// and an audit of what was decided read it off the step.
+    pub fn approve_waiting_step(
+        &mut self,
+        principal: &str,
+        comment: Option<&str>,
+        now: SystemTime,
+    ) -> bool {
+        let Some(index) = self.current.filter(|_| self.status == STATUS_WAITING) else {
+            return false;
+        };
+        let Some(step) = self.steps.get_mut(index) else {
+            return false;
+        };
+        if step.approvals.iter().any(|held| held == principal) {
+            // The principal has already answered this gate, so there is no second decision
+            // of its to record and no approval of another principal's to stand in for.
+            return false;
+        }
+        step.approvals.push(principal.to_string());
+        step.record_decision(principal, APPROVAL_STATUS_APPROVED, comment);
+        if step.approvals.len() < step.min_required_approvals() {
+            return false;
+        }
+        step.outputs.insert(
+            APPROVAL_STATUS_OUTPUT.to_string(),
+            vec![APPROVAL_STATUS_APPROVED.to_string()],
+        );
+        self.resume_waiting_step(now);
+        true
+    }
+
     /// The caller's signal REJECTED the waiting step: the step failed with `why`, and the
     /// walk does what its `onFailure` says.
-    pub fn reject_waiting_step(&mut self, why: String, now: SystemTime) {
+    ///
+    /// A rejection is ONE principal's: an approval gate it answers is turned down however
+    /// many approvals that gate required, so the decision is recorded as the step's own
+    /// [`APPROVAL_STATUS_OUTPUT`] and [`APPROVER_DECISIONS_OUTPUT`] and the step fails —
+    /// which is what fails the automation a critical gate belongs to.
+    pub fn reject_waiting_step(
+        &mut self,
+        principal: &str,
+        comment: Option<&str>,
+        why: String,
+        now: SystemTime,
+    ) {
         let Some(index) = self.current.filter(|_| self.status == STATUS_WAITING) else {
             return;
         };
+        if let Some(step) = self
+            .steps
+            .get_mut(index)
+            .filter(|step| step.definition.action == ACTION_APPROVE)
+        {
+            step.record_decision(principal, APPROVAL_STATUS_REJECTED, comment);
+            step.outputs.insert(
+                APPROVAL_STATUS_OUTPUT.to_string(),
+                vec![APPROVAL_STATUS_REJECTED.to_string()],
+            );
+        }
         self.status = STATUS_IN_PROGRESS.to_string();
         let walked = self.fail_step(index, now, why);
         self.carry_on(walked, now);
@@ -2177,10 +2398,31 @@ impl AutomationExecutionRecord {
     /// automation running itself has nothing for a caller to complete.
     ///
     /// A cancellation reaches the automation a start answered even inside the span this
-    /// emulator picks it up over ([`Self::open_the_step_it_is_stopped_at`]).
+    /// emulator picks it up over ([`Self::open_the_step_it_is_stopped_at`]), and an
+    /// automation that has already ENDED is answered as the comment on that case says.
+    ///
+    /// RECORDED BEHAVIOUR for a CANCELLATION of an execution that has ended (corpus
+    /// `simparity-behavioral-aws-v1`, units `ssm.cancelled-automation-never-runs-its-pending-step`
+    /// and `ssm.stopped-automation-cancels-running-step-and-never-starts-the-next`): both
+    /// checks send one — the first to an execution they had let run to `Success`, the second
+    /// within 25 ms of its own first cancel — and neither treats it as a failure, so the
+    /// refusal belongs to the other stop type rather than to a terminal status. The report
+    /// that filed these units states the opposite, and this is the recording it is read
+    /// against.
     pub fn stop(&mut self, stop_type: &str, now: SystemTime) -> Result<(), StopRefused> {
+        // A CANCELLATION asks for an automation NOT TO RUN, and an automation that has
+        // already ended is running nothing: the cancellation it asks for needs nothing done
+        // to it, so the stop is answered with that success and moves nothing — an execution
+        // that ended keeps the status and the end instant it ended with, however many
+        // cancellations reach it afterwards. A COMPLETION is a different request: it asks for
+        // an outcome of its OWN, which is the status update this operation refuses to make
+        // for an automation that has already reached one.
         if self.ended() {
-            return Err(StopRefused::Ended);
+            return if stop_type == STOP_TYPE_COMPLETE {
+                Err(StopRefused::Ended)
+            } else {
+                Ok(())
+            };
         }
         if stop_type == STOP_TYPE_COMPLETE {
             if self.mode != EXECUTION_MODE_INTERACTIVE {
@@ -2404,8 +2646,8 @@ impl AutomationExecutionRecord {
             execution_end_time: self.ended_at.map(crate::state::wire_instant),
             automation_execution_status: Some(self.status.clone()),
             step_executions: Some(
-                self.steps
-                    .iter()
+                self.reported_steps()
+                    .into_iter()
                     .map(|step| self.step_execution_report(step))
                     .collect(),
             ),
@@ -3220,20 +3462,59 @@ pub fn signal_step_not_defined_message(
     )
 }
 
-/// The refusal it answers for a signal the execution's own state does not admit: the same
-/// leading text as [`signal_step_not_defined_message`], because it is the same refusal of
-/// the same signal, followed by the modelled error's own sentence — "The signal isn't valid
-/// for the current Automation execution" (`InvalidAutomationSignalException`).
+/// The refusal it answers for a signal the execution's own state does not admit, whichever
+/// way it does not admit it: the automation the signal was sent to is NAMED in it, so a
+/// caller handling several executions can tell which one refused the signal.
 ///
-/// The signal type is the only variable part, and it comes from the request.
-pub fn signal_not_valid_message(signal_type: &str) -> String {
-    format!("Failed to process signal {signal_type}. {SIGNAL_NOT_VALID}.")
+/// The signal type and the execution id are the variable parts, both from the request. The
+/// fixed text is not this emulator's: the leading clause is the one the recorded refusals of
+/// this operation open with (`Failed to process signal <SignalType>`, as
+/// [`signal_step_not_defined_message`] carries it), and the sentence after it is the modelled
+/// error's own ([`SIGNAL_NOT_VALID`]) — nothing about WHY the state does not admit the signal
+/// is worded here, because the wording of that is the service's and is recorded nowhere this
+/// emulator can read; it is recorded beside the refusal in the operation's own trace event
+/// instead.
+pub fn signal_not_valid_message(signal_type: &str, execution_id: &str) -> String {
+    format!("Failed to process signal {signal_type}, automation {execution_id}. {SIGNAL_NOT_VALID}.")
 }
 
 /// The fixed sentence every invalid-signal refusal carries, as the modelled
-/// `InvalidAutomationSignalException` words it.
-pub const SIGNAL_NOT_VALID: &str =
-    "The signal isn't valid for the current Automation execution";
+/// `InvalidAutomationSignalException` words it
+/// (`smithy_query(query="shape",shape="InvalidAutomationSignalException")`).
+pub const SIGNAL_NOT_VALID: &str = "The signal isn't valid for the current Automation execution";
+
+/// Whether `approver` — one entry of an approval step's [`APPROVERS_INPUT`] — names the
+/// principal the ARN `caller_arn` speaks for.
+///
+/// The spellings an approver is named by are the documented ones: "An Identity and Access
+/// Management (IAM) user name. An IAM user ARN. An IAM role ARN. An IAM assume role user ARN"
+/// (`aws:approve`'s `Approvers`). So a caller signing as a SESSION of a role is named by that
+/// session's own ARN, by the role's ARN and by the role's name alike — a role is never acted
+/// as directly, every call under one is made as a session of it — and a caller signing as an
+/// IAM user is named by that user's ARN and by its user name.
+pub fn approver_names_caller(approver: &str, caller_arn: &str) -> bool {
+    let approver = approver.trim();
+    if approver.is_empty() {
+        return false;
+    }
+    if approver == caller_arn {
+        return true;
+    }
+    // The ENTITY each side names; a value that is no ARN at all is the bare name form, which
+    // is the entity's own name.
+    let named = entity_named(approver).unwrap_or(approver);
+    entity_named(caller_arn).is_some_and(|caller| caller == named)
+}
+
+/// The IAM entity an identity ARN names: the role behind an assumed-role session, the role
+/// a role ARN names, or the user a user ARN names — each read through the one shared reading
+/// of that form (`service_common::iam_role`). `None` for a value that names no IAM entity,
+/// which is what the bare NAME form of an approver is.
+fn entity_named(arn: &str) -> Option<&str> {
+    ::service_common::iam_role::assumed_role_session_role_name(arn)
+        .or_else(|| ::service_common::iam_role::role_name(arn))
+        .or_else(|| ::service_common::iam_role::user_name(arn))
+}
 
 /// The refusal a signal naming a step execution this execution does not hold is answered
 /// with, as the modelled `AutomationStepNotFoundException` words it ("The specified step name
@@ -3276,6 +3557,10 @@ pub fn complete_not_interactive_message(execution_id: &str, mode: &str) -> Strin
     )
 }
 
+/// The refusal a start carrying an idempotency token this Region has already started an
+/// execution with — and asking for something OTHER than what that execution was started with
+/// — is answered with.
+///
 /// How an operation that runs or previews an Automation runbook words the miss of a
 /// runbook name: a name no document of this Region carries, and a document of that name
 /// that is no Automation runbook, are the same miss — there is no Automation runbook of

@@ -456,7 +456,13 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   filter `Key` a `DescribeAutomationExecutions` narrows by
 ///   (`ssm-automation-executions-filter-key-enum` step `task#3`, stated
 ///   `Value at 'filters.1.member.key' …`), so the execution report withholds the value the
-///   sibling step report (`DescribeAutomationStepExecutions`, above) withholds too.
+///   sibling step report (`DescribeAutomationStepExecutions`, above) withholds too. The
+///   SIGNAL a `SendAutomationSignal` sends is stated the same way — unit
+///   `ssm.paused-automation-refuses-a-lowercase-signal-type-then-resumes` (corpus
+///   `simparity-behavioral-aws-v1`), where a `SignalType` outside the enumerated type is
+///   refused `Value at 'signalType' failed to satisfy constraint: Member must satisfy enum
+///   value set: [<the values>]`, the member and the set alone — so the automation plane's
+///   signal withholds the value its own stop and start withhold too.
 ///
 /// * The four OPSCENTER operations below, each recorded in corpus `simparity-wire-aws-v1`
 ///   and each over a member of its own: the OpsItem an `OpsItemArn` addresses
@@ -501,6 +507,7 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 const VALUELESS_OPERATIONS: &[&str] = &[
     "StartAutomationExecution",
     "StopAutomationExecution",
+    "SendAutomationSignal",
     "DescribeAutomationExecutions",
     "DescribeSessions",
     "DescribeInstanceInformation",
@@ -1229,6 +1236,12 @@ mod tests {
                     Some("1001"),
                 ),
                 "Value at 'maxResults'",
+            ),
+            (
+                "a signal type outside its enumerated type",
+                "SendAutomationSignal",
+                enum_violation("signalType", crate::ops::types::SIGNAL_TYPE_VALUES, "resume"),
+                "Value at 'signalType'",
             ),
             (
                 "an inventory filter type, which quotes the same value",

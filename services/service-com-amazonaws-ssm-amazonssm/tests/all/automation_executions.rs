@@ -863,12 +863,9 @@ async fn an_execution_waiting_for_a_signal_is_reported_waiting() {
         (
             "an interactive execution",
             json!({"DocumentName": "Branching", "Mode": "Interactive"}),
-            vec![
-                ("decide", "Pending"),
-                ("left", "Pending"),
-                ("right", "Pending"),
-                ("neither", "Pending"),
-            ],
+            // Such an execution's steps run when its caller starts them, so a step no
+            // caller has started yet is no step execution it reports at all.
+            vec![],
         ),
     ];
     runbook(&router, "Branching", &branching_runbook()).await;

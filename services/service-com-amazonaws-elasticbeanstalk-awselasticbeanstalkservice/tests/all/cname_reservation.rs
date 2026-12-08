@@ -70,10 +70,20 @@ fn rows() -> Vec<Row> {
 }
 
 /// Create the environment `name` taking the CNAME `prefix` forms, wait for the
-/// provisioning the launch started, and answer its `EnvironmentId` and the
-/// `CNAME` it publishes — held to its form, since only the service can mint the
-/// sub-domain that name carries.
-async fn create(emulator: &Emulator, case: &str, name: &str, prefix: &str) -> (String, String) {
+/// provisioning the launch started, and answer its `EnvironmentId`, the `CNAME` it
+/// publishes — held to its form, since only the service can mint the address that
+/// value carries — and the NAME that prefix reserved, read off the service while it
+/// was still free, which is the name a refusal of that prefix then quotes.
+async fn create(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+    prefix: &str,
+) -> (String, String, String) {
+    let reserved = checked(emulator, case, TEST_REGION, prefix)
+        .await
+        .expect("FullyQualifiedCNAME", case)
+        .to_string();
     let created = emulator
         .call(
             "CreateEnvironment",
@@ -96,7 +106,7 @@ async fn create(emulator: &Emulator, case: &str, name: &str, prefix: &str) -> (S
     wait_for_status(emulator, case, name, eb::state::STATUS_READY).await;
     let cname = reported_cname(emulator, case, &environment_id).await;
     assert_published_cname(case, &cname, TEST_REGION, prefix);
-    (environment_id, cname)
+    (environment_id, cname, reserved)
 }
 
 /// What `CheckDNSAvailability` answers for `prefix` in `region`.
@@ -139,10 +149,9 @@ async fn assert_free(emulator: &Emulator, case: &str, region: &str, prefix: &str
         "case {case:?}: {why} ({prefix}), got {}",
         answer.body
     );
-    // The CNAME it would reserve is the name the environment taking it
-    // publishes, so the report is held to the form every suite holds a published
-    // `CNAME` to.
-    crate::lifecycle::assert_published_cname(
+    // The CNAME it would reserve is the name the environment taking it HOLDS, so
+    // the report is held to the form every suite holds a reserved name to.
+    crate::lifecycle::assert_reserved_cname(
         case,
         answer.expect("FullyQualifiedCNAME", case),
         region,
@@ -219,13 +228,14 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
         let case = row.case;
         let source_prefix = format!("{}-prefix", row.source);
         let destination_prefix = format!("{}-prefix", row.destination);
-        let (source_id, source_cname) = create(&emulator, case, row.source, &source_prefix).await;
-        let (destination_id, destination_cname) =
+        let (source_id, source_cname, source_reserved) =
+            create(&emulator, case, row.source, &source_prefix).await;
+        let (destination_id, destination_cname, _destination_reserved) =
             create(&emulator, case, row.destination, &destination_prefix).await;
         // An environment no swap touches, so what the swap leaves is asserted
         // beside a hold nothing moved.
         let untouched_prefix = format!("{}-untouched", row.source);
-        let (untouched_id, untouched_cname) = create(
+        let (untouched_id, untouched_cname, _untouched_reserved) = create(
             &emulator,
             case,
             &format!("{}-untouched", row.source),
@@ -317,7 +327,7 @@ async fn a_swap_exchanges_both_cname_holds_and_frees_neither_prefix() {
              got {} and body {}",
             taken.status, taken.body
         );
-        let expected = format!("DNS name ({source_cname}) is not available.");
+        let expected = format!("DNS name ({source_reserved}) is not available.");
         assert_eq!(
             taken.error_message(),
             expected,
@@ -352,8 +362,10 @@ async fn checking_a_swapped_prefix_changes_nothing() {
     let emulator = Emulator::new();
     let case = "a swapped prefix read twice";
     create_application(&emulator, case).await;
-    let (source_id, blue_cname) = create(&emulator, case, "blue", "blue-prefix").await;
-    let (destination_id, green_cname) = create(&emulator, case, "green", "green-prefix").await;
+    let (source_id, blue_cname, _blue_reserved) =
+        create(&emulator, case, "blue", "blue-prefix").await;
+    let (destination_id, green_cname, _green_reserved) =
+        create(&emulator, case, "green", "green-prefix").await;
     let swapped = emulator
         .call(
             "SwapEnvironmentCNAMEs",
@@ -398,9 +410,10 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
     let emulator = Emulator::new();
     let case = "a swapped prefix released by a termination";
     create_application(&emulator, case).await;
-    let (source_id, old_cname) = create(&emulator, case, "cut-over-old", "cut-over-old-prefix")
-        .await;
-    let (destination_id, _) = create(&emulator, case, "cut-over-new", "cut-over-new-prefix").await;
+    let (source_id, _old_cname, old_reserved) =
+        create(&emulator, case, "cut-over-old", "cut-over-old-prefix").await;
+    let (destination_id, _, _) =
+        create(&emulator, case, "cut-over-new", "cut-over-new-prefix").await;
     let swapped = emulator
         .call(
             "SwapEnvironmentCNAMEs",
@@ -432,7 +445,7 @@ async fn a_swapped_prefix_is_free_again_once_the_environment_holding_it_is_termi
          body {}",
         refused.status, refused.body
     );
-    let expected = format!("DNS name ({old_cname}) is not available.");
+    let expected = format!("DNS name ({old_reserved}) is not available.");
     assert_eq!(
         refused.error_message(),
         expected,

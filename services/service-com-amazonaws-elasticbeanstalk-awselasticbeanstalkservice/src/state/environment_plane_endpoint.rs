@@ -150,6 +150,22 @@ pub async fn environment_plane_authority<Eng: Send + Sync + 'static>(
     }
     let endpoint = open_environment_plane(engine, ctx.callback().clone()).await;
     let Some(endpoint) = endpoint else {
+        // No socket of this plane's own, so the address every environment of this
+        // store publishes is the one this emulator's own endpoint is reached at —
+        // the plane path is the same addressing on the front door. It is RECORDED,
+        // because the calls that publish it afterwards read the store rather than
+        // a request's own endpoint, and it is recorded only where this emulator is
+        // SERVED on an endpoint at all
+        // ([`::service_common::data_plane_addressing::served_endpoint_authority`],
+        // which answers nothing for an emulator served on no port): a host nothing
+        // is served at is no address to hand a client.
+        let base = ctx.endpoint();
+        if let (Some(state), Some(served)) = (
+            service_state(engine),
+            ::service_common::data_plane_addressing::served_endpoint_authority(base.as_str()),
+        ) {
+            state.lock().served_plane_authority = served;
+        }
         return ::service_common::data_plane_addressing::emulator_endpoint_authority(ctx);
     };
     let Some(state) = service_state(engine) else {

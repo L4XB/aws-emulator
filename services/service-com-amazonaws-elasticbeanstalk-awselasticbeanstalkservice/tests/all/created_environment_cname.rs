@@ -9,10 +9,9 @@
 //! `EnvironmentDescription` that call answers with CARRIES that `CNAME`
 //! (`EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
 //! target `DNSCname` @length 1..255) and every later read of the environment
-//! reports the same value. One name is held by one live environment, so the name
-//! the launch published is exactly the one `CheckDNSAvailability` then reports the
-//! prefix as taken for and the one a second launch asking for that prefix is
-//! refused by name for.
+//! reports the same value. One name is held by one live environment, so the prefix
+//! the launch took is exactly the one `CheckDNSAvailability` then reports as taken
+//! and a second launch asking for it is refused by the NAME that prefix reserved.
 //!
 //! The rows span what the rule generalises over: whether the request stated a
 //! prefix or left it to be generated, the prefix's length at both ends of the
@@ -255,9 +254,10 @@ async fn the_launching_call_answers_with_the_cname_its_prefix_formed() {
     }
 }
 
-/// RULE at the one-holder invariant: the name the launch published is the name it
-/// HOLDS, so `CheckDNSAvailability` reports that prefix taken from the launching
-/// call onwards and a second launch asking for it is refused by that very name.
+/// RULE at the one-holder invariant: the prefix the launch took is HELD from that
+/// call onwards, so `CheckDNSAvailability` reports it taken and a second launch
+/// asking for it is refused by the very name the check reported that prefix would
+/// reserve while it was still free.
 #[tokio::test]
 async fn the_cname_the_launch_published_is_the_name_it_holds() {
     let emulator = Emulator::new();
@@ -265,6 +265,19 @@ async fn the_cname_the_launch_published_is_the_name_it_holds() {
 
     for row in rows() {
         let case = row.case;
+        // The NAME the prefix would reserve, read from the service while it is
+        // still free: "the fully qualified CNAME to reserve when CreateEnvironment
+        // is called with the provided prefix".
+        let reserved = ok_in(
+            &emulator,
+            case,
+            row.region,
+            "CheckDNSAvailability",
+            &[("CNAMEPrefix", row.held_prefix().as_str())],
+        )
+        .await
+        .expect("FullyQualifiedCNAME", case)
+        .to_string();
         let created = ok_in(
             &emulator,
             case,
@@ -304,8 +317,7 @@ async fn the_cname_the_launch_published_is_the_name_it_holds() {
         );
 
         // And a second launch asking for that prefix is refused for the name the
-        // first one published, which is the value a client read out of its
-        // response.
+        // first one reserved.
         let refused = emulator
             .call_in_region(
                 row.region,
@@ -329,7 +341,7 @@ async fn the_cname_the_launch_published_is_the_name_it_holds() {
             "case {case:?}: unexpected error code in {}",
             refused.body
         );
-        let expected = format!("DNS name ({cname}) is not available.");
+        let expected = format!("DNS name ({reserved}) is not available.");
         assert_eq!(
             refused.error_message(),
             expected,

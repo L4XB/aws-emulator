@@ -651,6 +651,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
 
         // Everything the request named resolved, so the update is written to the
         // one stored record every reader of this environment reads.
+        //
+        // Where this emulator answers the environment's traffic is read FIRST: the
+        // description this call answers with publishes addresses on that socket
+        // (`crate::state::published_addresses`), and the record itself is held
+        // mutably below.
+        let plane_authority = store.plane_authority().to_string();
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             UpdateEnvironmentError::internal_failure("the environment was resolved but is gone")
         })?;
@@ -713,7 +719,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         );
         environment.begin_update(&request_id, draft, deployment);
 
-        let output = crate::state::environment_description!(UpdateEnvironmentOutput, environment);
+        let output = crate::state::environment_description!(
+            UpdateEnvironmentOutput,
+            environment,
+            &plane_authority
+        );
         let subject = environment.event_subject();
         // The update has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.

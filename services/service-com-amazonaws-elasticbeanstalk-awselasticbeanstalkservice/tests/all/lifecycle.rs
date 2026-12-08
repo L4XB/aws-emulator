@@ -666,17 +666,104 @@ pub(crate) fn account() -> &'static str {
 ///
 /// The form is spelled out here rather than read off the crate, so every suite
 /// holds the service to the same one: `EnvironmentDescription$CNAME` is "the URL
-/// to the CNAME for this environment" and targets `DNSCname`, so it is a fully
-/// qualified DNS NAME and nothing else — the prefix as ONE DNS label (the
-/// documented route back to it, folded through the workspace's own reading of that
-/// question, `service_common::data_plane_addressing::dns_label`, since DNS
-/// compares labels case-insensitively), the `eba-<body>` sub-domain the account
-/// publishes in that Region, the Region, and Elastic Beanstalk's own zone — with
-/// no scheme, no port and no path, none of which a DNS name can hold.
+/// to the CNAME for this environment" and a client READS it and DIALS it, so it is
+/// an address THIS EMULATOR ANSWERS AT — the `host:port` of the socket the
+/// environment plane is served on (a host of this machine, with the port the core
+/// assigned it) followed by the plane path naming the Region and the prefix as ONE
+/// path segment (the documented route back to the prefix, folded through the
+/// workspace's own reading of that question,
+/// `service_common::data_plane_addressing::dns_label`, since DNS compares labels
+/// case-insensitively). The NAME that prefix RESERVES in Elastic Beanstalk's own
+/// zone is the other question, and [`assert_reserved_cname`] is where that form is
+/// held.
 pub(crate) fn assert_published_cname(case: &str, cname: &str, region: &str, prefix: &str) {
+    let label = service_common::data_plane_addressing::dns_label(prefix);
+    let path = eb::state::environment_plane_path(region, &label);
+    let authority = assert_own_authority(case, "CNAME", cname, &path);
+    assert_eq!(
+        cname,
+        format!("{authority}{path}"),
+        "case {case:?}: the published CNAME is the address this emulator answers this prefix's \
+         traffic at, got {cname:?}"
+    );
+    assert_eq!(
+        eb::state::environment_address_parts(cname),
+        Some((region, label.as_str())),
+        "case {case:?}: the published CNAME reads back as this prefix in this Region, got \
+         {cname:?}"
+    );
+}
+
+/// Hold `value` to being an address of THIS EMULATOR's own that names an
+/// environment of this service: a `host:port` of this machine, then a plane path
+/// that addresses an environment. Answers the authority half.
+///
+/// What each of the two published members is ([`assert_published_cname`] for the
+/// `CNAME`, [`assert_published_address`] for the `EndpointURL`): a client dials the
+/// value as given, so it has to be an address this process answers on rather than a
+/// name no client of this emulator resolves.
+fn assert_own_authority<'v>(case: &str, member: &str, value: &'v str, path: &str) -> &'v str {
+    let authority = value.strip_suffix(path).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the published {member} is an address of this emulator followed by \
+             the plane path {path:?}, got {value:?}"
+        )
+    });
+    let (host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the published {member} carries the host and the port this emulator \
+             answers on, got {value:?}"
+        )
+    });
+    assert!(
+        service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "case {case:?}: the published {member} names a host of this machine, got {value:?}"
+    );
+    assert!(
+        port.parse::<u16>().is_ok_and(|port| port > 0),
+        "case {case:?}: the published {member} carries the port this emulator answers on, got \
+         {value:?}"
+    );
+    authority
+}
+
+/// Hold the published `member` of an environment to being an address this emulator
+/// ANSWERS at: its own `host:port`, then the plane path that names the environment
+/// the traffic is for.
+///
+/// `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment") and
+/// the `EndpointURL` beside it ("the URL to the LoadBalancer", "the IP address of
+/// the instance") are both values a client reads and then DIALS, which is why each
+/// is an address of this emulator's rather than a host Amazon Web Services would
+/// name — a name that resolves nowhere near this process, if at all.
+pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
+    let addressed = eb::state::addressed_environment_path(
+        value.find('/').map(|at| &value[at..]).unwrap_or_default(),
+    );
+    assert!(
+        addressed.is_some(),
+        "case {case:?}: the published {member} carries the plane path naming the environment it \
+         addresses, got {value:?}"
+    );
+    let path = &value[value.find('/').unwrap_or_default()..];
+    let _ = assert_own_authority(case, member, value, path);
+}
+
+/// Hold `cname` to the FORM of the NAME a CNAME prefix RESERVES: the fully
+/// qualified DNS name the prefix forms in Elastic Beanstalk's own zone — the prefix
+/// as ONE DNS label, the `eba-<body>` sub-domain the account publishes in that
+/// Region, the Region, and that zone — with no scheme, no port and no path, none of
+/// which a DNS name can hold.
+///
+/// What `CheckDNSAvailability$FullyQualifiedCNAME` reports ("the fully qualified
+/// CNAME to reserve when `CreateEnvironment` is called with the provided prefix")
+/// and what the environment that takes the prefix HOLDS. Where that environment's
+/// traffic is ANSWERED is the other question, and [`assert_published_cname`] is
+/// where that form is held.
+pub(crate) fn assert_reserved_cname(case: &str, cname: &str, region: &str, prefix: &str) {
     assert!(
         !cname.contains(':') && !cname.contains('/') && !cname.contains(' '),
-        "case {case:?}: the published CNAME is a DNS name, so it carries no port, no path and \
+        "case {case:?}: the reserved CNAME is a DNS name, so it carries no port, no path and \
          no scheme, got {cname:?}"
     );
     let label = service_common::data_plane_addressing::dns_label(prefix);
@@ -684,7 +771,7 @@ pub(crate) fn assert_published_cname(case: &str, cname: &str, region: &str, pref
     assert_eq!(
         cname,
         format!("{label}.{sub_domain}.{region}.{CNAME_ZONE}"),
-        "case {case:?}: the published CNAME carries this prefix, the sub-domain the account \
+        "case {case:?}: the reserved CNAME carries this prefix, the sub-domain the account \
          publishes in this Region, this Region and {CNAME_ZONE}, got {cname:?}"
     );
 }
@@ -703,42 +790,6 @@ fn assert_sub_domain<'c>(case: &str, cname: &'c str) -> &'c str {
          {ENVIRONMENT_SUB_DOMAIN_PREFIX}<body> sub-domain its account publishes, got {cname:?}"
     );
     sub_domain
-}
-
-/// Hold the published value `value` to being a HOST IDENTITY and nothing else: a
-/// DNS name or an address, with no scheme, no port and no path.
-///
-/// What `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-/// environment") and the `EndpointURL` beside it ("the URL to the LoadBalancer",
-/// "the IP address of the instance") each are — a value a client resolves, writes
-/// into a DNS record or a certificate, or states as a request's `Host`, none of
-/// which can carry a port or a path.
-pub(crate) fn assert_published_host(case: &str, member: &str, value: &str) {
-    assert!(
-        !value.is_empty()
-            && !value.contains(':')
-            && !value.contains('/')
-            && !value.contains(' ')
-            && !value.ends_with('.'),
-        "case {case:?}: the published {member} must be a host or an address, carrying no port, \
-         no path and no scheme, got {value:?}"
-    );
-    let is_address = value.parse::<std::net::IpAddr>().is_ok();
-    assert!(
-        is_address
-            || value
-                .split('.')
-                .all(|label| !label.is_empty()
-                    && label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')),
-        "case {case:?}: the published {member} must be a DNS name or an address, got {value:?}"
-    );
-    assert!(
-        is_address || value.split('.').count() > 1,
-        "case {case:?}: the published {member} must be a fully qualified name or an address, \
-         got {value:?}"
-    );
 }
 
 /// A timestamp this service rendered, as the INSTANT it names.
@@ -1363,8 +1414,7 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
             .cname_prefix
             .map(str::to_string)
             // With no prefix the environment is published under its own NAME:
-            // what makes the name it publishes unique is the environment's own
-            // sub-domain label inside it.
+            // the address it publishes names that prefix in its Region.
             .unwrap_or_else(|| name.to_string());
         assert_eq!(
             created.expect("EnvironmentArn", name),

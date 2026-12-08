@@ -33,7 +33,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::lifecycle::{assert_published_host, Emulator, POLL_INTERVAL};
+use crate::lifecycle::{assert_published_address, Emulator, POLL_INTERVAL};
 use crate::running_application_process::{launched, published};
 
 /// The two environments the suite launches, each deploying a bundle of its own.
@@ -75,7 +75,11 @@ const NO_SUCH_FILE: &str = "no such file";
 /// The statuses this emulator renders ITSELF for an address whose environment has
 /// no application answering yet — a request it had no run slot for — rather than
 /// answers of the application's.
-const NOT_THE_APPLICATIONS: &[u16] = &[502, 504];
+///
+/// `pub(crate)` for the sibling suite that dials the same published addresses in
+/// this same binary (`published_endpoint_is_dialable.rs`), so the two cannot drift
+/// about which answers are the application's.
+pub(crate) const NOT_THE_APPLICATIONS: &[u16] = &[502, 504];
 
 /// How long a dial is given to be answered by the application, and how often it is
 /// tried again. GENEROUS: it bounds nothing this suite asserts, it only stops a
@@ -284,26 +288,38 @@ async fn published_address(
         .to_string()
 }
 
-/// One answer a client gets by stating the published host `host` and asking for
-/// `request_path`: the status it carries and its body.
+/// One answer a client gets by dialling the published address `address` and asking
+/// for `request_path` under it: the status it carries and its body.
 ///
-/// The connection goes to the socket this emulator serves the environment plane on
-/// — `port`, what a resolver pointed here answers the published host with — and
-/// the request states that host and asks for that path; nothing else about this
-/// emulator is known to the client, which is what makes the published value a host
-/// it can be reached at. Tried again until the APPLICATION has answered (a request
-/// this emulator had no run slot for is its own answer, not the application's) or
+/// The connection goes to the socket that address names — `port`, the port the
+/// published value carries — the request states that address's authority and asks
+/// for its path with `request_path` under it; nothing else about this emulator is
+/// known to the client, which is what makes the published value an address it can
+/// be reached at. Tried again until the APPLICATION has answered (a request this
+/// emulator had no run slot for is its own answer, not the application's) or
 /// [`ANSWER_DEADLINE`] has passed.
-async fn dialled_read(case: &str, port: u16, host: &str, request_path: &str) -> (u16, String) {
-    assert_published_host(case, "host", host);
+///
+/// `pub(crate)` for the same reason as [`NOT_THE_APPLICATIONS`]: the sibling suite
+/// that dials the published addresses of its own launches reads them back through
+/// this one dial rather than keeping a second copy of it.
+pub(crate) async fn dialled_read(
+    case: &str,
+    port: u16,
+    address: &str,
+    request_path: &str,
+) -> (u16, String) {
+    assert_published_address(case, "address", address);
+    let at = address.find('/').unwrap_or(address.len());
+    let (authority, base) = address.split_at(at);
+    let target = format!("{base}{request_path}");
     let deadline = Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = one_request(case, port, host, request_path).await;
-        let status = status_of(case, &answered, host);
+        let answered = one_request(case, port, authority, &target).await;
+        let status = status_of(case, &answered, address);
         if !NOT_THE_APPLICATIONS.contains(&status) || Instant::now() >= deadline {
             assert!(
                 !NOT_THE_APPLICATIONS.contains(&status),
-                "case {case:?}: expected {host}{request_path} to be answered by the deployed \
+                "case {case:?}: expected {address}{request_path} to be answered by the deployed \
                  application, got {answered:?}"
             );
             return (status, body_of(&answered));

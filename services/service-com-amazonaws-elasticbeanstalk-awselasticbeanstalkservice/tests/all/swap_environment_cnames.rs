@@ -15,11 +15,12 @@
 
 use crate::harness::{Answer, Emulator, PAST_DUE, SOLUTION_STACK};
 
-/// The DNS zone every NAME this service publishes sits in, under the environment's
-/// Region: an environment's `CNAME` is the fully qualified name its CNAME prefix
-/// forms there, whose FIRST label is that prefix, so the marker below is the zone
-/// and the prefix is read off the value rather than repeated here.
-const CNAME_SERVICE_ZONE: &str = ".elasticbeanstalk.com";
+/// What every ADDRESS this service publishes for an environment's name carries: the
+/// plane path naming the Region and the environment's CNAME PREFIX, under the
+/// `host:port` this emulator answers that traffic at. An environment's `CNAME` is
+/// that address, so the marker below is the path namespace and the prefix is read
+/// off the value rather than repeated here.
+const CNAME_PLANE_SEGMENT: &str = "/_aws/elasticbeanstalk/";
 
 /// The awsQuery error envelope's `<Message>`, or `""` on an answer that carries
 /// none. Read through the shared harness's element reader, so this suite adds no
@@ -208,15 +209,15 @@ async fn the_two_selected_environments_exchange_their_cnames() {
             ("destination", &destination_before, row.destination_prefix),
         ] {
             assert!(
-                cname.ends_with(CNAME_SERVICE_ZONE),
-                "case {case:?}: the {label} CNAME must be a name in the zone this service \
-                 publishes its environments' names in, got {cname:?}"
+                cname.contains(CNAME_PLANE_SEGMENT),
+                "case {case:?}: the {label} CNAME must be the address this emulator answers the \
+                 environment's name at, got {cname:?}"
             );
             if let Some(prefix) = prefix {
                 assert!(
-                    cname.starts_with(&format!("{prefix}.")),
-                    "case {case:?}: the {label} CNAME must name its prefix {prefix:?} as its \
-                     first label, got {cname:?}"
+                    cname.ends_with(&format!("/{prefix}")),
+                    "case {case:?}: the {label} CNAME must name its prefix {prefix:?} as the last \
+                     segment of that address, got {cname:?}"
                 );
             }
         }

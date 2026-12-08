@@ -4,37 +4,33 @@
 //! CHANGE that environment.
 //!
 //! RULE under test: the two values an operation publishes for a client to reach an
-//! environment are host identities with different owners, and a call that changes
-//! the environment moves each of them only as far as what it owns moved.
+//! environment are addresses this emulator answers at, with different owners, and a
+//! call that changes the environment moves neither of them.
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment",
 //! target `DNSCname`, from `smithy_query(query="operation",
-//! operation="DescribeEnvironments")`) is the NAME the environment's CNAME prefix
-//! forms — the environment's published identity, which only a call that moves the
-//! name itself may move — while `EndpointURL` ("for load-balanced, autoscaling
-//! environments, the URL to the LoadBalancer. For single-instance environments, the
-//! IP address of the instance") is the address of what answers BEHIND that name,
-//! read off the resources the environment is made of, so it moves exactly when
-//! those resources do. Neither ever carries a scheme, a port or a path: WHERE this
-//! emulator answers the traffic sent to them is its own routing detail, published
-//! in no member.
+//! operation="DescribeEnvironments")`) is the address of the NAME the environment's
+//! CNAME prefix holds — the environment's published identity, which only a call
+//! that moves the name itself may move — while `EndpointURL` ("for load-balanced,
+//! autoscaling environments, the URL to the LoadBalancer. For single-instance
+//! environments, the IP address of the instance") is the address of the environment
+//! ITSELF, keyed by its `EnvironmentId`, so nothing a call does to the resources
+//! behind it moves it. What those calls DO move is the inventory answering there,
+//! which the environment's own read reports.
 //!
 //! Why it is worth asserting over a LIFETIME rather than at a launch: a client
-//! writes the CNAME into a DNS record, a certificate or a health probe once and
-//! keeps it, and re-reads the endpoint after every change it makes. A name that is
-//! re-minted by an unrelated update invalidates every record pointing at it, and an
-//! address that stops naming a resource the environment still holds points a client
-//! at nothing — which is also how a value quietly turns into the emulator's own
-//! listener address instead of the environment's.
+//! writes the published address into a health probe or a smoke test once and keeps
+//! it, and re-reads it after every change it makes. An address that is re-minted by
+//! an unrelated update invalidates everything pointing at it, and one that stops
+//! being answered points a client at nothing.
 //!
 //! The rows span what the rule generalises over: WHICH call changes the environment
 //! (a description update, a configuration-option update, an application-server
-//! restart and a rebuild) and whether that call replaces the resources the address
-//! is read off, crossed with what the environment is MADE of — behind a load
-//! balancer, or a single instance with no load balancer in front of it — which is
-//! what decides which of the two documented forms the `EndpointURL` takes.
+//! restart and a rebuild) and whether that call replaces the resources behind the
+//! address, crossed with what the environment is MADE of — behind a load balancer,
+//! or a single instance with no load balancer in front of it.
 //!
 //! What this suite does NOT repeat: the published pair's form at a LAUNCH, and the
-//! dial of a published host, which are `published_host_identities.rs`'s and
+//! dial of a published address, which are `published_host_identities.rs`'s and
 //! `published_environment_name.rs`'s subjects — and the two readings this suite
 //! needs of them, the load balancer an environment holds and the FORM each member
 //! publishes, are that suite's `load_balancer_of` and `assert_endpoint_form` rather
@@ -50,12 +46,6 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 /// The application every environment below is launched under.
 const APPLICATION: &str = "published-pair-app";
-
-/// The first octet of the range an instance of this emulator answers on
-/// (`127.0.0.0/8`, the interface the core binds its listeners on): an instance's
-/// published address names the machine this process runs on, never a range
-/// somebody else answers on.
-const LOOPBACK_FIRST_OCTET: u8 = 127;
 
 /// `aws:autoscaling:asg` / `MinSize` — "the minimum number of instances you want
 /// in your Auto Scaling group" — as the option an update changes.
@@ -206,53 +196,30 @@ async fn reported_instances(
     .collect()
 }
 
-/// Hold the published `endpoint` to the form the environment's own inventory puts
-/// it in — the shared reading of that form
-/// ([`assert_endpoint_form`]) — and, for an environment with no load balancer in
-/// front of it, to naming an instance the owning read actually reports: an address
-/// of the interface this emulator binds, carried by one of `instances`, rather than
-/// an address of this emulator's own front door or of a machine nothing here runs
-/// on.
+/// Hold the published `endpoint` to the form it is published in — the address this
+/// emulator answers the environment `environment_id` itself at, the shared reading
+/// of that form ([`assert_endpoint_form`]) — and to being answered by an inventory
+/// the owning read actually reports: an environment with instances behind its
+/// address, rather than an address with nothing behind it.
 fn assert_endpoint_is_behind_the_inventory(
     case: &str,
     endpoint: &str,
-    load_balancer: Option<&str>,
+    environment_id: &str,
     instances: &[String],
 ) {
-    assert_endpoint_form(case, endpoint, TEST_REGION, load_balancer);
-    if load_balancer.is_some() {
-        return;
-    }
-    let address: std::net::IpAddr = endpoint.parse().unwrap_or_else(|error| {
-        panic!(
-            "case {case:?}: an environment with no load balancer publishes the IP address of its \
-             instance, got {endpoint:?}: {error}"
-        )
-    });
-    let first_octet = match address {
-        std::net::IpAddr::V4(address) => Some(address.octets()[0]),
-        std::net::IpAddr::V6(_) => None,
-    };
-    assert_eq!(
-        first_octet,
-        Some(LOOPBACK_FIRST_OCTET),
-        "case {case:?}: the instance running the application answers on the interface this \
-         emulator binds, got {endpoint:?}"
-    );
+    assert_endpoint_form(case, endpoint, TEST_REGION, environment_id);
     assert!(
-        instances
-            .iter()
-            .any(|instance| eb::state::instance_address(instance) == endpoint),
-        "case {case:?}: the published EndpointURL must be the address of an instance the inventory \
-         reports ({instances:?}), got {endpoint:?}"
+        !instances.is_empty(),
+        "case {case:?}: the published EndpointURL is answered by the instances the inventory \
+         reports, and this environment reports none"
     );
 }
 
 /// RULE: across every call that changes a running environment, the published CNAME
-/// stays the one name its prefix forms — the environment's identity — while the
-/// published `EndpointURL` stays the address of what the environment is made of,
-/// moving only when a call replaces those resources. Neither ever becomes a
-/// `host:port` or carries a path.
+/// stays the address of the one name its prefix holds — the environment's identity
+/// — and the published `EndpointURL` stays the address of the environment itself,
+/// whatever a call does to the resources answering there. What a call that replaces
+/// those resources moves is the INVENTORY, not either published address.
 #[tokio::test]
 async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
     let emulator = Emulator::new();
@@ -272,7 +239,8 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
             ("SolutionStackName", SOLUTION_STACK.as_str()),
         ];
         params.extend_from_slice(row.extra);
-        ok(&emulator, row.case, "CreateEnvironment", &params).await;
+        let launched = ok(&emulator, row.case, "CreateEnvironment", &params).await;
+        let environment_id = launched.expect("EnvironmentId", row.case).to_string();
         // "Ready: Environment is available to have an action performed on it" —
         // the CONDITION each call below waits on, never a fixed wait.
         wait_for_status(
@@ -283,12 +251,12 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
         )
         .await;
 
-        let (launch_cname, mut endpoint) =
+        let (launch_cname, endpoint) =
             published_pair(&emulator, row.case, row.environment_name).await;
         assert_published_cname(row.case, &launch_cname, TEST_REGION, row.cname_prefix);
         let load_balancer =
             load_balancer_of(&emulator, row.case, TEST_REGION, row.environment_name).await;
-        let instances = reported_instances(&emulator, row.case, row.environment_name).await;
+        let mut instances = reported_instances(&emulator, row.case, row.environment_name).await;
         assert_eq!(
             load_balancer.is_none(),
             row.extra == SINGLE_INSTANCE,
@@ -299,7 +267,7 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
         assert_endpoint_is_behind_the_inventory(
             row.case,
             &endpoint,
-            load_balancer.as_deref(),
+            &environment_id,
             &instances,
         );
 
@@ -336,42 +304,54 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
             .await;
 
             let (cname, moved) = published_pair(&emulator, &case, row.environment_name).await;
-            // The NAME is the environment's identity: no call that leaves the name
-            // where it is may re-mint it.
+            // Both addresses are the environment's own, so no call that leaves the
+            // environment where it is may re-mint either of them.
             assert_eq!(
                 cname, launch_cname,
-                "case {case:?}: the published CNAME is the environment's own name and this call \
-                 does not move it"
+                "case {case:?}: the published CNAME is the address of the environment's own name \
+                 and this call does not move it"
             );
             assert_published_cname(&case, &cname, TEST_REGION, row.cname_prefix);
+            assert_eq!(
+                moved, endpoint,
+                "case {case:?}: the published EndpointURL addresses the environment itself, which \
+                 this call does not move"
+            );
 
-            // The ADDRESS is read off what the environment is made of NOW, so it
-            // still names a resource the owning read reports …
+            // What the call may move is the INVENTORY answering at that address,
+            // which the environment's own read reports …
             let load_balancer =
                 load_balancer_of(&emulator, &case, TEST_REGION, row.environment_name).await;
-            let instances = reported_instances(&emulator, &case, row.environment_name).await;
-            assert_endpoint_is_behind_the_inventory(
-                &case,
-                &moved,
-                load_balancer.as_deref(),
-                &instances,
+            let reported = reported_instances(&emulator, &case, row.environment_name).await;
+            assert_eq!(
+                load_balancer.is_none(),
+                row.extra == SINGLE_INSTANCE,
+                "case {case:?}: what the environment is made of does not change kind, got \
+                 {load_balancer:?}"
             );
-            // … and it moved exactly when the resources behind the name did.
+            assert_endpoint_is_behind_the_inventory(&case, &moved, &environment_id, &reported);
+            // … and what a call that REPLACES those resources moves is which
+            // instances answer there: a rebuild "deletes and recreates all of the
+            // Amazon Web Services resources … for a specified environment", so
+            // none of the instances answering before it is left, while a call that
+            // leaves them in place keeps every one of them (a configuration update
+            // may add to them).
             match mutation.replaces_resources {
-                true => assert_ne!(
-                    moved, endpoint,
-                    "case {case:?}: {} recreates the resources, so the address behind the name is \
-                     the new one's",
+                true => assert!(
+                    instances.iter().all(|before| !reported.contains(before)),
+                    "case {case:?}: {} recreates the resources, so the instances answering at the \
+                     published address are new ones, got {reported:?} after {instances:?}",
                     mutation.action
                 ),
-                false => assert_eq!(
-                    moved, endpoint,
-                    "case {case:?}: {} leaves the resources in place, so the address behind the \
-                     name is where it was",
+                false => assert!(
+                    instances.iter().all(|before| reported.contains(before)),
+                    "case {case:?}: {} leaves the resources in place, so the instances answering \
+                     at the published address are still there, got {reported:?} after \
+                     {instances:?}",
                     mutation.action
                 ),
             }
-            endpoint = moved;
+            instances = reported;
         }
     }
 }

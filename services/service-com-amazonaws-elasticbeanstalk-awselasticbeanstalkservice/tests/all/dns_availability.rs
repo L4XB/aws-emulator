@@ -19,7 +19,8 @@
 //! adds no second copy of it.
 
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Emulator, SOLUTION_STACK, TEST_REGION,
+    assert_published_cname, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
+    TEST_REGION,
 };
 
 /// How long a poll below waits for a transition the CLOCK owes to be completed before it
@@ -184,9 +185,9 @@ async fn availability_is_derived_from_the_prefix_and_the_live_environments() {
         // belongs to whoever holds it.
         if case.available {
             // The name the prefix would reserve is the name the environment
-            // taking it publishes, so the report is held to the very form every
-            // suite holds a published `CNAME` to.
-            assert_published_cname(
+            // taking it HOLDS, so the report is held to the very form every suite
+            // holds a reserved name to.
+            assert_reserved_cname(
                 case.name,
                 answer.expect("FullyQualifiedCNAME", case.name),
                 case.region,

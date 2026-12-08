@@ -295,11 +295,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // The socket this emulator answers an environment's traffic on, opened by
-        // the launch so the name this environment publishes is answerable from the
-        // moment this call returns ([`crate::state::published_addressing`]). It
-        // reaches the core and so cannot happen while the store is held, and it is
-        // published in no member: a name carries no port.
-        let _plane = crate::state::published_addressing(&*self.engine, ctx).await;
+        // the launch so the address this environment publishes is answerable from
+        // the moment this call returns ([`crate::state::published_addressing`]). It
+        // reaches the core and so cannot happen while the store is held; what it
+        // resolved is recorded ON the store, which is the one place the published
+        // addresses below are composed over (`State::plane_authority`), so the
+        // value is never derived twice.
+        let _resolved = crate::state::published_addressing(&*self.engine, ctx).await;
         // The launch takes this service's store and gives it back before this call
         // awaits anything again: what the launch owes CloudWatch Logs is delivered
         // afterwards, and that delivery calls another service and RUNS the
@@ -704,7 +706,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             request_id: &request_id,
         });
 
-        let output = crate::state::environment_description!(CreateEnvironmentOutput, &environment);
+        let output = crate::state::environment_description!(
+            CreateEnvironmentOutput,
+            &environment,
+            store.plane_authority()
+        );
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.

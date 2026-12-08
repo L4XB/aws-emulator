@@ -34,7 +34,7 @@
 use crate::application_version_processing::Bundle;
 use crate::environment_info::entries;
 use crate::lifecycle::{
-    assert_published_cname, assert_published_host, wait_for_status, Answer, Emulator,
+    assert_published_address, assert_published_cname, wait_for_status, Answer, Emulator,
     ACCOUNT_KEY_ID, PAST_DUE, POLL_INTERVAL, SOLUTION_STACK, STATUS_DEADLINE, TEST_REGION,
 };
 
@@ -245,14 +245,13 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     // The launch resolved the name its prefix forms, so the launching call's own
     // answer already publishes it — the same value the read below reports.
     assert_published_cname(case, launched.expect("CNAME", case), TEST_REGION, prefix);
-    // The `EndpointURL` beside the name is the address of what answers BEHIND it —
-    // a load balancer's host or an instance's address — and never the name itself.
-    // WHICH of the two it is is `published_environment_name.rs`'s table.
+    // The `EndpointURL` beside it addresses the ENVIRONMENT itself — what answers
+    // behind that name — and so names no CNAME prefix at all.
     let endpoint = launched.expect("EndpointURL", case);
-    assert_published_host(case, "EndpointURL", endpoint);
+    assert_published_address(case, "EndpointURL", endpoint);
     assert!(
         endpoint != address && eb::state::environment_address_parts(endpoint).is_none(),
-        "case {case:?}: the EndpointURL must be the address of what answers behind the name, got \
+        "case {case:?}: the EndpointURL must address the environment itself, got \
          {endpoint:?} and body {}",
         launched.body
     );

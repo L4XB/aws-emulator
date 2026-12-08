@@ -861,12 +861,12 @@ pub const DATA_PLANE_SEGMENT: &str = "elasticbeanstalk";
 /// environment plane answers on: `/_aws/elasticbeanstalk/<region>/<cname prefix>`,
 /// which a request path then follows.
 ///
-/// How a client that resolves nothing but the emulator's own endpoint reaches an
-/// environment: the shared data-plane reading of this tree, where what a host
-/// cannot carry the path carries. No MEMBER publishes it — what an environment
-/// publishes is a name ([`environment_cname`]) and an address
-/// ([`Environment::endpoint_url`]), neither of which carries a port or a path — so
-/// this is addressing of the emulator's own, served beside the published hosts.
+/// How a client reaches an environment at all: the shared data-plane reading of
+/// this tree, where what a host cannot carry the path carries. It is what the
+/// `CNAME` an environment publishes IS, behind the `host:port` the plane is served
+/// on ([`Environment::published_cname`], [`published_environment_address`]), and it
+/// is also served for a client that resolved the NAME that prefix forms to this
+/// emulator itself ([`published_host`]).
 ///
 /// The REGION is part of it because it is part of the name a prefix forms: an
 /// environment's CNAME sits in its own Region's zone, so the same prefix in two
@@ -893,7 +893,9 @@ pub const OWN_ADDRESS_SEGMENT: &str = "_environment";
 /// The path an environment's OWN address is served at:
 /// `/_aws/elasticbeanstalk/<region>/_environment/<environment id>`, which a
 /// request path then follows — the plane addressing for the environment ITSELF,
-/// beside the one for the name it carries ([`environment_plane_path`]).
+/// beside the one for the name it carries ([`environment_plane_path`]), and what
+/// the `EndpointURL` it publishes IS behind the plane's own `host:port`
+/// ([`Environment::endpoint_url`]).
 ///
 /// Keyed by the `EnvironmentId` rather than by a CNAME prefix, because this
 /// address belongs to the ENVIRONMENT and no swap moves it: the prefix an
@@ -2377,6 +2379,10 @@ pub struct Environment {
     /// why that name is unavailable to a second launch from the same moment
     /// ([`environment_holding_cname_prefix`]). EMPTY only for a record no launch
     /// resolved a name for.
+    ///
+    /// The name is what the environment HOLDS; what it PUBLISHES as its `CNAME` is
+    /// the address this emulator answers that name's traffic at, composed over this
+    /// value ([`Environment::published_cname`]).
     pub cname: String,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
@@ -2940,9 +2946,16 @@ impl Environment {
 /// and the scaffold emits a DISTINCT Rust struct per operation for it
 /// (`CreateEnvironmentOutput`, `TerminateEnvironmentOutput`, …) with identical
 /// members, so the mapping is written once here and the struct is the parameter.
+///
+/// `$authority` is where this emulator ANSWERS the environment's traffic — the
+/// store's own
+/// ([`$crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`])
+/// — because the two addresses a description publishes are addresses on it
+/// ([`$crate::state::published_addresses`]).
 macro_rules! environment_description {
-    ($ty:path, $env:expr) => {{
+    ($ty:path, $env:expr, $authority:expr) => {{
         let env: &$crate::state::Environment = $env;
+        let plane_authority: &str = $authority;
         // The health this environment REPORTS: the record's own, and the one the
         // health agent's observation of the application's request failures
         // amounts to over a running environment
@@ -2958,13 +2971,14 @@ macro_rules! environment_description {
             platform_arn: env.platform_arn.clone(),
             template_name: env.template_name.clone(),
             description: env.description.clone(),
-            endpoint_url: env.endpoint_url(),
-            // "The URL to the CNAME for this environment": the NAME the
-            // environment answers at, resolved by the launch that took its CNAME
-            // prefix ([`$crate::state::Environment::cname`]), so the launching
-            // call's own answer carries it. Absent only for a record that holds
-            // no name at all.
-            cname: (!env.cname.is_empty()).then(|| env.cname.clone()),
+            endpoint_url: env.endpoint_url(plane_authority),
+            // "The URL to the CNAME for this environment": the address this
+            // emulator answers the name this environment holds at, resolved by
+            // the launch that took its CNAME prefix and moved by a swap of the
+            // names ([`$crate::state::Environment::published_cname`]), so the
+            // launching call's own answer carries it. Absent only for a record
+            // that holds no name at all.
+            cname: env.published_cname(plane_authority),
             date_created: Some(env.date_created),
             date_updated: Some(env.date_updated),
             status: Some(env.status.clone()),
@@ -3080,6 +3094,13 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// the first address is needed. `None` until then, and on an engine that
     /// vends no listeners at all. See [`EnvironmentPlaneEndpoint`].
     pub environment_plane: Option<EnvironmentPlaneEndpoint>,
+    /// The `host:port` every environment's published address starts with where
+    /// this plane has no socket of its OWN: the address this emulator's own
+    /// endpoint is reached at, recorded by the launch that needed an address
+    /// ([`environment_plane_authority`]). EMPTY while a socket is open — the
+    /// socket's own address is then the one published — and for an emulator served
+    /// on no endpoint at all, which has no address to hand a client.
+    pub served_plane_authority: String,
     /// What tells THIS store's environments from another store's, in the
     /// registers the application PROCESSES are held in
     /// ([`application_process`]).
@@ -3126,6 +3147,9 @@ impl Default for ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             // No environment has an address yet, so there is no socket to serve
             // one on.
             environment_plane: None,
+            // And nothing has had to fall back to the address this emulator's own
+            // endpoint is reached at either.
+            served_plane_authority: String::new(),
             // Minted on the first read, which is the first time a process of this
             // store is reached ([`Self::process_scope`]).
             process_scope: ::std::sync::OnceLock::new(),

@@ -287,6 +287,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
+        // Where this emulator answers the environment's traffic, read before the
+        // record is held mutably: the description this call answers with publishes
+        // addresses on that socket (`crate::state::published_addresses`).
+        let plane_authority = store.plane_authority().to_string();
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             TerminateEnvironmentError::invalid_parameter_value(
                 crate::state::missing_environment_in_account_message(
@@ -326,7 +330,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         environment.begin_termination(&request_id);
         let output = crate::state::environment_description!(
             TerminateEnvironmentOutput,
-            &*environment
+            &*environment,
+            &plane_authority
         );
         let subject = environment.event_subject();
         // The shut-down has STARTED here; the event for its completion is

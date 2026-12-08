@@ -57,3 +57,40 @@ No error code or status diverges here — the divergence is an absence: the craw
 7. glue.start_crawler(Name=<crawler>) again and wait for READY, then poll ApproximateNumberOfMessages on the event queue — observe it never returns to 0 (AWS: the crawl deletes the message on first receive).
 8. sqs.receive_message on the DLQ — AWS: nothing; the emulator never reaches this state because the message is still on the source queue.
 9. Repeat with the same wiring deployed as a CloudFormation stack (AWS::SQS::Queue + RedrivePolicy, AWS::S3::Bucket NotificationConfiguration, AWS::Glue::Crawler with the two queue ARNs) for the deploy-path variant.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as not a defect: the event-mode stage the Fix section asks for is already
+there and does exactly what this issue describes, and the DEPLOY-PATH variant of step 9 — the one
+shape nothing covered — is now pinned by
+`core/router/tests/all/cloudformation_deployed_crawler_dead_letter_queue.rs`.
+
+What the emulator already does, in
+`services/service-com-amazonaws-glue-awsglue/src/state/crawl_event_source.rs` (reached from
+`crawl_source::perform_crawl`, which `ops/start_crawler.rs` awaits): a crawl whose
+`RecrawlPolicy$RecrawlBehavior` is `CRAWL_EVENT_MODE` receives from every `EventQueueArn` its Amazon
+S3 targets name, deletes each message it received — including one no object change could be read out
+of, on its first delivery — reads the changed folder out of the well-formed ones and publishes them
+as partitions on the table those folders belong to, publishes nothing to the `DlqEventQueueArn`
+queue, and still comes to rest `SUCCEEDED` with the crawler back in `READY`.
+
+Three cross-service suites now hold that, each on a different axis: the hand-wired flow over the
+FORMS an unreadable body takes (`glue_event_mode_crawl_dead_letter_queue.rs`), over the crawled
+layout and the event queue's own `RedrivePolicy`
+(`glue_event_mode_crawl_discards_an_unreadable_event.rs`), and the whole pipeline DEPLOYED as one
+CloudFormation stack with the bucket publishing the well-formed changes itself
+(`cloudformation_deployed_crawler_dead_letter_queue.rs`, added here, three rows over the body form
+and the `maxReceiveCount` the event queue's redrive policy states).
+
+Why the two recorded checks still time out, which is not something the emulator can change: both
+spend the harness's 60 s cap inside their own dead-letter `ReceiveMessage` window, and that window
+ends early only when a message appears on a queue a correct crawl never publishes to. The previous
+filing of these same two units with these same two keys
+(`issues/things-that-now-work/20261201T232736Z-glue-sqs-an-event-mode-crawler-with-an.md`) records
+the experiments that establish it: publishing the unreadable body to the `DlqEventQueueArn` queue
+carried both checks straight to their FINAL assertions, which the replay then quoted — "the crawler
+discards an unparseable event; it must not reach the DLQ" and "a malformed event must not be routed
+to the DLQ" — so every earlier observation of both flows already passes against this emulator and the
+recorded contract is the discard it implements; and neither shortening the owed `RUNNING` -> `READY`
+transition nor answering every `ReceiveMessage` immediately changed the verdict, so the window is
+the client's own wall clock.

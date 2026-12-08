@@ -213,27 +213,26 @@ async fn the_query_group_rules_count_a_wordless_query_text_as_set() {
             EXACTLY_ONE,
             &entries(EXACTLY_ONE, &["QueryId", "QueryText"]),
         );
+    }
 
-        for (separators, query) in WORDLESS {
-            // Both members sent: the wordless one counts, so the request named
-            // its query twice.
-            let case = format!("wordless-text-and-id-{separators}-{area_name}");
-            let call = emulator
-                .post(
-                    SEARCH_TEXT,
-                    &request(
-                        &json!({"QueryText": query, "QueryId": query_id.clone()}),
-                        &area,
-                    ),
-                )
-                .await;
-            assert_refusal(
-                &case,
-                &call,
-                REASON_FIELD_VALIDATION_FAILED,
-                ONLY_ONE,
-                &entries(ONLY_ONE, &["QueryText"]),
-            );
-        }
+    // Both members sent: the wordless one counts, so the request named its query
+    // twice. A request that names its query by an id names no search area of its
+    // own ([`crate::search_text_query_id_conflicting_members`]), so the pair the
+    // request broke is the whole of what the refusal names.
+    for (separators, query) in WORDLESS {
+        let case = format!("wordless-text-and-id-{separators}");
+        let call = emulator
+            .post(
+                SEARCH_TEXT,
+                &json!({"QueryText": query, "QueryId": query_id.clone()}),
+            )
+            .await;
+        assert_refusal(
+            &case,
+            &call,
+            REASON_FIELD_VALIDATION_FAILED,
+            ONLY_ONE,
+            &entries(ONLY_ONE, &["QueryText"]),
+        );
     }
 }

@@ -3,18 +3,16 @@
 //! What a SearchText request that names its query by a `QueryId` may carry BESIDE
 //! the id.
 //!
-//! The model states exactly ONE exclusivity for the id — "Exactly one of the
-//! following fields must be set: `QueryText` or `QueryId`"
-//! (`SearchTextRequest$QueryId`) — so `QueryText` is the only member a `QueryId`
-//! request may not also set, and every OTHER member of `SearchTextRequest` keeps
-//! the meaning its own documentation gives it: the page size it asks for
-//! (`SearchTextRequest$MaxResults`, "an optional limit for the number of results
-//! returned in a single call"), the page it resumes at
-//! (`SearchTextRequest$NextToken`), the countries results must be in
-//! (`SearchTextFilter$IncludeCountries`), the extra per-result values it asks for
-//! (`SearchTextRequest$AdditionalFeatures`), the language results are rendered in,
-//! the political view they are attributed under, the tier the call is charged in
-//! and the travel mode that shapes relevance.
+//! An id stands for a query another call already asked and shaped, so the members
+//! that would say again what to search for, how many matches to answer with or
+//! where to search may not accompany it — which is what
+//! [`crate::search_text_query_id_conflicting_members`] covers. EVERY other member
+//! of `SearchTextRequest` keeps the meaning its own documentation gives it: the
+//! page it resumes (`SearchTextRequest$NextToken`), the countries results must be
+//! in (`SearchTextFilter$IncludeCountries`), the extra per-result values it asks
+//! for (`SearchTextRequest$AdditionalFeatures`), the language results are rendered
+//! in, the political view they are attributed under, the tier the call is charged
+//! in and the travel mode that shapes relevance.
 //!
 //! Each test is a TABLE whose rows differ along WHICH member accompanies the id —
 //! and, for each, along what that member does to the answer — rather than along one
@@ -23,10 +21,8 @@
 //! door serves, reusing the harness in [`crate::places_catalog`].
 
 use serde_json::{json, Value};
+use service_com_amazonaws_geoplaces_placesservice::state::decode_query_id;
 
-use crate::catalog_coverage_and_position_resolution::{
-    assert_refusal, REASON_FIELD_VALIDATION_FAILED,
-};
 use crate::places_catalog::{
     assert_success, items, place_ids, text, Emulator, PRICING_BUCKET_HEADER, WORLD_BOX,
 };
@@ -40,14 +36,11 @@ const SEARCH_TEXT: &str = "/v2/search-text";
 /// country has something to exclude.
 const QUERY: &str = "coffee shop";
 
-/// The refusal a request that named its query BOTH ways carries — the ONE
-/// exclusivity `SearchTextRequest$QueryId` states.
-const ONLY_ONE_QUERY: &str = "Only one of the following fields may be set: 'QueryId', 'QueryText'.";
-
-/// A search area that excludes nothing, so a row's own member is the only thing
-/// selecting its answer. SearchText requires exactly one member of the area group
-/// however the query is named (`SearchTextRequest$BiasPosition`), which
-/// [`crate::search_text_resumed_query`] covers.
+/// A search area that excludes nothing, for a request that names its query by its
+/// TEXT: SearchText requires exactly one member of the area group of a request that
+/// says where to search (`SearchTextRequest$BiasPosition`), which
+/// [`crate::search_text_resumed_query`] covers. A request that names its query by
+/// an id says nothing of its own about where, so it carries none of this.
 pub(crate) fn world_area() -> Value {
     json!({"Filter": {"BoundingBox": WORLD_BOX}})
 }
@@ -79,10 +72,6 @@ enum Effect {
     /// Every place of the answer, in the same order: a member that shapes how a
     /// result is RENDERED, priced or ranked selects none of them away.
     EveryMatch,
-    /// The first `n` places of the answer: the page a `MaxResults` sized.
-    FirstPage(usize),
-    /// The places from the `n`th on: the page a `NextToken` resumes at.
-    PageFrom(usize),
     /// Only the places in the named country (`Address.Country.Code3`), which is
     /// fewer than the whole answer.
     OnlyIn(&'static str),
@@ -104,19 +93,19 @@ pub(crate) fn country(item: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Every member `SearchTextRequest` declares beside the pair that names the query,
-/// as `smithy_query` (query=shape, shape=SearchTextRequest) lists them:
-/// `MaxResults`, `BiasPosition`, `Filter` (`BoundingBox`, `Circle`,
-/// `IncludeCountries`), `AdditionalFeatures`, `Language`, `PoliticalView`,
-/// `IntendedUse`, `NextToken`, `TravelMode` and `Key`.
+/// Every member `SearchTextRequest` declares that an id ADMITS beside it, as
+/// `smithy_query` (query=shape, shape=SearchTextRequest) lists them:
+/// `Filter.IncludeCountries`, `AdditionalFeatures`, `Language`, `PoliticalView`,
+/// `IntendedUse`, `TravelMode` and `Key`.
 ///
-/// The search-area group (`BiasPosition`, `Filter.BoundingBox`, `Filter.Circle`)
-/// carries a rule of its own and is covered by
-/// [`crate::search_text_resumed_query`]; `Key` is bound to the query string
-/// (`@httpQuery("key")`) and carries authorization rather than any part of the
-/// query, so it is no member of a request body. `token` is a `NextToken` the same
-/// query issued for a page of one.
-fn rows(token: &str) -> Vec<MemberRow> {
+/// The members an id does not admit beside it — `QueryText`, `MaxResults` and the
+/// search-area group (`BiasPosition`, `Filter.BoundingBox`, `Filter.Circle`) — are
+/// covered by [`crate::search_text_query_id_conflicting_members`]; `Key` is bound
+/// to the query string (`@httpQuery("key")`) and carries authorization rather than
+/// any part of the query, so it is no member of a request body. `NextToken` resumes
+/// a page of an answer that does not fit one, which the paging suites cover for the
+/// query the id stands for.
+fn rows() -> Vec<MemberRow> {
     vec![
         MemberRow {
             // `SearchTextAdditionalFeature`, the enum the list targets, is
@@ -153,21 +142,6 @@ fn rows(token: &str) -> Vec<MemberRow> {
             effect: Effect::EveryMatch,
         },
         MemberRow {
-            case: "max-results-one",
-            member: json!({"MaxResults": 1}),
-            effect: Effect::FirstPage(1),
-        },
-        MemberRow {
-            case: "max-results-two",
-            member: json!({"MaxResults": 2}),
-            effect: Effect::FirstPage(2),
-        },
-        MemberRow {
-            case: "next-token",
-            member: json!({"MaxResults": 1, "NextToken": token}),
-            effect: Effect::PageFrom(1),
-        },
-        MemberRow {
             // `CountryCodeList` takes "either their alpha-2 or alpha-3 character
             // codes" (`SearchTextFilter$IncludeCountries`).
             case: "include-countries-alpha-3",
@@ -182,24 +156,20 @@ fn rows(token: &str) -> Vec<MemberRow> {
     ]
 }
 
-/// A resumed query carries every member the model gives its own meaning, and each
-/// of them means the same thing beside a `QueryId` as beside the query term the id
-/// stands for: the request is ANSWERED, and the id and the term answer identically,
-/// member for member.
+/// A resumed query carries every member the id admits beside it, and each of them
+/// means the same thing beside a `QueryId` as beside the query term the id stands
+/// for: the request is ANSWERED, and the id and the term answer identically, member
+/// for member.
 #[tokio::test]
-async fn a_resumed_query_keeps_every_member_the_model_states_no_exclusivity_for() {
+async fn a_resumed_query_keeps_every_member_the_id_admits_beside_it() {
     let emulator = Emulator::new();
     let (query_id, term) = minted_query(&emulator, QUERY).await;
     let area = world_area();
 
-    // The whole answer: the query with no member of its own beside the search area
-    // every SearchText request names. Each row below is read against it.
+    // The whole answer: the id alone, which says nothing of its own about where to
+    // search. Each row below is read against it.
     let whole = emulator
-        .post_ok(
-            "whole-answer",
-            SEARCH_TEXT,
-            &merged(&json!({"QueryId": query_id}), &area),
-        )
+        .post_ok("whole-answer", SEARCH_TEXT, &json!({"QueryId": query_id}))
         .await;
     let all = place_ids(&whole);
     assert!(
@@ -212,29 +182,13 @@ async fn a_resumed_query_keeps_every_member_the_model_states_no_exclusivity_for(
         "case whole-answer: expected the default page to hold the whole answer, got {whole}"
     );
 
-    // A `NextToken` the same query issued, so the row that resumes a page has one
-    // that belongs to it.
-    let first_page = emulator
-        .post_ok(
-            "first-page",
-            SEARCH_TEXT,
-            &merged(&merged(&json!({"QueryId": query_id}), &area), &json!({"MaxResults": 1})),
-        )
-        .await;
-    let token = text(&first_page, "NextToken");
-    assert!(
-        !token.is_empty(),
-        "case first-page: expected a NextToken after a page of one out of {} places, got \
-         {first_page}",
-        all.len()
-    );
-
-    for row in rows(&token) {
-        let body = merged(&merged(&json!({"QueryId": query_id}), &area), &row.member);
+    for row in rows() {
+        let body = merged(&json!({"QueryId": query_id}), &row.member);
         let by_id = emulator.post(SEARCH_TEXT, &body).await;
         assert_success(row.case, &by_id);
 
-        // The same request with the query named by the TERM the id carries: a
+        // The same request with the query named by the TERM the id carries, over a
+        // search area that excludes nothing — the one such a request has to name: a
         // `QueryId` "will preform a SearchText query with the improved query terms
         // for the original query" (`SearchTextRequest$QueryId`), so nothing about
         // the rest of the request may depend on which member named the query.
@@ -268,24 +222,6 @@ async fn a_resumed_query_keeps_every_member_the_model_states_no_exclusivity_for(
                 "case {}: expected the whole answer, expected {all:?}, got {ids:?}",
                 row.case
             ),
-            Effect::FirstPage(size) => {
-                let expected: Vec<String> = all.iter().take(size).cloned().collect();
-                assert_eq!(
-                    ids, expected,
-                    "case {}: expected the first {size} places of the answer, expected \
-                     {expected:?}, got {ids:?}",
-                    row.case
-                );
-            }
-            Effect::PageFrom(skipped) => {
-                let expected: Vec<String> = all.iter().skip(skipped).take(1).cloned().collect();
-                assert_eq!(
-                    ids, expected,
-                    "case {}: expected the page after the first {skipped}, expected \
-                     {expected:?}, got {ids:?}",
-                    row.case
-                );
-            }
             Effect::OnlyIn(code) => {
                 assert!(
                     !ids.is_empty() && ids.len() < all.len(),
@@ -325,8 +261,7 @@ async fn a_resumed_query_keeps_every_member_the_model_states_no_exclusivity_for(
 async fn a_resumed_query_renders_and_prices_by_the_members_it_carries() {
     let emulator = Emulator::new();
     let (query_id, _) = minted_query(&emulator, QUERY).await;
-    let area = world_area();
-    let resumed = |extra: Value| merged(&merged(&json!({"QueryId": query_id}), &area), &extra);
+    let resumed = |extra: Value| merged(&json!({"QueryId": query_id}), &extra);
 
     // `AdditionalFeatures` is "a list of optional additional parameters, such as
     // time zone, that can be requested for each result": what it asks for is
@@ -411,43 +346,103 @@ async fn a_resumed_query_renders_and_prices_by_the_members_it_carries() {
     );
 }
 
-/// `QueryText` is the ONLY member a `QueryId` may not accompany: a request that
-/// names its query both ways is refused on that pair alone — the refusal names
-/// `QueryText` and nothing else, whatever else the request carries — while the same
-/// request without `QueryText` is answered.
+/// Suggest's route, which mints the `QueryId` a resumed query is named by.
+const SUGGEST: &str = "/v2/suggest";
+
+/// `NextToken` is "a unique pagination token for each page"
+/// (`SearchTextRequest$NextToken`), and a page belongs to the QUERY it was issued
+/// for rather than to the member that named it: a token the same query issued
+/// resumes that query when the request hands back the id standing for it, and the
+/// page it resumes at is the page the token names.
 ///
-/// The rows are the members of [`rows`], each sent with the id alone and with the
-/// id beside a `QueryText`, so no row's outcome can come from matching one
-/// request's shape.
+/// The id here is minted for a Suggest request that named the area that excludes
+/// nothing, so the query the id stands for and the same query named by its text run
+/// identically — which is what lets one of them issue a token the other resumes.
+/// The rows differ along the page the token names (the first page, and the one
+/// after it).
 #[tokio::test]
-async fn only_query_text_is_refused_beside_a_query_id() {
+async fn a_resumed_query_resumes_the_page_a_next_token_names() {
     let emulator = Emulator::new();
-    let (query_id, term) = minted_query(&emulator, QUERY).await;
     let area = world_area();
-    // A token the same query issued, so the `NextToken` row is not refused for the
-    // token instead of the pair.
-    let first_page = emulator
+
+    let suggested = emulator
         .post_ok(
-            "first-page",
-            SEARCH_TEXT,
-            &merged(&merged(&json!({"QueryId": query_id}), &area), &json!({"MaxResults": 1})),
+            "mint",
+            SUGGEST,
+            &merged(&json!({"QueryText": QUERY}), &area),
         )
         .await;
-    let token = text(&first_page, "NextToken");
+    let query_id = items(&suggested)
+        .iter()
+        .filter_map(|item| item.get("Query").map(|query| text(query, "QueryId")))
+        .find(|id| !id.is_empty())
+        .unwrap_or_else(|| panic!("case mint: expected Suggest to mint a QueryId, got {suggested}"));
+    let term = decode_query_id(&query_id)
+        .unwrap_or_else(|| panic!("case mint: expected {query_id:?} to be an id this service issued"))
+        .term;
 
-    let expected_fields = [("QueryText".to_string(), ONLY_ONE_QUERY.to_string())];
-    for row in rows(&token) {
-        let with_id = merged(&merged(&json!({"QueryId": query_id}), &area), &row.member);
-        assert_success(row.case, &emulator.post(SEARCH_TEXT, &with_id).await);
+    // The whole answer of the resumed query: the pages below are read against it.
+    let whole = emulator
+        .post_ok("whole-answer", SEARCH_TEXT, &json!({"QueryId": query_id}))
+        .await;
+    let all = place_ids(&whole);
+    assert!(
+        all.len() > 2,
+        "case whole-answer: expected the resumed query {term:?} to answer with several places, \
+         got {all:?}"
+    );
 
-        let both = merged(&with_id, &json!({"QueryText": term}));
-        let refused = emulator.post(SEARCH_TEXT, &both).await;
-        assert_refusal(
-            row.case,
-            &refused,
-            REASON_FIELD_VALIDATION_FAILED,
-            ONLY_ONE_QUERY,
-            &expected_fields,
+    // The same query named by its TEXT, paged one place at a time: each page hands
+    // out the token for the next one, and those tokens belong to this query.
+    let by_text = |size: i64| {
+        merged(
+            &merged(&json!({"QueryText": term.clone()}), &area),
+            &json!({"MaxResults": size}),
+        )
+    };
+    let first = emulator.post_ok("first-page", SEARCH_TEXT, &by_text(1)).await;
+    let after_first = text(&first, "NextToken");
+    assert!(
+        !after_first.is_empty(),
+        "case first-page: expected a NextToken after a page of one out of {} places, got {first}",
+        all.len()
+    );
+    let second = emulator
+        .post_ok(
+            "second-page",
+            SEARCH_TEXT,
+            &merged(&by_text(1), &json!({"NextToken": after_first.clone()})),
+        )
+        .await;
+    let after_second = text(&second, "NextToken");
+    assert!(
+        !after_second.is_empty(),
+        "case second-page: expected a NextToken after the second of {} places, got {second}",
+        all.len()
+    );
+
+    // The resumed query, handed each of those tokens: it answers with the places
+    // from that page on, the token naming WHERE in the answer to carry on from.
+    for (case, token, skipped) in [
+        ("after-the-first", after_first, 1),
+        ("after-the-second", after_second, 2),
+    ] {
+        let resumed = emulator
+            .post_ok(
+                case,
+                SEARCH_TEXT,
+                &json!({"QueryId": query_id, "NextToken": token}),
+            )
+            .await;
+        let expected: Vec<String> = all.iter().skip(skipped).cloned().collect();
+        assert_eq!(
+            place_ids(&resumed),
+            expected,
+            "case {case}: expected the resumed query to carry on after {skipped} of {} places, \
+             expected {expected:?}, got {:?}",
+            all.len(),
+            place_ids(&resumed)
         );
     }
 }
+

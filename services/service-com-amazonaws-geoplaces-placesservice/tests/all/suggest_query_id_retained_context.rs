@@ -98,9 +98,11 @@ struct ShapeRow {
     /// What the minting request shaped the query with — the context the id has to
     /// retain.
     shape: Value,
-    /// What the resuming request names beside the id: a search area, for a row
-    /// whose shaping retained none (SearchText requires exactly one member of the
-    /// area group, `SearchTextRequest$BiasPosition`).
+    /// What the TERM-named twin of the row names beside the query text: a search
+    /// area, for a row whose shaping named none (SearchText requires exactly one
+    /// member of the area group of a request that says where to search,
+    /// `SearchTextRequest$BiasPosition`). The id-named request names none of it:
+    /// such a request may set no member of the group at all.
     resume: Value,
     /// Does the shaping change the answer? Only the row that shapes NOTHING leaves
     /// the unshaped query's answer untouched.
@@ -220,14 +222,9 @@ async fn a_query_id_resumes_the_query_as_the_suggest_request_shaped_it() {
     for row in shape_rows() {
         let (query_id, term) = minted(&emulator, row.case, row.query, &row.shape).await;
 
-        // The id alone (plus whatever area the row's shaping did not retain): the
-        // query as the id carries it.
-        let by_id = searched(
-            &emulator,
-            row.case,
-            &merged(&json!({"QueryId": query_id}), &row.resume),
-        )
-        .await;
+        // The id ALONE: the query as the id carries it, placed by the area the
+        // minting request named and over the whole catalog when it named none.
+        let by_id = searched(&emulator, row.case, &json!({"QueryId": query_id})).await;
         assert!(
             !items(&by_id).is_empty(),
             "case {}: expected the resumed query {term:?} to answer with places, got {by_id}",
@@ -320,12 +317,7 @@ async fn a_resumed_query_admits_only_the_countries_the_minting_request_named() {
     // The whole answer, with no country filter anywhere: what each row's filter
     // selects out of.
     let (unfiltered_id, term) = minted(&emulator, "unfiltered", QUERY, &json!({})).await;
-    let unfiltered = searched(
-        &emulator,
-        "unfiltered",
-        &merged(&json!({"QueryId": unfiltered_id}), &world_area()),
-    )
-    .await;
+    let unfiltered = searched(&emulator, "unfiltered", &json!({"QueryId": unfiltered_id})).await;
     let everywhere = place_ids(&unfiltered);
 
     for row in rows {
@@ -338,12 +330,7 @@ async fn a_resumed_query_admits_only_the_countries_the_minting_request_named() {
             row.case
         );
 
-        let answered = searched(
-            &emulator,
-            row.case,
-            &merged(&json!({"QueryId": query_id}), &world_area()),
-        )
-        .await;
+        let answered = searched(&emulator, row.case, &json!({"QueryId": query_id})).await;
         let found = items(&answered);
         assert!(
             !found.is_empty(),
@@ -422,12 +409,7 @@ async fn a_resumed_query_runs_inside_the_search_area_the_minting_request_named()
 
     // The whole answer, over an area that excludes nothing.
     let (wide_id, _) = minted(&emulator, "wide", QUERY, &json!({})).await;
-    let wide = searched(
-        &emulator,
-        "wide",
-        &merged(&json!({"QueryId": wide_id}), &world_area()),
-    )
-    .await;
+    let wide = searched(&emulator, "wide", &json!({"QueryId": wide_id})).await;
     let everywhere = place_ids(&wide);
 
     for row in rows {
@@ -558,12 +540,7 @@ async fn a_resumed_query_is_attributed_and_rendered_as_the_minting_request_asked
 
     for row in rows {
         let (query_id, term) = minted(&emulator, row.case, row.query, &row.shape).await;
-        let answered = searched(
-            &emulator,
-            row.case,
-            &merged(&json!({"QueryId": query_id}), &world_area()),
-        )
-        .await;
+        let answered = searched(&emulator, row.case, &json!({"QueryId": query_id})).await;
         let found = items(&answered);
         assert!(
             !found.is_empty(),
@@ -642,15 +619,15 @@ struct OverrideRow {
     resume: Value,
 }
 
-/// A member the resuming request names of its own governs its own dimension: the
-/// model states one exclusivity for a `QueryId` — "Exactly one of the following
-/// fields must be set: QueryText or QueryId" (`SearchTextRequest$QueryId`) — so
-/// every other member keeps the meaning its own documentation gives it, and the
-/// context the id retained applies where the request names no such member.
+/// A member the resuming request names of its own governs its own dimension: a
+/// member an id admits beside it keeps the meaning its own documentation gives it,
+/// and the context the id retained applies where the request names no such member.
 ///
-/// The rows are each dimension a request can name twice — the countries, the search
-/// area, the political view, the language — so none of them is answered from the
-/// id where the caller said otherwise.
+/// The rows are each dimension a request may name twice — the countries, the
+/// political view, the language — so none of them is answered from the id where
+/// the caller said otherwise. The search area is NOT one of them: a request that
+/// names its query by an id may name no area of its own
+/// ([`crate::search_text_query_id_conflicting_members`]).
 #[tokio::test]
 async fn the_resuming_request_s_own_members_shape_the_query_over_the_retained_ones() {
     let emulator = Emulator::new();
@@ -659,16 +636,6 @@ async fn the_resuming_request_s_own_members_shape_the_query_over_the_retained_on
             case: "include-countries",
             shape: json!({"Filter": {"IncludeCountries": ["FRA"]}}),
             resume: json!({"Filter": {"IncludeCountries": ["USA"]}}),
-        },
-        OverrideRow {
-            case: "bounding-box",
-            shape: json!({"Filter": {"BoundingBox": DOWNTOWN_BOX}}),
-            resume: json!({"Filter": {"BoundingBox": OTHER_CITY_BOX}}),
-        },
-        OverrideRow {
-            case: "circle-over-a-box",
-            shape: json!({"Filter": {"BoundingBox": OTHER_CITY_BOX}}),
-            resume: json!({"Filter": {"Circle": anchor_circle()}}),
         },
         OverrideRow {
             case: "political-view",
@@ -689,28 +656,24 @@ async fn the_resuming_request_s_own_members_shape_the_query_over_the_retained_on
             QUERY
         };
         let (query_id, term) = minted(&emulator, row.case, query, &row.shape).await;
-        // A row that overrides a dimension OTHER than the search area still has to
-        // name an area, and names the one that excludes nothing.
-        let area = if row.resume.get("Filter").is_some_and(|filter| {
-            filter.get("BoundingBox").is_some() || filter.get("Circle").is_some()
-        }) {
-            json!({})
-        } else {
-            world_area()
-        };
 
         let by_id = searched(
             &emulator,
             row.case,
-            &merged(&merged(&json!({"QueryId": query_id}), &row.resume), &area),
+            &merged(&json!({"QueryId": query_id}), &row.resume),
         )
         .await;
         // What the resuming request asked for, named by the term by hand: the
-        // request's own member, and nothing of the shaping it replaced.
+        // request's own member, and nothing of the shaping it replaced. A
+        // term-named request names an area itself, and names the one that excludes
+        // nothing.
         let by_term = searched(
             &emulator,
             row.case,
-            &merged(&merged(&json!({"QueryText": term}), &row.resume), &area),
+            &merged(
+                &merged(&json!({"QueryText": term}), &row.resume),
+                &world_area(),
+            ),
         )
         .await;
         assert_eq!(
@@ -749,6 +712,11 @@ struct ContextRow {
     case: &'static str,
     retained: String,
     refused: bool,
+    /// Does the context the id carries admit any place of the catalog? A context
+    /// that is answered still answers with NOTHING when the area it retains is a
+    /// metre wide, so the assertion is two-sided: places where the context admits
+    /// them, none where it admits none. Unread for a row that is refused.
+    admits_places: bool,
 }
 
 /// The published bounds of `LanguageTag` (`len 2..35`), the member a retained
@@ -793,58 +761,69 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
             case: "well-formed",
             retained: "IncludeCountries=FRA\u{1e}PoliticalView=FRA\u{1e}Language=fr".to_string(),
             refused: false,
+            admits_places: true,
         },
         ContextRow {
             case: "nothing-retained",
             retained: String::new(),
             refused: false,
+            admits_places: true,
         },
         ContextRow {
             case: "a-member-no-request-declares",
             retained: "TravelMode=Truck".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "no-value-at-all",
             retained: "Language".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             // `BoundingBox` is `len 4..4` and `Position` is `len 2..2`.
             case: "a-box-of-three-corners",
             retained: "BoundingBox=-122.36,47.60,-122.33".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "a-bias-of-one-coordinate",
             retained: "BiasPosition=-122.36".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             // Latitude is within [-90, 90] in WGS 84 format.
             case: "a-bias-off-the-globe",
             retained: "BiasPosition=-122.36,91".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "a-language-at-the-floor",
             retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MIN)),
             refused: false,
+            admits_places: true,
         },
         ContextRow {
             case: "a-language-under-the-floor",
             retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MIN - 1)),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "a-language-at-the-ceiling",
             retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MAX)),
             refused: false,
+            admits_places: true,
         },
         ContextRow {
             case: "a-language-past-the-ceiling",
             retained: format!("Language={}", "a".repeat(LANGUAGE_TAG_MAX + 1)),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             // A `PoliticalView` is "the alpha-2 or alpha-3 character code" of a
@@ -852,64 +831,85 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
             case: "a-view-naming-no-country",
             retained: "PoliticalView=ZZZ".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             // `CountryCode` is `pattern ^([A-Z]{2}|[A-Z]{3})$`.
             case: "a-country-code-of-four-letters",
             retained: "IncludeCountries=FRAN".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "a-country-code-in-lower-case",
             retained: "IncludeCountries=fra".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             // `CountryCodeList` is `uniqueItems`.
             case: "the-same-country-twice",
             retained: "IncludeCountries=FRA,USA,FRA".to_string(),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
-            // `FilterCircle$Radius` is `range 1..21000000` metres.
+            // `FilterCircle$Radius` is `range 1..21000000` metres. A circle a
+            // metre wide is an area a Suggest request could have named, and no
+            // place of the catalog stands inside it.
             case: "a-circle-at-the-radius-floor",
             retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MIN),
             refused: false,
+            admits_places: false,
         },
         ContextRow {
             case: "a-circle-under-the-radius-floor",
             retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MIN - 1),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "a-circle-at-the-radius-ceiling",
             retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MAX),
             refused: false,
+            admits_places: true,
         },
         ContextRow {
             case: "a-circle-past-the-radius-ceiling",
             retained: format!("Circle=-122.349358,47.620506/{}", CIRCLE_RADIUS_MAX + 1),
             refused: true,
+            admits_places: false,
         },
         ContextRow {
             case: "the-same-member-twice",
             retained: "Language=fr\u{1e}Language=es".to_string(),
             refused: true,
+            admits_places: false,
         },
     ];
 
     for row in rows {
         let query_id = id_carrying(&row.retained);
-        let body = merged(&json!({"QueryId": query_id}), &world_area());
-        let call = emulator.post(SEARCH_TEXT, &body).await;
+        let call = emulator
+            .post(SEARCH_TEXT, &json!({"QueryId": query_id}))
+            .await;
         if row.refused {
             assert_member_refusal(row.case, &call, "QueryId", INVALID_ID);
         } else {
             assert_success(row.case, &call);
-            assert!(
+            // Two-sided: a context that admits places answers with them, and one
+            // whose retained area admits none answers with none — never with the
+            // whole answer the area was supposed to narrow.
+            assert_eq!(
                 !items(&call.json()).is_empty(),
-                "case {}: expected the id to resume the query it carries, got {}",
+                row.admits_places,
+                "case {}: expected the resumed query to answer with {}, got {}",
                 row.case,
+                if row.admits_places {
+                    "the places the context admits"
+                } else {
+                    "no place, since the context admits none"
+                },
                 call.json()
             );
         }
@@ -920,10 +920,7 @@ async fn an_id_whose_retained_context_no_request_could_ask_for_is_refused() {
     // back: every row above is read back only because its id fits that ceiling.
     let past_the_ceiling = "a".repeat(QUERY_ID_MAX + 1);
     let call = emulator
-        .post(
-            SEARCH_TEXT,
-            &merged(&json!({"QueryId": past_the_ceiling}), &world_area()),
-        )
+        .post(SEARCH_TEXT, &json!({"QueryId": past_the_ceiling}))
         .await;
     assert_member_refusal(
         "past-the-id-ceiling",

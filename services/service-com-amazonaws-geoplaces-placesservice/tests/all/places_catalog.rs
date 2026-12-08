@@ -376,12 +376,13 @@ pub(crate) const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
 ///
 /// SearchText requires exactly one of `BiasPosition`, `Filter.BoundingBox` and
 /// `Filter.Circle` ("Exactly one of the following fields must be set",
-/// `SearchTextRequest$BiasPosition`) — a requirement the model states for the
-/// REQUEST, so it holds whether the query is named by `QueryText` or by a
-/// `QueryId` — so a SearchText request in a test about something ELSE still has to
-/// name one; [`WORLD_BOX`] names one that changes nothing about which places
-/// answer. A body that already names an area is left alone, as is every other
-/// operation — their filters declare no such member.
+/// `SearchTextRequest$BiasPosition`) of a request that says where to search, so a
+/// SearchText request in a test about something ELSE still has to name one;
+/// [`WORLD_BOX`] names one that changes nothing about which places answer. A body
+/// that already names an area is left alone, and so is one that names its query by
+/// a `QueryId`: such a request may set no member of the area group at all, because
+/// the id carries the area the query it stands for runs inside. Every other
+/// operation is left alone too — their filters declare no such member.
 pub(crate) fn with_world_search_area(path: &str, body: Value) -> Value {
     let mut body = body;
     if !path.ends_with("/search-text") {
@@ -390,7 +391,8 @@ pub(crate) fn with_world_search_area(path: &str, body: Value) -> Value {
     let object = body
         .as_object_mut()
         .expect("a JSON object as the request body");
-    let already_placed = object.contains_key("BiasPosition")
+    let already_placed = object.contains_key("QueryId")
+        || object.contains_key("BiasPosition")
         || object.get("Filter").is_some_and(|filter| {
             filter.get("BoundingBox").is_some() || filter.get("Circle").is_some()
         });

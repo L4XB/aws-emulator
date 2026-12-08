@@ -22,18 +22,23 @@ pub struct GetDataCatalogExportConfigurationInput {
 ///
 /// Member set and order from `smithy_query(query="operation",
 /// operation="GetDataCatalogExportConfiguration")`, plus `ExportSetting`, `Status`,
-/// `LineageExportSetting`, `LineageExportStatus`, `DataQualityExportSetting` and
-/// `DataQualityExportStatus` — members the real service reports and the on-disk model omits,
+/// `LineageExportSetting`, `LineageExportStatus`, `DataQualityExportSetting`,
+/// `DataQualityExportStatus` and `EncryptionConfiguration` — members the real service reports
+/// and the on-disk model omits,
 /// which is why the schema and the serializer come from `types/recorded_catalog_members.rs`
 /// rather than from the derive (see that module's note).
 ///
 /// The model states each export family as a nested structure (`Assets`, `Lineage`,
 /// `DataQuality`, each an `S3TablesExport` setting beside an `S3TablesExportState`) while the
-/// service reports a flat setting and status member per family; both are filled from the ONE
-/// stored record ([`crate::state::DataCatalogExportConfigurationEntry::to_output`]), so the
-/// two halves of one family can never disagree. Each flat member is a bare `String`, so a
-/// read reports the setting and the status of every family whether or not a write ever named
-/// that family: a client reading them can tell a disabled export from an unreported one.
+/// service reports a flat setting and status member per family, and it states the export's
+/// encryption inside `S3TablesConfiguration` while the service reports that flat beside it;
+/// each pair is filled from the ONE stored record
+/// ([`crate::state::DataCatalogExportConfigurationEntry::to_output`]), so the
+/// two halves of one answer can never disagree. Each flat setting and status member is a bare
+/// `String`, so a read reports the setting and the status of every family whether or not a
+/// write ever named that family: a client reading them can tell a disabled export from an
+/// unreported one. The flat encryption is reported only where a write named one, exactly as
+/// the nested one is: there is no encryption to report for a catalog that exports nothing.
 #[derive(Debug, Clone, Default)]
 pub struct GetDataCatalogExportConfigurationOutput {
     pub created_at: Option<::aws_smithy_types::DateTime>,
@@ -48,6 +53,10 @@ pub struct GetDataCatalogExportConfigurationOutput {
     pub lineage_export_status: String,
     pub data_quality_export_setting: String,
     pub data_quality_export_status: String,
+    /// `EncryptionConfiguration`: the encryption the export's data is protected with, which
+    /// the service reports flat beside the `S3TablesConfiguration` the model nests it in.
+    /// The same stored value fills both.
+    pub encryption_configuration: Option<ExportEncryptionConfiguration>,
 }
 
 glue_schema_and_serializer!(
@@ -116,6 +125,14 @@ glue_schema_and_serializer!(
         11,
         req,
         recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_ENCRYPTION_CONFIGURATION,
+        encryption_configuration,
+        "EncryptionConfiguration",
+        12,
+        opt,
+        recorded("com.amazonaws.glue.recorded", structure)
     ),
 );
 

@@ -71,14 +71,18 @@ const EXPORTS: [&str; 3] = ["Assets", "Lineage", "DataQuality"];
 ///
 /// Source: the documentation of `ExportEncryptionConfiguration$SseAlgorithm` — "Valid values
 /// are `AES256` and `aws:kms`".
-const PUBLISHED_SSE_ALGORITHMS: [&str; 2] = ["AES256", "aws:kms"];
+///
+/// Shared with the suite named on [`emulator_with_s3_tables`].
+pub(crate) const PUBLISHED_SSE_ALGORITHMS: [&str; 2] = ["AES256", "aws:kms"];
 
 /// Two KMS key ARNs of the form the modelled `ExportEncryptionConfiguration$KmsKeyArn`
 /// pattern accepts (`^arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+$`), differing in key
 /// id so a key a refusal or a read turns on cannot be a constant.
-const KMS_KEY_ARN: &str =
+///
+/// Shared with the suite named on [`emulator_with_s3_tables`].
+pub(crate) const KMS_KEY_ARN: &str =
     "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-const OTHER_KMS_KEY_ARN: &str =
+pub(crate) const OTHER_KMS_KEY_ARN: &str =
     "arn:aws:kms:us-east-1:000000000000:key/fedcba98-7654-3210-fedc-ba9876543210";
 
 /// The whole `Message` a write disagreeing with the table bucket already there is refused
@@ -92,8 +96,9 @@ const BUCKET_ENCRYPTION_CONFLICT: &str = "{\"Message\":\"The existing table buck
 /// table bucket the export writes into is an S3 Tables resource, so that service has to be
 /// mounted for the account to hold one.
 ///
-/// Shared with `crate::data_catalog_export_setting_required`, which drives the same write, so
-/// both suites stand the same two services up on one engine.
+/// Shared with `crate::data_catalog_export_setting_required` and with
+/// `tests/all/data_catalog_export_directive_members.rs`, which drive the same write, so every
+/// suite stands the same two services up on one engine.
 pub(crate) fn emulator_with_s3_tables() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -108,7 +113,9 @@ pub(crate) fn emulator_with_s3_tables() -> (MultiServiceRouter, Arc<engine::InMe
 }
 
 /// The ARN S3 Tables holds a table bucket of `name` under, in [`REGION`].
-fn bucket_arn(name: &str) -> String {
+///
+/// Shared with the suite named on [`emulator_with_s3_tables`].
+pub(crate) fn bucket_arn(name: &str) -> String {
     format!("arn:aws:s3tables:{REGION}:{ACCOUNT_ID}:bucket/{name}")
 }
 
@@ -172,7 +179,13 @@ async fn get_table_bucket(router: &MultiServiceRouter, arn: &str) -> (u16, Value
 }
 
 /// `GetTableBucketEncryption` through S3 Tables' own API.
-async fn get_table_bucket_encryption(router: &MultiServiceRouter, arn: &str) -> (u16, Value) {
+///
+/// Shared with the suite named on [`emulator_with_s3_tables`]: the encryption a bucket is
+/// protected by is answered by the service that owns the bucket, so both suites ask it there.
+pub(crate) async fn get_table_bucket_encryption(
+    router: &MultiServiceRouter,
+    arn: &str,
+) -> (u16, Value) {
     s3tables_call(
         router,
         "GET",
@@ -210,7 +223,9 @@ fn put_body(
 }
 
 /// An `ExportEncryptionConfiguration` naming `algorithm`, and `key` where there is one.
-fn encryption(algorithm: &str, key: Option<&str>) -> Value {
+///
+/// Shared with the suite named on [`emulator_with_s3_tables`].
+pub(crate) fn encryption(algorithm: &str, key: Option<&str>) -> Value {
     let mut configuration = Map::new();
     configuration.insert("SseAlgorithm".to_string(), json!(algorithm));
     if let Some(key) = key {
@@ -220,7 +235,9 @@ fn encryption(algorithm: &str, key: Option<&str>) -> Value {
 }
 
 /// The export configuration a read reports.
-async fn get_configuration(router: &MultiServiceRouter) -> Value {
+///
+/// Shared with the suite named on [`emulator_with_s3_tables`].
+pub(crate) async fn get_configuration(router: &MultiServiceRouter) -> Value {
     ok(router, "GetDataCatalogExportConfiguration", &json!({})).await
 }
 

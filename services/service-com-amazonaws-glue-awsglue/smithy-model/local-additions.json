@@ -679,7 +679,10 @@
         "Assets": { "target": "com.amazonaws.glue#AssetsExport" },
         "Lineage": { "target": "com.amazonaws.glue#LineageExport" },
         "DataQuality": { "target": "com.amazonaws.glue#DataQualityExport" },
-        "ExportSetting": { "target": "com.amazonaws.glue#ExportSetting" }
+        "ExportSetting": { "target": "com.amazonaws.glue#ExportSetting" },
+        "EncryptionConfiguration": {
+          "target": "com.amazonaws.glue#ExportEncryptionConfiguration"
+        }
       }
     },
     "com.amazonaws.glue#HashString": {
@@ -703,6 +706,7 @@
       }
     },
     "com.amazonaws.glue#S3TablesConfiguration": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#ExportEncryptionConfiguration": { "type": "structure", "members": {} },
     "com.amazonaws.glue#AssetsExport": { "type": "structure", "members": {} },
     "com.amazonaws.glue#LineageExport": { "type": "structure", "members": {} },
     "com.amazonaws.glue#DataQualityExport": { "type": "structure", "members": {} }

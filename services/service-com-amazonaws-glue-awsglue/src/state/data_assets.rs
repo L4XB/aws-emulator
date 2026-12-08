@@ -995,9 +995,11 @@ pub(super) static MINTED_GLOSSARY_IDS: AtomicU64 = AtomicU64::new(0);
 /// `CreateGlossary` stores it.
 ///
 /// The identifier shape this surface's entities carry: [`CATALOG_ENTITY_ID_LENGTH`]
-/// lowercase base-36 characters, which `GlossaryId` — a string the model gives no length or
-/// pattern constraint — admits. The characters come from [`mint_base36_id`], so two creates
-/// landing in the same nanosecond cannot be given the same id. It is minted ONCE, at
+/// lowercase base-36 characters, which is inside what `GlossaryId` declares
+/// (`smithy_query(query="shape",shape="GlossaryId")`: `@length 1..36`, `@pattern
+/// ^[a-z0-9]+$`), so every id this mints is one the model admits. The characters come from
+/// [`mint_base36_id`], so two creates landing in the same nanosecond cannot be given the
+/// same id. It is minted ONCE, at
 /// create, and kept on the [`GlossaryEntry`] through every later update — a rename included
 /// — so every read of that glossary reports the same id and two glossaries never share one.
 ///
@@ -1148,11 +1150,12 @@ pub(super) static MINTED_GLOSSARY_TERM_IDS: AtomicU64 = AtomicU64::new(0);
 /// `CreateGlossaryTerm` stores it.
 ///
 /// The same shape as a glossary id ([`new_glossary_id`]) and for the same reason:
-/// `GlossaryTermId` carries no length or pattern constraint of its own, and the characters
-/// come from [`mint_base36_id`], so two creates landing in the same nanosecond cannot be
-/// given the same id. It is minted ONCE, at create, and kept on the [`GlossaryTermEntry`]
-/// through every later update — a rename included — so every read of that term reports the
-/// same id and two terms never share one.
+/// `GlossaryTermId` declares what `GlossaryId` does (`@length 1..36`, `@pattern
+/// ^[a-z0-9]+$`), which these characters are inside, and they come from [`mint_base36_id`],
+/// so two creates landing in the same nanosecond cannot be given the same id. It is minted
+/// ONCE, at create, and kept on the [`GlossaryTermEntry`] through every later update — a
+/// rename included — so every read of that term reports the same id and two terms never
+/// share one.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.

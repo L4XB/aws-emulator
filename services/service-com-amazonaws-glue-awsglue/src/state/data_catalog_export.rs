@@ -225,8 +225,8 @@ impl DataCatalogExportConfigurationEntry {
             // nothing to set up, so the status the clock owes it is settled at once.
             self.data_quality.apply(requested, now, true);
         }
-        if let Some(configuration) = input.s3_tables_configuration.as_ref() {
-            self.encryption_configuration = configuration.encryption_configuration.clone();
+        if let Some(configuration) = requested_export_encryption(input) {
+            self.encryption_configuration = Some(configuration);
         }
         self.client_token = input.client_token.clone();
         self.updated_at = now;
@@ -274,7 +274,9 @@ impl DataCatalogExportConfigurationEntry {
     /// Each export family is reported TWICE from the one record: as the nested structure the
     /// model declares, and as the flat setting and status member the service answers beside
     /// it ([`crate::ops::types::GetDataCatalogExportConfigurationOutput`]). Both come from the
-    /// same stored setting and the same derived status, so they cannot disagree.
+    /// same stored setting and the same derived status, so they cannot disagree. The
+    /// encryption is reported twice for the same reason — inside the `S3TablesConfiguration`
+    /// the model nests it in, and flat beside it — from the one stored value.
     pub fn to_output(
         &self,
         at: SystemTime,
@@ -311,6 +313,7 @@ impl DataCatalogExportConfigurationEntry {
             lineage_export_status: self.lineage.status(at).to_string(),
             data_quality_export_setting: self.data_quality.setting.clone(),
             data_quality_export_status: self.data_quality.status(at).to_string(),
+            encryption_configuration: self.encryption_configuration.clone(),
         }
     }
 }
@@ -365,6 +368,9 @@ pub fn unconfigured_data_catalog_export(
         lineage_export_status: EXPORT_STATUS_DISABLED.to_string(),
         data_quality_export_setting: EXPORT_SETTING_DISABLED.to_string(),
         data_quality_export_status: EXPORT_STATUS_DISABLED.to_string(),
+        // Nothing is being exported, so there is no encryption to report — the same answer
+        // the `S3TablesConfiguration` above gives for it.
+        encryption_configuration: None,
     }
 }
 
@@ -427,6 +433,29 @@ pub fn export_table_bucket_encryption<Eng: Send + Sync + 'static>(
         encryption.sse_algorithm.as_wire().to_string(),
         encryption.kms_key_arn.clone(),
     ))
+}
+
+/// The `ExportEncryptionConfiguration` the write `input` asks for, or `None` where it names
+/// none — in which case there is nothing to compare with the table bucket already there and
+/// nothing to store.
+///
+/// TWO member names spell this one directive, exactly as two spell the export SETTING
+/// ([`DataCatalogExportConfigurationEntry::apply_put`]): the flat `EncryptionConfiguration`
+/// the service binds, which the overlay model declares beside the snapshot's members, and the
+/// `EncryptionConfiguration` nested inside the modelled `S3TablesConfiguration`. A request
+/// carrying the flat member is answered by it; a request carrying only the nested one is
+/// answered by that. Read through this ONE accessor by the write that compares it with the
+/// export's table bucket and by the record that stores it, so the two spellings cannot be
+/// read differently.
+pub fn requested_export_encryption(
+    input: &crate::ops::types::PutDataCatalogExportConfigurationInput,
+) -> Option<ExportEncryptionConfiguration> {
+    input.encryption_configuration.clone().or_else(|| {
+        input
+            .s3_tables_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.encryption_configuration.clone())
+    })
 }
 
 /// Whether `requested` asks for an encryption the bucket already there does not use.

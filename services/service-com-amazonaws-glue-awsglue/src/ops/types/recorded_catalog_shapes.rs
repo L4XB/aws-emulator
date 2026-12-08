@@ -18,6 +18,7 @@
 //! | `JobRun` | `ExecutionArguments` — the arguments the run's START supplied, which every read of a run answers with beside the job's own |
 //! | `Session` | `Timeout` — the span a session was created with |
 //! | `PrincipalPermissions`, `ErrorDetail` | `__type` — the awsJson type discriminator the Data Catalog writes onto these nested structures |
+//! | `PutDataCatalogExportConfigurationInput` | `ExportSetting`, `EncryptionConfiguration` — the catalog-wide export setting and the export's encryption, which this write states at the top of the request |
 //!
 //! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
 //! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
@@ -238,22 +239,31 @@ pub struct ErrorDetail {
     pub __type: Option<String>,
 }
 
-/// The INPUT of `PutDataCatalogExportConfiguration`, which carries one member beyond the
-/// snapshot's: the catalog-wide `ExportSetting`.
+/// The INPUT of `PutDataCatalogExportConfiguration`, which carries two members beyond the
+/// snapshot's: the catalog-wide `ExportSetting`, and the `EncryptionConfiguration` the export's
+/// data is protected with.
 ///
-/// The recorded refusals of this write name that member — a put that states no setting is
-/// refused for `ExportSetting`, and a put whose setting is outside the value set
+/// The recorded refusals of this write name that setting member — a put that states no setting
+/// is refused for `ExportSetting`, and a put whose setting is outside the value set
 /// `ExportSetting` declares is refused with the constraint clause at the member path
 /// `exportSetting` — so the member is on the wire of this operation and a client may state the
 /// catalog's export setting ONCE instead of per export. The snapshot binds only the three
 /// per-export structures, each of which carries its own setting.
 ///
+/// The ENCRYPTION member is on this wire for the same reason: a recorded write states the
+/// export's encryption at the top of the request, and the refusal of a second write that names
+/// an encryption the export's table bucket does not use is decided against it
+/// ([`crate::state::requested_export_encryption`], which reads it beside the
+/// `EncryptionConfiguration` the snapshot nests inside `S3TablesConfiguration`). A member
+/// nothing declares is dropped by awsJson1_1 before any handler runs, which is a re-encryption
+/// stored as a no-op success.
+///
 /// It is declared here rather than in the generated `types/` module for the reason the shapes
 /// above are, with one more: this one is also DESERIALIZED, which is the route the hand-written
 /// schema module (`types/recorded_catalog_members.rs`) does not serve. Everything about the
-/// wire — the member name, its target, and the value set the boundary holds it to — comes from
-/// the overlay model, so a value outside that set earns the constraint refusal every other
-/// modelled enum member earns.
+/// wire — the member names, their targets, and the value set the boundary holds the setting to
+/// — comes from the overlay model, so a value outside that set earns the constraint refusal
+/// every other modelled enum member earns.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#PutDataCatalogExportConfigurationInput",
     model = "smithy-model/local-additions.json"
@@ -266,4 +276,5 @@ pub struct PutDataCatalogExportConfigurationInput {
     pub lineage: Option<LineageExport>,
     pub data_quality: Option<DataQualityExport>,
     pub export_setting: Option<String>,
+    pub encryption_configuration: Option<ExportEncryptionConfiguration>,
 }

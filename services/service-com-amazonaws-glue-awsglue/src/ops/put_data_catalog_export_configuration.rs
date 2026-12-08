@@ -8,6 +8,11 @@
 //! owes it the settled one ([`crate::state::EXPORT_CONFIGURATION_SETTLES_AFTER`]), which is
 //! what a `GetDataCatalogExportConfiguration` straight after this call reports.
 //!
+//! The service binds the same directive under TWO member names, and this write reads both
+//! ([`crate::ops::types::PutDataCatalogExportConfigurationInput`]): the flat `ExportSetting`
+//! and `EncryptionConfiguration` it sends, and the nested `Assets$S3TablesExport` and
+//! `S3TablesConfiguration$EncryptionConfiguration` the on-disk model declares.
+//!
 //! Leaving any export on also brings the table bucket it writes into
 //! ([`crate::state::EXPORT_TABLE_BUCKET_NAME`]) into existence in S3 TABLES, the service that
 //! owns table buckets, under the encryption this write asked for. That bucket's encryption is
@@ -227,10 +232,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a plain string, so the request walk admits any value; a value outside the
         // documented pair names an encryption the service does not perform, so the write is
         // refused rather than storing a configuration that reads back as if it did.
-        let requested_encryption = input
-            .s3_tables_configuration
-            .as_ref()
-            .and_then(|configuration| configuration.encryption_configuration.clone());
+        //
+        // The directive itself is read through the ONE accessor that knows both member names
+        // the API spells it with — the flat `EncryptionConfiguration` the service binds and
+        // the one nested in the modelled `S3TablesConfiguration`
+        // ([`crate::state::requested_export_encryption`]) — so a request carrying either is
+        // compared with the export's table bucket below rather than read as asking for
+        // nothing.
+        let requested_encryption = crate::state::requested_export_encryption(&input);
         if let Some(algorithm) = requested_encryption
             .as_ref()
             .and_then(|configuration| configuration.sse_algorithm.as_deref())

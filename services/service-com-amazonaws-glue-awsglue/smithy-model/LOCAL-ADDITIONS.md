@@ -137,9 +137,10 @@ database identity on the wire, `tests/all/started_run_and_session_configuration.
 arguments and the session's timeout, and `tests/all/data_catalog.rs` the catalog's own
 members.
 
-## The catalog-wide export setting of the export configuration write
+## The catalog-wide export setting and the encryption of the export configuration write
 
-`PutDataCatalogExportConfigurationInput$ExportSetting`
+`PutDataCatalogExportConfigurationInput$ExportSetting`,
+`PutDataCatalogExportConfigurationInput$EncryptionConfiguration`
 
 - **What AWS does**: the write takes the export setting for the data catalog as a WHOLE beside
   the three per-export structures the snapshot binds, and its recorded refusals name that
@@ -147,21 +148,31 @@ members.
   required.", and a put whose setting is outside the value set `ExportSetting` declares is
   refused with the constraint clause at the member path `exportSetting` naming that set. The
   snapshot binds only `Assets`, `Lineage` and `DataQuality`, each carrying its own
-  `S3TablesExport`.
+  `S3TablesExport`. It takes the ENCRYPTION of the exported data the same way — at the top of
+  the request, beside the `EncryptionConfiguration` the snapshot nests inside
+  `S3TablesConfiguration` — and a recorded second write that names an encryption the export's
+  table bucket does not use is refused `ConflictException`, which is a comparison the service
+  can make only if the directive the request carried reached it.
 - **Where it is declared**: `src/ops/types/recorded_catalog_shapes.rs`, which holds the ONE
   `PutDataCatalogExportConfigurationInput` of this crate; the generated
   `src/ops/types/put_data_catalog_export_configuration_types.rs` re-exports it (and its
   schema) in place of the declaration the generator rendered there, so `use super::types::*`
   in the handler resolves it exactly as before. The input is DESERIALIZED, which is why the
-  overlay declares it rather than the hand-written schema module.
+  overlay declares both members rather than the hand-written schema module.
 - **Where it is read**: `crate::state::DataCatalogExportConfigurationEntry::apply_put` applies
-  it to every export of the catalog, an export whose own setting the request also states taking
-  that one; `crate::ops::put_data_catalog_export_configuration` reads it as one of the four
-  places a request may state the setting it requires. The value set is the overlay's, so the
-  boundary refuses a value outside it exactly as it refuses one at a per-export member.
+  the setting to every export of the catalog, an export whose own setting the request also
+  states taking that one; `crate::ops::put_data_catalog_export_configuration` reads it as one of
+  the four places a request may state the setting it requires. The value set is the overlay's,
+  so the boundary refuses a value outside it exactly as it refuses one at a per-export member.
+  The encryption is read through `crate::state::requested_export_encryption`, the ONE accessor
+  that knows both member names it may arrive under, by the write that compares it with the
+  export's table bucket and by the record that stores it.
 
 `tests/all/data_catalog_export_setting_required.rs` pins the requirement, the refusal of a
-value outside the set, and what a catalog-wide setting writes.
+value outside the set, and what a catalog-wide setting writes;
+`tests/all/data_catalog_export_directive_members.rs` pins what each member name of the
+directive writes, and the refusal of a write that disagrees with the export's table bucket
+under either of them.
 
 ## After a model refresh
 

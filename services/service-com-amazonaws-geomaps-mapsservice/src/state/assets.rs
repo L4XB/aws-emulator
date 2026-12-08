@@ -27,7 +27,7 @@ use super::{
     boundaries, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState, FontRecord, Hsla,
     IconShape, MapStyleKind, PaintValue, Palette, Rgba, SpriteSheetRecord, StyleRecord, TileFormat,
     TilesetRecord, VariantKind, ADMIN_LAYER, BUILDING_LAYER, GROUND_LAYER, POI_LAYER, ROAD_LAYER,
-    TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, VECTOR_MAX_ZOOM, WATER_LAYER,
+    TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, WATER_LAYER,
 };
 
 /// Earth's equatorial circumference in metres, the constant that turns a
@@ -831,12 +831,30 @@ fn layer_object(
     if spec.min_zoom > 0 {
         layer.insert("minzoom".to_string(), spec.min_zoom.into());
     }
+    // A layer the published release draws only up to a zoom states that zoom
+    // itself, so a renderer stops drawing it where the detailed drawing of the
+    // same data takes over instead of drawing both.
+    if let Some(max_zoom) = style_layers::max_zoom(spec) {
+        layer.insert("maxzoom".to_string(), max_zoom.into());
+    }
     layer.insert("filter".to_string(), geometry_filter(spec, options));
 
     let mut paint = serde_json::Map::new();
     match spec.role {
         LayerRole::Area | LayerRole::Shading => {
             paint.insert("fill-color".to_string(), color.css().into());
+            // A published fill states how its EDGE is drawn — smoothed, in the
+            // outline colour of the surface — and the frame its translation is
+            // measured in, which is the map rather than the viewport.
+            paint.insert("fill-antialias".to_string(), true.into());
+            paint.insert(
+                "fill-outline-color".to_string(),
+                color.darker(OUTLINE_DARKEN).css().into(),
+            );
+            paint.insert(
+                "fill-translate-anchor".to_string(),
+                TRANSLATE_ANCHOR.into(),
+            );
         }
         LayerRole::Extrusion => {
             paint.insert("fill-extrusion-color".to_string(), color.css().into());
@@ -848,11 +866,41 @@ fn layer_object(
         LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => {
             paint.insert("line-color".to_string(), color.css().into());
             paint.insert("line-width".to_string(), line_width_value(spec, options));
+            // A casing is the margin drawn on either side of a GAP the width of
+            // the way it outlines, which is what makes it an outline.
+            if let Some(gap) = style_layers::line_gap_width(spec) {
+                paint.insert("line-gap-width".to_string(), width_ramp(gap, spec.min_zoom));
+            }
+            // A broken stroke carries the pattern it is broken with.
+            if let Some(dash) = style_layers::line_dash(spec) {
+                paint.insert("line-dasharray".to_string(), serde_json::json!(dash));
+            }
+            // A shadow is what lifts a bridge off what it crosses: the same
+            // alignment drawn softened and displaced, in the map's own frame so
+            // it stays under the bridge however the map is rotated.
+            if spec.role == LayerRole::Shadow {
+                paint.insert("line-blur".to_string(), SHADOW_BLUR.into());
+                paint.insert(
+                    "line-translate".to_string(),
+                    serde_json::json!(SHADOW_TRANSLATE),
+                );
+                paint.insert(
+                    "line-translate-anchor".to_string(),
+                    TRANSLATE_ANCHOR.into(),
+                );
+            }
+            if let Some(opacity) = line_opacity(spec) {
+                paint.insert("line-opacity".to_string(), opacity.into());
+            }
         }
         LayerRole::Label | LayerRole::Icon => {
             paint.insert("text-color".to_string(), palette.label.css().into());
             paint.insert("text-halo-color".to_string(), palette.land.css().into());
             paint.insert("text-halo-width".to_string(), LABEL_HALO_WIDTH.into());
+            // The halo is what keeps a label legible over what it is drawn on,
+            // so the published layer states how far it is feathered as well as
+            // how wide it is.
+            paint.insert("text-halo-blur".to_string(), LABEL_HALO_BLUR.into());
         }
     }
     layer.insert("paint".to_string(), paint.into());
@@ -865,7 +913,35 @@ fn layer_object(
         );
         layout.insert("text-font".to_string(), record.font_stack.clone().into());
         layout.insert("text-size".to_string(), LABEL_TEXT_SIZE.into());
+        // How the label is SET: the tracking between its letters, the leading
+        // between its lines, the width it wraps at and the space kept clear
+        // around it. A published symbol layer states all four, because a
+        // renderer that is left to default them lays the label out its own way.
+        layout.insert(
+            "text-letter-spacing".to_string(),
+            LABEL_LETTER_SPACING.into(),
+        );
+        layout.insert("text-line-height".to_string(), LABEL_LINE_HEIGHT.into());
+        layout.insert("text-max-width".to_string(), LABEL_MAX_WIDTH.into());
+        layout.insert("text-padding".to_string(), LABEL_PADDING.into());
+        // An administrative name is set in capitals, which is the one layer
+        // family the published release transforms its text for.
+        if spec.source_layer == ADMIN_LAYER {
+            layout.insert("text-transform".to_string(), ADMIN_TEXT_TRANSFORM.into());
+        }
         if spec.role == LayerRole::Icon {
+            // The icon is placed on the feature and its label under the icon,
+            // and the icon keeps its upright orientation when the map rotates.
+            layout.insert("icon-anchor".to_string(), ICON_ANCHOR.into());
+            layout.insert(
+                "icon-rotation-alignment".to_string(),
+                ICON_ROTATION_ALIGNMENT.into(),
+            );
+            layout.insert("text-anchor".to_string(), ICON_TEXT_ANCHOR.into());
+            layout.insert(
+                "text-offset".to_string(),
+                serde_json::json!(ICON_TEXT_OFFSET),
+            );
             // A feature names its own icon where it has one; everything else
             // falls back to an icon the sheet this document points at carries.
             layout.insert(
@@ -891,31 +967,87 @@ fn layer_object(
     serde_json::Value::Object(layer)
 }
 
-/// The layout block a LINE layer declares, which is how the segments of one way
-/// are joined where they meet.
+/// The layout block a LINE layer declares: how the segments of one way are
+/// JOINED where they meet, and how its stroke is CAPPED where it ends.
 ///
 /// A layer's layout is part of its published definition just as its paint is: a
 /// published way, casing or shadow is drawn as one continuous stroke, so its
-/// corners are rounded rather than mitred, and a document that states no layout
-/// leaves a renderer to join them its own way. A layer type with nothing to lay
-/// out (a fill, an extrusion) declares no layout block at all.
+/// corners and its ends are rounded rather than mitred and cut square, and a
+/// document that states neither leaves a renderer to draw them its own way —
+/// which shows wherever two segments meet. A layer type with nothing to lay out
+/// (a fill, an extrusion) declares no layout block at all.
 fn line_layout(role: LayerRole) -> Option<serde_json::Value> {
     match role {
-        LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => {
-            Some(serde_json::json!({ "line-join": LINE_JOIN }))
-        }
+        LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => Some(serde_json::json!({
+            "line-cap": LINE_CAP,
+            "line-join": LINE_JOIN,
+        })),
         _ => None,
     }
 }
 
-/// How the segments of a published line layer are joined: the MapLibre
-/// `line-join` value that rounds a corner.
+/// How the segments of a published line layer are joined and how its ends are
+/// drawn: the MapLibre `line-join` and `line-cap` values that round a corner
+/// and an end.
 const LINE_JOIN: &str = "round";
+const LINE_CAP: &str = "round";
 
-/// How wide a label's halo is drawn, and how large its text is set, in style
-/// pixels.
+/// How much darker than the surface it bounds a published fill's OUTLINE is
+/// drawn, in [`Hsla`]'s percentage points.
+const OUTLINE_DARKEN: u8 = 4;
+
+/// The frame a published translation is measured in: the MAP, so a displaced
+/// shadow or surface stays where it belongs when the map is rotated or tilted,
+/// rather than sliding with the viewport.
+const TRANSLATE_ANCHOR: &str = "map";
+
+/// How far a bridge's shadow is feathered, and how far it is displaced from the
+/// alignment it lifts — in style pixels, `[x, y]` for the displacement.
+const SHADOW_BLUR: f64 = 2.0;
+const SHADOW_TRANSLATE: [f64; 2] = [0.0, 1.0];
+
+/// How opaque a bridge's shadow is drawn, and how opaque the alignment carried
+/// UNDER the ground is: the shadow is what lifts the bridge off what it
+/// crosses, and a tunnel is seen through what covers it.
+const SHADOW_OPACITY: f64 = 0.3;
+const TUNNEL_OPACITY: f64 = 0.6;
+
+/// How opaque a published line layer is drawn, where its own definition states
+/// it, and `None` for a layer drawn fully opaque — which states no opacity at
+/// all.
+fn line_opacity(spec: &StyleLayerSpec) -> Option<f64> {
+    if spec.role == LayerRole::Shadow {
+        return Some(SHADOW_OPACITY);
+    }
+    (style_layers::is_network(spec)
+        && style_layers::grade(spec) == style_layers::LayerGrade::Tunnel)
+        .then_some(TUNNEL_OPACITY)
+}
+
+/// How wide a label's halo is drawn, how far it is feathered, and how large its
+/// text is set, in style pixels.
 const LABEL_HALO_WIDTH: f64 = 1.0;
+const LABEL_HALO_BLUR: f64 = 0.5;
 const LABEL_TEXT_SIZE: u32 = 12;
+
+/// How a published label is SET: the tracking between its letters in ems, the
+/// leading between its lines as a multiple of the text size, the width it wraps
+/// at in ems, and the space kept clear around it in style pixels.
+const LABEL_LETTER_SPACING: f64 = 0.05;
+const LABEL_LINE_HEIGHT: f64 = 1.2;
+const LABEL_MAX_WIDTH: f64 = 10.0;
+const LABEL_PADDING: f64 = 2.0;
+
+/// How an administrative name is set: in capitals, which is the one text
+/// transform the published release states.
+const ADMIN_TEXT_TRANSFORM: &str = "uppercase";
+
+/// How an icon-bearing symbol is PLACED: the icon sits on the feature with its
+/// label under it, and keeps its upright orientation when the map is rotated.
+const ICON_ANCHOR: &str = "bottom";
+const ICON_ROTATION_ALIGNMENT: &str = "viewport";
+const ICON_TEXT_ANCHOR: &str = "top";
+const ICON_TEXT_OFFSET: [f64; 2] = [0.0, 0.8];
 
 /// The features a layer selects, as a published style states a filter: an
 /// `all`-rooted list of CLAUSES, each a complete expression, so a renderer that
@@ -924,10 +1056,11 @@ const LABEL_TEXT_SIZE: u32 = 12;
 /// The clauses, in this order:
 ///
 /// * what the layer draws. A layer that draws a feature CLASS selects it on the
-///   class attribute the tiles carry, as a `match` over that attribute with its
-///   value list and its true/false arms — the form that states a set of values
-///   rather than a single comparison; a symbol layer places the point features
-///   of its tile layer, so it selects them on their role;
+///   class attribute the tiles carry, in the operator form a published filter
+///   states that selection with ([`selects`]): an `==` comparison against the
+///   one class it draws, and a `match` over the value list where it draws
+///   several; a symbol layer places the point features of its tile layer, so it
+///   selects them on their role;
 /// * the GRADE of a network layer: the alignment carried under the ground
 ///   requires the tunnel attribute, the one over it the bridge attribute, and
 ///   the one on it requires neither, so the three layers of one network draw
@@ -953,21 +1086,12 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
     };
     let mut clauses: Vec<serde_json::Value> = vec![serde_json::json!("all")];
     if spec.role.is_symbol() {
-        clauses.push(serde_json::json!([
-            "match",
-            ["get", ROLE_ATTRIBUTE],
-            [role],
-            true,
-            false
-        ]));
+        clauses.push(selects(ROLE_ATTRIBUTE, &[role]));
     } else {
-        clauses.push(serde_json::json!([
-            "match",
-            ["get", KIND_ATTRIBUTE],
-            style_layers::feature_kinds(spec),
-            true,
-            false
-        ]));
+        clauses.push(selects(
+            KIND_ATTRIBUTE,
+            &style_layers::feature_kinds(spec),
+        ));
     }
     if !spec.role.is_symbol() && style_layers::is_network(spec) {
         match style_layers::grade(spec) {
@@ -1021,6 +1145,23 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
     serde_json::Value::Array(clauses)
 }
 
+/// The clause that selects the features whose `attribute` is one of `values`,
+/// in the operator form a published filter states it with: an `==` COMPARISON
+/// against the one value where there is one, and a `match` over the value list
+/// where the layer draws several classes at once.
+///
+/// The two forms select the same features, but they are not interchangeable to
+/// a reader of the document: the comparison names the value as the scalar it
+/// is, where the match wraps it in a list and carries the two arms a match
+/// needs. A published layer therefore states the simpler form wherever it
+/// applies, and so does this one.
+fn selects(attribute: &str, values: &[&str]) -> serde_json::Value {
+    match values {
+        [only] => serde_json::json!(["==", ["get", attribute], only]),
+        _ => serde_json::json!(["match", ["get", attribute], values, true, false]),
+    }
+}
+
 /// The palette entry a style layer is painted from, and how its role shades it.
 ///
 /// WHICH entry is decided by the TILE LAYER the style layer reads — the data
@@ -1049,29 +1190,22 @@ fn layer_color(palette: &Palette, spec: &StyleLayerSpec) -> Hsla {
     };
     match spec.role {
         LayerRole::Casing => base.darker(CASING_DARKEN),
-        LayerRole::Shadow => base.darker(2 * CASING_DARKEN).with_alpha(SHADOW_ALPHA),
+        // A shadow is darker still; how far it is seen THROUGH is its own
+        // opacity property rather than part of its colour.
+        LayerRole::Shadow => base.darker(2 * CASING_DARKEN),
         LayerRole::Shading => base.with_alpha(SHADING_ALPHA),
         _ => base,
     }
 }
 
 /// How many percentage points darker than the way it outlines a casing is
-/// painted, how opaque a bridge shadow is, and how opaque shading drawn over
-/// the ground is — in [`Hsla`]'s thousandths.
+/// painted, and how opaque shading drawn over the ground is — in [`Hsla`]'s
+/// thousandths.
 const CASING_DARKEN: u8 = 8;
-const SHADOW_ALPHA: u16 = 300;
 const SHADING_ALPHA: u16 = 400;
 
 /// How wide a line layer draws, as the zoom interpolation a published style
 /// states it with.
-///
-/// The ramp is a property of the STYLE's zoom range rather than of the layer's
-/// own lowest zoom: a published document states the layer's catalog width from
-/// [`WIDTH_RAMP_ZOOM`], where the basemap reaches street detail, half again as
-/// much at the top zoom its vector tiles are published at, and
-/// [`WIDTH_ZOOM_FACTOR`] times it at [`STYLE_MAX_ZOOM`], the highest zoom the
-/// style is drawn at. The stops therefore ASCEND for every layer whatever zoom
-/// it comes in at.
 ///
 /// Contour lines are the one family whose width a request knob sets: the
 /// density asked for is how densely the available lines are rendered.
@@ -1085,30 +1219,56 @@ fn line_width_value(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json
     } else {
         style_layers::line_width(spec)
     };
-    serde_json::json!([
-        "interpolate",
-        ["linear"],
-        ["zoom"],
-        WIDTH_RAMP_ZOOM,
-        width,
-        VECTOR_MAX_ZOOM,
-        width * WIDTH_DETAIL_FACTOR,
-        STYLE_MAX_ZOOM,
-        width * WIDTH_ZOOM_FACTOR,
-    ])
+    width_ramp(width, spec.min_zoom)
 }
 
-/// The zoom a published style states a line layer's catalog width at, and the
-/// highest zoom such a style is drawn at — both properties of the published
-/// style's own zoom range, read from the style documents the Maps
-/// style-descriptor endpoint publishes.
-const WIDTH_RAMP_ZOOM: u32 = 15;
-const STYLE_MAX_ZOOM: u32 = 20;
+/// A line width as the zoom interpolation a published style states it with:
+/// `width` at the layer's own lowest zoom, growing to [`WIDTH_ZOOM_FACTOR`]
+/// times it at [`STYLE_MAX_ZOOM`], the highest zoom the style is drawn at.
+///
+/// The ramp carries a stop at EVERY integer zoom of that span, because that is
+/// what a published ramp is: a client interpolates between the stops it was
+/// given and holds the last one from there on, so a ramp that stops short of
+/// the style's top zoom draws every line below its published width over the
+/// zooms a reader is most likely to be at. Each stop is rounded to
+/// [`WIDTH_PRECISION`] decimals, so a published width is a figure rather than
+/// the nearest binary fraction to one.
+fn width_ramp(width: f64, min_zoom: u32) -> serde_json::Value {
+    let mut ramp = vec![
+        serde_json::json!("interpolate"),
+        serde_json::json!(["linear"]),
+        serde_json::json!(["zoom"]),
+    ];
+    // A layer that came in at the top of the range itself would have no span
+    // to grow over, and states the one stop it is drawn at.
+    let top = STYLE_MAX_ZOOM.max(min_zoom);
+    let span = f64::from(top - min_zoom).max(1.0);
+    for zoom in min_zoom..=top {
+        let grown = width
+            * (1.0 + (WIDTH_ZOOM_FACTOR - 1.0) * f64::from(zoom.saturating_sub(min_zoom)) / span);
+        ramp.push(zoom_literal(f64::from(zoom)));
+        ramp.push(serde_json::json!(round_to(grown, WIDTH_PRECISION)));
+    }
+    serde_json::Value::Array(ramp)
+}
 
-/// How much wider a line is drawn at the top zoom its tiles are published at,
-/// and at the top of the style's zoom range, than at the zoom its width is
-/// stated for.
-const WIDTH_DETAIL_FACTOR: f64 = 1.5;
+/// `value` rounded to `decimals` decimal places.
+fn round_to(value: f64, decimals: u32) -> f64 {
+    let scale = 10_f64.powi(decimals as i32);
+    (value * scale).round() / scale
+}
+
+/// How many decimals a published width is stated to.
+const WIDTH_PRECISION: u32 = 2;
+
+/// The highest zoom a published style is drawn at — a property of the published
+/// style's own zoom range, read from the style documents the Maps
+/// style-descriptor endpoint publishes — and the top of every one of its zoom
+/// ramps.
+pub const STYLE_MAX_ZOOM: u32 = 20;
+
+/// How much wider a line is drawn at the top of the style's zoom range than at
+/// the zoom the layer comes in at.
 const WIDTH_ZOOM_FACTOR: f64 = 2.0;
 
 /// How far apart point-of-interest labels are placed, in style pixels, for one

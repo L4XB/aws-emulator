@@ -17,10 +17,12 @@
 //!   switches it on ([`LayerGate`]) and the lowest zoom it is drawn at are
 //!   catalog data, one entry per published layer;
 //! * everything else is DERIVED from those — the MapLibre layer type, the
-//!   geometry it filters to, which palette entry paints it, how wide its lines
-//!   are and which sprite icon it anchors — so a layer added here needs no
-//!   serializer change, and two layers of one family can never be painted from
-//!   two different rules.
+//!   geometry it filters to, which palette entry paints it, the zoom it is
+//!   drawn UP TO ([`max_zoom`]), how wide its strokes are ([`way_width`],
+//!   [`line_width`], [`line_gap_width`]), the dash pattern it is broken with
+//!   ([`line_dash`]) and which sprite icon it anchors — so a layer added here
+//!   needs no serializer change, and two layers of one family can never be
+//!   painted from two different rules.
 //!
 //! Source for the layer IDs: the style documents the Maps style-descriptor
 //! endpoint publishes for the `Standard`, `Monochrome` and `Hybrid` map styles,
@@ -157,9 +159,13 @@ pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     layer("landuse_runway", LANDUSE_LAYER, Area, Always, 11),
     layer("landuse_public-complex", LANDUSE_LAYER, Area, Always, 12),
     layer("landuse_public-complex-above", LANDUSE_LAYER, Area, Always, 14),
-    layer("poi_landuse_park_lowzoom", LANDUSE_LAYER, Area, Always, 4),
-    layer("poi_landuse_park", LANDUSE_LAYER, Area, Always, 10),
-    layer("poi_landuse_public_complex", LANDUSE_LAYER, Area, Always, 12),
+    // The park and complex NAMES: a `poi_` layer places a point of interest,
+    // which is a symbol drawn on the point feature of its tile layer rather
+    // than a surface of its own — the land-use surfaces above are what colour
+    // the ground under them.
+    layer("poi_landuse_park_lowzoom", LANDUSE_LAYER, Label, Always, 4),
+    layer("poi_landuse_park", LANDUSE_LAYER, Label, Always, 10),
+    layer("poi_landuse_public_complex", LANDUSE_LAYER, Label, Always, 12),
     // Terrain, which is only in the tiles when the request asked for it.
     layer("hillshade", HILLSHADE_TILE_LAYER, Shading, Always, 0),
     layer("contour_lines", CONTOUR_TILE_LAYER, Way, Always, 9),
@@ -171,11 +177,14 @@ pub const BASEMAP_LAYERS: &[StyleLayerSpec] = &[
     layer("water_pier-line", WATER_LAYER, Way, Always, 14),
     // Rail and ferry.
     layer("rail_road", ROAD_LAYER, Way, Always, 8),
-    layer("rail_tie", ROAD_LAYER, Way, Always, 12),
+    // The TIES of a railway are street-level ornament rather than the track
+    // itself: the published release draws them from the zoom it draws the
+    // serviced ways at ([`TIE_DETAIL_ZOOM`]), whichever grade carries them.
+    layer("rail_tie", ROAD_LAYER, Way, Always, TIE_DETAIL_ZOOM),
     layer("rail_tunnel", ROAD_LAYER, Way, Always, 12),
-    layer("rail_tie_tunnel", ROAD_LAYER, Way, Always, 12),
+    layer("rail_tie_tunnel", ROAD_LAYER, Way, Always, TIE_DETAIL_ZOOM),
     layer("rail_bridge", ROAD_LAYER, Way, Always, 12),
-    layer("rail_tie_bridge", ROAD_LAYER, Way, Always, 12),
+    layer("rail_tie_bridge", ROAD_LAYER, Way, Always, TIE_DETAIL_ZOOM),
     layer("ferry_line", ROAD_LAYER, Way, Always, 7),
     // Tunnels: the network under the ground, drawn before the surface.
     layer("tunnel_motorway-trunk-casing", ROAD_LAYER, Casing, Always, 12),
@@ -934,14 +943,105 @@ pub fn fallback_icon(spec: &StyleLayerSpec) -> &'static str {
     }
 }
 
-/// How wide, in style pixels, a line layer draws at its lowest zoom.
+/// The zoom the published release STOPS drawing a layer at, where the layer's
+/// own definition bounds it — and `None` for a layer drawn to the top of the
+/// style's zoom range, which states no `maxzoom` at all.
 ///
-/// The width is the GRADE of the way the layer draws, which the layer's id
-/// states: a motorway is drawn wider than a service road at the same zoom. A
-/// casing adds [`CASING_MARGIN`] on each side, which is what makes it an
-/// outline, and a shadow adds that again.
-pub fn line_width(spec: &StyleLayerSpec) -> f64 {
-    let grade = if spec.id.contains("motorway") || spec.id.contains("trunk") {
+/// A published layer is bounded exactly where the release declares a MORE
+/// DETAILED drawing of the same data, so the two never draw at once:
+///
+/// * a `_lowzoom` band is the coarse drawing of a family whose full-detail
+///   sibling carries the same id without that suffix, so it stops where that
+///   sibling comes in;
+/// * a generalized LAND COVER surface ([`GENERALIZED_LAND_COVER`]) is the
+///   drawing the detailed land-use surfaces supersede, so it stops where those
+///   come in ([`DETAILED_LAND_USE_ZOOM`]).
+pub fn max_zoom(spec: &StyleLayerSpec) -> Option<u32> {
+    if let Some(detailed) = spec.id.strip_suffix(LOW_ZOOM_SUFFIX) {
+        return BASEMAP_LAYERS
+            .iter()
+            .find(|candidate| candidate.id == detailed)
+            .map(|sibling| sibling.min_zoom);
+    }
+    if spec.source_layer != LANDUSE_LAYER {
+        return None;
+    }
+    let kinds = feature_kinds(spec);
+    GENERALIZED_LAND_COVER
+        .iter()
+        .any(|cover| kinds.contains(cover))
+        .then_some(DETAILED_LAND_USE_ZOOM)
+}
+
+/// The id suffix a coarse zoom band carries; the id without it is the
+/// full-detail sibling that supersedes it.
+const LOW_ZOOM_SUFFIX: &str = "_lowzoom";
+
+/// The land-cover classes the published release draws only until the detailed
+/// land-use surfaces take over: the broad arid and built-up cover a tile
+/// carries at every zoom, which the complexes, the parks and the runways
+/// replace once they arrive.
+const GENERALIZED_LAND_COVER: &[&str] = &["desert", "urban"];
+
+/// The zoom the DETAILED land-use surfaces come in at — the lowest zoom of the
+/// public-complex surfaces in the catalogue above — which is where the
+/// generalized cover above stops.
+const DETAILED_LAND_USE_ZOOM: u32 = 12;
+
+/// The zoom the published release draws a railway's TIES from, which is the
+/// zoom it draws the serviced ways of a network at: the ties are an ornament of
+/// the track, not the track.
+const TIE_DETAIL_ZOOM: u32 = 14;
+
+/// The DASH PATTERN a published line layer draws its stroke with — the
+/// `line-dasharray` of the families the release draws as a broken line — and
+/// `None` for the layers it draws as one continuous stroke.
+///
+/// A dash is part of what the layer MEANS, so it belongs to the layer rather
+/// than to the renderer: the ties of a railway are the sleepers across its
+/// track, and the alternative alignment a political view recognises is drawn
+/// broken so a reader can tell it from the de-facto line it replaces (the mask
+/// that HIDES that line is not itself a boundary, so it stays continuous). A
+/// path is the one carriageway class drawn broken, which is how a published
+/// basemap separates it from a road.
+///
+/// Source: the style documents the Maps style-descriptor endpoint publishes,
+/// the same catalog the layer ids above are read from.
+pub fn line_dash(spec: &StyleLayerSpec) -> Option<&'static [f64]> {
+    if spec.role != LayerRole::Way {
+        return None;
+    }
+    if spec.id.contains(TIE_WORD) {
+        return Some(TIE_DASH);
+    }
+    if is_disputed(spec) && !is_mask(spec) {
+        return Some(DISPUTED_DASH);
+    }
+    feature_kinds(spec)
+        .contains(&PATH_KIND)
+        .then_some(PATH_DASH)
+}
+
+/// The id word a tie layer carries, and the class a path layer draws.
+const TIE_WORD: &str = "_tie";
+const PATH_KIND: &str = "path";
+
+/// The published dash patterns, in the `[dash, gap]` style-pixel units
+/// MapLibre states them in: the short sleepers of a railway, the long dashes of
+/// a disputed alignment, and the even dashes of a path.
+const TIE_DASH: &[f64] = &[0.2, 2.0];
+const DISPUTED_DASH: &[f64] = &[3.0, 2.0];
+const PATH_DASH: &[f64] = &[1.0, 1.5];
+
+/// How wide, in style pixels, the WAY a line layer draws or outlines is at the
+/// layer's lowest zoom.
+///
+/// The width is the GRADE of that way, which the layer's id states: a motorway
+/// is drawn wider than a service road at the same zoom. Every layer of one
+/// alignment — the way, its casing, its shadow — is sized from this one
+/// reading, so the three cannot drift apart.
+pub fn way_width(spec: &StyleLayerSpec) -> f64 {
+    if spec.id.contains("motorway") || spec.id.contains("trunk") {
         2.0
     } else if spec.id.contains("primary") {
         1.6
@@ -949,16 +1049,35 @@ pub fn line_width(spec: &StyleLayerSpec) -> f64 {
         1.3
     } else if spec.id.contains("service") || spec.id.contains("path") {
         0.8
-    } else if spec.id.contains("_tie") || spec.id.contains("waterway") {
+    } else if spec.id.contains(TIE_WORD) || spec.id.contains("waterway") {
         0.6
     } else {
         1.0
-    };
-    match spec.role {
-        LayerRole::Casing => grade + CASING_MARGIN,
-        LayerRole::Shadow => grade + 2.0 * CASING_MARGIN,
-        _ => grade,
     }
+}
+
+/// How wide, in style pixels, the STROKE this layer paints is at its lowest
+/// zoom — which is not the width of the way for the two layers that outline
+/// one:
+///
+/// * a CASING is published as the margin drawn on either side of a gap the
+///   width of the way ([`line_gap_width`]), which is what makes it an outline
+///   rather than a second, wider carriageway drawn under the first;
+/// * a SHADOW is drawn as one wide stroke under both, so its width covers the
+///   way, both casing margins and the [`SHADOW_SPREAD`] it reaches beyond them.
+pub fn line_width(spec: &StyleLayerSpec) -> f64 {
+    match spec.role {
+        LayerRole::Casing => CASING_MARGIN,
+        LayerRole::Shadow => way_width(spec) + 2.0 * (CASING_MARGIN + SHADOW_SPREAD),
+        _ => way_width(spec),
+    }
+}
+
+/// The GAP a line layer leaves between its two strokes, where the published
+/// layer declares one: the width of the way a casing outlines, and `None` for
+/// every layer that draws a single stroke.
+pub fn line_gap_width(spec: &StyleLayerSpec) -> Option<f64> {
+    (spec.role == LayerRole::Casing).then(|| way_width(spec))
 }
 
 /// Whether this layer draws the alternative boundary alignment a POLITICAL
@@ -984,5 +1103,7 @@ pub fn is_mask(spec: &StyleLayerSpec) -> bool {
 /// The id suffix a masking layer carries.
 const MASK_SUFFIX: &str = "-mask";
 
-/// How much wider than the way it outlines a casing is drawn.
+/// How much wider than the way it outlines a casing is drawn, and how far
+/// beyond the casing a bridge's shadow reaches.
 const CASING_MARGIN: f64 = 2.0;
+const SHADOW_SPREAD: f64 = 1.0;

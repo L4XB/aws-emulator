@@ -18,8 +18,14 @@
 //! * the layer list is the published style's own: every catalogue entry whose
 //!   tiles carry its tile layer is declared, with a unique id, the source it
 //!   reads, the geometry it filters to and paint properties of its type;
-//! * a casing outlines the way above it (darker and wider) and a shadow lifts a
-//!   bridge off what it crosses (wider still and translucent);
+//! * a casing outlines the way above it (darker, around a gap the width of the
+//!   way) and a shadow lifts a bridge off what it crosses (wider still,
+//!   softened, displaced and seen through);
+//! * a layer the release draws only up to a zoom states that zoom, a layer it
+//!   draws broken states its dash pattern, and every layer states the whole
+//!   property set its role needs;
+//! * the advertised sprite base addresses the endpoint that served the
+//!   descriptor, in the path form the model binds `GetSprites` at;
 //! * the virtual-variant entry is part of the document whether or not a variant
 //!   is in effect, and the light block belongs to the style, not to the scheme.
 
@@ -27,13 +33,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_geomaps_mapsservice::state::boundaries::supported_views;
 use service_com_amazonaws_geomaps_mapsservice::state::style_layers::{
-    LayerGate, LayerRole, StyleLayerSpec, BASEMAP_LAYERS,
+    self, LayerGate, LayerRole, StyleLayerSpec, BASEMAP_LAYERS,
 };
 use service_com_amazonaws_geomaps_mapsservice::state::{
-    attribution, ColorSchemeKind, Hsla, MapStyleKind, DATA_SUPPLIERS, OPAQUE,
+    assets, attribution, ColorSchemeKind, Hsla, MapStyleKind, ADMIN_LAYER, DATA_SUPPLIERS, OPAQUE,
 };
 
-use crate::map_assets::{assert_ok, body_text, Emulator};
+use crate::map_assets::{
+    assert_ok, authorization_for, body_text, path_of, Emulator, HOST, SERVED_AT, SIGNING_REGION,
+};
 
 /// One published style, as the case name and the descriptor path addressing it.
 fn style_cases() -> Vec<(String, String)> {
@@ -502,8 +510,9 @@ async fn the_document_declares_the_published_layer_catalogue() {
 }
 
 /// A casing outlines the carriageway above it and a shadow lifts a bridge off
-/// what it crosses: the casing is darker and wider than the way it outlines, and
-/// the shadow is wider still and translucent.
+/// what it crosses: the casing is the darker margin drawn on either side of a
+/// gap the width of the way, so its outer extent is wider than the way, and the
+/// shadow is wider still, softened, displaced and translucent.
 #[tokio::test]
 async fn a_casing_outlines_the_way_above_it() {
     let emulator = Emulator::new();
@@ -541,12 +550,13 @@ async fn a_casing_outlines_the_way_above_it() {
         })
         .collect();
 
-    // The width a line layer comes in at: the first stop of its interpolation.
-    let entry_width = |layer: &serde_json::Value, case: &str| {
-        layer["paint"]["line-width"][4].as_f64().unwrap_or_else(|| {
+    // The first stop of one of a line layer's width interpolations: the width
+    // the layer comes in at.
+    let entry = |layer: &serde_json::Value, property: &str, case: &str| {
+        layer["paint"][property][4].as_f64().unwrap_or_else(|| {
             panic!(
-                "case {case:?}: a line layer's width is a zoom interpolation, got {}",
-                layer["paint"]["line-width"]
+                "case {case:?}: a line layer's {property} is a zoom interpolation, got {}",
+                layer["paint"][property]
             )
         })
     };
@@ -563,7 +573,17 @@ async fn a_casing_outlines_the_way_above_it() {
         let casing = by_id
             .get(casing_id)
             .unwrap_or_else(|| panic!("case {casing_id:?}: the casing must be declared"));
-        let (way_width, casing_width) = (entry_width(way, way_id), entry_width(casing, casing_id));
+        let way_width = entry(way, "line-width", way_id);
+        // The casing leaves a gap the width of the way it outlines and paints
+        // its margin on either side of it, so what it covers is the gap plus
+        // both margins.
+        let gap = entry(casing, "line-gap-width", casing_id);
+        let margin = entry(casing, "line-width", casing_id);
+        assert!(
+            (gap - way_width).abs() < 1e-9,
+            "case {casing_id:?}: expected a gap the width of the way ({way_width}), got {gap}"
+        );
+        let casing_width = gap + 2.0 * margin;
         assert!(
             casing_width > way_width,
             "case {casing_id:?}: expected a casing wider than {way_width}, got {casing_width}"
@@ -590,15 +610,35 @@ async fn a_casing_outlines_the_way_above_it() {
         let shadow = by_id
             .get(shadow_id)
             .unwrap_or_else(|| panic!("case {shadow_id:?}: the shadow must be declared"));
-        let shadow_width = entry_width(shadow, shadow_id);
+        let shadow_width = entry(shadow, "line-width", shadow_id);
         assert!(
             shadow_width > casing_width,
             "case {shadow_id:?}: expected a shadow wider than {casing_width}, got {shadow_width}"
         );
-        let (_, _, _, shadow_alpha) = colour(shadow, shadow_id);
+        // What makes it a shadow: seen through, softened and displaced, in the
+        // map's own frame.
+        let opacity = shadow["paint"]["line-opacity"].as_f64().unwrap_or(1.0);
         assert!(
-            shadow_alpha < OPAQUE,
-            "case {shadow_id:?}: a shadow is translucent, got alpha {shadow_alpha}"
+            opacity < 1.0,
+            "case {shadow_id:?}: a shadow is translucent, got opacity {opacity}"
+        );
+        assert!(
+            shadow["paint"]["line-blur"].as_f64().unwrap_or_default() > 0.0,
+            "case {shadow_id:?}: a shadow is softened, got {}",
+            shadow["paint"]
+        );
+        assert_eq!(
+            shadow["paint"]["line-translate-anchor"].as_str(),
+            Some("map"),
+            "case {shadow_id:?}: a shadow is displaced in the map's frame, got {}",
+            shadow["paint"]
+        );
+        assert!(
+            shadow["paint"]["line-translate"]
+                .as_array()
+                .is_some_and(|offset| offset.len() == 2),
+            "case {shadow_id:?}: a shadow states how far it is displaced, got {}",
+            shadow["paint"]
         );
     }
 }
@@ -847,8 +887,11 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
     ]);
     let line = serde_json::json!(["==", ["geometry-type"], "LineString"]);
     let polygon = serde_json::json!(["==", ["geometry-type"], "Polygon"]);
-    let class = |attribute: &str, values: &[&str]| {
-        serde_json::json!(["match", ["get", attribute], values, true, false])
+    let class = |attribute: &str, values: &[&str]| match values {
+        // A published filter states a single class as a comparison and a class
+        // LIST as a match.
+        [only] => serde_json::json!(["==", ["get", attribute], only]),
+        _ => serde_json::json!(["match", ["get", attribute], values, true, false]),
     };
 
     // Row = (layer, the whole filter the rule states for it): the three grades
@@ -968,15 +1011,15 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
     );
 }
 
-/// A line layer's width ramp is stated over the published style's own zoom
-/// range rather than over the layer's lowest zoom: the catalog width at the
-/// zoom the basemap reaches street detail, half again as much at the top zoom
-/// its tiles are published at, and twice it at the top of the style's range.
+/// A line layer's width ramp runs over the published style's own zoom range:
+/// it states the layer's catalog width at the zoom the layer comes in at, a
+/// stop at EVERY integer zoom from there on, and twice that width at the top of
+/// the style's range — so a client never has to hold a stop short of the top
+/// zoom, and never reads a width that is a binary fraction of a figure.
 #[tokio::test]
 async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
     let emulator = Emulator::new();
-    // The zooms every published line layer states a width at.
-    let zooms = [15.0_f64, 17.0, 20.0];
+    let top = f64::from(assets::STYLE_MAX_ZOOM);
     let mut checked = 0_u32;
     for (case, path) in style_cases() {
         // Every knob that adds a line family, so the contour and traffic
@@ -988,44 +1031,56 @@ async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
                 continue;
             }
             let id = layer["id"].as_str().unwrap_or_default();
-            let ramp = layer["paint"]["line-width"]
-                .as_array()
-                .cloned()
-                .unwrap_or_else(|| {
-                    panic!(
+            // The zoom the layer comes in at; a layer that states none is
+            // drawn from the bottom of the range.
+            let entry = layer["minzoom"].as_f64().unwrap_or(0.0);
+            for property in ["line-width", "line-gap-width"] {
+                let Some(ramp) = layer["paint"][property].as_array().cloned() else {
+                    // Only a casing declares a gap; every line layer declares
+                    // a width.
+                    assert_ne!(
+                        property, "line-width",
                         "case {case:?}: layer {id} must state its width as an interpolation, got {}",
-                        layer["paint"]["line-width"]
-                    )
-                });
-            let stops: Vec<(f64, f64)> = ramp[3..]
-                .chunks(2)
-                .filter_map(|pair| Some((pair[0].as_f64()?, pair.get(1)?.as_f64()?)))
-                .collect();
-            let base = stops.first().map(|stop| stop.1).unwrap_or_default();
-            assert!(
-                base > 0.0,
-                "case {case:?}: layer {id} must be drawn wider than nothing, got {}",
-                layer["paint"]["line-width"]
-            );
-            let expected = [
-                (zooms[0], base),
-                (zooms[1], base * 1.5),
-                (zooms[2], base * 2.0),
-            ];
-            assert_eq!(
-                stops.len(),
-                expected.len(),
-                "case {case:?}: layer {id} must state one width per zoom of the range, got {}",
-                layer["paint"]["line-width"]
-            );
-            for (stop, (zoom, width)) in stops.iter().zip(expected) {
+                        layer["paint"][property]
+                    );
+                    continue;
+                };
+                let stops: Vec<(f64, f64)> = ramp[3..]
+                    .chunks(2)
+                    .filter_map(|pair| Some((pair[0].as_f64()?, pair.get(1)?.as_f64()?)))
+                    .collect();
+                let base = stops.first().map(|stop| stop.1).unwrap_or_default();
                 assert!(
-                    (stop.0 - zoom).abs() < f64::EPSILON && (stop.1 - width).abs() < 1e-9,
-                    "case {case:?}: layer {id} must be {width} wide at zoom {zoom}, got {}",
-                    layer["paint"]["line-width"]
+                    base > 0.0,
+                    "case {case:?}: layer {id} must be drawn wider than nothing, got {}",
+                    layer["paint"][property]
                 );
+                // One stop per integer zoom, from the layer's own entry zoom to
+                // the top of the style's range.
+                let zooms: Vec<f64> = stops.iter().map(|stop| stop.0).collect();
+                let expected: Vec<f64> = (entry as u32..=assets::STYLE_MAX_ZOOM)
+                    .map(f64::from)
+                    .collect();
+                assert_eq!(
+                    zooms, expected,
+                    "case {case:?}: layer {id}'s {property} must state a stop at every zoom from \
+                     {entry} to {top}, got {}",
+                    layer["paint"][property]
+                );
+                for (zoom, width) in &stops {
+                    // Linear in the zoom, from the catalog width at the entry
+                    // zoom to twice it at the top of the range, and stated to
+                    // two decimals.
+                    let span = (top - entry).max(1.0);
+                    let want = ((base * (1.0 + (zoom - entry) / span)) * 100.0).round() / 100.0;
+                    assert!(
+                        (width - want).abs() < 1e-9,
+                        "case {case:?}: layer {id}'s {property} must be {want} at zoom {zoom}, \
+                         got {width}"
+                    );
+                }
+                checked += 1;
             }
-            checked += 1;
         }
     }
     assert!(
@@ -1125,4 +1180,465 @@ async fn a_railway_is_painted_from_its_own_track_colour() {
         checked >= published.len(),
         "the rule must be checked on every style that declares a railway, checked {checked}"
     );
+}
+
+/// A layer the published release draws only up to a zoom states that zoom as
+/// its own `maxzoom`, and no other layer states one.
+///
+/// A layer is bounded exactly where the release declares a more detailed
+/// drawing of the same data: a coarse `_lowzoom` band stops where its
+/// full-detail sibling comes in, and the generalized land cover stops where the
+/// detailed land-use surfaces arrive. The rows below are read from the
+/// catalogue itself — the sibling's own entry zoom — rather than written out,
+/// so a band added to the catalogue is covered here too.
+#[tokio::test]
+async fn a_published_layer_is_bounded_where_its_detailed_drawing_takes_over() {
+    let emulator = Emulator::new();
+    // The generalized land-cover classes the detailed land-use surfaces
+    // supersede, and the zoom those surfaces come in at. Source: the style
+    // documents the Maps style-descriptor endpoint publishes (the same catalog
+    // the layer ids are read from).
+    let generalized_cover = ["landuse_desert", "landuse_urban"];
+    let detailed_land_use_zoom = 12_u64;
+    // What each catalogue entry must report, derived from the catalogue.
+    let entry_zoom = |id: &str| {
+        BASEMAP_LAYERS
+            .iter()
+            .find(|spec| spec.id == id)
+            .map(|spec| u64::from(spec.min_zoom))
+    };
+    let expected = |spec: &StyleLayerSpec| -> Option<u64> {
+        if let Some(detailed) = spec.id.strip_suffix("_lowzoom") {
+            return entry_zoom(detailed);
+        }
+        generalized_cover
+            .contains(&spec.id)
+            .then_some(detailed_land_use_zoom)
+    };
+    // Every knob that switches a family on, so the whole catalogue is checked.
+    let query = "traffic=All&terrain=Hillshade&contour-density=High\
+                 &travel-modes=Truck&travel-modes=Transit&buildings=Buildings3D&political-view=IND";
+    let mut bounded = 0_u32;
+
+    for style in [MapStyleKind::Standard, MapStyleKind::Monochrome] {
+        for scheme in ColorSchemeKind::ALL {
+            let case = format!("{}/{}?{query}", style.as_wire(), scheme.as_wire());
+            let document = document(
+                &emulator,
+                &case,
+                &format!(
+                    "/v2/styles/{}/descriptor?color-scheme={}&{query}",
+                    style.as_wire(),
+                    scheme.as_wire()
+                ),
+            )
+            .await;
+            let by_id: BTreeMap<String, serde_json::Value> = document["layers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|layer| {
+                    layer["id"]
+                        .as_str()
+                        .map(|id| (id.to_string(), layer.clone()))
+                })
+                .collect();
+            for spec in BASEMAP_LAYERS {
+                let Some(layer) = by_id.get(spec.id) else {
+                    continue;
+                };
+                let want = expected(spec);
+                assert_eq!(
+                    layer["maxzoom"].as_u64(),
+                    want,
+                    "case {case:?}: layer {} must report maxzoom {want:?}, got {}",
+                    spec.id,
+                    layer["maxzoom"]
+                );
+                if let Some(max_zoom) = want {
+                    bounded += 1;
+                    assert!(
+                        u64::from(spec.min_zoom) < max_zoom,
+                        "case {case:?}: layer {} is drawn between its bounds, got {} to {max_zoom}",
+                        spec.id,
+                        spec.min_zoom
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        bounded > 0,
+        "the published bands and generalized cover must be checked, checked {bounded}"
+    );
+}
+
+/// A line layer the published release draws as a BROKEN stroke states the
+/// pattern it is broken with, and a layer drawn as one continuous stroke states
+/// none.
+///
+/// The rows span the three dashed families — a railway's ties, the alternative
+/// alignment a political view recognises and a path — the mask that hides a
+/// replaced boundary rather than drawing one, and two continuous families, over
+/// every published style that carries vector layers.
+#[tokio::test]
+async fn a_broken_stroke_states_the_pattern_it_is_broken_with() {
+    let emulator = Emulator::new();
+    // Row = (layer, the dash pattern its published definition states, or None
+    // for a continuous stroke). Source: the style documents the Maps
+    // style-descriptor endpoint publishes.
+    let rows: [(&str, Option<&[f64]>); 10] = [
+        ("rail_tie", Some(&[0.2, 2.0])),
+        ("rail_tie_tunnel", Some(&[0.2, 2.0])),
+        ("rail_tie_bridge", Some(&[0.2, 2.0])),
+        ("admin_country-disputed", Some(&[3.0, 2.0])),
+        ("admin_region-disputed", Some(&[3.0, 2.0])),
+        ("road_path", Some(&[1.0, 1.5])),
+        ("bridge_path", Some(&[1.0, 1.5])),
+        // A mask hides the line a view replaces; it is not itself a boundary.
+        ("admin_country-disputed-mask", None),
+        ("road_minor", None),
+        ("admin_country", None),
+    ];
+    let mut checked = 0_u32;
+
+    for (case, path) in style_cases() {
+        let document = document(&emulator, &case, &path).await;
+        let by_id: BTreeMap<String, serde_json::Value> = document["layers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|layer| {
+                layer["id"]
+                    .as_str()
+                    .map(|id| (id.to_string(), layer.clone()))
+            })
+            .collect();
+        for (id, dash) in rows {
+            // A style whose tiles are imagery declares no vector layer at all.
+            let Some(layer) = by_id.get(id) else {
+                continue;
+            };
+            let served = layer["paint"]["line-dasharray"].clone();
+            match dash {
+                Some(pattern) => assert_eq!(
+                    served,
+                    serde_json::json!(pattern),
+                    "case {case:?}: layer {id} is drawn broken, so it must state {pattern:?}, got {served}"
+                ),
+                None => assert!(
+                    served.is_null(),
+                    "case {case:?}: layer {id} is drawn as one continuous stroke, got {served}"
+                ),
+            }
+            checked += 1;
+        }
+    }
+    assert!(
+        checked >= rows.len() as u32,
+        "every row must be checked on the documents that declare it, checked {checked}"
+    );
+}
+
+/// Every layer states the whole property set its ROLE needs, so a renderer
+/// never has to default one: how a stroke is capped and joined, the gap a
+/// casing leaves around the way it outlines, what makes a shadow a shadow, how
+/// a fill's edge is drawn, how a label is set, and how an icon is placed.
+#[tokio::test]
+async fn a_published_layer_states_the_properties_its_role_needs() {
+    let emulator = Emulator::new();
+    // The properties each role must declare, in the block that carries them.
+    let layout_of = |role: LayerRole| -> Vec<&'static str> {
+        match role {
+            LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => {
+                vec!["line-cap", "line-join"]
+            }
+            LayerRole::Label => vec![
+                "text-field",
+                "text-font",
+                "text-size",
+                "text-letter-spacing",
+                "text-line-height",
+                "text-max-width",
+                "text-padding",
+            ],
+            LayerRole::Icon => vec![
+                "text-field",
+                "text-font",
+                "text-size",
+                "text-letter-spacing",
+                "text-line-height",
+                "text-max-width",
+                "text-padding",
+                "icon-image",
+                "icon-anchor",
+                "icon-rotation-alignment",
+                "text-anchor",
+                "text-offset",
+            ],
+            LayerRole::Area | LayerRole::Shading | LayerRole::Extrusion => Vec::new(),
+        }
+    };
+    let paint_of = |role: LayerRole| -> Vec<&'static str> {
+        match role {
+            LayerRole::Area | LayerRole::Shading => {
+                vec!["fill-color", "fill-antialias", "fill-outline-color", "fill-translate-anchor"]
+            }
+            LayerRole::Extrusion => vec!["fill-extrusion-color", "fill-extrusion-height"],
+            LayerRole::Way => vec!["line-color", "line-width"],
+            LayerRole::Casing => vec!["line-color", "line-width", "line-gap-width"],
+            LayerRole::Shadow => vec![
+                "line-color",
+                "line-width",
+                "line-blur",
+                "line-opacity",
+                "line-translate",
+                "line-translate-anchor",
+            ],
+            LayerRole::Label | LayerRole::Icon => vec![
+                "text-color",
+                "text-halo-color",
+                "text-halo-width",
+                "text-halo-blur",
+            ],
+        }
+    };
+    // Every knob that switches a family on, so every role is covered.
+    let query = "traffic=All&terrain=Hillshade&contour-density=High\
+                 &travel-modes=Truck&travel-modes=Transit&buildings=Buildings3D";
+    let mut roles: BTreeSet<&'static str> = BTreeSet::new();
+
+    for style in [MapStyleKind::Standard, MapStyleKind::Monochrome] {
+        for scheme in ColorSchemeKind::ALL {
+            let case = format!("{}/{}?{query}", style.as_wire(), scheme.as_wire());
+            let document = document(
+                &emulator,
+                &case,
+                &format!(
+                    "/v2/styles/{}/descriptor?color-scheme={}&{query}",
+                    style.as_wire(),
+                    scheme.as_wire()
+                ),
+            )
+            .await;
+            let by_id: BTreeMap<String, serde_json::Value> = document["layers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|layer| {
+                    layer["id"]
+                        .as_str()
+                        .map(|id| (id.to_string(), layer.clone()))
+                })
+                .collect();
+            for spec in BASEMAP_LAYERS {
+                let Some(layer) = by_id.get(spec.id) else {
+                    continue;
+                };
+                roles.insert(spec.role.layer_type());
+                for (block, properties) in [
+                    ("layout", layout_of(spec.role)),
+                    ("paint", paint_of(spec.role)),
+                ] {
+                    for property in properties {
+                        assert!(
+                            !layer[block][property].is_null(),
+                            "case {case:?}: layer {} is a {:?} layer, so its {block} must state \
+                             {property}, got {}",
+                            spec.id,
+                            spec.role,
+                            layer[block]
+                        );
+                    }
+                }
+                // A fill's edge is smoothed, and every displacement is measured
+                // in the map's own frame.
+                if matches!(spec.role, LayerRole::Area | LayerRole::Shading) {
+                    assert_eq!(
+                        layer["paint"]["fill-antialias"].as_bool(),
+                        Some(true),
+                        "case {case:?}: layer {} must smooth its edge, got {}",
+                        spec.id,
+                        layer["paint"]
+                    );
+                    assert_eq!(
+                        layer["paint"]["fill-translate-anchor"].as_str(),
+                        Some("map"),
+                        "case {case:?}: layer {} is anchored to the map, got {}",
+                        spec.id,
+                        layer["paint"]
+                    );
+                }
+                // The alignment carried under the ground is seen through what
+                // covers it; the one on it and the one over it are not.
+                if style_layers::is_network(spec) && !spec.role.is_symbol() {
+                    let opacity = layer["paint"]["line-opacity"].as_f64();
+                    let is_tunnel =
+                        style_layers::grade(spec) == style_layers::LayerGrade::Tunnel;
+                    match (is_tunnel, spec.role) {
+                        (true, _) | (_, LayerRole::Shadow) => assert!(
+                            opacity.is_some_and(|value| value > 0.0 && value < 1.0),
+                            "case {case:?}: layer {} is drawn through, got {:?}",
+                            spec.id,
+                            layer["paint"]["line-opacity"]
+                        ),
+                        _ => assert!(
+                            opacity.is_none(),
+                            "case {case:?}: layer {} is drawn opaque, so it states no opacity, \
+                             got {:?}",
+                            spec.id,
+                            layer["paint"]["line-opacity"]
+                        ),
+                    }
+                }
+                // An administrative name is set in capitals; no other family
+                // transforms its text.
+                if spec.role.is_symbol() {
+                    let transform = layer["layout"]["text-transform"].as_str();
+                    let expected = (spec.source_layer == ADMIN_LAYER).then_some("uppercase");
+                    assert_eq!(
+                        transform, expected,
+                        "case {case:?}: layer {} must report text-transform {expected:?}, got {}",
+                        spec.id, layer["layout"]["text-transform"]
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        roles,
+        BTreeSet::from(["fill", "fill-extrusion", "line", "symbol"]),
+        "every published layer type must be exercised, got {roles:?}"
+    );
+}
+
+/// One row of [`the_sprite_base_addresses_the_endpoint_that_served_the_descriptor`]:
+/// the request's URI, its `Host`, the `x-forwarded-*` fields a front end put on
+/// it, and the root the answer's references must be rooted at.
+type SpriteAddressingCase = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    String,
+);
+
+/// The sprite base the document advertises addresses the ENDPOINT THAT SERVED
+/// IT, and names it in the path form the model binds `GetSprites` at
+/// (`/v2/styles/{Style}/{ColorScheme}/{Variant}/sprites/{FileName}`, with
+/// `FileName` matching `^sprites(@2x)?\.(png|json)$`) — so a client that
+/// fetched the style can fetch its icons from the same place it fetched the
+/// style.
+///
+/// The rows vary every authority signal a request can carry, because that is
+/// what decides the address announced: a caller that dialled an endpoint of the
+/// emulator's own is handed that very address, a caller that resolved a service
+/// hostname is handed the address this process is served at, and a caller
+/// behind a front end is handed the address that front end states it dialled.
+/// Each row's base is then FETCHED, with each file name the model admits, at
+/// the authority it names.
+#[tokio::test]
+async fn the_sprite_base_addresses_the_endpoint_that_served_the_descriptor() {
+    let emulator = Emulator::new();
+    let rows: [SpriteAddressingCase; 4] = [
+        (
+            "/v2/styles/Standard/descriptor?color-scheme=Dark",
+            "127.0.0.1:35699",
+            &[],
+            "https://127.0.0.1:35699".to_string(),
+        ),
+        (
+            "https://127.0.0.1:41955/v2/styles/Monochrome/descriptor?color-scheme=Light",
+            "127.0.0.1:41955",
+            &[],
+            "https://127.0.0.1:41955".to_string(),
+        ),
+        (
+            "/v2/styles/Standard/descriptor?color-scheme=Light",
+            HOST,
+            &[],
+            SERVED_AT.to_string(),
+        ),
+        (
+            "/v2/styles/Hybrid/descriptor?color-scheme=Dark",
+            HOST,
+            &[
+                ("x-forwarded-host", "192.168.1.9"),
+                ("x-forwarded-port", "8443"),
+                ("x-forwarded-proto", "http"),
+            ],
+            "http://192.168.1.9:8443".to_string(),
+        ),
+    ];
+
+    for (uri, host, forwarded, root) in rows {
+        let case = format!("{uri} host={host} forwarded={forwarded:?}");
+        let mut builder = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(uri)
+            .header(http::header::HOST, host)
+            .header(
+                http::header::AUTHORIZATION,
+                authorization_for(SIGNING_REGION),
+            );
+        for (field, value) in forwarded {
+            builder = builder.header(*field, *value);
+        }
+        let response = emulator
+            .router
+            .dispatch(
+                builder
+                    .body(bytes::Bytes::new())
+                    .expect("a well-formed test request"),
+            )
+            .await;
+        assert_ok(&case, &response);
+        let document: serde_json::Value = serde_json::from_slice(response.body().as_ref())
+            .unwrap_or_else(|error| panic!("case {case:?}: must be JSON, got {error}"));
+        let sprite = document["sprite"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a style must advertise a sprite base"))
+            .to_string();
+
+        // The base is rooted at the endpoint that answered this very request.
+        assert!(
+            sprite.starts_with(&format!("{root}/v2/styles/")),
+            "case {case:?}: expected a sprite base under {root}, got {sprite}"
+        );
+        // ...in the path form the model binds the sprite routes at: the style,
+        // the colour scheme and the variant, then the sheet the client appends
+        // its file name to.
+        let path = path_of(&sprite);
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        assert_eq!(
+            (segments.first(), segments.get(1), segments.get(5), segments.get(6), segments.len()),
+            (Some(&"v2"), Some(&"styles"), Some(&"sprites"), Some(&"sprites"), 7),
+            "case {case:?}: expected /v2/styles/{{Style}}/{{ColorScheme}}/{{Variant}}/sprites/sprites, got {path}"
+        );
+
+        // Every file name the model admits is served at that very authority.
+        let uri: http::Uri = sprite.parse().expect("a sprite base must be a URL");
+        let authority = uri
+            .authority()
+            .map(http::uri::Authority::as_str)
+            .unwrap_or_default()
+            .to_string();
+        for file in [".png", ".json", "@2x.png", "@2x.json"] {
+            let request = http::Request::builder()
+                .method(http::Method::GET)
+                .uri(format!("{path}{file}"))
+                .header(http::header::HOST, &authority)
+                .header(
+                    http::header::AUTHORIZATION,
+                    authorization_for(SIGNING_REGION),
+                )
+                .body(bytes::Bytes::new())
+                .expect("a well-formed test request");
+            let served = emulator.router.dispatch(request).await;
+            assert_ok(&format!("{case} sprite {file}"), &served);
+            assert!(
+                !served.body().is_empty(),
+                "case {case:?}: the advertised sprite base must serve {file}"
+            );
+        }
+    }
 }

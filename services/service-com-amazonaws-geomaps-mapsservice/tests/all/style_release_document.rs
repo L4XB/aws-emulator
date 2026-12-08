@@ -229,6 +229,9 @@ async fn every_layer_filters_through_an_all_rooted_clause_list() {
         "symbol" => Some("Point"),
         _ => None,
     };
+    // The selector forms the catalogue really exercised, so both published
+    // forms are covered rather than whichever one the first layer carries.
+    let mut selectors: BTreeSet<String> = BTreeSet::new();
 
     for (case, path) in release_cases() {
         let document = document(&emulator, &case, &path).await;
@@ -268,33 +271,50 @@ async fn every_layer_filters_through_an_all_rooted_clause_list() {
                 "case {case:?}: layer {id} must state a clause per condition it applies, got {}",
                 layer["filter"]
             );
-            // Clause 1: the attribute values the layer draws, as a `match`
-            // over the attribute with its value list and its true/false arms.
+            // Clause 1: the attribute values the layer draws, in the operator
+            // form a published filter states that selection with — an `==`
+            // comparison against the ONE value it draws, and a `match` over
+            // the value list with its true/false arms where it draws several.
             let selector = &clauses[1];
-            assert_eq!(
-                selector[0].as_str(),
-                Some("match"),
-                "case {case:?}: layer {id} must select its values with a match, got {selector}"
+            let operator = selector[0].as_str().unwrap_or_default().to_string();
+            assert!(
+                operator == "==" || operator == "match",
+                "case {case:?}: layer {id} must select its values with == or match, got {selector}"
             );
             assert_eq!(
                 selector[1][0].as_str(),
                 Some("get"),
-                "case {case:?}: layer {id}'s match must read an attribute expression, got {selector}"
+                "case {case:?}: layer {id}'s selector must read an attribute expression, got {selector}"
             );
             assert!(
                 selector[1][1].as_str().is_some_and(|name| !name.is_empty()),
-                "case {case:?}: layer {id}'s match must name the attribute it reads, got {selector}"
+                "case {case:?}: layer {id}'s selector must name the attribute it reads, got {selector}"
             );
-            let values = selector[2].as_array().cloned().unwrap_or_default();
-            assert!(
-                !values.is_empty(),
-                "case {case:?}: layer {id}'s match must list the values it draws, got {selector}"
-            );
-            assert_eq!(
-                (selector[3].as_bool(), selector[4].as_bool()),
-                (Some(true), Some(false)),
-                "case {case:?}: layer {id}'s match must carry true/false arms, got {selector}"
-            );
+            if operator == "==" {
+                // The comparison names the one value as the scalar it is, and
+                // carries nothing after it.
+                assert!(
+                    selector[2].as_str().is_some_and(|value| !value.is_empty()),
+                    "case {case:?}: layer {id}'s comparison must name the value it draws, got {selector}"
+                );
+                assert_eq!(
+                    selector.as_array().map(Vec::len),
+                    Some(3),
+                    "case {case:?}: layer {id}'s comparison takes an attribute and a value, got {selector}"
+                );
+            } else {
+                let values = selector[2].as_array().cloned().unwrap_or_default();
+                assert!(
+                    values.len() > 1,
+                    "case {case:?}: layer {id}'s match must list the values it draws, got {selector}"
+                );
+                assert_eq!(
+                    (selector[3].as_bool(), selector[4].as_bool()),
+                    (Some(true), Some(false)),
+                    "case {case:?}: layer {id}'s match must carry true/false arms, got {selector}"
+                );
+            }
+            selectors.insert(operator);
             // The last clause: the geometry this layer's type draws, which a
             // published filter guards with after the clauses that select the
             // features themselves.
@@ -313,6 +333,11 @@ async fn every_layer_filters_through_an_all_rooted_clause_list() {
             }
         }
     }
+    assert_eq!(
+        selectors,
+        BTreeSet::from(["==".to_string(), "match".to_string()]),
+        "both published selector forms must be exercised by the catalogue, got {selectors:?}"
+    );
 }
 
 /// A layer declares the layout its type needs: a line layer states how the

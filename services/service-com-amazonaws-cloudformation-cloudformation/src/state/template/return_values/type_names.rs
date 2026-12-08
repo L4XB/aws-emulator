@@ -298,6 +298,205 @@ pub(crate) fn bedrock_flow_alias_identity_parts(identity: &str) -> Option<(&str,
     composite_identity_pair_parts(identity)
 }
 
+/// The `AWS::<cloudFormationName>::<Resource>` types of the rest of Amazon Bedrock's OWN
+/// control-plane estate a template declares, beside its guardrail and its application
+/// inference profile: the immutable VERSION of a guardrail, the account-level ENFORCED
+/// guardrail configuration, the RESOURCE POLICY attached to one of that service's resources,
+/// an AUTOMATED REASONING POLICY, an immutable VERSION of one and an INTELLIGENT PROMPT
+/// ROUTER. The middle segment is `Bedrock`, the `cloudFormationName` every type of that estate
+/// carries, while the owning API is Amazon Bedrock's own control plane
+/// (`CreateGuardrailVersion`, `PutEnforcedGuardrailConfiguration`, `PutResourcePolicy`,
+/// `CreateAutomatedReasoningPolicy`, `CreateAutomatedReasoningPolicyVersion`,
+/// `CreatePromptRouter`).
+///
+/// Five of the six are identified by something that service MINTS, which is why
+/// [`identity_is_service_assigned`] names them: a guardrail VERSION by the guardrail's id
+/// together with the number allocated for the cut (the PAIR
+/// [`bedrock_guardrail_version_identity`] joins, which `GetGuardrail` and `DeleteGuardrail`
+/// address one revision by), the ENFORCED configuration by the `configId` its put answered, an
+/// automated reasoning POLICY by the `policyArn` minted around a twelve-character
+/// `[a-z0-9]` id, one of its VERSIONS by that ARN with the `:<version>` suffix the cut was
+/// numbered with, and a prompt ROUTER by the `promptRouterArn` its create answered. The
+/// RESOURCE POLICY is the exception: a policy is a DOCUMENT attached to another resource,
+/// Amazon Bedrock mints no identifier for one, and the `ResourceArn` the declaration states is
+/// the one label `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` each bind
+/// — so that ARN is what its `Ref` returns.
+pub const BEDROCK_GUARDRAIL_VERSION: &str = "AWS::Bedrock::GuardrailVersion";
+/// See [`BEDROCK_GUARDRAIL_VERSION`].
+pub const BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION: &str =
+    "AWS::Bedrock::EnforcedGuardrailConfiguration";
+/// See [`BEDROCK_GUARDRAIL_VERSION`].
+pub const BEDROCK_RESOURCE_POLICY: &str = "AWS::Bedrock::ResourcePolicy";
+/// See [`BEDROCK_GUARDRAIL_VERSION`].
+pub const BEDROCK_AUTOMATED_REASONING_POLICY: &str = "AWS::Bedrock::AutomatedReasoningPolicy";
+/// See [`BEDROCK_GUARDRAIL_VERSION`].
+pub const BEDROCK_AUTOMATED_REASONING_POLICY_VERSION: &str =
+    "AWS::Bedrock::AutomatedReasoningPolicyVersion";
+/// See [`BEDROCK_GUARDRAIL_VERSION`].
+pub const BEDROCK_INTELLIGENT_PROMPT_ROUTER: &str = "AWS::Bedrock::IntelligentPromptRouter";
+
+/// The property a [`BEDROCK_GUARDRAIL_VERSION`] states the guardrail it cuts a revision of in,
+/// which is the `guardrailIdentifier` `CreateGuardrailVersion` binds as its URI label — a
+/// value that may be the guardrail's id or its ARN, as that member's own pattern admits.
+pub(crate) const BEDROCK_GUARDRAIL_IDENTIFIER_PROPERTY: &str = "GuardrailIdentifier";
+
+/// The property a [`BEDROCK_AUTOMATED_REASONING_POLICY_VERSION`] states the policy it is a
+/// version of in, which is the `policyArn` `CreateAutomatedReasoningPolicyVersion` binds as
+/// its URI label, and the property it states the definition hash it is cut at in.
+pub(crate) const BEDROCK_POLICY_ARN_PROPERTY: &str = "PolicyArn";
+/// See [`BEDROCK_POLICY_ARN_PROPERTY`].
+pub(crate) const BEDROCK_LAST_UPDATED_HASH_PROPERTY: &str = "LastUpdatedDefinitionHash";
+
+/// The property a [`BEDROCK_RESOURCE_POLICY`] states the resource it is attached to in, which
+/// is the `resourceArn` every resource-policy call of that service binds, and the property it
+/// states the document itself in.
+pub(crate) const BEDROCK_RESOURCE_ARN_PROPERTY: &str = "ResourceArn";
+/// See [`BEDROCK_RESOURCE_ARN_PROPERTY`].
+pub(crate) const BEDROCK_RESOURCE_POLICY_PROPERTY: &str = "ResourcePolicy";
+
+/// The property a [`BEDROCK_INTELLIGENT_PROMPT_ROUTER`] states its NAME in, which is the
+/// `promptRouterName` `CreatePromptRouter` takes: the type's last segment is
+/// `IntelligentPromptRouter`, so neither `IntelligentPromptRouterName` nor `Name` finds it
+/// ([`naming_rules::declared_name_property`] registers it for that reason).
+pub(crate) const BEDROCK_PROMPT_ROUTER_NAME_PROPERTY: &str = "PromptRouterName";
+
+/// The ARN path segment an automated reasoning POLICY and a prompt ROUTER each carry before
+/// their identifier, as `AutomatedReasoningPolicyArn` and `PromptRouterArn` spell them
+/// (`automated-reasoning-policy/<id>` and `default-prompt-router/<id>`).
+pub(super) const BEDROCK_AUTOMATED_REASONING_POLICY_PATH: &str = "automated-reasoning-policy";
+/// See [`BEDROCK_AUTOMATED_REASONING_POLICY_PATH`].
+pub(super) const BEDROCK_PROMPT_ROUTER_PATH: &str = "default-prompt-router";
+
+/// The separator a numbered VERSION of an automated reasoning policy is addressed after the
+/// policy's own ARN with, as `AutomatedReasoningPolicyArn`'s pattern spells it
+/// (`automated-reasoning-policy/<id>:<version>`).
+pub(crate) const BEDROCK_POLICY_VERSION_SEPARATOR: &str = ":";
+
+/// The salts the stand-ins for the identifiers Amazon Bedrock mints in this estate are derived
+/// under, and how many characters each carries: an `AutomatedReasoningPolicyId` is exactly
+/// twelve characters of `[a-z0-9]`, an `AccountEnforcedGuardrailConfigurationId` is
+/// `^[a-z0-9]+$` and is drawn at the same width here, and a `PromptRouterArn`'s last segment is
+/// `^[a-zA-Z0-9-:.]+$`, which twelve lower-case alphanumerics are inside.
+pub(super) const BEDROCK_CONTROL_PLANE_ID_SALT: &str = "bedrock/control-plane";
+/// See [`BEDROCK_CONTROL_PLANE_ID_SALT`].
+pub(super) const BEDROCK_CONTROL_PLANE_ID_DIGITS: usize = 12;
+
+/// The revision an automated reasoning policy's create opens it in: `version` documents "The
+/// initial version is always DRAFT", so that is the version a freshly created policy carries.
+pub(super) const BEDROCK_POLICY_DRAFT_VERSION: &str = "DRAFT";
+
+/// Every `Fn::GetAtt` attribute each type of that estate publishes.
+///
+/// A guardrail VERSION publishes the guardrail's id, the ARN of that guardrail and the number
+/// the cut was given; the account's ENFORCED configuration the `configId` it is held under, the
+/// guardrail and the revision it enforces, the caller and instant of the install and of the
+/// last put, and the kind of owner it is held for; an automated reasoning POLICY the ARN
+/// and the id that service minted, the revision the create opened, the hash of the definition
+/// it was created with and the two instants of its clock; one of its VERSIONS the versioned
+/// ARN, the number allocated for the cut, the hash it froze and the instant of the cut; and a
+/// prompt ROUTER the ARN that service minted, the status and kind it classified the router as
+/// and its two instants. Each value an owning service REPORTS rather than a naming rule can
+/// compute reaches the resource off that service's own answer
+/// ([`crate::state::provisioner::bedrock_control_plane`]).
+///
+/// A [`BEDROCK_RESOURCE_POLICY`] publishes none at all: it is a document attached to another
+/// resource, and the ARN its own declaration states is the identity its `Ref` returns.
+pub(crate) const BEDROCK_GUARDRAIL_VERSION_ATTRIBUTES: &[&str] =
+    &["GuardrailArn", "GuardrailId", "Version"];
+/// See [`BEDROCK_GUARDRAIL_VERSION_ATTRIBUTES`].
+pub(crate) const BEDROCK_ENFORCED_GUARDRAIL_ATTRIBUTES: &[&str] = &[
+    "ConfigId",
+    "CreatedAt",
+    "CreatedBy",
+    "GuardrailArn",
+    "GuardrailId",
+    "GuardrailVersion",
+    "Owner",
+    "UpdatedAt",
+    "UpdatedBy",
+];
+/// See [`BEDROCK_GUARDRAIL_VERSION_ATTRIBUTES`].
+pub(crate) const BEDROCK_AUTOMATED_REASONING_POLICY_ATTRIBUTES: &[&str] = &[
+    "CreatedAt",
+    "DefinitionHash",
+    "PolicyArn",
+    "PolicyId",
+    "UpdatedAt",
+    "Version",
+];
+/// See [`BEDROCK_GUARDRAIL_VERSION_ATTRIBUTES`].
+pub(crate) const BEDROCK_AUTOMATED_REASONING_POLICY_VERSION_ATTRIBUTES: &[&str] =
+    &["CreatedAt", "DefinitionHash", "PolicyArn", "Version"];
+/// See [`BEDROCK_GUARDRAIL_VERSION_ATTRIBUTES`].
+pub(crate) const BEDROCK_PROMPT_ROUTER_ATTRIBUTES: &[&str] =
+    &["CreatedAt", "PromptRouterArn", "Status", "Type", "UpdatedAt"];
+
+/// The attribute a [`BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION`]'s `Ref` returns, which is also
+/// the only label `DeleteEnforcedGuardrailConfiguration` binds, and the ones a
+/// [`BEDROCK_AUTOMATED_REASONING_POLICY`] and a [`BEDROCK_INTELLIGENT_PROMPT_ROUTER`] are
+/// identified by.
+pub(crate) const BEDROCK_ENFORCED_GUARDRAIL_CONFIG_ID_ATTRIBUTE: &str = "ConfigId";
+/// See [`BEDROCK_ENFORCED_GUARDRAIL_CONFIG_ID_ATTRIBUTE`].
+pub(crate) const BEDROCK_POLICY_ARN_ATTRIBUTE: &str = "PolicyArn";
+/// See [`BEDROCK_ENFORCED_GUARDRAIL_CONFIG_ID_ATTRIBUTE`].
+pub(crate) const BEDROCK_PROMPT_ROUTER_ARN_ATTRIBUTE: &str = "PromptRouterArn";
+
+/// The physical resource id of a [`BEDROCK_GUARDRAIL_VERSION`]: the PAIR that type's primary
+/// identifier is — the guardrail the revision was cut from and the number Amazon Bedrock
+/// allocated for it, which are exactly the two labels `GetGuardrail` and `DeleteGuardrail`
+/// each address one revision by — joined with [`COMPOSITE_IDENTITY_SEPARATOR`], which is what
+/// the type's `Ref` returns.
+///
+/// A row of [`composite_identity_properties`] names those two properties, but the identity
+/// itself is built here and again by [`crate::state::provisioner`] from what the create
+/// answered: the number is that service's to allocate, so no declaration carries it and
+/// [`composite_identity`] answers `None` for one.
+pub(crate) fn bedrock_guardrail_version_identity(guardrail_id: &str, version: &str) -> String {
+    composite_identity_pair(guardrail_id, version)
+}
+
+/// The two parts of such an identity, where `identity` is one
+/// ([`bedrock_guardrail_version_identity`]); `None` for a value that is not.
+pub(crate) fn bedrock_guardrail_version_identity_parts(identity: &str) -> Option<(&str, &str)> {
+    composite_identity_pair_parts(identity)
+}
+
+/// The physical resource id of a [`BEDROCK_AUTOMATED_REASONING_POLICY_VERSION`]: the PAIR that
+/// type's primary identifier is — the policy the version was cut from and the number Amazon
+/// Bedrock allocated for the cut — joined with [`COMPOSITE_IDENTITY_SEPARATOR`], which is what
+/// the type's `Ref` returns. The versioned ARN every call on the snapshot takes is the two
+/// joined that service's own way, with the `:<version>` suffix
+/// [`BEDROCK_POLICY_VERSION_SEPARATOR`] spells
+/// ([`crate::state::provisioner::bedrock_control_plane`] builds it from these parts).
+///
+/// A row of [`composite_identity_properties`] names those two properties, but the identity
+/// itself is built here and again by [`crate::state::provisioner`] from what the create
+/// answered: the number is that service's to allocate, so no declaration carries it and
+/// [`composite_identity`] answers `None` for one.
+pub(crate) fn bedrock_policy_version_identity(policy_arn: &str, version: &str) -> String {
+    composite_identity_pair(policy_arn, version)
+}
+
+/// The two parts of such an identity, where `identity` is one
+/// ([`bedrock_policy_version_identity`]); `None` for a value that is not.
+pub(crate) fn bedrock_policy_version_identity_parts(identity: &str) -> Option<(&str, &str)> {
+    composite_identity_pair_parts(identity)
+}
+
+/// The id half of whatever a declaration names a guardrail by: a `guardrailIdentifier` admits
+/// the guardrail's id (`^[a-z0-9]+$`) or its ARN (`…:guardrail/<id>`), so the id is the ARN's
+/// last path segment and otherwise the value itself.
+///
+/// What this reads is the STAND-IN a reference was resolved against before the guardrail was
+/// created; [`crate::state::provisioner`] re-points the revision's values at the id Amazon
+/// Bedrock really answered.
+pub(crate) fn bedrock_guardrail_id_in(identifier: &str) -> &str {
+    match identifier.rsplit_once('/') {
+        Some((_, id)) => id,
+        None => identifier,
+    }
+}
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the three Amazon Bedrock DATA
 /// AUTOMATION resources a template declares: the blueprint that describes what to extract, the
 /// data automation project an inference run names, and the data automation library a project

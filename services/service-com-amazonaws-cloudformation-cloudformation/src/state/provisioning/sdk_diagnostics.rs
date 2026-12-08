@@ -1059,6 +1059,116 @@ const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
         BEDROCK_AGENT_SDK_NAME,
         SdkDiagnostic::Attempts,
     ),
+    // Amazon Bedrock's OWN control plane, named by that model's own `sdkId` (`Bedrock`,
+    // `smithy_query(query="service_info")` on that service's model). The shape is the
+    // ATTEMPT-counting one, read from the recorded `ResourceStatusReason` of an
+    // `AWS::Bedrock::IntelligentPromptRouter` whose declared response-quality difference that
+    // service does not accept and of an `AWS::Bedrock::EnforcedGuardrailConfiguration` naming a
+    // guardrail it does not hold (in the behavioral corpus `simparity-behavioral-aws-v1`, the
+    // checks `bedrock__cloudformation.deploy-intelligent-prompt-router-response-quality-\
+    // difference-rejected` and `bedrock__cloudformation.deploy-enforced-guardrail-\
+    // configuration-cfn-rejects-unknown-guardrail`, whose handler reasons read `<the service's
+    // sentence> (Service: Bedrock, Status Code: 400, Request ID: …) (SDK Attempt Count: …)` and
+    // the same with `Status Code: 404`). One row per call the arms that provision the rest of
+    // that control plane's estate make ([`provisioner::bedrock_control_plane`]), so no other
+    // claimant of the shared signing name gains a diagnostic from one of them.
+    (
+        "bedrock",
+        "CreateGuardrailVersion",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    ("bedrock", "GetGuardrail", BEDROCK_SDK_NAME, SdkDiagnostic::Attempts),
+    (
+        "bedrock",
+        "DeleteGuardrail",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "PutEnforcedGuardrailConfiguration",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "ListEnforcedGuardrailsConfiguration",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeleteEnforcedGuardrailConfiguration",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "PutResourcePolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetResourcePolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeleteResourcePolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "CreateAutomatedReasoningPolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetAutomatedReasoningPolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "UpdateAutomatedReasoningPolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeleteAutomatedReasoningPolicy",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "CreateAutomatedReasoningPolicyVersion",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "CreatePromptRouter",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetPromptRouter",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeletePromptRouter",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon SES MAIL MANAGER, the fourth claimant of the `ses` signing name — which Amazon
     // SES's classic surface, its v2 surface and this one share — named by that model's own
     // `sdkId` (`MailManager`, `smithy_query(query="service_info")` on that service's model).
@@ -1335,6 +1445,10 @@ const BEDROCK_AGENT_RUNTIME_SDK_NAME: &str = "Bedrock Agent Runtime";
 /// rows above cannot spell it differently: `BedrockAgent`, that model's own `sdkId` with its
 /// space closed up, which is the client name its SDK carries.
 const BEDROCK_AGENT_SDK_NAME: &str = "BedrockAgent";
+
+/// The name the SDK of Amazon Bedrock's OWN control plane states for it, written once so the
+/// rows above cannot spell it differently: `Bedrock`, that model's own `sdkId`.
+const BEDROCK_SDK_NAME: &str = "Bedrock";
 
 /// The service name and shape a call of `operation` on a SHARED signing name takes
 /// ([`SDK_SHARED_NAME_SERVICES`]).

@@ -1619,6 +1619,24 @@ pub(super) enum Provisioner {
     /// that create's own answer and its own report of the profile, and the ARN is the identity
     /// a `Ref` resolves to.
     BedrockApplicationInferenceProfile,
+    /// One of the six remaining resources of Amazon Bedrock's OWN control plane — the
+    /// immutable VERSION an `AWS::Bedrock::GuardrailVersion` cuts, the account-level
+    /// configuration an `AWS::Bedrock::EnforcedGuardrailConfiguration` installs, the document
+    /// an `AWS::Bedrock::ResourcePolicy` attaches, the policy an
+    /// `AWS::Bedrock::AutomatedReasoningPolicy` declares, the version an
+    /// `AWS::Bedrock::AutomatedReasoningPolicyVersion` cuts of one, and the router an
+    /// `AWS::Bedrock::IntelligentPromptRouter` declares — which `CreateGuardrailVersion`,
+    /// `PutEnforcedGuardrailConfiguration`, `PutResourcePolicy`,
+    /// `CreateAutomatedReasoningPolicy`, `CreateAutomatedReasoningPolicyVersion` and
+    /// `CreatePromptRouter` create there, that service's own puts and `UpdateAutomatedReasoningPolicy`
+    /// change, and its deletes remove. Five of the six are addressed by an identity that
+    /// service MINTS — a guardrail's id with the number of the cut, a `configId`, a
+    /// `policyArn`, that ARN with the number of the cut after it, a `promptRouterArn` — read
+    /// off the create's own answer; the sixth, a resource POLICY, is addressed by the ARN of
+    /// the resource it is attached to, which its own declaration states. Which of the six it is
+    /// travels with the variant, so the one set of arms serves all of them
+    /// ([`bedrock_control_plane`]).
+    BedrockControlPlaneResource(bedrock_control_plane::Resource),
     /// One of the three resources of Amazon Bedrock DATA AUTOMATION's build-time control
     /// plane — the blueprint an `AWS::Bedrock::Blueprint` declares, the project an
     /// `AWS::Bedrock::DataAutomationProject` declares and the library an
@@ -3280,6 +3298,19 @@ impl Provisioner {
             Self::BedrockApplicationInferenceProfile => {
                 delete_bedrock_inference_profile(ctx, region, physical_resource_id).await
             }
+            // Each of the rest of Amazon Bedrock's own control-plane estate is removed by the
+            // identity it was created under: the guardrail and the number its physical id
+            // joins, the `configId` the put minted, the policy ARN with or without the number
+            // of a cut, the router's ARN, or the ARN of the resource a policy is attached to.
+            Self::BedrockControlPlaneResource(resource_kind) => {
+                delete_bedrock_control_plane_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                )
+                .await
+            }
             Self::BedrockAgentCoreWorkloadIdentity => {
                 delete_workload_identity(ctx, region, physical_resource_id).await
             }
@@ -3807,6 +3838,12 @@ mod event_connections;
 /// `AWS::Events::Endpoint` publishes behind one address.
 mod event_endpoints;
 mod bedrock_guardrails;
+/// The arms of the rest of Amazon Bedrock's OWN control plane: a guardrail's immutable
+/// VERSION, the account-level ENFORCED guardrail configuration, a RESOURCE POLICY, an
+/// AUTOMATED REASONING POLICY, a VERSION of one and an INTELLIGENT PROMPT ROUTER, each created
+/// in that control plane by its own API so the handle the stack publishes is one that service
+/// answers for.
+mod bedrock_control_plane;
 mod bedrock_knowledge_bases;
 /// The Amazon Bedrock DATA SOURCE arms: the data source an `AWS::Bedrock::DataSource` attaches
 /// to one of those knowledge bases, created in the build-time control plane that owns it so the
@@ -4334,6 +4371,7 @@ use ecs_cluster_capacity_providers::*;
 use ecs_task_sets::*;
 use config_recording::*;
 use bedrock_guardrails::*;
+use bedrock_control_plane::*;
 use bedrock_knowledge_bases::*;
 use bedrock_data_sources::*;
 use bedrock_flows::*;

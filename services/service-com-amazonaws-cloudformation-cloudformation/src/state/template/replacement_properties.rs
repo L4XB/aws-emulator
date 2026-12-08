@@ -288,6 +288,37 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // restating either asks for a DIFFERENT version, which CloudFormation replaces.
         BEDROCK_PROMPT_VERSION => &[BEDROCK_PROMPT_ARN_PROPERTY, "Description"],
         BEDROCK_FLOW_VERSION => &[BEDROCK_FLOW_ARN_PROPERTY, "Description"],
+        // A cut guardrail REVISION is the same case: Amazon Bedrock publishes no update of one
+        // — `CreateGuardrailVersion` takes the guardrail to cut from and a description of the
+        // cut, and the only calls on a revision afterwards are its read and its delete — so a
+        // declaration restating either asks for a DIFFERENT revision, which CloudFormation
+        // replaces.
+        BEDROCK_GUARDRAIL_VERSION => &[BEDROCK_GUARDRAIL_IDENTIFIER_PROPERTY, "Description"],
+        // So is a cut AUTOMATED REASONING POLICY VERSION: that service publishes no update of
+        // one, `CreateAutomatedReasoningPolicyVersion` taking the policy to cut from and the
+        // definition hash the cut is pinned at, so a declaration restating either asks for a
+        // different version.
+        BEDROCK_AUTOMATED_REASONING_POLICY_VERSION => {
+            &[BEDROCK_LAST_UPDATED_HASH_PROPERTY, BEDROCK_POLICY_ARN_PROPERTY]
+        }
+        // A prompt ROUTER keeps everything its create made it with: Amazon Bedrock publishes no
+        // update of one at all — `CreatePromptRouter` takes the router's name, description,
+        // target models, routing criteria and fallback model, and the only calls on a router
+        // afterwards are its read, its delete and the tagging calls — so a declaration
+        // restating any of them asks for a DIFFERENT router, which CloudFormation replaces.
+        // (Its NAME is one of them, which is why it is listed here rather than left to the name
+        // convention.)
+        BEDROCK_INTELLIGENT_PROMPT_ROUTER => &[
+            "Description",
+            "FallbackModel",
+            "Models",
+            BEDROCK_PROMPT_ROUTER_NAME_PROPERTY,
+            "RoutingCriteria",
+        ],
+        // A RESOURCE POLICY is the document ON one resource, and that resource is its whole
+        // identity: a declaration naming another resource is a policy on a different resource,
+        // while the DOCUMENT itself is what `PutResourcePolicy` replaces in place.
+        BEDROCK_RESOURCE_POLICY => &[BEDROCK_RESOURCE_ARN_PROPERTY],
         // A flow ALIAS is an alias OF one flow: `UpdateFlowAlias` takes the flow and the alias
         // together with the alias's new name, description, routing and concurrency, and no call
         // moves an alias between flows — so a declaration naming another flow asks for a

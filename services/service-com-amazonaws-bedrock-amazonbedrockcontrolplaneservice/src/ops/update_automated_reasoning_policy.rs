@@ -181,6 +181,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // A variable whose TYPE the definition does not define makes the definition no formal
+        // logic at all — a rule over it constrains nothing — so such a definition is refused
+        // before the draft is written
+        // ([`crate::state::undefined_variable_type_message`]).
+        if let Some(refusal) =
+            crate::state::undefined_variable_type_message(Some(&input.policy_definition))
+        {
+            return Err(
+                UpdateAutomatedReasoningPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // `policyArn` "must be the ARN of a draft policy", so the `:<version>` suffix
         // `AutomatedReasoningPolicyArn` also admits names a snapshot this operation cannot
         // write: a version is frozen at the instant it was cut. Refused in the words every

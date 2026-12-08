@@ -539,6 +539,27 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         ELB_LISTENER => &["ListenerArn"],
         ELB_LISTENER_RULE => &["IsDefault", "RuleArn"],
         BEDROCK_GUARDRAIL => &["GuardrailArn", "GuardrailId", "Version"],
+        // The rest of Amazon Bedrock's own control-plane estate. A guardrail's immutable
+        // VERSION publishes the guardrail's id, that guardrail's ARN and the number Amazon
+        // Bedrock allocated for the cut; the account's ENFORCED configuration the `ConfigId`
+        // it is held under, the guardrail and the revision it enforces, the caller and instant
+        // of the install and of the last put, and the kind of owner it is held for; an
+        // AUTOMATED REASONING POLICY the ARN and the id that service minted, the revision its
+        // create opened, the hash of the definition it was created with and the two instants
+        // of its clock; one of its VERSIONS the versioned ARN, the number of the cut, the hash
+        // it froze and the instant of the cut; and an INTELLIGENT PROMPT ROUTER the ARN that
+        // service minted, the status and the kind it classified the router as and its two
+        // instants. Every value that service REPORTS rather than these naming rules can
+        // compute reaches the resource off its own answer, exactly as a flow's status and
+        // instants do. (A RESOURCE POLICY publishes none: it is a document attached to another
+        // resource, and the ARN its own declaration states is the identity its `Ref` returns.)
+        BEDROCK_GUARDRAIL_VERSION => BEDROCK_GUARDRAIL_VERSION_ATTRIBUTES,
+        BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION => BEDROCK_ENFORCED_GUARDRAIL_ATTRIBUTES,
+        BEDROCK_AUTOMATED_REASONING_POLICY => BEDROCK_AUTOMATED_REASONING_POLICY_ATTRIBUTES,
+        BEDROCK_AUTOMATED_REASONING_POLICY_VERSION => {
+            BEDROCK_AUTOMATED_REASONING_POLICY_VERSION_ATTRIBUTES
+        }
+        BEDROCK_INTELLIGENT_PROMPT_ROUTER => BEDROCK_PROMPT_ROUTER_ATTRIBUTES,
         // A flow's ARN, the id Amazon Bedrock Agent minted and the DRAFT version it opens
         // with are the return values these naming rules can compute; its `Status` and the two
         // instants are that service's clock and reach the resource off its own report of the
@@ -1649,6 +1670,23 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // name CloudFormation decides is either, so the identity in force is the one that
         // service answered.
         || resource_type == BEDROCK_SESSION
+        // The rest of Amazon Bedrock's own control-plane estate is five more: a guardrail's
+        // immutable VERSION, whose identity is the guardrail's id together with the number
+        // that service allocated for the cut ([`bedrock_guardrail_version_identity`]); the
+        // account's ENFORCED guardrail configuration, identified by the `configId` its put
+        // minted; an AUTOMATED REASONING POLICY, by the `policyArn` built around the
+        // twelve-character id that service drew; one of its VERSIONS, by that ARN with the
+        // number of the cut after it; and an INTELLIGENT PROMPT ROUTER, by the
+        // `promptRouterArn` its create minted. No name CloudFormation decides is any of them,
+        // so the identity in force for each is the one that service answered. (A RESOURCE
+        // POLICY is NOT one of them: Amazon Bedrock mints no identifier for a document
+        // attached to another resource, so the `ResourceArn` the declaration states is the
+        // identity.)
+        || resource_type == BEDROCK_GUARDRAIL_VERSION
+        || resource_type == BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION
+        || resource_type == BEDROCK_AUTOMATED_REASONING_POLICY
+        || resource_type == BEDROCK_AUTOMATED_REASONING_POLICY_VERSION
+        || resource_type == BEDROCK_INTELLIGENT_PROMPT_ROUTER
         // An APPLICATION INFERENCE PROFILE is one more: `CreateInferenceProfile` takes the
         // profile's name and its model source and takes no identifier for it, answering the
         // `inferenceProfileArn` Amazon Bedrock minted — whose resource segment carries an id of
@@ -2594,6 +2632,25 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // declaration carries no `Version` to join) and the identity is built from what the
         // create answered instead ([`bedrock_flow_version_identity`]).
         BEDROCK_FLOW_VERSION => &[BEDROCK_FLOW_ARN_PROPERTY, "Version"],
+        // An `AWS::Bedrock::GuardrailVersion` is `<GuardrailId>|<Version>`, for the same
+        // reason: a cut revision carries no ARN of its own — `CreateGuardrailVersion` answers
+        // the guardrail's `guardrailId` beside the `version` it numbered — and `GetGuardrail`
+        // and `DeleteGuardrail` each address one revision by the `guardrailIdentifier` and the
+        // `guardrailVersion` together. The number is that service's to allocate, so
+        // [`composite_identity`] answers `None` for one (the declaration carries no `Version`
+        // to join) and the identity is built from what the create answered instead
+        // ([`bedrock_guardrail_version_identity`]).
+        BEDROCK_GUARDRAIL_VERSION => &["GuardrailId", "Version"],
+        // An `AWS::Bedrock::AutomatedReasoningPolicyVersion` is `<PolicyArn>|<Version>`, for the
+        // same reason: `CreateAutomatedReasoningPolicyVersion` takes the policy to cut from and
+        // NUMBERS the cut, and the two together are what every read, write and delete of the
+        // snapshot addresses it by (that service joining them as the `:<version>` suffix its own
+        // ARN pattern admits). The number is that service's to allocate, so
+        // [`composite_identity`] answers `None` for one and the identity is built from what the
+        // create answered instead ([`bedrock_policy_version_identity`]).
+        BEDROCK_AUTOMATED_REASONING_POLICY_VERSION => {
+            &[BEDROCK_POLICY_ARN_PROPERTY, "Version"]
+        }
         // An `AWS::Bedrock::FlowAlias` is `<Arn>|<FlowArn>`, for the same reason: `GetFlowAlias`,
         // `UpdateFlowAlias` and `DeleteFlowAlias` each address one by the `aliasIdentifier` and
         // the `flowIdentifier` together. The alias's ARN is that service's to mint, so

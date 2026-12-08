@@ -462,6 +462,24 @@ impl Provisioner {
             Self::BedrockGuardrail => update_bedrock_guardrail(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // Of the rest of Amazon Bedrock's own control-plane estate, three resources have a
+            // call that rewrites one in place: `PutEnforcedGuardrailConfiguration` "creates or
+            // replaces" the account's one configuration, `PutResourcePolicy` replaces the
+            // document on the resource it is attached to, and
+            // `UpdateAutomatedReasoningPolicy` takes a policy's whole definition beside its
+            // name and description. The other three are snapshots that service publishes no
+            // update of, which that arm reports as not applied so the type's create-only
+            // properties replace the resource instead.
+            Self::BedrockControlPlaneResource(resource_kind) => {
+                Box::pin(update_bedrock_control_plane_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdateKnowledgeBase` takes a knowledge base's id together with the whole
             // configuration it is to carry, so a changed declaration is applied to the
             // knowledge base the stack created rather than replacing it; its identity is the

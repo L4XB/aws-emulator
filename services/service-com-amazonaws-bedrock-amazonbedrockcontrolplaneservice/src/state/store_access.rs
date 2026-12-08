@@ -1232,11 +1232,20 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         now: SystemTime,
     ) -> Option<TaggedResource> {
         if resource_arn.contains(":guardrail/") {
-            let id = guardrail_id_of(resource_arn).to_string();
-            return self
-                .guardrails
-                .contains_key(&id)
-                .then_some(TaggedResource::Guardrail(id));
+            // A guardrail ARN may carry the `:<version>` suffix that names ONE numbered
+            // revision of it — the form a resource-based policy shared for a specific revision
+            // is attached under. The RESOURCE is the guardrail either way, so the suffix
+            // selects the revision that has to exist and the record is the guardrail's.
+            let named = guardrail_id_of(resource_arn);
+            let (id, revision) = match named.split_once(':') {
+                Some((id, version)) => (id.to_string(), Some(version.to_string())),
+                None => (named.to_string(), None),
+            };
+            let guardrail = self.guardrails.get(&id)?;
+            if let Some(version) = revision {
+                guardrail.revision(Some(&version))?;
+            }
+            return Some(TaggedResource::Guardrail(id));
         }
         if resource_arn.contains(":automated-reasoning-policy/") {
             // The ARN names a REVISION of a policy — its draft, or the version its

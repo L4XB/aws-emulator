@@ -150,6 +150,9 @@ use super::template::{
     BEDROCK_SESSION,
     BEDROCK_PROMPT, BEDROCK_PROMPT_VERSION, BEDROCK_FLOW_ALIAS, BEDROCK_FLOW_VERSION,
     BEDROCK_APPLICATION_INFERENCE_PROFILE,
+    BEDROCK_AUTOMATED_REASONING_POLICY, BEDROCK_AUTOMATED_REASONING_POLICY_VERSION,
+    BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION, BEDROCK_GUARDRAIL_VERSION,
+    BEDROCK_INTELLIGENT_PROMPT_ROUTER, BEDROCK_RESOURCE_POLICY,
     BEDROCK_BLUEPRINT, BEDROCK_DATA_AUTOMATION_LIBRARY, BEDROCK_DATA_AUTOMATION_PROJECT,
     BRAKET_SPENDING_LIMIT,
     CLEANROOMSML_TRAINING_DATASET,
@@ -489,6 +492,20 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // stack's deployment creates there through that service's own `CreateInferenceProfile`
     // (`super::provisioner`).
     BEDROCK_APPLICATION_INFERENCE_PROFILE,
+    // The rest of Amazon Bedrock's OWN control-plane estate, each really created there by its
+    // own API (`super::provisioner`): the immutable VERSION of a guardrail
+    // (`CreateGuardrailVersion`), the account-level ENFORCED guardrail configuration
+    // (`PutEnforcedGuardrailConfiguration`), the RESOURCE POLICY attached to one of that
+    // service's resources (`PutResourcePolicy`), an AUTOMATED REASONING POLICY
+    // (`CreateAutomatedReasoningPolicy`), an immutable VERSION of one
+    // (`CreateAutomatedReasoningPolicyVersion`) and an INTELLIGENT PROMPT ROUTER
+    // (`CreatePromptRouter`).
+    BEDROCK_GUARDRAIL_VERSION,
+    BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION,
+    BEDROCK_RESOURCE_POLICY,
+    BEDROCK_AUTOMATED_REASONING_POLICY,
+    BEDROCK_AUTOMATED_REASONING_POLICY_VERSION,
+    BEDROCK_INTELLIGENT_PROMPT_ROUTER,
     // Amazon Bedrock AgentCore — every type that control plane's own CloudFormation registry
     // publishes, each really created there by its own API (`super::provisioner`), and each
     // carrying the published return values this emulator computes

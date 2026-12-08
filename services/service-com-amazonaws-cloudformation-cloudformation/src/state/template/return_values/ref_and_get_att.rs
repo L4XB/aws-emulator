@@ -2518,11 +2518,14 @@ pub(crate) fn return_values(
                 attributes,
             )
         }
-        // Every other `AWS::Bedrock::*` row this table carries — the guardrail, the flow, the
-        // knowledge base and its data source, the session, the application inference profile and
-        // the three Amazon Bedrock Data Automation resources — lives beside the others
-        // ([`bedrock_estate`]) rather than inline here.
+        // Every other `AWS::Bedrock::*` row this table carries — the guardrail and its
+        // immutable version, the flow, the knowledge base and its data source, the session, the
+        // application inference profile, the three Amazon Bedrock Data Automation resources,
+        // the account's enforced guardrail configuration, a resource policy, an automated
+        // reasoning policy and a version of one, and an intelligent prompt router — lives
+        // beside the others ([`bedrock_estate`]) rather than inline here.
         BEDROCK_GUARDRAIL
+        | BEDROCK_GUARDRAIL_VERSION
         | BEDROCK_FLOW
         | BEDROCK_KNOWLEDGE_BASE
         | BEDROCK_DATA_SOURCE
@@ -2530,7 +2533,12 @@ pub(crate) fn return_values(
         | BEDROCK_APPLICATION_INFERENCE_PROFILE
         | BEDROCK_BLUEPRINT
         | BEDROCK_DATA_AUTOMATION_PROJECT
-        | BEDROCK_DATA_AUTOMATION_LIBRARY => {
+        | BEDROCK_DATA_AUTOMATION_LIBRARY
+        | BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION
+        | BEDROCK_RESOURCE_POLICY
+        | BEDROCK_AUTOMATED_REASONING_POLICY
+        | BEDROCK_AUTOMATED_REASONING_POLICY_VERSION
+        | BEDROCK_INTELLIGENT_PROMPT_ROUTER => {
             bedrock_estate::row(declared, name, scope, budget, attributes)
         }
         // The Billing and Cost Management Dashboards control plane: the dashboard an

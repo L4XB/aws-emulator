@@ -857,8 +857,14 @@ async fn the_definition_hash_is_the_digest_of_the_canonical_definition_document(
             Some(json!({ "version": "1", "rules": [full_rule(0, false)] })),
         ),
         (
+            // The variable's TYPE has to be one the definition DEFINES, so the row that
+            // carries one variable carries the custom type that variable names beside it.
             "one variable only",
-            Some(json!({ "version": "1", "variables": [full_variable(0)] })),
+            Some(json!({
+                "version": "1",
+                "types": [full_type(0)],
+                "variables": [full_variable(0)],
+            })),
         ),
         ("two of each", Some(full.clone())),
         ("two of each under another format token", Some(retokened)),
@@ -867,6 +873,7 @@ async fn the_definition_hash_is_the_digest_of_the_canonical_definition_document(
             "text needing JSON escaping",
             Some(json!({
                 "version": "1",
+                "types": [full_type(0)],
                 "variables": [{
                     "name": "variable0",
                     "type": "Type0",

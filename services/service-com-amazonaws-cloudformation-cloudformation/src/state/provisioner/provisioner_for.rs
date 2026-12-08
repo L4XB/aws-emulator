@@ -487,6 +487,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                 bedrock_data_automation_provisioner_for(resource_type)
                     .map(Provisioner::BedrockDataAutomation)
             })
+            // The rest of Amazon Bedrock's OWN control-plane estate is catalogued beside its
+            // own arms the same way ([`bedrock_control_plane`]).
+            .or_else(|| {
+                bedrock_control_plane::control_plane_resource_of(resource_type)
+                    .map(Provisioner::BedrockControlPlaneResource)
+            })
             // The six NAMED Amazon Location types are catalogued beside their own arms
             // ([`location_resources`]), so adding one of them is a change to that file alone.
             .or_else(|| {

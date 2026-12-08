@@ -1208,6 +1208,24 @@ impl Provisioner {
             Self::BedrockApplicationInferenceProfile => {
                 create_bedrock_inference_profile(ctx, region, resource, propagated).await
             }
+            // Of the rest of Amazon Bedrock's own control-plane estate, an automated reasoning
+            // POLICY, one of its VERSIONS and an INTELLIGENT PROMPT ROUTER each publish `Tags`
+            // as a LIST, which is the shape their creates' own `tags` members take, so each
+            // carries the tags CloudFormation gives it beside the ones the declaration asks
+            // for; a cut guardrail revision, the account's enforced configuration and a
+            // resource policy publish no `Tags` property and their calls take no `tags` member,
+            // so no tag is propagated to one. Boxed like the arms above, so the future of one
+            // arm stays off the stack frame this one `match` shares with every other.
+            Self::BedrockControlPlaneResource(resource_kind) => {
+                Box::pin(create_bedrock_control_plane_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::BedrockAgentCore::WorkloadIdentity` publishes `Tags`, and
             // `CreateWorkloadIdentity` takes a tag MAP of its own, so an identity a stack
             // creates carries the tags CloudFormation gives it beside the ones the

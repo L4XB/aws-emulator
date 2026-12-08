@@ -933,6 +933,19 @@ impl Provisioner {
             Self::BedrockApplicationInferenceProfile => {
                 describe_bedrock_inference_profile(ctx, region, physical_resource_id).await
             }
+            // Amazon Bedrock's own read of each of the rest of its control-plane estate, by
+            // the identity the resource was created under. Boxed like the arms above, so the
+            // future of one arm stays off the stack frame this one `match` shares with every
+            // other.
+            Self::BedrockControlPlaneResource(resource_kind) => {
+                Box::pin(describe_bedrock_control_plane_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Amazon Bedrock Data Automation's own read of the blueprint, the project or the
             // library the stack created, by the ARN it minted for it.
             Self::BedrockDataAutomation(kind) => {

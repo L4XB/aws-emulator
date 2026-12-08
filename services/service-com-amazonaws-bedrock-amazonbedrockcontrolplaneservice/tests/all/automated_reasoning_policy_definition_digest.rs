@@ -301,8 +301,14 @@ fn rows() -> Vec<(&'static str, Option<Value>)> {
             Some(json!({ "version": "1", "rules": [policy_rule(0, false)] })),
         ),
         (
+            // The variable's TYPE has to be one the definition DEFINES, so the row that
+            // carries one variable carries the custom type that variable names beside it.
             "one variable only",
-            Some(json!({ "version": "1", "variables": [policy_variable(0)] })),
+            Some(json!({
+                "version": "1",
+                "types": [policy_type(0)],
+                "variables": [policy_variable(0)],
+            })),
         ),
         ("three of each", Some(definition(3, "1"))),
         (
@@ -317,6 +323,7 @@ fn rows() -> Vec<(&'static str, Option<Value>)> {
             "text needing JSON escaping",
             Some(json!({
                 "version": "1",
+                "types": [policy_type(0)],
                 "variables": [{
                     "name": "variable0",
                     "type": "Type0",

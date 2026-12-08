@@ -740,6 +740,84 @@ pub const AUTOMATED_REASONING_POLICY_TEST_WORKFLOW_IN_PROGRESS: &str =
 /// a caller learns the policy is there and the revision it addressed is not.
 pub const AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND: &str = "Policy version does not exist";
 
+/// The TYPES an Automated Reasoning policy's variable may be declared with beside the custom
+/// types the policy's own definition states.
+///
+/// `AutomatedReasoningPolicyDefinitionVariable$type` documents the set it is read against: "The
+/// data type of the variable. Valid types include bool, int, real, enum, and custom types that
+/// you can provide"
+/// (`smithy_query(query="doc",shape="AutomatedReasoningPolicyDefinitionVariable",member="type")`).
+/// That "include" is non-exhaustive, and the member's own `@pattern` admits any identifier, so
+/// what the SET is is RECORDED rather than modelled.
+///
+/// What the recordings fix, in the behavioral corpus `simparity-behavioral-aws-v1`: the policies
+/// of the checks
+/// `bedrock__cloudformation.deploy-bedrock-automated-reasoning-policy-and-version-round-trip-and-delete`
+/// and
+/// `bedrock__cloudformation.deploy-bedrock-automated-reasoning-policy-invalid-variable-type-rejected-and-rolled-back`
+/// are DEPLOYED with their variables typed over the primitive names below — the documented short
+/// names and the longer spellings of the same primitives, written in whatever case their author
+/// chose — while the one policy of that second check typed `STRING` is REFUSED with
+/// [`undefined_variable_type_message`]'s sentence. So the names are these, a name is read
+/// WITHOUT regard to case (`AutomatedReasoningPolicyDefinitionTypeName` admits either case for
+/// one name, so `BOOL` and `bool` name the one built-in), and a name outside them names a CUSTOM
+/// type — the policy author's own, read as spelled, since what makes it resolve is the
+/// definition declaring it. A recording of a policy this service refuses a further name for is
+/// what would narrow the list.
+pub const AUTOMATED_REASONING_POLICY_BUILT_IN_VARIABLE_TYPES: &[&str] = &[
+    "bool",
+    "boolean",
+    "decimal",
+    "double",
+    "enum",
+    "float",
+    "int",
+    "integer",
+    "long",
+    "number",
+    "real",
+];
+
+/// The `ValidationException` message a policy definition declaring a variable of a type the
+/// definition does not define is refused with, or `None` where every variable's type is one
+/// the policy defines.
+///
+/// A variable's type has to RESOLVE for the definition to be formal logic at all: a rule over a
+/// variable of an unknown type constrains nothing, so a policy carrying one would validate
+/// every response it was asked about. The resolvable types are the built-in ones
+/// ([`AUTOMATED_REASONING_POLICY_BUILT_IN_VARIABLE_TYPES`]) and the enum-based custom types the
+/// definition's own `types` declare, which is why the check is over the definition as a whole
+/// rather than over one variable.
+///
+/// RECORDED wording: Amazon Bedrock names the VARIABLE, in double quotes, and says its type is
+/// not defined — it names neither the type the declaration spelled nor the types that would
+/// have resolved, so the variable's name is the message's one variable part.
+#[must_use]
+pub fn undefined_variable_type_message(
+    definition: Option<&AutomatedReasoningPolicyDefinition>,
+) -> Option<String> {
+    let definition = definition?;
+    let declared: Vec<&str> = definition
+        .types
+        .iter()
+        .flatten()
+        .map(|declared| declared.name.as_str())
+        .collect();
+    definition
+        .variables
+        .iter()
+        .flatten()
+        .find(|variable| {
+            let named = variable.r#type.as_str();
+            let lowered = named.to_lowercase();
+            let resolves = AUTOMATED_REASONING_POLICY_BUILT_IN_VARIABLE_TYPES
+                .contains(&lowered.as_str())
+                || declared.contains(&named);
+            !resolves
+        })
+        .map(|variable| format!("Variable \"{}\" uses a type that is not defined.", variable.name))
+}
+
 /// What a request addressing an Automated Reasoning policy this account holds no record of
 /// answers as its `ResourceNotFoundException` message: a read of the policy, a listing of
 /// its children, or a call that reads or writes one of those children.

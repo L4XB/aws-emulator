@@ -3,11 +3,14 @@
 //! What `Ref` returns for one of the Amazon Bedrock ESTATE's resources and what `Fn::GetAtt`
 //! reads off it: the guardrail of Amazon Bedrock's own control plane, the flow, the knowledge
 //! base and the data source of Amazon Bedrock Agent's build-time plane, the session of its
-//! RUNTIME plane, the application inference profile of Amazon Bedrock's own plane, and the three
-//! resources of Amazon Bedrock Data Automation's build-time plane. One concern of [`super`],
-//! carried here so that family's rows live together and the table they came out of stays well
-//! inside the line bound this project holds a file to — and so the stack frame of that one
-//! enormous `match` carries the locals of these nine rows only when one of them is taken.
+//! RUNTIME plane, the application inference profile of Amazon Bedrock's own plane, the three
+//! resources of Amazon Bedrock Data Automation's build-time plane, and the rest of Amazon
+//! Bedrock's own control-plane estate — a guardrail's immutable VERSION, the account-level
+//! ENFORCED guardrail configuration, a RESOURCE POLICY, an AUTOMATED REASONING POLICY, a
+//! VERSION of one and an INTELLIGENT PROMPT ROUTER. One concern of [`super`], carried here so
+//! that family's rows live together and the table they came out of stays well inside the line
+//! bound this project holds a file to — and so the stack frame of that one enormous `match`
+//! carries the locals of these rows only when one of them is taken.
 //!
 //! (The four AUTHORING rows of the same estate — a prompt, its version, a flow's version and a
 //! flow's alias — are in a file of their own beside this one,
@@ -22,7 +25,7 @@
 
 use super::*;
 
-/// What `Ref` returns for a resource of one of these nine types, and what `Fn::GetAtt` reads off
+/// What `Ref` returns for a resource of one of these types, and what `Fn::GetAtt` reads off
 /// it.
 ///
 /// `attributes` is the map the caller is building for the resource, so this adds to the one map
@@ -249,7 +252,159 @@ pub(super) fn row(
             attributes.insert(attribute.to_string(), arn.clone());
             (arn, attributes)
         }
-        // No other type reaches this file: the table's own arm names these nine.
+        // Amazon Bedrock's own control plane: the immutable VERSION an
+        // `AWS::Bedrock::GuardrailVersion` cuts of the guardrail its `GuardrailIdentifier`
+        // names. The type's primary identifier is the PAIR `<GuardrailId>|<Version>`, which is
+        // what `Ref` returns; `Fn::GetAtt` reads that id, the guardrail's ARN and the number
+        // the cut was given. `CreateGuardrailVersion` takes no identifier for the revision —
+        // that service NUMBERS the cut and answers the `guardrailId` beside it — so the values
+        // here are STAND-INS of the forms its own model fixes and `super::provisioning`
+        // re-points them, and the identity built around them, at what the create really
+        // answered ([`super::provisioner::Provisioner::BedrockControlPlaneResource`]). The
+        // guardrail half is the declaration's own, resolved through the template's intrinsics,
+        // so a `Ref` to a guardrail of the same stack carries the ARN that service minted for
+        // it by the time the cut is made ([`bedrock_guardrail_id_in`] reads the id out of
+        // either spelling).
+        BEDROCK_GUARDRAIL_VERSION => {
+            let declared = properties
+                .get(BEDROCK_GUARDRAIL_IDENTIFIER_PROPERTY)
+                .and_then(|value| text(value, scope, 0, budget))
+                .unwrap_or_default();
+            let guardrail_id = bedrock_guardrail_id_in(&declared).to_string();
+            attributes.insert("GuardrailId".to_string(), guardrail_id.clone());
+            attributes.insert(
+                "GuardrailArn".to_string(),
+                ::emulator_server::emulator_arn(
+                    BEDROCK_ARN_NAMESPACE,
+                    region,
+                    &format!("guardrail/{guardrail_id}"),
+                ),
+            );
+            attributes.insert(
+                "Version".to_string(),
+                BEDROCK_FIRST_NUMBERED_VERSION.to_string(),
+            );
+            (
+                bedrock_guardrail_version_identity(
+                    &guardrail_id,
+                    BEDROCK_FIRST_NUMBERED_VERSION,
+                ),
+                attributes,
+            )
+        }
+        // The same control plane: the account-level configuration an
+        // `AWS::Bedrock::EnforcedGuardrailConfiguration` installs. `Ref` returns the
+        // `ConfigId` Amazon Bedrock holds it under — the type's primary identifier and the one
+        // label `DeleteEnforcedGuardrailConfiguration` binds — which `Fn::GetAtt` reads beside
+        // the caller and the instant of the put that installed it. That service MINTS the id
+        // (`AccountEnforcedGuardrailConfigurationId`: `^[a-z0-9]+$`), so the value here is a
+        // STAND-IN of that form and `super::provisioning` re-points it at what the put really
+        // answered; the caller and the instant are its own and reach the resource off that
+        // answer rather than being computed here.
+        BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION => {
+            let config_id = service_assigned_label(
+                BEDROCK_CONTROL_PLANE_ID_SALT,
+                name,
+                BEDROCK_CONTROL_PLANE_ID_DIGITS,
+            );
+            attributes.insert(
+                BEDROCK_ENFORCED_GUARDRAIL_CONFIG_ID_ATTRIBUTE.to_string(),
+                config_id.clone(),
+            );
+            (config_id, attributes)
+        }
+        // The same control plane: the document an `AWS::Bedrock::ResourcePolicy` attaches to
+        // one of that service's resources. A resource policy is no resource of Amazon
+        // Bedrock's own — `PutResourcePolicy` attaches it, `GetResourcePolicy` answers it and
+        // `DeleteResourcePolicy` takes it away, each addressed by the `resourceArn` and
+        // nothing else — so that service mints no identifier for one and the type publishes no
+        // return value: the ARN its own declaration states is what its `Ref` returns.
+        BEDROCK_RESOURCE_POLICY => (
+            properties
+                .get(BEDROCK_RESOURCE_ARN_PROPERTY)
+                .and_then(|value| text(value, scope, 0, budget))
+                .filter(|stated| !stated.is_empty())
+                .unwrap_or_else(|| name.to_string()),
+            attributes,
+        ),
+        // The same control plane: the policy an `AWS::Bedrock::AutomatedReasoningPolicy`
+        // declares and the immutable VERSION an `AWS::Bedrock::AutomatedReasoningPolicyVersion`
+        // cuts of one. A policy's `Ref` returns the `PolicyArn` that service minted — the type's
+        // primary identifier — which `Fn::GetAtt` reads beside the id inside it, the revision
+        // the create opened, the definition hash and the instants it keeps; a VERSION's primary
+        // identifier is the PAIR `<PolicyArn>|<Version>`, which is what its `Ref` returns, and
+        // `Fn::GetAtt` reads the policy it was cut from, the number of the cut, the hash it
+        // froze and the instant of the cut. Neither create takes an identifier: the policy's
+        // answers the `policyArn` it minted around a twelve-character `[a-z0-9]` id, and the
+        // version's NUMBERS the cut, so the values here are STAND-INS of those forms and
+        // `super::provisioning` re-points them, and the identity built around them, at what the
+        // create really answered. The definition hash and the instants are that service's to
+        // report and reach the resource off its own answer rather than being computed here.
+        BEDROCK_AUTOMATED_REASONING_POLICY | BEDROCK_AUTOMATED_REASONING_POLICY_VERSION => {
+            let policy_id = service_assigned_label(
+                BEDROCK_CONTROL_PLANE_ID_SALT,
+                name,
+                BEDROCK_CONTROL_PLANE_ID_DIGITS,
+            );
+            let policy_arn = ::emulator_server::emulator_arn(
+                BEDROCK_ARN_NAMESPACE,
+                region,
+                &format!("{BEDROCK_AUTOMATED_REASONING_POLICY_PATH}/{policy_id}"),
+            );
+            if resource_type == BEDROCK_AUTOMATED_REASONING_POLICY {
+                attributes.insert(BEDROCK_POLICY_ARN_ATTRIBUTE.to_string(), policy_arn.clone());
+                attributes.insert("PolicyId".to_string(), policy_id);
+                attributes.insert(
+                    "Version".to_string(),
+                    BEDROCK_POLICY_DRAFT_VERSION.to_string(),
+                );
+                return (policy_arn, attributes);
+            }
+            // A VERSION is a snapshot OF the policy its own declaration names, so the declared
+            // ARN is the half of the identity that is not the number; the stand-in above stands
+            // in only where the declaration names no policy at all.
+            let declared = properties
+                .get(BEDROCK_POLICY_ARN_PROPERTY)
+                .and_then(|value| text(value, scope, 0, budget))
+                .filter(|stated| !stated.is_empty())
+                .unwrap_or(policy_arn);
+            attributes.insert(BEDROCK_POLICY_ARN_ATTRIBUTE.to_string(), declared.clone());
+            attributes.insert(
+                "Version".to_string(),
+                BEDROCK_FIRST_NUMBERED_VERSION.to_string(),
+            );
+            (
+                bedrock_policy_version_identity(&declared, BEDROCK_FIRST_NUMBERED_VERSION),
+                attributes,
+            )
+        }
+        // The same control plane: the router an `AWS::Bedrock::IntelligentPromptRouter`
+        // declares. `Ref` returns the `PromptRouterArn` Amazon Bedrock minted — the type's
+        // primary identifier and the handle `GetPromptRouter`, `DeletePromptRouter` and the
+        // runtime's own `Converse` each address a router by — which `Fn::GetAtt` reads beside
+        // the status, the kind and the two instants that service keeps. `CreatePromptRouter`
+        // takes the router's NAME and its routing and answers the ARN IT minted, so the value
+        // here is a STAND-IN of that form and `super::provisioning` re-points it at what the
+        // create really answered; the status, the kind and the instants reach the resource off
+        // that service's own report of the router rather than being computed here.
+        BEDROCK_INTELLIGENT_PROMPT_ROUTER => {
+            let router_id = service_assigned_label(
+                BEDROCK_CONTROL_PLANE_ID_SALT,
+                name,
+                BEDROCK_CONTROL_PLANE_ID_DIGITS,
+            );
+            let arn = ::emulator_server::emulator_arn(
+                BEDROCK_ARN_NAMESPACE,
+                region,
+                &format!("{BEDROCK_PROMPT_ROUTER_PATH}/{router_id}"),
+            );
+            attributes.insert(
+                BEDROCK_PROMPT_ROUTER_ARN_ATTRIBUTE.to_string(),
+                arn.clone(),
+            );
+            (arn, attributes)
+        }
+        // No other type reaches this file: the table's own arm names these rows.
         _ => (name.to_string(), attributes),
     }
 }

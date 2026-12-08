@@ -204,6 +204,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let now = ::std::time::SystemTime::now();
+        // A variable whose TYPE the definition does not define makes the definition no formal
+        // logic at all — a rule over it constrains nothing — so such a definition is refused
+        // before anything is minted
+        // ([`crate::state::undefined_variable_type_message`]).
+        if let Some(refusal) =
+            crate::state::undefined_variable_type_message(input.policy_definition.as_ref())
+        {
+            return Err(
+                CreateAutomatedReasoningPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal),
+                    },
+                )
+                .into(),
+            );
+        }
         // The key the policy reports, resolved before this service's own store is locked:
         // an alias is a question for AWS KMS, and one request holds one lock.
         let kms_key_arn =

@@ -1353,6 +1353,14 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // type's last segment is `ApplicationInferenceProfile`: neither
         // `ApplicationInferenceProfileName` nor `Name` finds it.
         BEDROCK_APPLICATION_INFERENCE_PROFILE => Some("InferenceProfileName"),
+        // The same service's `CreatePromptRouter` takes a `promptRouterName`, so
+        // `AWS::Bedrock::IntelligentPromptRouter` takes `PromptRouterName`, where the type's
+        // last segment is `IntelligentPromptRouter`: neither `IntelligentPromptRouterName` nor
+        // `Name` finds it. (The name is what the router is CALLED; its identity is the ARN
+        // that service mints, which is why [`super::identity_is_service_assigned`] names the
+        // type. An `AWS::Bedrock::AutomatedReasoningPolicy` needs no row: its property is the
+        // plain `Name`, which the convention already finds.)
+        BEDROCK_INTELLIGENT_PROMPT_ROUTER => Some(BEDROCK_PROMPT_ROUTER_NAME_PROPERTY),
         // Each Amazon SES Mail Manager create takes the resource's own noun plus `Name` — an
         // `AddressListName`, an `ArchiveName`, a `RelayName`, a `RuleSetName`, a
         // `TrafficPolicyName` — and each type publishes that property, while the type's last

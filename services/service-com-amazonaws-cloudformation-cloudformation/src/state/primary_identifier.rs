@@ -143,6 +143,23 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // every call on a session takes as its `sessionIdentifier`; the type declares no name a
         // client could name one by.
         BEDROCK_SESSION => BEDROCK_SESSION_ARN_ATTRIBUTE,
+        // The account's ENFORCED guardrail configuration, identified by the `ConfigId` Amazon
+        // Bedrock holds it under ("Ref returns the configuration id") — the one label
+        // `DeleteEnforcedGuardrailConfiguration` binds; the type declares no name at all.
+        BEDROCK_ENFORCED_GUARDRAIL_CONFIGURATION => {
+            BEDROCK_ENFORCED_GUARDRAIL_CONFIG_ID_ATTRIBUTE
+        }
+        // An AUTOMATED REASONING POLICY, identified by the `PolicyArn` Amazon Bedrock minted for
+        // it — the handle every read, write and delete of the policy takes. Its own `Name` is
+        // only what it is called, and no call of that service addresses one by it. (One of its
+        // VERSIONS is identified by that ARN together with the number of the cut, which is a
+        // COMPOSITE identifier and is read above.)
+        BEDROCK_AUTOMATED_REASONING_POLICY => BEDROCK_POLICY_ARN_ATTRIBUTE,
+        // An INTELLIGENT PROMPT ROUTER, identified by the `PromptRouterArn` Amazon Bedrock
+        // minted for it — the handle `GetPromptRouter`, `DeletePromptRouter` and the runtime's
+        // own invoke each address a router by; its `PromptRouterName` is only what the router
+        // is called.
+        BEDROCK_INTELLIGENT_PROMPT_ROUTER => BEDROCK_PROMPT_ROUTER_ARN_ATTRIBUTE,
         // An Amazon Bedrock PROMPT and a prompt VERSION, each identified by the ARN Amazon
         // Bedrock Agent minted for it ("Ref returns the ARN") — the `promptIdentifier` every call
         // on a prompt or one of its versions takes. The type's own `Name` is only what the prompt

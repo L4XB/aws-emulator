@@ -41,7 +41,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_kinesis_kinesis_20131202::state::STREAM_ACTIVE;
+use service_com_amazonaws_kinesis_kinesis_20131202::state::{
+    ComAmazonawsKinesisKinesis20131202State, RegionalName, STREAM_ACTIVE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::query_wire::form_encode;
@@ -119,11 +121,16 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 /// How often such a wait looks again.
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 
+/// How far out a case arms a transition when it needs a stream to STAY inside it: a century, so
+/// the status the case is about is the status its requests land in whatever the host's speed.
+const A_CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// This emulator: the services the rule spans, on ONE shared engine, with request authentication
 /// off — each call carries a credential scope (which is what names the Region) without a computed
 /// signature.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -142,9 +149,44 @@ impl Emulator {
             ),
         );
         router.register_service(
-            service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(engine),
+            service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
         );
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// Hold the stream `name` inside the `CREATING` its create armed, by arming that transition
+    /// a century out in the store the stream's own service reads.
+    ///
+    /// A read of a stream's lifecycle is answered once the transition the clock owes it has
+    /// fallen due, so a case about a stream that is still being created arms that transition
+    /// far enough out that nothing settles it — whatever the host's speed.
+    pub(crate) fn hold_stream_creating(&self, case: &str, name: &str) {
+        let store = self
+            .engine
+            .state::<ComAmazonawsKinesisKinesis20131202State>();
+        let mut held = store.lock();
+        let stream = held
+            .streams
+            .get_mut(&RegionalName::new(REGION, name))
+            .unwrap_or_else(|| panic!("case {case:?}: the create stored the stream {name:?}"));
+        stream.active_at = ::std::time::SystemTime::now() + A_CENTURY;
+    }
+
+    /// Make the creation of the stream `name` fall due AT ONCE, which is what the clock does for
+    /// it once its span has passed: the counterpart of [`Self::hold_stream_creating`], for a case
+    /// that holds a stream inside its creation and then needs it ready.
+    pub(crate) fn settle_stream_creation(&self, case: &str, name: &str) {
+        let store = self
+            .engine
+            .state::<ComAmazonawsKinesisKinesis20131202State>();
+        let mut held = store.lock();
+        let stream = held
+            .streams
+            .get_mut(&RegionalName::new(REGION, name))
+            .unwrap_or_else(|| panic!("case {case:?}: the create stored the stream {name:?}"));
+        stream.active_at = ::std::time::SystemTime::now();
     }
 
     /// Send one request to the service `signing_name` serves, answering its status and body.

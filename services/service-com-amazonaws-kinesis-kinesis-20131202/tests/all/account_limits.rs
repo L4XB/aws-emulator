@@ -29,11 +29,9 @@
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses,
 //! bodies and modelled errors asserted here are the ones a client sees.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    DELETION_DELAY, MAX_CHANNELS_PER_REGION, ON_DEMAND_INITIAL_SHARDS,
+    MAX_CHANNELS_PER_REGION, ON_DEMAND_INITIAL_SHARDS,
     STREAM_DELETING, STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED,
 };
 
@@ -42,19 +40,13 @@ use crate::channel_lifecycle::{
 };
 use crate::shard_scaling::{hash_key_range, is_open, shard_id, shard_map, summary};
 use crate::stream_tags::{
-    active_streams_in, error_code, held_channel_arn, past_activation, poll_until_active,
-    stream_arn, Emulator, REGION,
+    active_streams_in, error_code, held_channel_arn, hold_stream_in, past_activation,
+    poll_until_active, settle_removal, stream_arn, Emulator, REGION,
 };
 
 /// A second region, so a case can show that the usage reported is the usage of the region
 /// the request was signed for and no other.
 const OTHER_REGION: &str = "us-west-2";
-
-/// How long a case waits before treating a deleted stream as gone: past the instant the
-/// delete armed the `DELETING` -> gone transition for.
-fn past_deletion() -> Duration {
-    DELETION_DELAY + Duration::from_millis(400)
-}
 
 /// The quota-and-usage members `DescribeLimits` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,7 +345,9 @@ async fn a_removed_stream_stops_counting_once_its_removal_falls_due() {
     let emulator = Emulator::new();
     let case = "limits-removed";
     create(&emulator, case, STREAM_MODE_ON_DEMAND, None).await;
-    tokio::time::sleep(past_activation()).await;
+    // The status the create owes the stream is a CONDITION it reaches on its own clock: this
+    // case LOOKS for it rather than waiting a span out.
+    poll_until_active(&emulator, case, case).await;
 
     let before = limits(&emulator, case).await;
     assert_eq!(
@@ -365,6 +359,9 @@ async fn a_removed_stream_stops_counting_once_its_removal_falls_due() {
     emulator
         .ok(case, "DeleteStream", &json!({ "StreamName": case }))
         .await;
+    // The removal is held a century out, so the window this case is about — a stream the
+    // account still holds, in `DELETING` — is not a race against the span the delete armed.
+    hold_stream_in(&emulator, case, case, STREAM_DELETING);
     let (status, _) = summary(&emulator, case, case).await;
     assert_eq!(
         status, STREAM_DELETING,
@@ -378,7 +375,8 @@ async fn a_removed_stream_stops_counting_once_its_removal_falls_due() {
          {during:?}"
     );
 
-    tokio::time::sleep(past_deletion()).await;
+    // From the instant the removal falls due the stream is the account's no more.
+    settle_removal(&emulator, case, case);
     let after = limits(&emulator, case).await;
     assert_eq!(
         (after.open_shard_count, after.on_demand_stream_count),

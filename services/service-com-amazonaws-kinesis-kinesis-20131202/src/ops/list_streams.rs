@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .unwrap_or(1);
 
-        let now = ::std::time::SystemTime::now();
+        let mut now = ::std::time::SystemTime::now();
 
         // Where the page starts. "If there are more streams available, you can request
         // more streams by using the name of the last stream returned by the ListStreams
@@ -254,6 +254,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let resumes_at_token = input.next_token.is_some();
+
+        // Whether the clock still owes the removal of a stream this listing would name
+        // ([`crate::state::ComAmazonawsKinesisKinesis20131202State::removals_settle_in`]).
+        // The store guard is dropped with the block, so nothing of this service is held
+        // while the request waits below.
+        let settles_in = {
+            let store = state.lock();
+            store.removals_settle_in(now, &region)
+        };
+        // Which streams this account holds is what a client polls after a delete, at an
+        // interval orders of magnitude longer than the span this emulator compresses the
+        // removal into: so the listing is answered once that removal has fallen due — never
+        // later than one span — and what it names is still what the store holds at the
+        // instant it answers.
+        if let Some(left) = settles_in {
+            crate::state::wait_out(left).await;
+            now = ::std::time::SystemTime::now();
+        }
 
         let store = state.lock();
         let mut beyond_cursor = store

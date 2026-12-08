@@ -261,6 +261,10 @@ async fn leave_in_state(aws: &Emulator, row: &Row, stream: &str) {
                 &json!({"StreamName": stream, "ShardCount": 1}),
             )
             .await;
+            // A read of a stream's lifecycle answers once the transition the clock owes it has
+            // fallen due, so the creation is armed a century out: the put below arrives while
+            // the stream is still being created whatever the host's speed.
+            aws.hold_stream_creating(case, stream);
         }
         Stream::BeingUpdated => {
             aws.active_stream(case, stream).await;
@@ -401,13 +405,15 @@ async fn the_same_configuration_is_served_once_the_stream_reports_itself_ready()
     arrange(&aws, &row).await;
 
     // Created with nothing between the create and the put, so the put arrives while the stream
-    // still reports the status its create left it in.
+    // still reports the status its create left it in — the creation armed a century out, so the
+    // read a client polls with cannot settle it first.
     aws.kinesis_ok(
         case,
         "CreateStream",
         &json!({"StreamName": &stream, "ShardCount": 1}),
     )
     .await;
+    aws.hold_stream_creating(case, &stream);
     let reported = described_status(&aws, &stream).await;
     assert_eq!(
         reported.as_deref(),
@@ -440,8 +446,10 @@ async fn the_same_configuration_is_served_once_the_stream_reports_itself_ready()
         "case {case:?}: the refused put stores no filter"
     );
 
-    // The CONDITION is what is waited for: the stream reports the status it takes records in, and
-    // the identical put is then served.
+    // The CONDITION is what is waited for: the creation is made due, as the clock makes it once
+    // its span has passed, and the stream then reports the status it takes records in — the
+    // identical put is served.
+    aws.settle_stream_creation(case, &stream);
     aws.await_active_stream(case, &stream).await;
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(

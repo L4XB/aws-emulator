@@ -31,13 +31,13 @@
 //! bodies and modelled errors asserted here are the ones a client sees.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     stream_not_found_message, tag_ceiling_message, ACTIVATION_DELAY,
-    MAX_LIST_TAGS_FOR_STREAM_LIMIT, MAX_STREAM_TAGS,
+    MAX_LIST_TAGS_FOR_STREAM_LIMIT, MAX_STREAM_TAGS, RegionalName,
     STREAM_ACTIVE, STREAM_CREATING, STREAM_DELETING, stream_identifier_mismatch_message,
     STREAM_IDENTIFIER_REQUIRED_MESSAGE,
 };
@@ -68,6 +68,44 @@ const TAG_PUNCTUATION: &str = "_ ./=+-%@";
 /// instant the create armed the `CREATING` -> `ACTIVE` transition for.
 pub(crate) fn past_activation() -> Duration {
     ACTIVATION_DELAY + Duration::from_millis(400)
+}
+
+/// How far out a case arms a transition when it needs the stream to STAY in the transient
+/// status that transition is owed from: a century, so the status the case tests is the one its
+/// requests land in whatever the host's speed — and a READ of the stream reports that status
+/// instead of answering once a transition that was about to fall due has.
+pub(crate) const A_CENTURY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
+/// Hold the stream `name` of `REGION`'s endpoint in the transient `status` by arming the
+/// transition that status is owed from [`A_CENTURY`] out in the store: `CREATING` is the
+/// creation the create armed, `DELETING` the removal a delete armed. Any other status is
+/// settled and nothing is armed for it.
+pub(crate) fn hold_stream_in(emulator: &Emulator, case: &str, name: &str, status: &str) {
+    let store = emulator.store();
+    let mut held = store.lock();
+    let stream = held
+        .streams
+        .get_mut(&RegionalName::new(REGION, name))
+        .unwrap_or_else(|| panic!("case {case}: the create stored the stream {name}"));
+    let far_out = SystemTime::now() + A_CENTURY;
+    match status {
+        STREAM_CREATING => stream.active_at = far_out,
+        STREAM_DELETING => stream.deleted_at = Some(far_out),
+        _ => {}
+    }
+}
+
+/// Make the removal a delete armed for the stream `name` fall due AT ONCE, which is what the
+/// clock does for it once the removal span has passed — so a case can assert what a removed
+/// stream is without waiting a span out or depending on the host's speed.
+pub(crate) fn settle_removal(emulator: &Emulator, case: &str, name: &str) {
+    let store = emulator.store();
+    let mut held = store.lock();
+    let stream = held
+        .streams
+        .get_mut(&RegionalName::new(REGION, name))
+        .unwrap_or_else(|| panic!("case {case}: the create stored the stream {name}"));
+    stream.deleted_at = Some(SystemTime::now());
 }
 
 /// A router carrying exactly this service, over one shared engine: the same assembly
@@ -1001,6 +1039,11 @@ async fn an_assignment_is_served_in_every_lifecycle_status() {
                 )
                 .await;
         }
+        // A transient status is held by arming its transition a century out, so the row's
+        // requests land on a stream in the status the row is about: a read of the stream
+        // otherwise answers once the transition it was inside has fallen due
+        // ([`hold_stream_in`]).
+        hold_stream_in(&emulator, case.label, case.label, case.expected_status);
 
         let summary = emulator
             .ok(

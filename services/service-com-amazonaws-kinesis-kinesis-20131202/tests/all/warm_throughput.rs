@@ -49,7 +49,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::stream_tags::{
-    error_code, error_message, poll_until, poll_until_active, stream_arn, Emulator, REGION,
+    error_code, error_message, hold_stream_in, poll_until, poll_until_active, stream_arn,
+    Emulator, REGION,
 };
 
 /// The published bounds of `WarmThroughputMiBps`, in MiB/s: the modelled floor
@@ -489,6 +490,11 @@ async fn an_update_of_a_stream_that_is_not_active_is_refused() {
                 .await;
         }
 
+        // A transient status is held by arming its transition a century out, so the case's
+        // requests land on a stream in the status the case is about: a read of the stream
+        // otherwise answers once the transition it was inside has fallen due.
+        hold_stream_in(&emulator, name, name, expected_status);
+
         // A stream a delete has been accepted for answers no read, so the status every other
         // case asserts off the read is asserted there only.
         if !delete_first {
@@ -534,9 +540,10 @@ async fn an_update_of_a_stream_that_is_not_active_is_refused() {
         );
 
         // The refused update stored nothing: the stream still carries what it had, which is
-        // the target the create named, or the one the scaling of this case stored.
+        // the target the create named, or the one the scaling of this case stored. A read
+        // reports that target whatever lifecycle status the stream is in, so the case does not
+        // have to take the stream out of the status it is holding it in to assert it.
         if !delete_first {
-            poll_until_active(&emulator, name, name).await;
             let read = reported_target(name, &summary(&emulator, name, name).await);
             let expected = if scale_first { 64 } else { 16 };
             assert_eq!(

@@ -39,8 +39,8 @@ use crate::channel_lifecycle::{
 };
 use crate::stream_tag_removal::{keys, keys_of};
 use crate::stream_tags::{
-    error_code, error_message, held_channel_arn, in_key_order, pair, pairs, past_activation,
-    poll_until_active, reported_tags, stream_arn, tag_map, Emulator, REGION,
+    error_code, error_message, held_channel_arn, hold_stream_in, in_key_order, pair, pairs,
+    past_activation, poll_until_active, reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// The `@length` maximum of this operation's `TagKeys`, which is how many keys ONE removal
@@ -442,6 +442,10 @@ async fn a_removal_by_arn_is_served_in_every_lifecycle_status() {
                 .ok(row.label, "DeleteStream", &json!({ "StreamName": row.label }))
                 .await;
         }
+        // A transient status is held by arming its transition a century out, so the row's
+        // requests land on a resource in the status the row is about: a read of the stream
+        // otherwise answers once the transition it was inside has fallen due.
+        hold_stream_in(&emulator, row.label, row.label, row.expected_status);
 
         let summary = emulator
             .ok(

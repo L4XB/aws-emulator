@@ -49,7 +49,10 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::shard_scaling::summary;
-use crate::stream_tags::{error_code, error_message, past_activation, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    error_code, error_message, hold_stream_in, past_activation, poll_until_active, stream_arn,
+    Emulator, REGION,
+};
 
 /// The forms a `KeyId` takes, as `KeyId` catalogs them: "This value can be a globally
 /// unique identifier, a fully specified Amazon Resource Name (ARN) to either an alias or a
@@ -511,9 +514,12 @@ async fn a_refused_stop_answers_the_modelled_error_and_changes_nothing() {
     // (`StopStreamEncryptionInput$EncryptionType`).
     let wrong_type = "stop-encryption-type";
     create_stream(&emulator, wrong_type, wrong_type, Some(1)).await;
-    tokio::time::sleep(past_activation()).await;
+    // Each status this case needs is a CONDITION the stream reaches on its own clock — the
+    // `ACTIVE` its create owes it, and the `ACTIVE` the accepted encryption change owes it —
+    // so the case LOOKS for it rather than waiting a span out.
+    poll_until_active(&emulator, wrong_type, wrong_type).await;
     encrypt(&emulator, wrong_type, wrong_type, KEY_ID_GUID).await;
-    tokio::time::sleep(past_encryption_update()).await;
+    poll_until_active(&emulator, wrong_type, wrong_type).await;
     let (status, response) = emulator
         .call(
             "StopStreamEncryption",
@@ -600,7 +606,7 @@ async fn a_refused_stop_answers_the_modelled_error_and_changes_nothing() {
     // One naming two different streams.
     let other = "stop-other-stream";
     create_stream(&emulator, other, other, Some(1)).await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, other, other).await;
     let (status, response) = emulator
         .call(
             "StopStreamEncryption",
@@ -633,12 +639,16 @@ async fn a_refused_stop_answers_the_modelled_error_and_changes_nothing() {
     // so its encryption is nothing's to change.
     let deleting = "stop-still-deleting";
     create_stream(&emulator, deleting, deleting, Some(1)).await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, deleting, deleting).await;
     encrypt(&emulator, deleting, deleting, KEY_ID_KEY_ARN).await;
-    tokio::time::sleep(past_encryption_update()).await;
+    poll_until_active(&emulator, deleting, deleting).await;
     emulator
         .ok(deleting, "DeleteStream", &json!({ "StreamName": deleting }))
         .await;
+    // The removal is held a century out, so what this case asserts of a stream in `DELETING`
+    // — the refusal and the encryption the refusal left on — is not a race against the span
+    // the delete armed.
+    hold_stream_in(&emulator, deleting, deleting, STREAM_DELETING);
     let (status, response) = emulator
         .call(
             "StopStreamEncryption",
@@ -671,6 +681,9 @@ async fn a_refused_stop_answers_the_modelled_error_and_changes_nothing() {
     // due yet is not serving either, so encryption is nothing's to turn on.
     let creating = "start-still-creating";
     create_stream(&emulator, creating, creating, Some(1)).await;
+    // The creation is held a century out for the same reason the removal above is: the call
+    // below has to land on a stream that is still being created.
+    hold_stream_in(&emulator, creating, creating, STREAM_CREATING);
     let (status, response) = emulator
         .call(
             "StartStreamEncryption",
@@ -692,7 +705,6 @@ async fn a_refused_stop_answers_the_modelled_error_and_changes_nothing() {
         "case {creating}: expected the message to name the status that refused the call, got \
          {message:?}"
     );
-    tokio::time::sleep(past_activation()).await;
     let kept = reported_encryption(&emulator, creating, creating).await;
     assert_eq!(
         kept,

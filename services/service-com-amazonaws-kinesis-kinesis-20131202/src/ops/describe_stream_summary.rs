@@ -207,10 +207,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        let now = ::std::time::SystemTime::now();
-        let store = state.lock();
+        let mut now = ::std::time::SystemTime::now();
+        // How much of the transition the clock owes the stream this request addresses is
+        // still due when this poll lands ([`crate::state::Stream::settles_in`]). The store
+        // guard is dropped with the block, so nothing of this service is held while the
+        // request waits below.
+        //
         // `StreamId` is documented "Not Implemented. Reserved for future use", so no
         // stream carries one and a request naming only that member names no stream.
+        let settles_in = {
+            let store = state.lock();
+            store
+                .resolve_stream(
+                    now,
+                    &region,
+                    input.stream_name.as_deref(),
+                    input.stream_arn.as_deref(),
+                )
+                .map_err(|failure| lookup_refusal(failure, &input))?
+                .settles_in(now)
+        };
+        // A client confirms a stream is usable — or gone — by polling this operation, at an
+        // interval orders of magnitude longer than the span this emulator compresses those
+        // transitions into: answering "still creating" to a poll that lands inside that span
+        // leaves the caller waiting out its whole interval for a transition that was already
+        // a fraction of a second away. So the poll is answered once the transition has fallen
+        // due — never later than one span — and what it reports is still the status the clock
+        // holds at the instant it answers.
+        if let Some(left) = settles_in {
+            crate::state::wait_out(left).await;
+            now = ::std::time::SystemTime::now();
+        }
+
+        let store = state.lock();
         let stream = store
             .resolve_stream(
                 now,

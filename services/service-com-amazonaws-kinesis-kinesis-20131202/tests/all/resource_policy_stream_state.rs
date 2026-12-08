@@ -37,7 +37,9 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 
 use crate::resource_policies::{account, assert_refused, delete, get, policy_for, put, reported_policy};
 use crate::resource_policy_absence::EMPTY_POLICY_DOCUMENT;
-use crate::stream_tags::{poll_until, poll_until_active, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    hold_stream_in, poll_until, poll_until_active, stream_arn, Emulator, REGION,
+};
 
 /// The modelled error every one of these refusals is carried in.
 const IN_USE: &str = "ResourceInUseException";
@@ -391,6 +393,10 @@ async fn stream_in_status(
         .await;
     let arn = stream_arn(REGION, name);
     if status == STREAM_CREATING {
+        // The creation is held a century out, so the stream is still inside it when the
+        // caller's request arrives however fast the host is — and a read of it reports
+        // `CREATING` rather than answering once the transition has fallen due.
+        hold_stream_in(emulator, name, name, status);
         return (arn, None);
     }
     poll_until_active(emulator, name, name).await;
@@ -419,11 +425,13 @@ async fn stream_in_status(
                 )
                 .await;
         }
-        // An accepted removal leaves it `DELETING` until the release falls due.
+        // An accepted removal leaves it `DELETING` until the release falls due, held a
+        // century out for the same reason the creation above is.
         STREAM_DELETING => {
             emulator
                 .ok(name, "DeleteStream", &json!({ "StreamName": name }))
                 .await;
+            hold_stream_in(emulator, name, name, status);
         }
         other => panic!("case {other}: this suite places no stream in that state"),
     }

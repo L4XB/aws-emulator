@@ -34,8 +34,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::stream_tags::{
-    error_code, error_message, in_key_order, pair, pairs, past_activation, poll_until_active,
-    reported_tags, stream_arn, tag_map, Emulator, REGION,
+    error_code, error_message, hold_stream_in, in_key_order, pair, pairs, past_activation,
+    poll_until_active, reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// The `@length` maximum of `Tag$Key`, in characters
@@ -363,6 +363,10 @@ async fn a_removal_is_served_in_every_lifecycle_status() {
                 )
                 .await;
         }
+        // A transient status is held by arming its transition a century out, so the row's
+        // requests land on a stream in the status the row is about: a read of the stream
+        // otherwise answers once the transition it was inside has fallen due.
+        hold_stream_in(&emulator, case.label, case.label, case.expected_status);
 
         let summary = emulator
             .ok(

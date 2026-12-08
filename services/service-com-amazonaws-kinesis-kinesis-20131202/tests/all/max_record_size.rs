@@ -39,7 +39,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::stream_tags::{
-    error_code, error_message, past_activation, poll_until_active, stream_arn, Emulator, REGION,
+    error_code, error_message, hold_stream_in, past_activation, poll_until_active, stream_arn,
+    Emulator, REGION,
 };
 
 /// The published bounds of `MaxRecordSizeInKiB`, in KiB
@@ -500,13 +501,19 @@ async fn an_update_of_a_stream_that_is_not_active_is_refused() {
             )
             .await;
         if wait_for_activation {
-            tokio::time::sleep(past_activation()).await;
+            // The status the create owes the stream is a CONDITION it reaches on its own
+            // clock: a case that needs it LOOKS for it rather than waiting a span out.
+            poll_until_active(&emulator, name, name).await;
         }
         if delete_first {
             emulator
                 .ok(name, "DeleteStream", &json!({ "StreamName": name }))
                 .await;
         }
+        // A transient status is held by arming its transition a century out, so the case's
+        // requests land on a stream in the status the case is about: a read of the stream
+        // otherwise answers once the transition it was inside has fallen due.
+        hold_stream_in(&emulator, name, name, expected_status);
 
         let status_now = reported_status(&emulator, name, name).await;
         assert_eq!(

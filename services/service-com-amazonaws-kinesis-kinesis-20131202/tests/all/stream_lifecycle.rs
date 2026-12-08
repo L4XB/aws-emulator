@@ -33,12 +33,11 @@
 //! bodies and modelled errors asserted here are the ones a client sees.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    stream_identifier_mismatch_message, stream_not_found_message, ACTIVATION_DELAY,
+    stream_identifier_mismatch_message, stream_not_found_message,
     DEFAULT_MAX_RECORD_SIZE_KI_B, DEFAULT_RETENTION_PERIOD_HOURS, ENCRYPTION_TYPE_NONE,
     MAX_DESCRIBE_STREAM_SHARD_LIMIT, MAX_SHARDS_PER_REGION, MAX_SHARDS_TOTAL, MAX_STREAM_TAGS,
     ON_DEMAND_INITIAL_SHARDS, SHARD_WRITE_MI_BPS, STREAM_ACTIVE, STREAM_CREATING,
@@ -543,28 +542,38 @@ async fn a_new_stream_is_creating_and_then_becomes_active() {
             .to_string()
     };
 
+    // The creation span is not zero, so a caller that ACTS on the stream straight after
+    // creating it meets the state error CREATING earns it...
+    let (status_code, refusal) = emulator
+        .call(
+            "PutRecord",
+            &json!({ "StreamName": name, "PartitionKey": "pk", "Data": "aGk=" }),
+        )
+        .await;
+    assert_eq!(
+        status_code, 400,
+        "case {case}: a write inside the creation span is refused, got {status_code} with \
+         body {refusal}"
+    );
+    assert!(
+        error_message(&refusal).contains(STREAM_CREATING),
+        "case {case}: the refusal names the status the stream is in, got {refusal}"
+    );
+
+    // ...while the READ a client polls the transition with is answered once that transition
+    // has fallen due, so the first poll — sent with no wait before it — reports the settled
+    // stream rather than the transient status.
     let immediately = emulator
         .ok(case, "DescribeStreamSummary", &json!({ "StreamName": name }))
         .await;
     assert_eq!(
         status(&immediately),
-        STREAM_CREATING,
-        "case {case}: a caller reading straight after the create still sees CREATING, got \
+        STREAM_ACTIVE,
+        "case {case}: the first read after the create reports the settled stream, got \
          {immediately}"
     );
 
-    // The transition is owed at a stored instant, so waiting past it is all it takes.
-    tokio::time::sleep(ACTIVATION_DELAY + Duration::from_millis(400)).await;
-
-    let settled = emulator
-        .ok(case, "DescribeStreamSummary", &json!({ "StreamName": name }))
-        .await;
-    assert_eq!(
-        status(&settled),
-        STREAM_ACTIVE,
-        "case {case}: once the transition is due the stream is ACTIVE, got {settled}"
-    );
-    // A read reports the transition; it does not undo or re-arm it.
+    // A later read agrees: a read reports the transition, it does not undo or re-arm it.
     let again = emulator
         .ok(case, "DescribeStreamSummary", &json!({ "StreamName": name }))
         .await;

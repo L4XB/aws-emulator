@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     epoch_millis, next_token_expired_message, shard_id, stream_not_found_message,
     RegionalListing, RegionalPageToken,
-    DELETION_DELAY, MAX_LIST_STREAMS_LIMIT, PAGE_TOKEN_TTL, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+    MAX_LIST_STREAMS_LIMIT, PAGE_TOKEN_TTL, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
     STREAM_ACTIVE, STREAM_DELETING,
 };
 
@@ -34,17 +34,13 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 // over one shared engine, with the request-signing and error-body helpers around it. The
 // listing and deletion steps this suite needs are the functions below rather than a second
 // copy of it.
-use crate::stream_tags::{error_code, error_message, past_activation, Emulator, REGION};
+use crate::stream_tags::{
+    error_code, error_message, hold_stream_in, settle_removal, Emulator, REGION,
+};
 
 /// A second region, so a case can show that a listing reports the streams of the region the
 /// request was signed for and no other.
 const OTHER_REGION: &str = "eu-west-1";
-
-/// How long a case waits before treating a deleted stream as gone: past the instant the
-/// delete armed the `DELETING` -> gone transition for.
-fn past_deletion() -> Duration {
-    DELETION_DELAY + Duration::from_millis(400)
-}
 
 /// Call `operation` expecting a client refusal, answering its error code and message.
 async fn refused(
@@ -63,6 +59,10 @@ async fn refused(
 
 /// A provisioned stream of one shard in `region`, past the transition the create armed,
 /// answering its `StreamARN`.
+///
+/// The read below is what takes it past that transition: a read of a stream's lifecycle is
+/// answered once the transition the clock owes it has fallen due, so nothing here waits a span
+/// out.
 async fn active_stream_in(emulator: &Emulator, case: &str, region: &str, name: &str) -> String {
     emulator
         .ok_in(
@@ -72,7 +72,6 @@ async fn active_stream_in(emulator: &Emulator, case: &str, region: &str, name: &
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
     let summary = emulator
         .ok_in(
             case,
@@ -403,7 +402,9 @@ async fn a_deleted_stream_stops_naming_a_resource() {
         emulator.ok(case, "DeleteStream", &delete_body).await;
 
         // Straight after the call the stream is still held, in the status the delete put it
-        // in, and a second delete of it is refused for not being ACTIVE.
+        // in — held a century out here, so that window is not a race against the span the
+        // delete armed — and a second delete of it is refused for not being ACTIVE.
+        hold_stream_in(&emulator, case, stream, STREAM_DELETING);
         assert_eq!(
             stream_status(&emulator, stream).await,
             Ok(STREAM_DELETING.to_string()),
@@ -416,7 +417,7 @@ async fn a_deleted_stream_stops_naming_a_resource() {
              message {message:?}"
         );
 
-        tokio::time::sleep(past_deletion()).await;
+        settle_removal(&emulator, case, stream);
 
         // From the instant the removal falls due the stream names no resource at all.
         assert_eq!(
@@ -588,6 +589,9 @@ async fn deleting_a_stream_nothing_created_is_refused() {
             &json!({"StreamName": "delete-creating"}),
         )
         .await;
+    // The removal is held a century out, so what this case asserts of a stream in `DELETING`
+    // is not a race against the span the delete armed.
+    hold_stream_in(&emulator, "creating", "delete-creating", STREAM_DELETING);
     assert_eq!(
         stream_status(&emulator, "delete-creating").await,
         Ok(STREAM_DELETING.to_string()),
@@ -606,7 +610,7 @@ async fn deleting_a_stream_nothing_created_is_refused() {
         "case creating: a stream already DELETING is refused, got {code} with message \
          {message:?}"
     );
-    tokio::time::sleep(past_deletion()).await;
+    settle_removal(&emulator, "creating", "delete-creating");
     let (code, _) = refused(
         &emulator,
         "creating",

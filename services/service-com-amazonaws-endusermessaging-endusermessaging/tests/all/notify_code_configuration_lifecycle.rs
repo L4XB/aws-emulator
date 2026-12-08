@@ -82,6 +82,12 @@ mod minted_identifier;
 #[path = "notify_code_configuration_lifecycle/minted_identifier_consumers.rs"]
 mod minted_identifier_consumers;
 
+// WHERE that minted identifier comes from: the service, once per resource, and from
+// nothing the request supplied or the order the creates arrived in. Another child module
+// of this suite, declared the same way.
+#[path = "notify_code_configuration_lifecycle/minted_identifier_provenance.rs"]
+mod minted_identifier_provenance;
+
 /// This service's sigv4 signing name, from the model (`OPERATIONS.md`, "Wire protocol").
 const SIGNING_NAME: &str = "end-user-messaging";
 

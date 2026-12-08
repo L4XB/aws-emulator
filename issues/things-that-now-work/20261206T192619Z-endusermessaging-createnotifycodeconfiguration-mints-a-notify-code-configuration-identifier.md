@@ -61,3 +61,36 @@ Model grounding used: smithy_query(query="operation", operation="CreateNotifyCod
 4. Cause 2: replay fixture `endusermessaging-notify-code-configuration-lifecycle` step `task#1` — the lifecycle create. The response is 200 and the ARN matches, but `$.notifyCodeConfiguration.notifyCodeConfigurationId` is reported value_mismatch against the recorded shape.
 5. Equivalently, by hand: POST /v1/notify-code-configurations with a valid notifyCodeConfigurationName and inspect the minted identity members — every create returns `ncc-` followed by 17 characters drawn only from [0-9a-f], and an ARN embedding that identifier.
 6. Re-replay BOTH fixture steps above after a fix: the two clusters are distinct (Cause 2's step asserts only the id), so a fix confirmed on one of them leaves the other unrun.
+
+## Resolution: CLOSED WITH BOTH CAUSES DECLINED — THE REPLAYED SYMPTOM REMAINS
+
+Both causes are the per-run literal of a server-generated value, so neither is a defect
+and no handler or state change was made.
+
+- The emulator already computes both members from the rule: the id is re-drawn from the
+  operating system's random source on every create (`src/state.rs`
+  `mint_notify_code_configuration_id`, which loops until the candidate is free) and the
+  ARN is built from the Region of the request's credential scope plus the model's own
+  resource segment (`src/state.rs` `notify_code_configuration_arn`). Both members sit
+  inside their modelled bounds (`NotifyCodeConfigurationId` `@length(1..64)`,
+  `^[A-Za-z0-9_-]+$`, documented "Identifiers are opaque tokens; clients must not assume
+  a specific length or format"; `AmazonResourceName` `@length(20..256)`,
+  `^arn:[A-Za-z0-9_:/-]+$`), are unique, are stable across every read, and are
+  independent of the request.
+- The replay assertion cannot be satisfied by any rule-derived shape: four distinct
+  shape classes were driven through all three recorded units and each came back
+  `value_mismatch` on the same two keys, with the verdict line unchanged — `ncc-` + 17
+  lowercase hex (the shipped form), `ncc-` + 32 lowercase hex, `ncc-` + 3 lowercase
+  letters and 14 digits (exactly the form this operation's own `smithy.api#examples`
+  entry writes), and `ncc-` + the hyphenated 8-4-4-4-12 version-4 UUID form. Since even
+  the model's own documented example form is rejected, only the recorded run's literal
+  identifier would satisfy it, and fitting a recording's generated value is not a fix.
+- What IS pinned, in place of a replay that can never pass:
+  `tests/all/notify_code_configuration_lifecycle/minted_identifier_provenance.rs` drives
+  a table of create bodies twice, through two independent stores signed for different
+  Regions, and asserts the identifier is the service's own — inside the modelled
+  length/pattern, embedded unchanged in the ARN for the Region of the call, carrying
+  nothing of the supplied name or idempotency token, different for the same body in an
+  independent store, and the same on a repeat of an already-served create. The sibling
+  suites `minted_identifier` and `minted_identifier_consumers` pin the token's form and
+  that every operation taking one accepts it.

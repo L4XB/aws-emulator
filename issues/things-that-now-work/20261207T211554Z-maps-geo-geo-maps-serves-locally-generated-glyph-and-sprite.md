@@ -11,8 +11,63 @@ Issue-Key: maps.geo|GetGlyphs|2xx->2xx|$.__wire_sha256__
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.__wire_length__
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.__wire_sha256__
 Issue-Commit: 5838303207e8956a5654cfa1bd7274322462681d
+Issue-Resolution: DECLINED — both causes are the BYTES of published binary artwork (an SDF rasterisation of a licensed typeface, and a drawn PNG icon atlas); no rule in the model or the documentation produces them, the report quotes only a length and a digest for each, so the four replay keys stay still_failing (see "Resolution" below)
 
 # geo-maps serves locally generated glyph and sprite-sheet binaries: GetGlyphs and GetSprites payload bytes diverge from the published assets
+
+## Resolution — both causes DECLINED, and no handler changed
+
+Both causes are the content of a piece of published binary artwork, and the report asks for
+that content byte for byte while quoting none of it:
+
+* Cause 1, the glyph range: a `.pbf` range is the rasterisation of ONE licensed typeface's
+  outlines into signed distance fields at that face's own metrics. The model fixes the
+  container (`Blob` is the payload, with the object's media type, cache directive and `ETag`
+  on headers) and says nothing about what is inside it; no documented rule derives the
+  outlines of a face this tree does not carry. The report states a length (74786) and a
+  digest for one recorded range and no glyph, metric or bitmap, so the only way to answer
+  with those bytes is to transcribe one recording's body — a memorised payload, not an
+  implementation.
+* Cause 2, the sprite sheet: the same, for drawn icon artwork. The model fixes the file names
+  a sheet publishes (`^sprites(@2x)?\.(png|json)$`) and that the payload is that file; the
+  pixels of each icon are artwork. The report states a length (121655) and a digest, and no
+  pixel.
+
+What the record DOES expose about these two payloads is implemented, and this change pins it
+where it was unpinned:
+
+* every object is addressed by the request alone — the font stack (a comma-separated fallback
+  list resolves to the first face the catalog has metrics for) and the 256-codepoint window
+  for a range; the style, colour scheme, variant and file name for a sprite file — and is a
+  pure function of that address and the stored catalog record, so a repeat read is
+  byte-identical and no read changes what a later caller is served (nothing is cached into
+  state on a read);
+* a sheet's four files are four objects — the raster and the index, each at both pixel ratios
+  — the raster reaches every rectangle its paired index addresses, each index entry reports the
+  ratio its file name asks for, and the `@2x` raster is the same sheet at twice the ratio
+  (twice the width and twice the height);
+* a range decodes as the SDF glyph protobuf for the requested stack and window, every glyph's
+  bitmap the size its own metrics declare;
+* the `ETag` and the media type are the object's: the digest is taken over exactly the bytes
+  delivered, and the type comes from the asset-delivery record the objects are stored with.
+
+New cases in `services/service-com-amazonaws-geomaps-mapsservice/tests/all/map_assets.rs`:
+`an_asset_object_is_fixed_by_the_address_that_names_it` (over `stored_asset_paths`, the suite's
+one enumeration of this service's stored assets — four font stacks including a fallback list
+and an unpublished stack over four codepoint windows, plus every sheet's two paired files at
+both pixel ratios: each glyph address is served an object of its own, a sheet's four files are
+four objects, and every object is byte-identical on a second read taken in the opposite order
+after a descriptor, a tile, another range and a static map were read in between) and
+`a_sheet_is_the_raster_its_index_addresses_at_the_requested_ratio` (every published sheet, both
+ratios). An index publishes the stored packing geometry and nothing of the colour scheme, so
+two sheets may publish the identical index; the per-object comparison is made where the content
+is addressed.
+
+The four replay keys (`$.__wire_length__` and `$.__wire_sha256__` on both operations) therefore
+remain `still_failing`. The same two causes were declined on the same grounds in
+`20261130T191706Z-maps-geo-geo-maps-derived-glyph-sprite-and-style-descriptor.md`; everything
+else that report and this one's cluster expose — the sprite index's geometry, the style
+document's layers, the glyph metrics and the object headers — is served from state.
 
 > _Note: this issue was identified against the code base at commit `5838303207e8956a5654cfa1bd7274322462681d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

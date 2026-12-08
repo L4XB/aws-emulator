@@ -22,7 +22,7 @@
 //! * an address the catalog does not carry is a `ResourceNotFoundException`,
 //!   and a parameter outside a documented rule is a `ValidationException`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -3220,6 +3220,200 @@ async fn a_published_footprint_reaches_past_the_plate_it_belongs_to() {
                      {third_top}, got {actual_third_top}"
                 );
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The asset objects themselves: what a payload's identity is
+// ---------------------------------------------------------------------------
+
+/// An asset object is fixed by the ADDRESS that names it, and by nothing else:
+/// the same address answers with the identical bytes however often it is asked
+/// and whatever else is asked in between, an address that names different
+/// content is a different object, and the `ETag` delivered with an object is the
+/// digest of exactly the bytes delivered.
+///
+/// This is the whole of the identity contract a client and a cache hold these
+/// routes to: a glyph range is read by a renderer that caches it under its
+/// `ETag`, and a sprite sheet is cropped by the index served beside it, so an
+/// object that moved between two reads — because a later request, or an
+/// unrelated read, had changed it — would break both. The addresses are
+/// [`stored_asset_paths`], the one enumeration of this service's stored assets:
+/// both routes, four font stacks (one a fallback list, one unpublished) over
+/// four codepoint windows, and every sheet's two paired files at both pixel
+/// ratios.
+#[tokio::test]
+async fn an_asset_object_is_fixed_by_the_address_that_names_it() {
+    let emulator = Emulator::new();
+    let addresses = stored_asset_paths();
+    assert!(
+        addresses.len() > 8,
+        "case \"the table\": expected the address table to span both routes, got {} rows",
+        addresses.len()
+    );
+
+    // Pass one: the object each address is served, and the ETag delivered with
+    // it.
+    let mut served: Vec<(String, Bytes, String)> = Vec::new();
+    for case in &addresses {
+        let response = emulator.get(case).await;
+        assert_ok(case, &response);
+        let etag = header(&response, "etag");
+        assert_eq!(
+            etag,
+            expected_etag(response.body()),
+            "case {case:?}: the ETag must hash the {} bytes served",
+            response.body().len()
+        );
+        served.push((case.clone(), response.body().clone(), etag));
+    }
+
+    // No two glyph addresses name one object: the stack and the codepoint
+    // window are part of the object a range IS, so a different stack or a
+    // different window is a different asset.
+    let mut by_etag: BTreeMap<String, String> = BTreeMap::new();
+    for (case, body, etag) in served
+        .iter()
+        .filter(|(case, _, _)| case.starts_with("/v2/glyphs/"))
+    {
+        if let Some(first) = by_etag.insert(etag.clone(), case.clone()) {
+            panic!(
+                "case {case:?}: expected an object of its own, got the {} bytes already served \
+                 for case {first:?} (digest {etag})",
+                body.len()
+            );
+        }
+    }
+
+    // A sheet's four files are four objects: the raster and the index, each at
+    // both pixel ratios. The comparison is WITHIN one sheet, because an index
+    // publishes the stored packing geometry and nothing of the colour scheme,
+    // so two sheets legitimately publish the same index.
+    let mut by_sheet: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (case, body, etag) in &served {
+        let Some((sheet, file)) = case.split_once("/sprites/") else {
+            continue;
+        };
+        if let Some(first) = by_sheet
+            .entry(sheet.to_string())
+            .or_default()
+            .insert(etag.clone(), file.to_string())
+        {
+            panic!(
+                "case {case:?}: expected an object of its own, got the {} bytes sheet {sheet:?} \
+                 already serves for {first:?} (digest {etag})",
+                body.len()
+            );
+        }
+    }
+
+    // Other reads — a style document, a tile, another glyph range, a static
+    // map — must leave every object above exactly where it was: a read of this
+    // service changes nothing a later caller is served.
+    for path in [
+        "/v2/styles/Standard/descriptor?color-scheme=Light",
+        "/v2/tiles/vector.basemap/4/8/5",
+        "/v2/glyphs/Amazon%20Ember%20Bold/0-255.pbf",
+        "/v2/static/map?width=320&height=240&center=13.4,52.5&zoom=12",
+    ] {
+        let response = emulator.get(path).await;
+        assert_ok(path, &response);
+    }
+
+    // Pass two, in the opposite order, so a repeat is not reading back the
+    // request that preceded it. Whole bodies are compared by their digest and
+    // length rather than printed: an asset runs to tens of kilobytes.
+    for (case, body, etag) in served.iter().rev() {
+        let again = emulator.get(case).await;
+        assert_ok(case, &again);
+        assert!(
+            again.body() == body,
+            "case {case:?}: expected the same {} bytes with digest {etag}, got {} bytes with \
+             digest {}",
+            body.len(),
+            again.body().len(),
+            expected_etag(again.body())
+        );
+        assert_eq!(
+            &header(&again, "etag"),
+            etag,
+            "case {case:?}: a repeat of one address must carry its object's ETag, got {}",
+            header(&again, "etag")
+        );
+    }
+}
+
+/// A sheet's PNG is the raster its paired index addresses, at the pixel ratio
+/// the file name asks for: every rectangle the index publishes lies inside the
+/// delivered image, each entry reports that ratio, and the `@2x` object is the
+/// same sheet at twice the ratio — an image of exactly twice the width and
+/// twice the height.
+///
+/// A client crops each icon out of the delivered raster by the rectangle the
+/// index gives it, and picks the file by the ratio its display runs at, so a
+/// raster that does not reach the rectangles cuts icons off and one that is not
+/// scaled by the ratio crops the wrong artwork for every entry. Checked for
+/// every published sheet, at both pixel ratios the modeled file name admits.
+#[tokio::test]
+async fn a_sheet_is_the_raster_its_index_addresses_at_the_requested_ratio() {
+    let emulator = Emulator::new();
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            let mut size_at_ratio: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+            // Rows: both pixel ratios the modeled `FileName` pattern admits.
+            for (file, ratio) in [("sprites", 1_u32), ("sprites@2x", 2)] {
+                let case = format!("{}/{}/{file}", style.as_wire(), scheme.as_wire());
+                let sheet = emulator
+                    .get(&format!(
+                        "/v2/styles/{}/{}/{}/sprites/{file}.png",
+                        style.as_wire(),
+                        scheme.as_wire(),
+                        VariantKind::Default.as_wire()
+                    ))
+                    .await;
+                assert_ok(&case, &sheet);
+                let (width, height, _) = decode_png(&case, sheet.body());
+
+                let index = sprite_index(&emulator, style, scheme, &format!("{file}.json")).await;
+                assert!(
+                    !index.is_empty(),
+                    "case {case:?}: a published sheet must publish an index of its icons"
+                );
+                let mut right = 0_u32;
+                let mut bottom = 0_u32;
+                for (name, entry) in &index {
+                    let (x, y, icon_width, icon_height) = entry_rectangle(&case, name, entry);
+                    right = right.max(x + icon_width);
+                    bottom = bottom.max(y + icon_height);
+                    assert_eq!(
+                        entry["pixelRatio"].as_u64(),
+                        Some(u64::from(ratio)),
+                        "case {case:?}: {name} must report the pixel ratio the file name asks \
+                         for, got {entry}"
+                    );
+                }
+                assert!(
+                    width >= right && height >= bottom,
+                    "case {case:?}: expected a raster reaching the {right}x{bottom} its index \
+                     addresses, got {width}x{height}"
+                );
+                size_at_ratio.insert(ratio, (width, height));
+            }
+
+            let case = format!("{}/{}", style.as_wire(), scheme.as_wire());
+            let (one_width, one_height) = size_at_ratio[&1];
+            let two = size_at_ratio[&2];
+            assert_eq!(
+                two,
+                (one_width * 2, one_height * 2),
+                "case {case:?}: expected the @2x sheet to be the {}x{} the same sheet measures at \
+                 twice the ratio, got {}x{}",
+                one_width * 2,
+                one_height * 2,
+                two.0,
+                two.1
+            );
         }
     }
 }

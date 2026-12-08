@@ -21,10 +21,10 @@
 //!    sentence for that kind of duplicate.
 //!
 //! A fifth rule is about the DOCUMENT those sentences travel in rather than their text:
-//! this service names a failure's error shape in BOTH places a rendered JSON failure can
-//! name it — the `x-amzn-errortype` response header and the body's `__type`
-//! discriminator — with the same bare shape name in each, beside that error shape's own
-//! modelled members and nothing else.
+//! this model is `restJson1`, which names a failure's error shape in the `x-amzn-errortype`
+//! response header, so the BODY of a failure carries that error shape's own modelled members
+//! and NOTHING else — never the AWS JSON families' `__type` discriminator, which that family
+//! writes because it publishes no such header.
 //!
 //! The harness (`emulator`, `post`, `Reply`, `create_a_policy`) is the one
 //! `application_lifecycle` drives every request of this crate's suites through: the
@@ -32,7 +32,7 @@
 
 use serde_json::{json, Value};
 
-use super::application_lifecycle::{create_a_policy, emulator, post, required_objectives, Reply, ACCOUNT, REGION};
+use super::application_lifecycle::{create_a_policy, emulator, get, post, required_objectives, Reply, ACCOUNT, REGION};
 use service_com_amazonaws_resiliencehub_awsresiliencehub::service::error_type_locator::SHAPE_DISCRIMINATOR;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -734,8 +734,9 @@ async fn a_resource_already_in_the_template_is_refused_with_the_duplicate_confli
 /// (`smithy_query(query="shape",shape="ResourceNotFoundException,ConflictException,\
 /// ValidationException")`): `ResourceNotFoundException` and `ConflictException` carry
 /// `message`, `resourceId` and `resourceType`; `ValidationException` carries `message`.
-/// The shape DISCRIMINATOR is not among them — it belongs to the RESPONSE rather than to
-/// any modelled shape — so it is asserted separately, and nothing else may appear.
+/// A failure's body carries those members and nothing else: the shape DISCRIMINATOR is not
+/// among them — it belongs to the AWS JSON protocol family, which names the shape in the body
+/// because it publishes no error-type header — so its ABSENCE is asserted separately.
 fn modelled_members(error_class: &str) -> &'static [&'static str] {
     match error_class {
         "ResourceNotFoundException" | "ConflictException" => {
@@ -746,21 +747,17 @@ fn modelled_members(error_class: &str) -> &'static [&'static str] {
     }
 }
 
-/// A failure of this service names its error class in BOTH places a rendered JSON failure
-/// can name it — the `x-amzn-errortype` header and the body's `__type` discriminator, with
-/// the same bare shape name in each — and its body carries that discriminator beside the
-/// error shape's own modelled members and NOTHING else.
+/// A failure this service answers names its error class in the `x-amzn-errortype` header
+/// ALONE, and its body carries the error shape's own modelled members and NOTHING else — no
+/// `__type` discriminator beside them.
 ///
-/// The rows span what the rule generalises over: which operation answered, which error
-/// class it answered with (404 `ResourceNotFoundException`, 409 `ConflictException`, 400
+/// The rows span what the rule generalises over: which operation answered, which error class
+/// it answered with (404 `ResourceNotFoundException`, 409 `ConflictException`, 400
 /// `ValidationException`), which kind of resource did not resolve (an application, a
-/// resiliency policy, a metrics export), which member of the request did not (`appArn`,
-/// `policyArn`, `metricsExportId`, `name`, `appVersion`), and WHICH LAYER rendered the
-/// failure: the modelled error an operation answered, and — the last row — the refusal the
-/// dispatch walk renders from the framework's pre-dispatch envelope before any handler
-/// runs, for a request leaving out a `@required` member.
+/// resiliency policy, a metrics export), and which member of the request did not (`appArn`,
+/// `policyArn`, `metricsExportId`, `name`, `appVersion`).
 #[tokio::test]
-async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
+async fn an_error_document_names_its_class_in_the_header_alone() {
     let router = emulator();
     let unknown_app = unknown_app_arn("88888888-8888-4888-8888-888888888888");
     let unknown_policy = unknown_policy_arn("99999999-9999-4999-8999-999999999999");
@@ -769,7 +766,7 @@ async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
     let taken = "error-document-app";
     let app_arn = create_an_app(&router, taken).await;
 
-    let rows: [(&str, &str, Value, u16, &str); 7] = [
+    let rows: [(&str, &str, Value, u16, &str); 6] = [
         (
             "DescribeApp of an appArn nothing is stored under",
             "/describe-app",
@@ -816,13 +813,6 @@ async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
             400,
             "ValidationException",
         ),
-        (
-            "DescribeApp leaving out the required appArn, refused before any handler ran",
-            "/describe-app",
-            json!({}),
-            400,
-            "ValidationException",
-        ),
     ];
 
     for (case, path, body, status, class) in rows {
@@ -836,33 +826,17 @@ async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
                 refused.body
             )
         });
-        let named = document
-            .get(SHAPE_DISCRIMINATOR)
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: expected the body to name its class in \
-                     {SHAPE_DISCRIMINATOR:?}, got {:?}",
-                    refused.body
-                )
-            });
-        assert_eq!(
-            named, class,
-            "case {case:?}: expected the body's {SHAPE_DISCRIMINATOR:?} to name {class:?}, \
-             got {named:?}"
-        );
-        assert_eq!(
-            named, refused.error_code,
-            "case {case:?}: expected the body's {SHAPE_DISCRIMINATOR:?} and the error-type \
-             header to name one shape, got {named:?} and {:?}",
-            refused.error_code
+        assert!(
+            !document.contains_key(SHAPE_DISCRIMINATOR),
+            "case {case:?}: expected no {SHAPE_DISCRIMINATOR:?} member in the body, got {:?}",
+            refused.body
         );
         let modelled = modelled_members(class);
         for member in document.keys() {
             assert!(
-                member == SHAPE_DISCRIMINATOR || modelled.contains(&member.as_str()),
-                "case {case:?}: expected {SHAPE_DISCRIMINATOR:?} and only {class}'s modelled \
-                 members {modelled:?}, got the member {member:?} ({:?})",
+                modelled.contains(&member.as_str()),
+                "case {case:?}: expected only {class}'s modelled members {modelled:?}, got the \
+                 member {member:?} ({:?})",
                 refused.body
             );
         }
@@ -880,3 +854,77 @@ async fn an_error_document_names_its_class_in_the_header_and_in_the_body() {
         );
     }
 }
+
+/// The same rule over a failure NO operation answered: a request this service claimed that
+/// names no modelled operation is rendered by the generated definition's own renderer, and
+/// its body carries no `__type` discriminator either — the rule is about this service's wire,
+/// not about which layer wrote the response.
+///
+/// The second half is the ONE class no service seam is handed: the refusal the dispatch walk
+/// renders BEFORE any handler runs, from the framework's pre-dispatch envelope. Its status,
+/// its class and its sentence ARE this service's and are asserted as such; the document that
+/// envelope writes is not this crate's to choose, so what it carries is pinned as the
+/// framework's — the sentence plus the discriminator that envelope writes, and nothing else —
+/// so a framework change that brings that body within reach of a seam is noticed here.
+#[tokio::test]
+async fn a_failure_no_operation_answered_names_its_class_in_the_header() {
+    let router = emulator();
+
+    // A method this model binds no operation under, on a path of this service's own space
+    // (`/describe-app` is bound POST-only): claimed by this service, resolving to no modelled
+    // operation.
+    let unrouted = get(&router, "/describe-app").await;
+    let case = "GET of a path this model binds only POST under";
+    assert_eq!(
+        unrouted.status, 501,
+        "case {case:?}: expected the routing failure this REST envelope renders, got {} {:?}",
+        unrouted.status, unrouted.body
+    );
+    let document = unrouted.body.as_object().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a JSON error document, got {:?}",
+            unrouted.body
+        )
+    });
+    assert!(
+        !document.contains_key(SHAPE_DISCRIMINATOR),
+        "case {case:?}: expected no {SHAPE_DISCRIMINATOR:?} member in the body, got {:?}",
+        unrouted.body
+    );
+
+    let case = "DescribeApp leaving out the required appArn, refused before any handler ran";
+    let refused = post(&router, "/describe-app", &json!({})).await;
+    refused.refused(case, 400, "ValidationException");
+    let stated = message(&refused);
+    assert!(
+        !stated.is_empty(),
+        "case {case:?}: expected the refusal to state its message member, got {:?}",
+        refused.body
+    );
+    assert!(
+        stated.chars().count() <= MAX_MESSAGE_LENGTH,
+        "case {case:?}: expected a message within the modelled {MAX_MESSAGE_LENGTH} \
+         characters, got {}",
+        stated.chars().count()
+    );
+    // What that envelope carries, pinned as the FRAMEWORK's rather than as this service's:
+    // the sentence and the discriminator the pre-dispatch renderer writes, and nothing else.
+    // No seam is handed this response (`override_refusal` chooses only the code and the
+    // message inside it), so the day it carries something else is the day the framework
+    // changed and this service can take the body over.
+    let document = refused.body.as_object().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a JSON error document, got {:?}",
+            refused.body
+        )
+    });
+    let mut members: Vec<&str> = document.keys().map(String::as_str).collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [SHAPE_DISCRIMINATOR, "message"],
+        "case {case:?}: expected the framework's pre-dispatch envelope, got {:?}",
+        refused.body
+    );
+}
+

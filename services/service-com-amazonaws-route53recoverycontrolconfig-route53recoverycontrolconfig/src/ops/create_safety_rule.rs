@@ -94,6 +94,8 @@
 //! * `ValidationException` (HTTP 400) — 400 response - Multiple causes. For example, you
 //!   might have a malformed query string and input parameter might be out of range, or you
 //!   might have used parameters together incorrectly.
+//! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below):
+//!   403 response - You do not have sufficient access to perform this action.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -109,9 +111,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53recoverycontrolc
 // here — hence the `CreateSafetyRuleError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.route53recoverycontrolconfig#CreateSafetyRule")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.route53recoverycontrolconfig#CreateSafetyRule",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum CreateSafetyRuleErrorModeled {
+    // Widened in through `extra_errors`: this SERVICE models the shape, and every operation
+    // of it that takes a caller-supplied resource ARN refuses one naming ANOTHER account
+    // with it (`crate::state::read_resource_arn`), the two other creates that reference a
+    // parent included. This operation's own error list omits it, so it is widened in here
+    // rather than letting this create answer that class differently from the rest of the
+    // surface.
+    AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ValidationException(ValidationException),
 }
@@ -132,10 +144,22 @@ impl From<CreateSafetyRuleErrorModeled> for CreateSafetyRuleError {
 }
 
 /// This operation's refusal of its own input: every rule it enforces over the request and
-/// the stored tree is `ValidationException` (400), the only client error this operation
-/// models.
+/// the stored tree is `ValidationException` (400), the client error the model declares for
+/// it.
 fn invalid(message: String) -> CreateSafetyRuleError {
     CreateSafetyRuleErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// This operation's refusal of one ARN the request carries, in the shape each class of
+/// refusal takes across this service: malformed input is `ValidationException` (400) and
+/// another account's ARN is `AccessDeniedException` (403).
+fn arn_refused(refused: crate::state::ArnRefused) -> CreateSafetyRuleError {
+    refused
+        .lifted(
+            CreateSafetyRuleErrorModeled::ValidationException,
+            CreateSafetyRuleErrorModeled::AccessDeniedException,
+        )
+        .into()
 }
 
 /// The `ClientToken` fingerprint of one create request: every value that decides what is
@@ -226,13 +250,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 _ => return Err(invalid(crate::state::INVALID_RULE_MESSAGE.to_string())),
             };
 
-        // Every ARN the rule names is read for its FORM before anything is looked up and
-        // before the request's idempotency token is honoured: a value that is not a
-        // well-formed ARN references nothing in any account, so it is the malformed-input
-        // refusal rather than a statement about what this account holds.
-        crate::state::read_arn_format(&panel_arn).map_err(invalid)?;
+        // The same ARN gate the ARN-addressed operations run, for every resource this
+        // create REFERENCES: the value's FORM, then whose account it names — both decided
+        // from the request alone, so they run before any ARN is looked up and before the
+        // request's idempotency token is honoured. An ARN naming another account is refused
+        // without the answer saying what that account holds.
+        crate::state::read_resource_arn(Self::NAME, &panel_arn).map_err(arn_refused)?;
         for referenced in controls.referenced() {
-            crate::state::read_arn_format(referenced).map_err(invalid)?;
+            crate::state::read_resource_arn(Self::NAME, referenced).map_err(arn_refused)?;
         }
 
         // The `Tags` a create stores are the whole tag set of the new resource, so the two

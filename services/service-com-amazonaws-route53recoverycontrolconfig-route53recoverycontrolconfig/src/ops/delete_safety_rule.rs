@@ -58,6 +58,8 @@
 //! * `ValidationException` (HTTP 400) — 400 response - Multiple causes. For example, you
 //!   might have a malformed query string and input parameter might be out of range, or you
 //!   might have used parameters together incorrectly.
+//! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below):
+//!   403 response - You do not have sufficient access to perform this action.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -73,9 +75,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53recoverycontrolc
 // here — hence the `DeleteSafetyRuleError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.route53recoverycontrolconfig#DeleteSafetyRule")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.route53recoverycontrolconfig#DeleteSafetyRule",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DeleteSafetyRuleErrorModeled {
+    // Widened in through `extra_errors`: this SERVICE models the shape, and every operation
+    // of it that takes a caller-supplied resource ARN refuses one naming ANOTHER account
+    // with it (`crate::state::read_resource_arn_naming`). This operation's own error list
+    // omits it, so it is widened in here rather than letting this ARN-addressed delete
+    // answer that class differently from the rest of the surface.
+    AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
@@ -133,16 +144,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The ARN this delete ADDRESSES is read for its FORM and for the KIND of resource
-        // it names before anything resolves it: a value that is not a well-formed ARN, and
-        // one naming another kind of resource, names no safety rule in any account, so it
-        // is refused as malformed input rather than as an absent rule.
-        crate::state::read_arn_naming(
+        // The ARN gate this service's ARN-addressed operations share: the value's FORM, the
+        // KIND of resource it names — this operation addresses a safety rule, so an ARN
+        // naming anything else is malformed input — and WHOSE account it names, all decided
+        // from the request alone, so all of it runs before the ARN is looked up and nothing
+        // is removed for a caller the ARN's account does not belong to.
+        crate::state::read_resource_arn_naming(
+            Self::NAME,
             &input.safety_rule_arn,
             &[crate::state::ResourceKind::SafetyRule],
         )
-        .map_err(|message| {
-            DeleteSafetyRuleErrorModeled::ValidationException(ValidationException { message })
+        .map_err(|refused| {
+            refused.lifted(
+                DeleteSafetyRuleErrorModeled::ValidationException,
+                DeleteSafetyRuleErrorModeled::AccessDeniedException,
+            )
         })?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteSafetyRuleErrorModeled::InternalServerException(

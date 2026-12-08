@@ -12,11 +12,13 @@
 //! (`tests/all/not_found_message.rs`).
 //!
 //! The tables span what that rule generalises over: every implemented operation that
-//! carries such an ARN — read, delete, update, list and the two creates that reference a
-//! parent — all three resource levels, both ARN members of the create that carries two,
-//! an ARN bound to the URI and one carried in the body or the query string, and three
-//! foreign accounts (including the account swapped on an ARN this service really minted,
-//! so the refusal is demonstrably not about the resource being absent).
+//! carries such an ARN — read, delete, update, list, the two creates that reference a
+//! parent and the safety-rule surface, whose create references a control panel and the
+//! routing controls the rule guards — all four resource levels, every ARN member of a
+//! request that carries more than one, both carriers of each safety-rule write, an ARN
+//! bound to the URI and one carried in the body or the query string, and three foreign
+//! accounts (including the account swapped on an ARN this service really minted, so the
+//! refusal is demonstrably not about the resource being absent).
 //!
 //! The last rule here is the stage AHEAD of all of that: who the CALLER is. This API is
 //! reached through a REST front door that verifies the request's credentials before
@@ -37,7 +39,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, create_cluster, enc, error_code, router, REGION, SIGNING_NAME};
+use super::common::{
+    call, create_cluster, enc, error_code, panel_with_controls, router, REGION, SIGNING_NAME,
+};
 
 /// The account the emulator's own credential belongs to: the caller of every request in
 /// this suite.
@@ -94,6 +98,12 @@ struct Case {
 fn cases_for(cluster_arn: &str, own_cluster_arn: &str) -> Vec<Case> {
     let panel_arn = cluster_arn.replace("cluster/", "controlpanel/");
     let control_arn = format!("{panel_arn}/routingcontrol/control");
+    let rule_arn = format!("{panel_arn}/safetyrule/rule");
+    // The caller's OWN control panel, for the rows that put the foreign ARN in the safety
+    // rule's OTHER reference: every ARN a create carries is authorized, not just the first.
+    let own_panel_arn = own_cluster_arn.replace("cluster/", "controlpanel/");
+    let rule_config = json!({ "Inverted": false, "Threshold": 1, "Type": "ATLEAST" });
+    let gating_config = json!({ "Inverted": false, "Threshold": 1, "Type": "AND" });
     vec![
         Case {
             label: format!("DescribeCluster({cluster_arn})"),
@@ -222,6 +232,123 @@ fn cases_for(cluster_arn: &str, own_cluster_arn: &str) -> Vec<Case> {
                 "RoutingControlName": "renamed"
             })),
             action: "UpdateRoutingControl",
+            resource: control_arn.clone(),
+        },
+        Case {
+            label: format!("DescribeSafetyRule({rule_arn})"),
+            method: "GET",
+            path: format!("/safetyrule/{}", enc(&rule_arn)),
+            body: None,
+            action: "DescribeSafetyRule",
+            resource: rule_arn.clone(),
+        },
+        Case {
+            label: format!("DeleteSafetyRule({rule_arn})"),
+            method: "DELETE",
+            path: format!("/safetyrule/{}", enc(&rule_arn)),
+            body: None,
+            action: "DeleteSafetyRule",
+            resource: rule_arn.clone(),
+        },
+        Case {
+            label: format!("UpdateSafetyRule(AssertionRuleUpdate={rule_arn})"),
+            method: "PUT",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "AssertionRuleUpdate": {
+                    "Name": "renamed",
+                    "SafetyRuleArn": rule_arn,
+                    "WaitPeriodMs": 5000
+                }
+            })),
+            action: "UpdateSafetyRule",
+            resource: rule_arn.clone(),
+        },
+        Case {
+            // The update's OTHER carrier of the addressed ARN: the two are alternatives of
+            // one choice, and the ARN is read the same way in either.
+            label: format!("UpdateSafetyRule(GatingRuleUpdate={rule_arn})"),
+            method: "PUT",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "GatingRuleUpdate": {
+                    "Name": "renamed",
+                    "SafetyRuleArn": rule_arn,
+                    "WaitPeriodMs": 5000
+                }
+            })),
+            action: "UpdateSafetyRule",
+            resource: rule_arn,
+        },
+        Case {
+            label: format!("CreateSafetyRule(AssertionRule.ControlPanelArn={panel_arn})"),
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "AssertionRule": {
+                    "AssertedControls": [control_arn],
+                    "ControlPanelArn": panel_arn,
+                    "Name": "assertion",
+                    "RuleConfig": rule_config,
+                    "WaitPeriodMs": 5000
+                }
+            })),
+            action: "CreateSafetyRule",
+            resource: panel_arn.clone(),
+        },
+        Case {
+            // The create's OTHER carrier, with the foreign ARN in the control panel it
+            // would be scoped to.
+            label: format!("CreateSafetyRule(GatingRule.ControlPanelArn={panel_arn})"),
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "GatingRule": {
+                    "ControlPanelArn": panel_arn,
+                    "GatingControls": [control_arn],
+                    "Name": "gating",
+                    "RuleConfig": gating_config,
+                    "TargetControls": [control_arn],
+                    "WaitPeriodMs": 5000
+                }
+            })),
+            action: "CreateSafetyRule",
+            resource: panel_arn,
+        },
+        Case {
+            // The rule's OTHER references, with a control panel the caller does own: the
+            // routing controls a rule names are authorized too, and the refusal names the
+            // ARN it refused.
+            label: format!("CreateSafetyRule(AssertionRule.AssertedControls={control_arn})"),
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "AssertionRule": {
+                    "AssertedControls": [control_arn],
+                    "ControlPanelArn": own_panel_arn,
+                    "Name": "assertion-foreign-control",
+                    "RuleConfig": rule_config,
+                    "WaitPeriodMs": 5000
+                }
+            })),
+            action: "CreateSafetyRule",
+            resource: control_arn.clone(),
+        },
+        Case {
+            label: format!("CreateSafetyRule(GatingRule.GatingControls={control_arn})"),
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "GatingRule": {
+                    "ControlPanelArn": own_panel_arn,
+                    "GatingControls": [control_arn],
+                    "Name": "gating-foreign-control",
+                    "RuleConfig": gating_config,
+                    "TargetControls": [control_arn],
+                    "WaitPeriodMs": 5000
+                }
+            })),
+            action: "CreateSafetyRule",
             resource: control_arn,
         },
     ]
@@ -357,6 +484,210 @@ async fn an_arn_naming_no_other_account_reaches_the_lookup() {
                 "case {case}: expected {expected_code}, got {answer:?}"
             );
         }
+    }
+}
+
+/// The sentence a well-formed ARN of the CALLER's own account that addresses no stored
+/// safety rule is refused with, restated here independently of the service's own code: the
+/// kind of resource that was looked up and the ARN the request carried.
+fn no_such_rule(arn: &str) -> String {
+    format!("No record corresponding to safety rule Arn({arn})")
+}
+
+/// The sentence a well-formed ARN that names a resource of another KIND than the operation
+/// addresses is refused with, also restated independently.
+fn malformed_arn(arn: &str) -> String {
+    format!("Malformed Arn {arn}")
+}
+
+/// Create one safety rule of the caller's own account in `panel_arn` and answer its ARN.
+///
+/// `carrier` is which of the two kinds of rule to create (`AssertionRule` or
+/// `GatingRule`), and `control_arn` the routing control it guards
+/// (`smithy_query(query="operation",operation="CreateSafetyRule")`).
+async fn create_rule(
+    router: &MultiServiceRouter,
+    carrier: &str,
+    name: &str,
+    panel_arn: &str,
+    control_arn: &str,
+) -> String {
+    let rule = if carrier == "GatingRule" {
+        json!({
+            "ControlPanelArn": panel_arn,
+            "GatingControls": [control_arn],
+            "Name": name,
+            "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "AND" },
+            "TargetControls": [control_arn],
+            "WaitPeriodMs": 5000
+        })
+    } else {
+        json!({
+            "AssertedControls": [control_arn],
+            "ControlPanelArn": panel_arn,
+            "Name": name,
+            "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+            "WaitPeriodMs": 5000
+        })
+    };
+    let body = json!({ carrier: rule });
+    let (status, created) = call(router, "POST", "/safetyrule", Some(body)).await;
+    assert_eq!(
+        status, 200,
+        "case create {carrier} {name}: expected 200, got {status} {created:?}"
+    );
+    created[carrier]["SafetyRuleArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Read one safety rule back and answer `(status, the name it carries)`.
+async fn read_rule(router: &MultiServiceRouter, carrier: &str, arn: &str) -> (u16, String) {
+    let (status, body) = call(router, "GET", &format!("/safetyrule/{}", enc(arn)), None).await;
+    let name = body[carrier]["Name"].as_str().unwrap_or_default().to_string();
+    (status, name)
+}
+
+/// RULE, on the safety-rule surface and against rules this service REALLY MINTED: the
+/// account an ARN names is read from the request before the store is, so swapping only the
+/// account on an ARN that does resolve turns every answer into the same 403 — and the rule
+/// behind the original ARN is untouched, because the refused delete and update reached no
+/// lookup.
+///
+/// The rows span what the rule generalises over on this surface: the read, the delete and
+/// both carriers of the update, both kinds of stored rule (an assertion rule and a gating
+/// rule), and three foreign accounts. The last rows are the gate's two boundaries, which
+/// fix the order the stages run in: an ARN of another account naming another KIND of
+/// resource is still the malformed-input refusal (the kind is read first), and an unstored
+/// ARN of the caller's OWN account still reaches the lookup, which answers 404.
+#[tokio::test]
+async fn a_safety_rule_arn_of_another_account_is_refused_before_the_store_is_read() {
+    let router = router();
+    let (panel_arn, controls) = panel_with_controls(&router, "cross-account-rule", 1).await;
+    let control_arn = controls[0].clone();
+
+    let assertion_arn =
+        create_rule(&router, "AssertionRule", "kept-assertion", &panel_arn, &control_arn).await;
+    let gating_arn =
+        create_rule(&router, "GatingRule", "kept-gating", &panel_arn, &control_arn).await;
+
+    // (the stored rule's carrier, its ARN)
+    let stored = [("AssertionRule", assertion_arn), ("GatingRule", gating_arn)];
+
+    for (carrier, stored_arn) in &stored {
+        for account in FOREIGN_ACCOUNTS {
+            let foreign = stored_arn.replace(CALLER_ACCOUNT, account);
+            let update = |member: &str| {
+                json!({
+                    member: {
+                        "Name": "renamed-by-another-account",
+                        "SafetyRuleArn": foreign,
+                        "WaitPeriodMs": 10_000
+                    }
+                })
+            };
+            // (what the request asks, method, path, body, the action its refusal names)
+            let rows: Vec<(&str, &str, String, Option<Value>, &str)> = vec![
+                (
+                    "DescribeSafetyRule",
+                    "GET",
+                    format!("/safetyrule/{}", enc(&foreign)),
+                    None,
+                    "DescribeSafetyRule",
+                ),
+                (
+                    "DeleteSafetyRule",
+                    "DELETE",
+                    format!("/safetyrule/{}", enc(&foreign)),
+                    None,
+                    "DeleteSafetyRule",
+                ),
+                (
+                    "UpdateSafetyRule(AssertionRuleUpdate)",
+                    "PUT",
+                    "/safetyrule".to_string(),
+                    Some(update("AssertionRuleUpdate")),
+                    "UpdateSafetyRule",
+                ),
+                (
+                    "UpdateSafetyRule(GatingRuleUpdate)",
+                    "PUT",
+                    "/safetyrule".to_string(),
+                    Some(update("GatingRuleUpdate")),
+                    "UpdateSafetyRule",
+                ),
+            ];
+
+            for (asked, method, path, body, action) in &rows {
+                let case = format!("{asked} on a {carrier} of {account}");
+                let (status, answer) = call(&router, method, path, body.clone()).await;
+                let actual = message(&answer);
+                let expected = not_authorized(action, &foreign);
+                assert_eq!(
+                    (status, error_code(&answer).as_str(), actual.as_str()),
+                    (403, "AccessDeniedException", expected.as_str()),
+                    "case {case}: expected 403 AccessDeniedException {expected:?}, got {status} \
+                     {answer:?}"
+                );
+            }
+        }
+    }
+
+    // Nothing the refusals addressed changed: both rules are still readable under their own
+    // ARNs, under the names they were created with.
+    for (carrier, stored_arn) in &stored {
+        let (status, name) = read_rule(&router, carrier, stored_arn).await;
+        let expected = if *carrier == "GatingRule" {
+            "kept-gating"
+        } else {
+            "kept-assertion"
+        };
+        assert_eq!(
+            (status, name.as_str()),
+            (200, expected),
+            "case the stored {carrier} after the refusals: expected 200 named {expected:?}, got \
+             {status} {name:?}"
+        );
+    }
+
+    // The boundaries, on the read: the KIND of resource an ARN names is read BEFORE whose
+    // account it is, and an ARN of the caller's own account reaches the lookup.
+    let foreign_panel = panel_arn.replace(CALLER_ACCOUNT, FOREIGN_ACCOUNTS[0]);
+    let unstored = format!("{panel_arn}/safetyrule/00000000-0000-0000-0000-000000000000");
+    // (case, the ARN addressed, expected status, expected code, expected sentence)
+    let boundaries: Vec<(&str, String, u16, &str, String)> = vec![
+        (
+            "another account's ARN naming a control panel, not a safety rule",
+            foreign_panel.clone(),
+            400,
+            "ValidationException",
+            malformed_arn(&foreign_panel),
+        ),
+        (
+            "an unstored safety-rule ARN of the caller's own account",
+            unstored.clone(),
+            404,
+            "ResourceNotFoundException",
+            no_such_rule(&unstored),
+        ),
+    ];
+
+    for (case, addressed, expected_status, expected_code, expected_message) in &boundaries {
+        let (status, answer) = call(
+            &router,
+            "GET",
+            &format!("/safetyrule/{}", enc(addressed)),
+            None,
+        )
+        .await;
+        let actual = message(&answer);
+        assert_eq!(
+            (status, error_code(&answer).as_str(), actual.as_str()),
+            (*expected_status, *expected_code, expected_message.as_str()),
+            "case {case}: expected {expected_status} {expected_code} {expected_message:?}, got \
+             {status} {answer:?}"
+        );
     }
 }
 

@@ -289,9 +289,22 @@ async fn a_sample_reports_the_requests_the_web_acl_evaluated_for_that_dimension(
          [{}, {now}], got [{start}, {end}]",
         now - 1_800
     );
-    // A window reaching back outside the horizon is refused rather than narrowed to it:
-    // both of its ends must be strictly after the horizon's far edge (recorded
-    // behaviour; `crate::sampled_requests_horizon_bound` is the suite about that bound).
+    // A window reaching back outside the horizon is NARROWED to it rather than refused:
+    // its start comes back at the horizon's far edge, since only a window whose END has
+    // aged out of the horizon is refused (`crate::sampled_requests_horizon_bound` is the
+    // suite about that bound).
+    let narrowed = sampled(&waf, &arn, "deny-orders", now - 86_400, now + 86_400, 50).await;
+    let window = &narrowed["TimeWindow"];
+    let start = window["StartTime"].as_f64().unwrap_or_default() as i64;
+    let end = window["EndTime"].as_f64().unwrap_or_default() as i64;
+    let far_edge = now - 3 * 60 * 60;
+    assert!(
+        (start - far_edge).abs() <= 60 && end <= now + 5,
+        "case a window wider than the sampling horizon: expected it narrowed into \
+         [{far_edge}, {now}], got [{start}, {end}]"
+    );
+    // ... and a window that HAS aged out of the horizon — its end before the far edge —
+    // is refused with WAF's sentence for that condition.
     let (status, refused) = waf
         .call(
             "GetSampledRequests",
@@ -300,19 +313,19 @@ async fn a_sample_reports_the_requests_the_web_acl_evaluated_for_that_dimension(
                 "RuleMetricName": "deny-orders",
                 "Scope": "REGIONAL",
                 "MaxItems": 50,
-                "TimeWindow": { "StartTime": now - 86_400, "EndTime": now + 86_400 },
+                "TimeWindow": { "StartTime": now - 86_400, "EndTime": now - 43_200 },
             }),
         )
         .await;
     assert_eq!(
         status, 400,
-        "case a window wider than the sampling horizon: expected it refused, got {status} \
-         with {refused}"
+        "case a window that aged out of the sampling horizon: expected it refused, got \
+         {status} with {refused}"
     );
     assert_eq!(
         refused["message"].as_str(),
         Some("Start time and end time must be strictly after current time - 3 hours"),
-        "case a window wider than the sampling horizon: expected WAF's sentence for a \
+        "case a window that aged out of the sampling horizon: expected WAF's sentence for a \
          window outside the horizon, got {refused}"
     );
 }

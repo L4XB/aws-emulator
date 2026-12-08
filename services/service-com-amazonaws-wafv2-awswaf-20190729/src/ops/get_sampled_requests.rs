@@ -6,12 +6,15 @@
 //!
 //! Two things the call reports are computed here:
 //!
-//! * the WINDOW. A request may only ask about the sampling horizon that ends at the
-//!   call instant — "you can specify any time range in the previous three hours" — so a
-//!   window whose START or END is not strictly after the far edge of that horizon is
-//!   REFUSED ([`window_outside_horizon`], recorded behaviour), and a window whose two
-//!   ends are both inside it is reported as the range sampled, ending no later than the
-//!   call instant ([`sampled_window`], [`SAMPLING_HORIZON`]).
+//! * the WINDOW. Samples are retained for the three hours before the call instant —
+//!   "you can specify any time range in the previous three hours" — so a window whose
+//!   END is not strictly after the far edge of that horizon has aged out of it entirely
+//!   and is REFUSED ([`window_aged_out_of_horizon`], recorded behaviour). A window that
+//!   still ends inside the horizon is SERVED over the range WAF narrowed it to: a start
+//!   earlier than the far edge is raised to it ("if you specify a start time that's
+//!   earlier than three hours ago, WAF sets it to three hours ago",
+//!   `GetSampledRequests$TimeWindow`) and neither end is carried past the call instant
+//!   ([`sampled_window`], [`SAMPLING_HORIZON`]).
 //! * the SAMPLE. WAF draws it "from among the first 5,000 requests that your Amazon
 //!   Web Services resource received during the time range", capped at `MaxItems`, and
 //!   `PopulationSize` is the size of the population it drew from. The population is
@@ -177,44 +180,55 @@ fn now_epoch_seconds() -> f64 {
         .map_or(0.0, |since| since.as_secs_f64())
 }
 
-/// The message WAF refuses a `TimeWindow` reaching outside the sampling horizon with.
+/// The message WAF refuses a `TimeWindow` that has aged wholly out of the sampling
+/// horizon with ([`window_aged_out_of_horizon`]).
 ///
-/// Recorded behaviour: the model states only the narrowing outcome for a `TimeWindow`,
-/// so this refusal and its wording come from what the service answers. The sentence is
+/// Recorded behaviour: the model states the narrowing outcome for a start before the
+/// horizon, so this refusal and its wording come from what the service answers for the
+/// window that has nothing left to narrow. The sentence is
 /// wholly FIXED text — it interpolates no instant, no member name and no bound from the
 /// request or from state — so nothing of one call appears in it.
-const WINDOW_OUTSIDE_HORIZON_MESSAGE: &str =
+const WINDOW_AGED_OUT_OF_HORIZON_MESSAGE: &str =
     "Start time and end time must be strictly after current time - 3 hours";
 
-/// Whether either end of the requested window reaches outside the sampling horizon that
-/// ends at `now_secs` — the shape of `TimeWindow` the service refuses outright.
+/// Whether the requested window has aged out of the sampling horizon that ends at
+/// `now_secs` — the shape of `TimeWindow` the service refuses outright.
 ///
-/// The horizon is what the service retains samples for ([`SAMPLING_HORIZON`]), and BOTH
-/// ends of a window must fall strictly inside it: an end that is not strictly after its
-/// far edge asks only about requests no sample can exist for any more, and so does a
-/// start, which is the instant the caller wants the sample drawn from. Either one is a
-/// parameter fault — the window the caller asked about is not one the service holds —
-/// rather than a range to narrow, which is what the recorded refusal states. The
-/// service's own message names both ends ([`WINDOW_OUTSIDE_HORIZON_MESSAGE`]).
-fn window_outside_horizon(requested: &TimeWindow, now_secs: f64) -> bool {
-    let horizon_start = now_secs - SAMPLING_HORIZON.as_secs_f64();
-    requested.start_time.as_secs_f64() <= horizon_start
-        || requested.end_time.as_secs_f64() <= horizon_start
+/// Only the window's END decides it. The horizon is what the service retains samples
+/// for ([`SAMPLING_HORIZON`]), so a window whose end is not strictly after its far edge
+/// asks exclusively about requests no sample can exist for any more: it holds nothing
+/// to sample and nothing to narrow, which is the parameter fault the service answers
+/// ([`WINDOW_AGED_OUT_OF_HORIZON_MESSAGE`], recorded behaviour). A window that merely
+/// REACHES back past the far edge still ends inside the horizon, and for that one the
+/// model states the outcome rather than a refusal — "if you specify a start time that's
+/// earlier than three hours ago, WAF sets it to three hours ago"
+/// (`GetSampledRequests$TimeWindow`) — so it is served over the narrowed range
+/// ([`sampled_window`]).
+fn window_aged_out_of_horizon(requested: &TimeWindow, now_secs: f64) -> bool {
+    requested.end_time.as_secs_f64() <= now_secs - SAMPLING_HORIZON.as_secs_f64()
 }
 
 /// The range WAF actually sampled over: the requested range carried no further forward
 /// than `now_secs`, the call instant (seconds since the Unix epoch).
 ///
 /// A response's `TimeWindow` is "the time range for which WAF actually returned a
-/// sample of web requests" (`TimeWindow`'s own doc). A window reaching back outside the
-/// horizon is refused before this is reached ([`window_outside_horizon`]), so the only
-/// end left to carry is one AFTER the call instant, which becomes the call instant
-/// because no request later than that has been received yet. Everything else is
-/// reported unchanged, which is the usual case: "GetSampledRequests returns a time
-/// range, which is usually the time range that you specified".
+/// sample of web requests" (`TimeWindow`'s own doc), so the two narrowings the service
+/// applies are reported here: a start earlier than the far edge of the horizon is raised
+/// to that edge ("if you specify a start time that's earlier than three hours ago, WAF
+/// sets it to three hours ago", `GetSampledRequests$TimeWindow`), and neither end is
+/// carried later than the call instant, because no request after it has been received
+/// yet. Everything else is reported unchanged, which is the usual case:
+/// "GetSampledRequests returns a time range, which is usually the time range that you
+/// specified".
 fn sampled_window(requested: &TimeWindow, now_secs: f64) -> TimeWindow {
-    // Neither end is ever later than the call instant: no request after it exists yet.
-    let start = requested.start_time.as_secs_f64().min(now_secs);
+    // The far edge of the retained horizon: a start before it names an instant no
+    // sample exists for, so the service samples from the edge instead. Neither end is
+    // ever later than the call instant: no request after it exists yet.
+    let horizon_start = now_secs - SAMPLING_HORIZON.as_secs_f64();
+    let start = requested
+        .start_time
+        .as_secs_f64()
+        .clamp(horizon_start, now_secs);
     // The end never precedes the start WAF settled on: the pair is a range.
     let end = requested.end_time.as_secs_f64().clamp(start, now_secs);
     TimeWindow {
@@ -278,13 +292,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request can have been inspected at ([`sampled_window`]).
         let now_secs = now_epoch_seconds();
 
-        // A window reaching outside that horizon at either end is a parameter fault,
-        // and the service answers it from the request alone — before the web ACL the
-        // call names is resolved, since nothing about the stored resource can change it.
-        if window_outside_horizon(&input.time_window, now_secs) {
+        // A window that has aged wholly out of that horizon — one whose END is no later
+        // than its far edge — is a parameter fault, and the service answers it from the
+        // request alone, before the web ACL the call names is resolved, since nothing
+        // about the stored resource can change it. A window that still ends inside the
+        // horizon is served over the range it is narrowed to ([`sampled_window`]).
+        if window_aged_out_of_horizon(&input.time_window, now_secs) {
             return Err(GetSampledRequestsErrorModeled::WAFInvalidParameterException(
                 WAFInvalidParameterException {
-                    message: Some(WINDOW_OUTSIDE_HORIZON_MESSAGE.to_string()),
+                    message: Some(WINDOW_AGED_OUT_OF_HORIZON_MESSAGE.to_string()),
                     field: None,
                     parameter: None,
                     reason: None,

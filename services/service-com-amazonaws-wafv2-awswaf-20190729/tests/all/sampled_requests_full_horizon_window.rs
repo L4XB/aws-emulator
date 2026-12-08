@@ -3,28 +3,30 @@
 //! The window a client asking for "everything WAF still holds" sends, end to end over the
 //! wire through the same router the emulator serves from.
 //!
-//! RULE: `GetSampledRequests` serves a `TimeWindow` whose two ends are strictly after the
-//! far edge of the three-hour sampling horizon and REFUSES one whose start or end is not —
-//! HTTP 400 `WAFInvalidParameterException` with the service's fixed sentence for that
-//! condition. That is recorded behaviour: the `TimeWindow` member's doc states a narrowing
-//! outcome ("if you specify a start time that's earlier than three hours ago, WAF sets it
-//! to three hours ago", `GetSampledRequests$TimeWindow`,
-//! `smithy_query(query="operation", operation="GetSampledRequests")`) that the service does
-//! not apply, and the recorded wire response for exactly this input is the refusal, so the
-//! recording is the contract.
+//! RULE: `GetSampledRequests` serves a `TimeWindow` that still ENDS strictly after the far
+//! edge of the three-hour sampling horizon, reporting the range it narrowed the window to:
+//! a start earlier than that far edge is raised to it ("if you specify a start time that's
+//! earlier than three hours ago, WAF sets it to three hours ago",
+//! `GetSampledRequests$TimeWindow`,
+//! `smithy_query(query="operation", operation="GetSampledRequests")`) and an end later than
+//! the call instant is carried back to it. Only a window whose END is not strictly after
+//! the far edge — one that has aged wholly out of the horizon, so no sample can exist
+//! inside it and there is nothing left to narrow — is refused, with HTTP 400
+//! `WAFInvalidParameterException` and the service's fixed sentence for that condition
+//! (recorded behaviour).
 //!
-//! It is the window the naive poll loop computes that the bound bites: a caller that wants
-//! the whole retained window takes `EndTime` now and `StartTime` three hours before it, and
-//! that start is never strictly after the horizon's far edge by the time the call is
-//! served, so WAF refuses the pair — on the first call and on every re-poll. The window a
-//! client must ask for instead is one whose start sits INSIDE the horizon, and that one is
-//! served and reported back as asked.
+//! It is the window the naive poll loop computes that the narrowing is for: a caller that
+//! wants the whole retained window takes `EndTime` now and `StartTime` three hours before
+//! it, and that start is never strictly after the horizon's far edge by the time the call
+//! is served — so WAF raises it to the edge and answers, on the first call and on every
+//! re-poll.
 //!
-//! Both halves are tables spanning the class rather than one offset: the refused rows put
+//! Both halves are tables spanning the class rather than one offset: the narrowed rows put
 //! the start exactly at the far edge, a second, a minute and an hour before it, ten hours
 //! back (far more than WAF retains) and the pair re-polled with an end in the future; the
-//! served rows walk the start from a minute inside the far edge down to a minute before the
-//! call, with ends at and after the call instant. Each runs in both scopes.
+//! echoed rows walk the start from a minute inside the far edge down to a minute before the
+//! call, with ends at and after the call instant; and the refused rows put the END at the
+//! far edge and before it. Each runs in both scopes.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,7 +39,7 @@ use crate::web_acl_lifecycle::{create_web_acl, rule, sqli_statement, Waf};
 /// rather than imported, so this suite does not restate the code under test.
 const SAMPLING_HORIZON_SECS: f64 = 3.0 * 60.0 * 60.0;
 
-/// The whole message WAF refuses a window reaching outside that horizon with — recorded
+/// The whole message WAF refuses a window that has aged out of that horizon with — recorded
 /// behaviour, written out here so the assertion does not agree with a constant that is
 /// wrong.
 const OUTSIDE_HORIZON_MESSAGE: &str =
@@ -78,9 +80,9 @@ struct Row {
     end_offset: f64,
 }
 
-/// The rows the bound refuses: every way the full-horizon window a poll loop computes
-/// reaches the far edge of the horizon or falls outside it.
-fn refused_rows() -> Vec<Row> {
+/// The rows whose start the narrowing raises: every way the full-horizon window a poll loop
+/// computes reaches the far edge of the horizon or back past it.
+fn narrowed_rows() -> Vec<Row> {
     vec![
         Row {
             case: "the whole horizon, computed at the call instant",
@@ -115,12 +117,12 @@ fn refused_rows() -> Vec<Row> {
     ]
 }
 
-/// The rows the bound serves: a start inside the horizon, from just inside its far edge to
-/// just before the call.
-fn served_rows() -> Vec<Row> {
+/// The rows the narrowing leaves alone: a start inside the horizon, from just inside its far
+/// edge to just before the call.
+fn echoed_rows() -> Vec<Row> {
     vec![
         Row {
-            case: "the widest window a caller may ask for, a minute inside the far edge",
+            case: "the widest window whose start is echoed, a minute inside the far edge",
             start_offset: -(SAMPLING_HORIZON_SECS - 60.0),
             end_offset: 0.0,
         },
@@ -138,6 +140,27 @@ fn served_rows() -> Vec<Row> {
             case: "a minute before the call, re-polled with an end in the future",
             start_offset: -60.0,
             end_offset: 300.0,
+        },
+    ]
+}
+
+/// The rows that have aged wholly out of the horizon: the END at its far edge and before it.
+fn aged_out_rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "an end exactly at the far edge",
+            start_offset: -(SAMPLING_HORIZON_SECS + 3600.0),
+            end_offset: -SAMPLING_HORIZON_SECS,
+        },
+        Row {
+            case: "an end a minute past the far edge",
+            start_offset: -(SAMPLING_HORIZON_SECS + 3600.0),
+            end_offset: -(SAMPLING_HORIZON_SECS + 60.0),
+        },
+        Row {
+            case: "a window a week old",
+            start_offset: -(8.0 * 24.0 * 60.0 * 60.0),
+            end_offset: -(7.0 * 24.0 * 60.0 * 60.0),
         },
     ]
 }
@@ -172,10 +195,10 @@ fn request(arn: &str, scope: &str, start: f64, end: f64) -> Value {
     })
 }
 
-/// RULE: the full-horizon window is refused, because its start is not strictly after the
-/// far edge of the horizon.
+/// RULE: the full-horizon window is served, with its start raised to the far edge of the
+/// horizon and its end carried no further forward than the call instant.
 #[tokio::test]
-async fn a_full_horizon_window_is_refused() {
+async fn a_full_horizon_window_is_served_with_its_start_raised_to_the_far_edge() {
     let waf = Waf::new();
     let (regional_arn, cloudfront_arn) = web_acls(&waf).await;
 
@@ -183,42 +206,48 @@ async fn a_full_horizon_window_is_refused() {
         ("REGIONAL", &regional_arn),
         ("CLOUDFRONT", &cloudfront_arn),
     ] {
-        for row in refused_rows() {
+        for row in narrowed_rows() {
             let case = format!("{scope} {}", row.case);
             let base = now_secs();
-            let (status, body) = waf
-                .call(
+            let requested_start = base + row.start_offset;
+            let body = waf
+                .ok(
                     "GetSampledRequests",
-                    request(
-                        arn,
-                        scope,
-                        base + row.start_offset,
-                        base + row.end_offset,
-                    ),
+                    request(arn, scope, requested_start, base + row.end_offset),
                 )
                 .await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: a window whose start is not strictly after the horizon's \
-                 far edge must be refused, got {status} with {body}"
-            );
-            let error_type = body["__type"].as_str().unwrap_or_default();
+
+            let start = window_end(&body, "StartTime");
+            let end = window_end(&body, "EndTime");
+            let far_edge = base - SAMPLING_HORIZON_SECS;
             assert!(
-                error_type.ends_with(INVALID_PARAMETER),
-                "case {case:?}: expected {INVALID_PARAMETER}, got {error_type:?} in {body}"
+                start >= requested_start && (start - far_edge).abs() <= CLOCK_SLACK_SECS,
+                "case {case:?}: a start before the far edge of the horizon must be reported \
+                 raised to it (~{far_edge}), got {start} for the requested \
+                 {requested_start}"
+            );
+            assert!(
+                end <= base + CLOCK_SLACK_SECS && end >= start,
+                "case {case:?}: expected the reported end no later than the call instant \
+                 ({base}) and no earlier than {start}, got {end}"
             );
             assert_eq!(
-                body["message"].as_str(),
-                Some(OUTSIDE_HORIZON_MESSAGE),
-                "case {case:?}: expected the message {OUTSIDE_HORIZON_MESSAGE:?}, got {body}"
+                body["SampledRequests"],
+                json!([]),
+                "case {case:?}: expected a sample of the requests inspected in that window, \
+                 got {body}"
+            );
+            assert_eq!(
+                body["PopulationSize"].as_i64(),
+                Some(0),
+                "case {case:?}: expected PopulationSize 0, got {body}"
             );
         }
     }
 }
 
-/// RULE, the other side of the bound: a start INSIDE the horizon is served, and the
-/// response reports the range that was sampled — the requested one, with an end later than
-/// the call instant carried back to it.
+/// RULE, the other side of the narrowing: a start INSIDE the horizon is served and reported
+/// as asked, with an end later than the call instant carried back to it.
 #[tokio::test]
 async fn a_window_inside_the_horizon_is_served_and_reported_as_asked() {
     let waf = Waf::new();
@@ -228,7 +257,7 @@ async fn a_window_inside_the_horizon_is_served_and_reported_as_asked() {
         ("REGIONAL", &regional_arn),
         ("CLOUDFRONT", &cloudfront_arn),
     ] {
-        for row in served_rows() {
+        for row in echoed_rows() {
             let case = format!("{scope} {}", row.case);
             let base = now_secs();
             let requested_start = base + row.start_offset;
@@ -261,6 +290,45 @@ async fn a_window_inside_the_horizon_is_served_and_reported_as_asked() {
                 body["PopulationSize"].as_i64(),
                 Some(0),
                 "case {case:?}: expected PopulationSize 0, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE, the refusal the narrowing does not reach: a window whose END has aged out of the
+/// horizon is refused, since it can hold no sample at all.
+#[tokio::test]
+async fn a_window_whose_end_aged_out_of_the_horizon_is_refused() {
+    let waf = Waf::new();
+    let (regional_arn, cloudfront_arn) = web_acls(&waf).await;
+
+    for (scope, arn) in [
+        ("REGIONAL", &regional_arn),
+        ("CLOUDFRONT", &cloudfront_arn),
+    ] {
+        for row in aged_out_rows() {
+            let case = format!("{scope} {}", row.case);
+            let base = now_secs();
+            let (status, body) = waf
+                .call(
+                    "GetSampledRequests",
+                    request(arn, scope, base + row.start_offset, base + row.end_offset),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a window whose end is not strictly after the horizon's far \
+                 edge must be refused, got {status} with {body}"
+            );
+            let error_type = body["__type"].as_str().unwrap_or_default();
+            assert!(
+                error_type.ends_with(INVALID_PARAMETER),
+                "case {case:?}: expected {INVALID_PARAMETER}, got {error_type:?} in {body}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(OUTSIDE_HORIZON_MESSAGE),
+                "case {case:?}: expected the message {OUTSIDE_HORIZON_MESSAGE:?}, got {body}"
             );
         }
     }

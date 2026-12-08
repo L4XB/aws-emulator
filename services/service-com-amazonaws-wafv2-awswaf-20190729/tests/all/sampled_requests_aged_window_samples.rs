@@ -4,29 +4,29 @@
 //! past — the far edge of the sampling horizon, end to end over the wire through the same
 //! router the emulator serves from, with the samples driven through the data plane first.
 //!
-//! RULE: both ends of a `TimeWindow` must be strictly after the far edge of the three-hour
-//! sampling horizon. A window whose start or end is not is REFUSED — HTTP 400
-//! `WAFInvalidParameterException` with the service's fixed sentence for that condition
-//! (recorded behaviour: the `TimeWindow` member's doc states a narrowing outcome, "if you
-//! specify a start time that's earlier than three hours ago, WAF sets it to three hours
-//! ago" (`GetSampledRequests$TimeWindow`,
-//! `smithy_query(query="operation", operation="GetSampledRequests")`), that the service
-//! does not apply, and the recorded wire response for that input is the refusal) — while a
-//! window inside the horizon is served and reports the requests the data plane recorded
-//! inside it, with its end carried no further forward than the call instant, since no
-//! request later than that has been inspected yet.
+//! RULE: the END of a `TimeWindow` decides whether WAF serves it. A window whose end is
+//! not strictly after the far edge of the three-hour sampling horizon has aged wholly out
+//! of it and is REFUSED — HTTP 400 `WAFInvalidParameterException` with the service's fixed
+//! sentence for that condition (recorded behaviour). A window that still ends inside the
+//! horizon is SERVED over the range WAF narrowed it to: a start earlier than the far edge
+//! is raised to that edge ("if you specify a start time that's earlier than three hours
+//! ago, WAF sets it to three hours ago", `GetSampledRequests$TimeWindow`,
+//! `smithy_query(query="operation", operation="GetSampledRequests")`) and the end is
+//! carried no further forward than the call instant, since no request later than that has
+//! been inspected yet; either way the answer reports the requests the data plane recorded
+//! inside the narrowed range.
 //!
-//! So the window a retrieval client must compute is one whose start sits inside the
-//! horizon, not at its edge: `EndTime` now and `StartTime` a little LESS than three hours
-//! before it. The refusal is a report like any other — it reads the request and writes
-//! nothing — so a window it refused is refused again on every re-poll, and a window inside
-//! the horizon still reports the same samples afterwards.
+//! So the window a retrieval client computes to read everything WAF still holds —
+//! `EndTime` now and `StartTime` three hours before it — is answered rather than refused.
+//! Each answer is a report like any other: it reads the request and writes nothing, so the
+//! same pinned pair earns the same answer on every re-poll.
 //!
 //! The rows span the class rather than one offset: a start exactly at the horizon's edge
 //! (the pair the naive poll loop computes), one second past it (the drift that loop
 //! accrues), ten minutes past it, ten hours back and a week back (a caller asking for far
-//! more than WAF retains), against served rows from just inside the edge to just before
-//! the call, each with its own end, at and after the call instant. The samples are driven
+//! more than WAF retains), against rows whose start is inside the edge, from just inside it
+//! to just before the call, each with its own end, at and after the call instant — and the
+//! refused rows, whose END is at the far edge and before it. The samples are driven
 //! through the data plane's own entry point
 //! ([`service_com_amazonaws_wafv2_awswaf_20190729::service::edge::decide`]) on the SAME
 //! shared engine the service is mounted on, and read back over the wire, so what this
@@ -221,9 +221,9 @@ struct Row {
     end_offset: f64,
 }
 
-/// The rows reaching the horizon's far edge or falling outside it: a start at it, and a
-/// second, ten minutes, ten hours and a week past it.
-fn refused_rows() -> Vec<Row> {
+/// The rows reaching the horizon's far edge or back past it, whose start the narrowing
+/// raises: a start at the edge, and a second, ten minutes, ten hours and a week past it.
+fn narrowed_rows() -> Vec<Row> {
     vec![
         Row {
             case: "a start at the horizon's edge, the window the naive poll loop computes",
@@ -253,8 +253,9 @@ fn refused_rows() -> Vec<Row> {
     ]
 }
 
-/// The rows inside the horizon: from just inside its far edge to just before the call.
-fn served_rows() -> Vec<Row> {
+/// The rows whose start the narrowing leaves alone: from just inside the far edge to just
+/// before the call.
+fn echoed_rows() -> Vec<Row> {
     vec![
         Row {
             case: "a start a minute inside the edge, the widest window a client may ask for",
@@ -279,15 +280,81 @@ fn served_rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a window reaching back to or past the horizon's far edge is refused with the
-/// service's fixed sentence, and the refusal reports nothing about the samples.
+/// The rows that have aged wholly out of the horizon: the END at its far edge, past it, and
+/// a window a week old.
+fn aged_out_rows() -> Vec<Row> {
+    vec![
+        Row {
+            case: "an end exactly at the horizon's far edge",
+            start_offset: -(SAMPLING_HORIZON_SECS + 600.0),
+            end_offset: -SAMPLING_HORIZON_SECS,
+        },
+        Row {
+            case: "an end ten minutes past the far edge",
+            start_offset: -(SAMPLING_HORIZON_SECS + 1200.0),
+            end_offset: -(SAMPLING_HORIZON_SECS + 600.0),
+        },
+        Row {
+            case: "a window a week old",
+            start_offset: -(8.0 * 24.0 * 60.0 * 60.0),
+            end_offset: -(7.0 * 24.0 * 60.0 * 60.0),
+        },
+    ]
+}
+
+/// RULE: a window reaching back to or past the horizon's far edge but still ending inside
+/// it is served over the narrowed range — its start raised to that edge — and reports the
+/// traffic the data plane recorded there.
 #[tokio::test]
-async fn a_window_reaching_past_the_horizon_is_refused() {
+async fn a_window_reaching_back_past_the_horizon_is_narrowed_to_it_and_reports_the_traffic() {
     let (waf, shared) = Waf::sharing_engine();
     let resource = stage_arn("e1");
     let arn = web_acl_counting_driven_traffic(&waf, &shared, "aged-window-acl", &resource).await;
 
-    for row in refused_rows() {
+    for row in narrowed_rows() {
+        let case = row.case;
+        let base = now_secs();
+        let requested_start = base + row.start_offset;
+        let (status, body) = waf
+            .call(
+                "GetSampledRequests",
+                sampled_request(&arn, requested_start, base + row.end_offset),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a window still ending inside the horizon must be served, got \
+             {status} with {body}"
+        );
+
+        let start = window_end(&body, "StartTime", case);
+        let end = window_end(&body, "EndTime", case);
+        let far_edge = base - SAMPLING_HORIZON_SECS;
+        assert!(
+            start >= requested_start && (start - far_edge).abs() <= CLOCK_SLACK_SECS,
+            "case {case:?}: a start before the far edge must be reported raised to it \
+             (~{far_edge}), got {start} for the requested {requested_start}"
+        );
+        assert!(
+            end >= start && end <= base + CLOCK_SLACK_SECS,
+            "case {case:?}: expected the reported end in [{start}, the call instant \
+             ({base})], got {end}"
+        );
+
+        assert_reports_the_driven_traffic(&body, case);
+    }
+}
+
+/// RULE, the refusal the narrowing does not reach: a window whose END is not strictly after
+/// the horizon's far edge is refused with the service's fixed sentence, and the refusal
+/// reports nothing about the samples.
+#[tokio::test]
+async fn a_window_whose_end_aged_out_of_the_horizon_is_refused() {
+    let (waf, shared) = Waf::sharing_engine();
+    let resource = stage_arn("e4");
+    let arn = web_acl_counting_driven_traffic(&waf, &shared, "aged-window-gone", &resource).await;
+
+    for row in aged_out_rows() {
         let case = row.case;
         let base = now_secs();
         let (status, body) = waf
@@ -298,7 +365,7 @@ async fn a_window_reaching_past_the_horizon_is_refused() {
             .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: a window reaching outside the horizon must be refused, got \
+            "case {case:?}: a window that has aged out of the horizon must be refused, got \
              {status} with {body}"
         );
         assert_eq!(
@@ -313,15 +380,16 @@ async fn a_window_reaching_past_the_horizon_is_refused() {
     }
 }
 
-/// RULE, the served side: a window inside the horizon reports the requests the data plane
-/// recorded inside it, with its end carried no further forward than the call instant.
+/// RULE, the echoed side: a window whose start is inside the horizon reports the requests
+/// the data plane recorded inside it, with that start as asked and its end carried no
+/// further forward than the call instant.
 #[tokio::test]
 async fn a_window_inside_the_horizon_reports_the_driven_traffic() {
     let (waf, shared) = Waf::sharing_engine();
     let resource = stage_arn("e2");
     let arn = web_acl_counting_driven_traffic(&waf, &shared, "aged-window-inside", &resource).await;
 
-    for row in served_rows() {
+    for row in echoed_rows() {
         let case = row.case;
         let base = now_secs();
         let requested_start = base + row.start_offset;
@@ -356,8 +424,9 @@ async fn a_window_inside_the_horizon_reports_the_driven_traffic() {
 }
 
 /// RULE, the part that makes this a report: neither answer consumes the window, so the
-/// SAME pinned pair earns the same answer on every re-poll — the refused full-horizon pair
-/// stays refused, and a pinned window inside the horizon keeps reporting the same samples.
+/// SAME pinned pair earns the same answer on every re-poll — the pinned full-horizon pair
+/// keeps being served over the narrowed range, and a pinned window inside the horizon keeps
+/// reporting the same samples.
 #[tokio::test]
 async fn the_same_pinned_window_earns_the_same_answer_on_every_re_poll() {
     let (waf, shared) = Waf::sharing_engine();
@@ -369,26 +438,20 @@ async fn the_same_pinned_window_earns_the_same_answer_on_every_re_poll() {
     let pinned = now_secs();
     for poll in 1..=3 {
         let case = format!("poll {poll} of the pinned full-horizon window");
-        let (status, body) = waf
-            .call(
+        let requested_start = pinned - SAMPLING_HORIZON_SECS;
+        let body = waf
+            .ok(
                 "GetSampledRequests",
-                sampled_request(
-                    &arn,
-                    pinned - SAMPLING_HORIZON_SECS,
-                    pinned + 300.0,
-                ),
+                sampled_request(&arn, requested_start, pinned + 300.0),
             )
             .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: every re-poll of the pinned full-horizon window must be refused, \
-             got {status} with {body}"
+        let start = window_end(&body, "StartTime", &case);
+        assert!(
+            start >= requested_start && (start - requested_start).abs() <= CLOCK_SLACK_SECS,
+            "case {case:?}: every re-poll of the pinned full-horizon window must be served \
+             with its start raised to the far edge (~{requested_start}), got {start}"
         );
-        assert_eq!(
-            body["message"].as_str(),
-            Some(OUTSIDE_HORIZON_MESSAGE),
-            "case {case:?}: expected the message {OUTSIDE_HORIZON_MESSAGE:?}, got {body}"
-        );
+        assert_reports_the_driven_traffic(&body, &case);
 
         let case = format!("poll {poll} of the pinned window inside the horizon");
         let requested_start = pinned - (SAMPLING_HORIZON_SECS - 600.0);

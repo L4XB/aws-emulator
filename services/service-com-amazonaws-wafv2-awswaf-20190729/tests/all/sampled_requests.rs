@@ -7,14 +7,15 @@
 //! Amazon Web Services resource received during a time range that you choose", and
 //! two rules are asserted here:
 //!
-//! 1. A `TimeWindow` is the range the caller asks about, and both of its ends must fall
-//!    strictly inside the range WAF can serve: "you can specify any time range in the
-//!    previous three hours". A window that does is reported as the range WAF sampled —
-//!    the requested one, with an end later than the call instant carried back to it
-//!    ("GetSampledRequests returns a time range, which is usually the time range that
-//!    you specified") — and one whose start or end reaches outside that horizon is
-//!    refused (recorded behaviour; `crate::sampled_requests_horizon_bound` is the suite
-//!    about that bound).
+//! 1. A `TimeWindow` is the range the caller asks about, and WAF can serve "any time
+//!    range in the previous three hours". The response reports the range WAF sampled:
+//!    the requested one ("GetSampledRequests returns a time range, which is usually the
+//!    time range that you specified"), with a start earlier than the far edge of that
+//!    horizon raised to it ("if you specify a start time that's earlier than three hours
+//!    ago, WAF sets it to three hours ago") and an end later than the call instant
+//!    carried back to it. Only a window whose END is not strictly after the far edge —
+//!    one that has aged wholly out of the horizon — is refused (recorded behaviour;
+//!    `crate::sampled_requests_horizon_bound` is the suite about that bound).
 //! 2. The sample, and the `PopulationSize` it was drawn from, report the requests
 //!    this service inspected for the named rule dimension inside that window. This
 //!    emulator serves WAF's control plane only — no web request is routed through a
@@ -137,23 +138,27 @@ enum Reported {
     /// The end is later than the call instant, so it comes back as the call instant;
     /// the start comes back as requested.
     EndAtCallInstant,
-    /// An end of the window is not strictly after the horizon's start, so it asks about
-    /// an instant no sample can exist for and the call is refused on it — the bound
-    /// `crate::sampled_requests_horizon_bound` spans from both sides.
+    /// The start is earlier than the horizon's start, so it comes back raised to it; the
+    /// end still lies inside the horizon, so the window is served.
+    StartAtHorizonStart,
+    /// The window's END is not strictly after the horizon's start, so every instant it
+    /// asks about is one no sample can exist for and the call is refused on it — the
+    /// bound `crate::sampled_requests_horizon_bound` spans from both sides.
     Refused,
 }
 
-/// A window inside the three-hour sampling horizon is reported as the range WAF
-/// sampled over, and one reaching outside it at either end is refused.
+/// A window the three-hour sampling horizon still holds is reported as the range WAF
+/// sampled over, and one that has aged wholly out of it is refused.
 ///
 /// One row per way a requested range can fall relative to that horizon — wholly
 /// inside, a minute inside its start, zero-length, at its start, a minute / an hour /
 /// a week before it, wholly before it, and ending after the call instant — run in both
-/// scopes. A row inside the horizon must come back exactly as requested, except for an
-/// end after the call instant, which comes back at it; a row reaching the horizon's
-/// start or anything before it must be refused.
+/// scopes. A row inside the horizon must come back exactly as requested, except for a
+/// start before the horizon's start, which comes back at it, and an end after the call
+/// instant, which comes back at it; only a row whose END is at the horizon's start or
+/// before it must be refused.
 #[tokio::test]
-async fn a_window_inside_the_horizon_is_reported_and_one_reaching_outside_it_is_refused() {
+async fn a_window_the_horizon_still_holds_is_reported_and_one_that_aged_out_is_refused() {
     let rows: &[(&str, f64, f64, Reported)] = &[
         (
             "wholly inside the horizon",
@@ -180,34 +185,40 @@ async fn a_window_inside_the_horizon_is_reported_and_one_reaching_outside_it_is_
         (
             // The horizon's own start never moves BACKWARDS between this read of the
             // clock and the handler's, so a start at it is never strictly after the
-            // handler's own horizon start, whatever the call took.
+            // handler's own horizon start, whatever the call took — and is raised to it.
             "at the horizon's start",
             -SAMPLING_HORIZON_SECS,
             -60.0,
-            Reported::Refused,
+            Reported::StartAtHorizonStart,
         ),
         (
             "a minute before the horizon's start",
             -(SAMPLING_HORIZON_SECS + 60.0),
             -60.0,
-            Reported::Refused,
+            Reported::StartAtHorizonStart,
         ),
         (
             "an hour before the horizon's start",
             -(SAMPLING_HORIZON_SECS + 3600.0),
             -600.0,
-            Reported::Refused,
+            Reported::StartAtHorizonStart,
         ),
         (
             "a week before the horizon's start",
             -(7.0 * 86_400.0),
             -1.0,
-            Reported::Refused,
+            Reported::StartAtHorizonStart,
         ),
         (
             "wholly before the horizon",
             -(SAMPLING_HORIZON_SECS + 7200.0),
             -(SAMPLING_HORIZON_SECS + 3600.0),
+            Reported::Refused,
+        ),
+        (
+            "ending exactly at the horizon's start",
+            -(SAMPLING_HORIZON_SECS + 3600.0),
+            -SAMPLING_HORIZON_SECS,
             Reported::Refused,
         ),
         (
@@ -291,6 +302,20 @@ async fn a_window_inside_the_horizon_is_reported_and_one_reaching_outside_it_is_
                         "case {case:?}: a range inside the horizon must be reported as \
                          requested ([{requested_start}, {requested_end}]), got \
                          [{start}, {end}]"
+                    );
+                }
+                Reported::StartAtHorizonStart => {
+                    assert!(
+                        start >= requested_start
+                            && (start - horizon_start).abs() <= CLOCK_SLACK_SECS,
+                        "case {case:?}: a start before the horizon's start \
+                         ({horizon_start}) must be reported at it, got {start} for the \
+                         requested {requested_start}"
+                    );
+                    assert_eq!(
+                        end, requested_end,
+                        "case {case:?}: an end inside the horizon must be reported as \
+                         requested ({requested_end}), got {end}"
                     );
                 }
                 Reported::EndAtCallInstant => {

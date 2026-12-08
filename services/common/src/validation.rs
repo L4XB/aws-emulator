@@ -1212,19 +1212,72 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
     };
     let read = <T as DeserializableStruct>::deserialize(&mut *deserializer);
     drop(deserializer);
+    // Only the READ is about `T`. What follows reads the built input through
+    // `SerializableStruct`, which is a dynamic read, so it is stated once below rather than
+    // once per input type: the walk is one body however many operations reach it, which is
+    // what keeps this crate's share of a binary linking every service of this workspace a
+    // constant of the crate rather than a count of its callers.
     match read {
-        Ok(input) => {
-            let violations = constraints::validate(&input, schema);
-            Ok(match echoes {
+        Ok(built) => Ok(refusing_of_built_input(&built, schema, echoes)),
+        Err(unread) => refusing_of_unread(unread),
+    }
+}
+
+/// The refusal a request the codec could NOT build the input from states: the [`Refusing`]
+/// an absent `@required` member is reported as, and otherwise the codec's own failure handed
+/// back to the caller that asked for it.
+///
+/// Split out of [`refusing_or_unreadable`] with the walk below for the one reason that body
+/// is: neither half is about the input TYPE, so each is compiled once for every operation of
+/// every service instead of once per type.
+fn refusing_of_unread(unread: SerdeError) -> Result<Refusing, SerdeError> {
+    match unread {
+        // Absence is found while READING the request and a bad value while walking what
+        // was read; to a caller they are one refusal, so they are one here. `member_name`
+        // is already a violation path in the spelling the constraint walk uses
+        // (`aws_smithy_schema_server::missing_member` applies `path::member`, and each
+        // enclosing member prepends its own segment), so it places identically.
+        SerdeError::MissingMember { member_name } => Ok(Refusing {
+            violations: vec![Violation {
+                path: member_name,
+                kind: ViolationKind::MissingRequiredMember,
+                value: None,
+                // An absent member has no value to withhold, so the clause names the
+                // path alone whether or not the model marks the member `@sensitive`.
+                sensitive: false,
+            }],
+            lists: HashMap::new(),
+            // An absent member has no submitted value, whichever echo the caller asked
+            // for, so this stays in step with `violations` for every mode.
+            echoes: vec![SubmittedEcho::Absent],
+        }),
+        unreadable => Err(unreadable),
+    }
+}
+
+/// Every violation of ONE built input, with `echoes` deciding which value echo each clause
+/// carries — the walk every caller of this module reaches, over the input as
+/// `constraints::validate` and the echo walks read one.
+///
+/// `input` is the built input and `schema` its operation's input schema, read through
+/// `SerializableStruct` rather than as the operation's own type: nothing here is about which
+/// type carried the request, so one body serves every operation of every service.
+fn refusing_of_built_input(
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+    echoes: Echoes,
+) -> Refusing {
+    let violations = constraints::validate(input, schema);
+    match echoes {
                 Echoes::Submitted => Refusing {
-                    violations: with_submitted_values(violations, &input, schema),
+                    violations: with_submitted_values(violations, input, schema),
                     lists: HashMap::new(),
                     echoes: Vec::new(),
                 },
                 Echoes::SubmittedUpTo(max_echo) => Refusing {
                     violations: with_submitted_values_up_to(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_echo,
                     ),
@@ -1237,13 +1290,13 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                     echoes: Vec::new(),
                 },
                 Echoes::Withheld => Refusing {
-                    violations: with_withheld_values(violations, &input, schema),
+                    violations: with_withheld_values(violations, input, schema),
                     lists: HashMap::new(),
                     echoes: Vec::new(),
                 },
                 Echoes::Renderings => {
                     let (violations, echoes) =
-                        with_submitted_echoes(violations, &input, schema)
+                        with_submitted_echoes(violations, input, schema)
                             .into_iter()
                             .unzip();
                     Refusing {
@@ -1255,7 +1308,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::RenderingsOver(max_positions) => {
                     let (violations, echoes) = with_submitted_echoes_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                     )
@@ -1274,13 +1327,13 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         .iter()
                         .any(|violation| list_of_element(&violation.path).is_some());
                     let lists = if wanted {
-                        submitted_lists(&input, schema)
+                        submitted_lists(input, schema)
                     } else {
                         HashMap::new()
                     };
                     let (violations, echoes) = echoed_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         MAX_RECORDED_LEAVES,
                         StructureForm::MembersSet,
@@ -1304,13 +1357,13 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         .iter()
                         .any(|violation| list_of_element(&violation.path).is_some());
                     let lists = if wanted {
-                        submitted_lists(&input, schema)
+                        submitted_lists(input, schema)
                     } else {
                         HashMap::new()
                     };
                     let (violations, echoes) = echoed_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::MembersSet,
@@ -1335,13 +1388,13 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         .iter()
                         .any(|violation| list_of_element(&violation.path).is_some());
                     let lists = if wanted {
-                        submitted_lists(&input, schema)
+                        submitted_lists(input, schema)
                     } else {
                         HashMap::new()
                     };
                     let (violations, echoes) = echoed_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         MAX_RECORDED_LEAVES,
                         structures.form(),
@@ -1360,7 +1413,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::DeclaredRenderingsOver(max_positions) => {
                     let (violations, echoes) = echoed_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::EveryMemberDeclared,
@@ -1379,7 +1432,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::DeclaredRenderingsQuotingUpTo(max_positions, max_echo) => {
                     let (violations, echoes) = echoed_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::EveryMemberDeclared,
@@ -1398,7 +1451,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::DeclaredRenderingsRenderingUpTo(max_positions, max_render) => {
                     let (violations, echoes) = echoed_over_rendering_up_to(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::EveryMemberDeclared,
@@ -1419,7 +1472,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::DeclaredMappedRenderingsRenderingUpTo(max_positions, max_render) => {
                     let (violations, echoes) = echoed_over_rendering_up_to(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::EveryMemberDeclared,
@@ -1440,7 +1493,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::PrintedRenderingsOver(max_positions, printed) => {
                     let (violations, echoes) = echoed_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::MembersPrinted(printed),
@@ -1459,7 +1512,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::PrintedRenderingsRedactingOver(max_positions, printed) => {
                     let (echoed, renderings) = echoed_and_rendered_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::MembersPrinted(printed),
@@ -1482,7 +1535,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                     // rendering is that mode's.
                     let (echoed, renderings) = echoed_and_rendered_over(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::MembersPrinted(printed),
@@ -1507,9 +1560,9 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         .iter()
                         .any(|violation| list_of_element(&violation.path).is_some());
                     Refusing {
-                        violations: with_submitted_values(violations, &input, schema),
+                        violations: with_submitted_values(violations, input, schema),
                         lists: if wanted {
-                            submitted_lists(&input, schema)
+                            submitted_lists(input, schema)
                         } else {
                             HashMap::new()
                         },
@@ -1519,7 +1572,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                 Echoes::ShapedRenderingsOver(max_positions, shapes) => {
                     let (violations, echoes) = echoed_over_withholding_sensitive(
                         violations,
-                        &input,
+                        input,
                         schema,
                         max_positions,
                         StructureForm::MembersDeclaredBy(shapes),
@@ -1544,40 +1597,18 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                     Refusing {
                         violations: with_submitted_values_up_to(
                             violations,
-                            &input,
+                            input,
                             schema,
                             max_echo,
                         ),
                         lists: if wanted {
-                            submitted_lists(&input, schema)
+                            submitted_lists(input, schema)
                         } else {
                             HashMap::new()
                         },
                         echoes: Vec::new(),
                     }
                 }
-            })
-        }
-        // Absence is found while READING the request and a bad value while walking what
-        // was read; to a caller they are one refusal, so they are one here. `member_name`
-        // is already a violation path in the spelling the constraint walk uses
-        // (`aws_smithy_schema_server::missing_member` applies `path::member`, and each
-        // enclosing member prepends its own segment), so it places identically.
-        Err(SerdeError::MissingMember { member_name }) => Ok(Refusing {
-            violations: vec![Violation {
-                path: member_name,
-                kind: ViolationKind::MissingRequiredMember,
-                value: None,
-                // An absent member has no value to withhold, so the clause names the
-                // path alone whether or not the model marks the member `@sensitive`.
-                sensitive: false,
-            }],
-            lists: HashMap::new(),
-            // An absent member has no submitted value, whichever echo the caller asked
-            // for, so this stays in step with `violations` for every mode.
-            echoes: vec![SubmittedEcho::Absent],
-        }),
-        Err(unreadable) => Err(unreadable),
     }
 }
 

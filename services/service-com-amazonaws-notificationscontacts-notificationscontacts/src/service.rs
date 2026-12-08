@@ -83,10 +83,10 @@
 //!
 //! Every modelled operation is served through the [`validation::ModelledValidation`]
 //! front, so a member outside a modelled constraint is answered in this service's own
-//! `ValidationException` — the `message`, the `@required` `reason` and the `fieldList` of
-//! blamed members together — rather than in the framework's generic refusal body, which
-//! can carry only a message. The wording is the same either way; see the `validation`
-//! module for why the SHAPE has to be answered in front of the generated walk.
+//! `ValidationException` — the `message`, the `@required` `reason` and the `fieldList`
+//! blaming the members that message REPORTS — rather than in the framework's generic
+//! refusal body, which can carry only a message. The wording is the same either way; see the
+//! `validation` module for why the SHAPE has to be answered in front of the generated walk.
 
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::collections::HashMap;
@@ -244,11 +244,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Every modelled operation is served through its `ModelledValidation` front, so a
         // request whose input violates a modelled constraint is refused in this service's
         // own `ValidationException` — with the `reason` the model marks @required and the
-        // `fieldList` naming each member at fault — instead of the framework's generic
-        // refusal body, which carries neither. A request with no violation falls through
-        // the front to the generated walk unchanged; a routing key this service does not
-        // model resolves here to `None`, as it must, so the routing error is still the
-        // entry's.
+        // `fieldList` naming each member that refusal's own sentence reports — instead of
+        // the framework's generic refusal body, which carries neither. A request with no
+        // violation falls through the front to the generated walk unchanged; a routing key
+        // this service does not model resolves here to `None`, as it must, so the routing
+        // error is still the entry's.
         let routing_key = self.entry.protocol().routing_key(req).ok()?;
         self.validation_front
             .get(routing_key)

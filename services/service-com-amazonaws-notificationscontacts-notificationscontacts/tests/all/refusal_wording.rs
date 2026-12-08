@@ -21,9 +21,12 @@
 //!   the error shape the shared tagging frontend in front of this service answers with;
 //! * every `ValidationException` this service answers carries the members the model
 //!   declares on that shape — the `@required` `reason`, and a `fieldList` entry naming
-//!   each member the refusal blames and the requirement that member broke — whichever
-//!   LAYER refused the request: the framework's pre-handler constraint walk, the schema
-//!   layer's property-count finding, or a handler applying a constraint itself;
+//!   each member the refusal's own sentence REPORTS and the requirement that member broke —
+//!   whichever LAYER refused the request: the framework's pre-handler constraint walk, or a
+//!   handler applying a constraint itself. An answer whose sentence reports no member — the
+//!   schema layer's finding about the request's shape — blames none and carries no
+//!   `fieldList`, so the caller reading the list and the caller reading the sentence are
+//!   never told about different members;
 //! * every failure names its error shape in the error-type response header by that shape's
 //!   NAME and nothing else, whichever operation answered and whichever layer rendered the
 //!   failure, while the body names the same shape and a success names none at all.
@@ -357,12 +360,7 @@ async fn a_map_past_its_modelled_maximum_is_refused_in_the_schema_familys_words(
         &json!({
             "name": "over",
             "emailAddress": "over@example.com",
-            "tags": Value::Object(
-                generated(count)
-                    .into_iter()
-                    .map(|(key, value)| (key, json!(value)))
-                    .collect(),
-            ),
+            "tags": as_object(&generated(count)),
         }),
     )
     .await;
@@ -540,14 +538,7 @@ async fn every_failure_names_its_shape_by_name_alone() {
     let em = emulator();
     let arn = create_ok(&em, "qualified", "qualified@example.com").await;
     let writes = json!({ "tags": { "team": "infra" } });
-    let over_full = json!({
-        "tags": Value::Object(
-            generated(MAX_TAGS + 1)
-                .into_iter()
-                .map(|(key, value)| (key, json!(value)))
-                .collect(),
-        )
-    });
+    let over_full = json!({ "tags": as_object(&generated(MAX_TAGS + 1)) });
 
     let cases = vec![
         ShapeCase {
@@ -686,11 +677,15 @@ fn reason(body: &Value) -> &str {
 }
 
 /// The members an answer blames, read off its `fieldList` in the order it lists them: each
-/// entry's member path and the requirement that member broke.
+/// entry's member path and the requirement that member broke — and an EMPTY list for an
+/// answer that carries no `fieldList` at all, which is how a refusal reporting no member
+/// blames none.
 fn blamed_members(body: &Value) -> Vec<(String, String)> {
-    let listed = body
-        .get("fieldList")
-        .and_then(Value::as_array)
+    let Some(listed) = body.get("fieldList") else {
+        return Vec::new();
+    };
+    let listed = listed
+        .as_array()
         .unwrap_or_else(|| panic!("a ValidationException lists the fields it blames, got {body:?}"));
     listed
         .iter()
@@ -765,6 +760,15 @@ fn tag_key_requirement() -> String {
     format!("Member must satisfy regular expression pattern: {PUBLISHED_TAG_KEY_PATTERN}")
 }
 
+/// A tag set rendered as the JSON object a request carries it in.
+fn as_object(tags: &BTreeMap<String, String>) -> Value {
+    Value::Object(
+        tags.iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect(),
+    )
+}
+
 /// Every row is one request this service refuses with its modelled `ValidationException`,
 /// the rows differing along what the rule generalises over: WHICH layer refused it (the
 /// framework's pre-handler constraint walk, the schema layer's property-count finding, and
@@ -772,11 +776,20 @@ fn tag_key_requirement() -> String {
 /// (a length bound on either side, a value range on either side, an expression, a map's
 /// entry count), where the value travelled (a body member, a nested map entry, a path
 /// label, a query parameter, a list element), which operation carried it, and how many
-/// members one request blames.
+/// members one request blames — down to the none a schema-layer finding reports.
 fn modelled_refusal_table() -> Vec<ModelledRefusal> {
     let long_name = "n".repeat(MAX_NAME_LEN + 1);
     let long_value = "v".repeat(MAX_TAG_VALUE_LEN + 1);
     let over_full = generated(MAX_TAGS + 1);
+    // The same over-full map, one of whose VALUES is also past its own modelled length: two
+    // violations of one request, the schema layer's and the walk's.
+    let mut over_full_and_long = over_full.clone();
+    let long_valued_key = "key-0007".to_string();
+    assert!(
+        over_full_and_long.contains_key(&long_valued_key),
+        "the row needs a key the generated map carries, got {long_valued_key:?}"
+    );
+    over_full_and_long.insert(long_valued_key, long_value.clone());
     vec![
         stated_as_envelope(
             "a code one character short of the modelled length, by the walk",
@@ -852,14 +865,41 @@ fn modelled_refusal_table() -> Vec<ModelledRefusal> {
                 format!("Member must have value less than or equal to {MAX_PAGE_SIZE}"),
             )],
         ),
+        // The schema layer's finding is the whole sentence and names no member of the
+        // request, so these answers report none: with the map's own violation alone, with
+        // another violation of the same member's values beside it, and with one of another
+        // member entirely — and through both operations that carry a tag map.
         ModelledRefusal {
             what: "a tag map past the modelled entry maximum, by the schema layer",
             stated: too_many_properties(MAX_TAGS + 1, MAX_TAGS),
             request: Offending::Tag(over_full),
-            blamed: vec![(
-                "tags",
-                format!("Member must have length less than or equal to {MAX_TAGS}"),
-            )],
+            blamed: Vec::new(),
+        },
+        ModelledRefusal {
+            what: "an over-full tag map carrying an over-length value, by the schema layer",
+            stated: too_many_properties(MAX_TAGS + 1, MAX_TAGS),
+            request: Offending::Tag(over_full_and_long.clone()),
+            blamed: Vec::new(),
+        },
+        ModelledRefusal {
+            what: "the same over-full map and over-length value through the create",
+            stated: too_many_properties(MAX_TAGS + 1, MAX_TAGS),
+            request: Offending::Create(json!({
+                "name": "over",
+                "emailAddress": "over@example.com",
+                "tags": as_object(&over_full_and_long),
+            })),
+            blamed: Vec::new(),
+        },
+        ModelledRefusal {
+            what: "an over-full tag map beside another member past its length, by the create",
+            stated: too_many_properties(2 * MAX_TAGS, MAX_TAGS),
+            request: Offending::Create(json!({
+                "name": long_name.clone(),
+                "emailAddress": "over@example.com",
+                "tags": as_object(&generated(2 * MAX_TAGS)),
+            })),
+            blamed: Vec::new(),
         },
         stated_as_envelope(
             "a reserved tag key, by the handler that applies that expression",
@@ -904,9 +944,10 @@ async fn drive_offending(em: &Emulator, index: usize, request: &Offending) -> (u
 }
 
 /// Every `ValidationException` this service answers carries what the model declares on that
-/// shape: the `@required` `reason`, and a `fieldList` naming each blamed member with the
-/// requirement it broke — whichever layer refused the request, and without changing the
-/// sentence that refusal states.
+/// shape: the `@required` `reason`, and a `fieldList` naming each member the refusal's own
+/// sentence reports, with the requirement it broke — whichever layer refused the request,
+/// and without changing the sentence that refusal states. A sentence that reports no member
+/// blames none: the list and the prose of one answer are about the same members.
 #[tokio::test]
 async fn every_modelled_refusal_states_its_reason_and_blames_every_member() {
     let table = modelled_refusal_table();
@@ -961,6 +1002,22 @@ async fn every_modelled_refusal_states_its_reason_and_blames_every_member() {
             "case {:?}: expected the blamed members {expected:?}, got {actual:?}",
             case.what
         );
+        if expected.is_empty() {
+            // Nothing to list is stated by carrying no list, and the members the sentence
+            // does not report are named nowhere in the answer.
+            assert!(
+                body.get("fieldList").is_none(),
+                "case {:?}: a sentence reporting no member carries no fieldList, got {body:?}",
+                case.what
+            );
+            for member in ["tags", "name"] {
+                assert!(
+                    !stated.contains(member),
+                    "case {:?}: expected no member path in the sentence, got {stated:?}",
+                    case.what
+                );
+            }
+        }
 
         // The modelled members carry no more of the caller's input than the sentence does.
         assert!(

@@ -37,11 +37,19 @@
 //! framework's pre-dispatch renderer writes `{"__type":…,"message":…}` from — is a code
 //! and a message: it cannot carry either member.
 //!
+//! One answer states ONE set of violations, in both of its surfaces: the `fieldList` blames
+//! exactly the members the stated sentence REPORTS, so a caller branching on the list and a
+//! caller reading the prose are never told about different members. Which members those are
+//! is the answering LAYER's to decide, not the list's: the per-member envelope reports every
+//! violation it carries a clause for, while the schema layer's finding above is the whole
+//! message and reports no member — so that answer blames none, and carries no `fieldList`
+//! at all ([`Stated`]).
+//!
 //! [`ModelledValidation`] closes that gap. Every modelled operation is served through it,
 //! and a request it finds refusable is answered in the modelled `ValidationException`
-//! instead — the same `message` [`refused`] states, plus the modelled members built from
-//! the same violations ([`boundary_exception`]). The violations it states come from the
-//! appliers the service has, never from a reading of its own: the tree's shared collector
+//! instead — the same `message` [`refused`] states, plus the modelled members built from the
+//! violations that message reports ([`boundary_exception`]). The violations it states come
+//! from the appliers the service has, never from a reading of its own: the shared collector
 //! ([`service_common::validation::refusing_violations`], which drives the protocol's own
 //! deserializer and the framework's `constraints::validate` over the built input) and, for
 //! the modelled expressions that walk cannot reproduce, the operation's own judge (see the
@@ -85,13 +93,59 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 /// an input-constraint failure, and its code and status are not this service's to change)
 /// and a refusal with nothing to state.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
+    stated(refusal).map(|stated| stated.refused)
+}
+
+/// One stated boundary refusal: the code and sentence it is answered with, and the
+/// violations that sentence REPORTS.
+///
+/// The two travel together because the modelled shape blames members as well as stating the
+/// sentence ([`boundary_exception`]), and which members an answer reports is decided by the
+/// LAYER that answered it — never by the list, which is why neither surface can be built
+/// without the other.
+struct Stated {
+    /// What [`refused`] answers: this service's code and sentence for the refusal.
+    refused: Refused,
+    /// The violations that sentence reports, in its own order and under its own ceiling —
+    /// empty when the layer that answered states a finding about the request's shape and
+    /// names no member of it.
+    reported: Vec<Violation>,
+}
+
+/// How this service states `refusal` and which of its violations that statement reports, or
+/// `None` where [`refused`] keeps the framework's own wording.
+///
+/// The schema layer is asked FIRST, as this module's dialect states, and its finding is the
+/// whole message: it refuses the request's SHAPE, names no member, and (per the shared
+/// renderer's rule) swallows every clause the per-member walk collected — so the refusal it
+/// states reports NOTHING, whichever members the walk found and however many. Falling
+/// through to the per-member envelope, every violation that envelope carries a clause for is
+/// reported, bounded by the ceiling that envelope renders its clauses under
+/// ([`service_common::validation::MAX_VIOLATIONS`]), so the clauses and the reported
+/// violations are the same ones. Anything that is not a constraint refusal is left to the
+/// framework, which is the one case the per-member renderer itself declines too.
+fn stated(refusal: &Refusal) -> Option<Stated> {
     if let Some(refused) = service_common::validation_message::property_count_refusal(refusal) {
-        return Some(refused);
+        return Some(Stated {
+            refused,
+            reported: Vec::new(),
+        });
     }
-    service_common::validation_message::aws_validation_refusal_withholding_violations(
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    let refused = service_common::validation_message::aws_validation_refusal_withholding_violations(
         refusal,
         |violation| violation.value.is_some() || violation.sensitive,
-    )
+    )?;
+    Some(Stated {
+        refused,
+        reported: violations
+            .iter()
+            .take(service_common::validation::MAX_VIOLATIONS)
+            .cloned()
+            .collect(),
+    })
 }
 
 /// The modelled `ValidationException` for `violations`, or `None` when there is nothing to
@@ -102,27 +156,28 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 /// cross-service renderings. What the shape adds is what the model declares and that seam
 /// cannot carry: the `@required` `reason`, and one `fieldList` entry per blamed member.
 ///
-/// Both are built from the SAME violations the message is built from, in their own order
-/// and under the same ceiling, so a caller reading the list and a caller reading the
-/// sentence are told about the same members — and each entry states the member path and
-/// the requirement broken, exactly as the hand-applied `@pattern` refusals this service
-/// builds itself do (`crate::state::refuse_pattern_violations`).
+/// The list is built from the violations the message REPORTS ([`Stated`]), in their own
+/// order, so a caller reading the list and a caller reading the sentence are told about the
+/// same members — and each entry states the member path and the requirement broken, exactly
+/// as the hand-applied `@pattern` refusals this service builds itself do
+/// (`crate::state::refuse_pattern_violations`). A refusal whose sentence reports no member
+/// — the schema layer's finding about the request's shape — therefore blames none, and
+/// carries no `fieldList`: the model declares that member a list of "input fields that are
+/// invalid" and this answer names no field as the one at fault
+/// (`smithy_query(query="shape",shape="ValidationException")`).
 pub(crate) fn boundary_exception(violations: &[Violation]) -> Option<ValidationException> {
-    let stated = refused(&Refusal::Invalid(violations.to_vec()))?;
+    let stated = stated(&Refusal::Invalid(violations.to_vec()))?;
+    let blamed: Vec<ValidationExceptionField> = stated.reported.iter().map(blamed_field).collect();
     Some(ValidationException {
-        message: stated.message,
+        message: stated.refused.message,
         // Every violation the framework collects is a value of a named input member outside
         // the constraints that member's shape declares, which is the field reason of the
         // two `ValidationExceptionReason` carries — the same value every refusal this
-        // crate's handlers build states.
+        // crate's handlers build states, and the reason a refusal of the request's shape
+        // carries too: what that layer refuses is a member's value as well, stated about
+        // the shape the member sits in rather than about the member.
         reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
-        field_list: Some(
-            violations
-                .iter()
-                .take(service_common::validation::MAX_VIOLATIONS)
-                .map(blamed_field)
-                .collect(),
-        ),
+        field_list: (!blamed.is_empty()).then_some(blamed),
     })
 }
 
@@ -463,12 +518,14 @@ mod tests {
     }
 
     /// One row of [`the_modelled_shape_states_the_reason_and_every_blamed_member`]: what it
-    /// varies, the violations it is built from, and the members the answer must blame.
+    /// varies, the violations it is built from, and the members the answer must blame — an
+    /// EMPTY list for an answer whose sentence reports no member, which carries no
+    /// `fieldList` at all.
     type ShapeRow = (&'static str, Vec<Violation>, Vec<(&'static str, String)>);
 
     /// The modelled shape carries the same sentence, the field reason, and one entry per
-    /// blamed member stating the requirement that member broke — whichever constraint
-    /// class, and however many members one request broke.
+    /// member that sentence reports, stating the requirement that member broke — whichever
+    /// constraint class, and however many members one request broke.
     #[test]
     fn the_modelled_shape_states_the_reason_and_every_blamed_member() {
         // The rows differ along what the rule generalises over: the constraint class, the
@@ -547,6 +604,9 @@ mod tests {
                     "Member must have length less than or equal to 128".to_owned(),
                 )],
             ),
+            // The schema layer's finding is the whole sentence and names no member, so the
+            // answer blames none — with one violation, and with the other members' clauses
+            // that finding swallows.
             (
                 "a map past its entry maximum, which the schema layer states",
                 vec![violation(
@@ -554,10 +614,27 @@ mod tests {
                     ViolationKind::MaxLength(200),
                     Some("201 entries"),
                 )],
-                vec![(
-                    "tags",
-                    "Member must have length less than or equal to 200".to_owned(),
-                )],
+                Vec::new(),
+            ),
+            (
+                "a map past its entry maximum carrying an over-length value",
+                vec![
+                    violation("tags", ViolationKind::MaxLength(200), Some("201 entries")),
+                    violation(
+                        "tags.key-0007",
+                        ViolationKind::MaxLength(256),
+                        Some(&"v".repeat(257)),
+                    ),
+                ],
+                Vec::new(),
+            ),
+            (
+                "a map past its entry maximum beside another member's refusal",
+                vec![
+                    violation("name", ViolationKind::MaxLength(64), Some(&"a".repeat(65))),
+                    violation("tags", ViolationKind::MaxLength(200), Some("402 entries")),
+                ],
+                Vec::new(),
             ),
         ];
 
@@ -577,16 +654,32 @@ mod tests {
                 "case {case:?}: expected the field reason, got {:?}",
                 exception.reason
             );
-            let listed = exception
-                .field_list
-                .unwrap_or_else(|| panic!("case {case:?}: every blamed member is listed"));
-            let actual: Vec<(&str, &str)> = listed
-                .iter()
-                .map(|field| (field.name.as_str(), field.message.as_str()))
-                .collect();
             let expected: Vec<(&str, &str)> = blamed
                 .iter()
                 .map(|(name, message)| (*name, message.as_str()))
+                .collect();
+            if expected.is_empty() {
+                assert!(
+                    exception.field_list.is_none(),
+                    "case {case:?}: a sentence reporting no member blames none, got {:?}",
+                    exception.field_list
+                );
+                // The members the answer does not report are not named anywhere in it.
+                for offending in &violations {
+                    assert!(
+                        !exception.message.contains(&offending.path),
+                        "case {case:?}: expected no member path in the sentence, got {:?}",
+                        exception.message
+                    );
+                }
+                continue;
+            }
+            let listed = exception
+                .field_list
+                .unwrap_or_else(|| panic!("case {case:?}: every reported member is listed"));
+            let actual: Vec<(&str, &str)> = listed
+                .iter()
+                .map(|field| (field.name.as_str(), field.message.as_str()))
                 .collect();
             assert_eq!(
                 actual, expected,

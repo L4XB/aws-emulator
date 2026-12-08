@@ -457,12 +457,12 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
     }
 
     // The core counts a caller may configure: every count up to the default on a size whose
-    // cores sit on one socket, the published steps where they sit on two or four, and the one
-    // count a size that takes its cores all at once is configured with.
+    // cores sit on one socket, the published steps where they sit on two or four, and the
+    // published list of the largest virtualized size, which starts at a quarter of its cores.
     for (instance_type, expected) in [
         ("m5d.xlarge", vec![2_i64]),
         ("m5d.4xlarge", vec![2, 4, 6, 8]),
-        ("m5d.24xlarge", vec![48]),
+        ("m5d.24xlarge", (2..=24).map(|step| step * 2).collect()),
         ("m5d.metal", (1..=48).collect()),
         ("x1e.8xlarge", (1..=16).collect()),
         ("x1.16xlarge", (1..=16).map(|step| step * 2).collect()),

@@ -29,6 +29,29 @@ const ON_DEMAND_AND_SPOT_USAGE_CLASSES: &[&str] = &["on-demand", "spot"];
 /// memory of one device in MiB.
 const TRAINIUM_DEVICE: (&str, i32, i32, i32) = ("Trainium", 2, 2, 32_768);
 
+/// The core counts AWS publishes for the second generation inference family's `8xlarge`, as its
+/// row of the "CPU cores and threads per CPU core per instance type" table lists them: the even
+/// counts from four up to its own sixteen, and no count below four at all — a list no step, floor
+/// or compute complex describes, which is why it is held whole.
+const INF2_8XLARGE_VALID_CORES: &[i32] = &[4, 6, 8, 10, 12, 14, 16];
+
+/// And the published list of its `24xlarge`: that same ladder up to sixteen, then the counts of
+/// two thirds and of all of its 48 cores.
+const INF2_24XLARGE_VALID_CORES: &[i32] = &[4, 6, 8, 10, 12, 14, 16, 32, 48];
+
+/// And of the size that holds the whole host, whose 96 cores are published in fours up to
+/// thirty-two and then as two thirds and all of them.
+const INF2_48XLARGE_VALID_CORES: &[i32] = &[4, 8, 12, 16, 20, 24, 28, 32, 64, 96];
+
+/// The EBS volumes the two widest sizes of that family hold attached, as "Instance volume limits"
+/// publishes it for them: a figure of the host's pool rather than the pool less the accelerators
+/// the derivation counts.
+const INF2_WIDE_EBS_ATTACHMENTS: i32 = 28;
+
+/// The ENA queues each interface of those two sizes is given by default: twice the eight the
+/// narrower sizes' interfaces are handed, the adapter being at least half of the host's.
+const INF2_WIDE_ENA_QUEUES_PER_INTERFACE: i32 = 16;
+
 /// The sustained all-core frequency AWS publishes for the first generation inference family's
 /// processor (`ProcessorInfo$SustainedClockSpeedInGhz`): the figure its own specification page
 /// carries, which is below the turbo frequency of the same part.
@@ -119,14 +142,16 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // reaching 60,000 Mbps and 240,000 IOPS on the whole host. Its network figures are the
     // size's share of a host that carries 100 Gbps, which the two narrowest sizes burst above
     // their share up to 15 and 25 Gbps rather than to the ceiling every other family bursts to,
-    // and each interface is given the lesser of the size's vCPUs and the eight queues its
-    // adapter carries.
+    // and each interface is given the queues its adapter publishes for the size: four and eight
+    // on the two narrowest ones and sixteen on the two that hold at least half the host.
     // NO size of the family is offered an Elastic Fabric Adapter, its adapter encrypts traffic
     // between instances, and CloudWatch action based recovery is not offered on it at all. A
     // Dedicated Host carries the two sizes that hold at least half of one and not the two
     // narrower ones, which also publish one attachment fewer than the pool the derivation
-    // counts. Every size but the narrowest takes its cores ALL at once, so the one count it can
-    // be configured with is its default, while the narrowest takes them one at a time.
+    // counts, while those two wider ones publish 28 volumes of it. The core counts a caller may
+    // configure are the published list of each size — the counts no step, floor or complex
+    // describes ([`INF2_8XLARGE_VALID_CORES`]) — and the narrowest size takes its cores one at a
+    // time.
     PublishedInstanceTypeFacts::of("inf2.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .ebs_attachments(26)
@@ -140,7 +165,7 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .inference(1, "Inferentia2", "AWS", 32_768)
         .neurons(1, "Inferentia2", 2, 2, 32_768),
     PublishedInstanceTypeFacts::of("inf2.8xlarge")
-        .cores_all_at_once()
+        .valid_cores(INF2_8XLARGE_VALID_CORES)
         .ebs(10_000, 40_000, 10_000, 40_000)
         .ebs_attachments(26)
         .network_bandwidth(16.667, 25.0)
@@ -153,10 +178,11 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .inference(1, "Inferentia2", "AWS", 32_768)
         .neurons(1, "Inferentia2", 2, 2, 32_768),
     PublishedInstanceTypeFacts::of("inf2.24xlarge")
-        .cores_all_at_once()
+        .valid_cores(INF2_24XLARGE_VALID_CORES)
         .ebs(30_000, 120_000, 30_000, 120_000)
+        .ebs_attachments(INF2_WIDE_EBS_ATTACHMENTS)
         .network_bandwidth(50.0, 50.0)
-        .ena_queues(8)
+        .ena_queues(INF2_WIDE_ENA_QUEUES_PER_INTERFACE)
         .efa(0)
         .processor("AMD", 3.6)
         .auto_recovery(false)
@@ -164,10 +190,11 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .inference(6, "Inferentia2", "AWS", 32_768)
         .neurons(6, "Inferentia2", 2, 2, 32_768),
     PublishedInstanceTypeFacts::of("inf2.48xlarge")
-        .cores_all_at_once()
+        .valid_cores(INF2_48XLARGE_VALID_CORES)
         .ebs(60_000, 240_000, 60_000, 240_000)
+        .ebs_attachments(INF2_WIDE_EBS_ATTACHMENTS)
         .network_bandwidth(100.0, 100.0)
-        .ena_queues(8)
+        .ena_queues(INF2_WIDE_ENA_QUEUES_PER_INTERFACE)
         .efa(0)
         .processor("AMD", 3.6)
         .auto_recovery(false)

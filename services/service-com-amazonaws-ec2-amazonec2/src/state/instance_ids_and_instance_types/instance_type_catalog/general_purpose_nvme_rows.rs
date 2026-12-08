@@ -139,10 +139,12 @@ pub(super) static GENERAL_PURPOSE_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstanceT
         .ena_queues(M5D_ENA_QUEUES_PER_INTERFACE)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5d.24xlarge")
-        // The largest virtualized size takes its cores ALL at once, so the one count it can be
-        // configured with is its default, where every size between the `large` and it takes
-        // them two at a time and the size that holds the whole host takes any count.
-        .cores_all_at_once()
+        // The largest virtualized size publishes its core counts from a QUARTER of its own —
+        // the smallest configuration its hardware is offered with — and then two at a time like
+        // every size between the `large` and it, while the size that holds the whole host takes
+        // any count.
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .instance_store(4, 900)
         .network_bandwidth(25.0, 25.0)

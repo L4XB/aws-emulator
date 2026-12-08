@@ -153,17 +153,17 @@ async fn hardware_rows_of_the_general_purpose_and_inference_families_are_publish
         Published {
             instance_type: "inf2.24xlarge",
             ebs: (30_000, 120_000, 30_000, 120_000),
-            ebs_attachments: 27,
+            ebs_attachments: 28,
             network_performance: "50 Gigabit",
-            ena_queues: 8,
+            ena_queues: 16,
             processor: ("AMD", 3.6),
         },
         Published {
             instance_type: "inf2.48xlarge",
             ebs: (60_000, 240_000, 60_000, 240_000),
-            ebs_attachments: 27,
+            ebs_attachments: 28,
             network_performance: "100 Gigabit",
-            ena_queues: 8,
+            ena_queues: 16,
             processor: ("AMD", 3.6),
         },
     ];
@@ -503,12 +503,12 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
     // The core counts a caller may configure: the narrowest size of each family takes its
     // cores one at a time, every size of the general purpose family between it and the largest
     // virtualized one two at a time, that largest virtualized size publishing its counts from a
-    // quarter of its own, and the sizes that publish their default alone take them all at once —
+    // quarter of its own, and the accelerated family publishing the list of each of its sizes —
     // while the bare metal size publishes every count. Four different lists over two ladders.
     for (instance_type, expected) in [
         ("inf2.xlarge", vec![1_i64, 2]),
-        ("inf2.8xlarge", vec![16]),
-        ("inf2.48xlarge", vec![96]),
+        ("inf2.8xlarge", vec![4, 6, 8, 10, 12, 14, 16]),
+        ("inf2.48xlarge", vec![4, 8, 12, 16, 20, 24, 28, 32, 64, 96]),
         ("m5.large", vec![1]),
         ("m5.4xlarge", (1..=4).map(|step| step * 2).collect()),
         ("m5.24xlarge", (2..=24).map(|step| step * 2).collect()),

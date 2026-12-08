@@ -356,12 +356,12 @@ async fn the_published_figures_are_bounded_and_do_not_follow_the_size_multiplier
 async fn a_sustained_bandwidth_of_half_an_mbps_reports_both_readings() {
     let (router, _engine) = emulator();
 
-    // Rows: the smallest size of the block storage optimized family, whose share of its
-    // family's per-`xlarge` figure carries a half — 1,562.5 Mbps — beside a size of the same
+    // Rows: the smallest size of the block storage optimized Graviton family, whose share of
+    // its family's per-`xlarge` figure carries a half — 1,562.5 Mbps — beside a size of the same
     // family whose figure is whole, so the two readings are held apart.
     for (instance_type, whole_mbps, megabytes) in [
-        ("c8ib.large", 1_562, 195.3125),
-        ("c8ib.xlarge", 3_125, 390.625),
+        ("c8gb.medium", 1_562, 195.3125),
+        ("c8gb.large", 3_125, 390.625),
     ] {
         let case = instance_type;
         let body = described(case, &router, instance_type).await;
@@ -395,7 +395,7 @@ async fn published_capability_facts_are_reported_per_type() {
 
     // Rows: one member per case, each read on the type whose published answer is not the one
     // its family's generation number or hypervisor would give.
-    let rows: [(&str, &[&str], &str); 25] = [
+    let rows: [(&str, &[&str], &str); 26] = [
         // The dense HDD family AWS lists on its "Previous generation instances" page is not
         // the latest generation of its family, while its Nitro successor is.
         ("d2.xlarge", &["currentGeneration"], "false"),
@@ -454,10 +454,11 @@ async fn published_capability_facts_are_reported_per_type() {
             &["networkInfo", "ipv4AddressesPerSecondaryInterface"],
             "0",
         ),
-        // ENA Express is offered from the `4xlarge` of that family up, the sizes under it
+        // ENA Express is offered from the `8xlarge` of that family up, the sizes under it
         // carrying less dedicated network bandwidth than its transport needs.
         ("c8ib.2xlarge", &["networkInfo", "enaSrdSupported"], "false"),
-        ("c8ib.4xlarge", &["networkInfo", "enaSrdSupported"], "true"),
+        ("c8ib.4xlarge", &["networkInfo", "enaSrdSupported"], "false"),
+        ("c8ib.8xlarge", &["networkInfo", "enaSrdSupported"], "true"),
     ];
     for (instance_type, path, expected) in rows {
         let case = format!("{instance_type} {path:?}");

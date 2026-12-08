@@ -219,7 +219,10 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network(XEON6_WHOLE_HOST_NETWORK_PERFORMANCE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
-        .ena_queue_limits(1_536, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(
+            XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
@@ -270,7 +273,10 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network(XEON6_WHOLE_HOST_NETWORK_PERFORMANCE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
-        .ena_queue_limits(1_536, WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(
+            XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
@@ -293,11 +299,3 @@ const XEON6_WHOLE_HOST_NETWORK_PERFORMANCE: &str = "100 Gigabit";
 /// The boot modes a bare metal size of this generation publishes: the legacy BIOS mode alone,
 /// the published list for a size whose guest boots the host's own firmware naming no UEFI one.
 const LEGACY_BIOS_ONLY_BOOT_MODES: &[&str] = &["legacy-bios"];
-
-/// The ENA queues one interface of a size from the `12xlarge` up is given by default: the step
-/// of this adapter's published ladder above the eight a narrower size is handed.
-const XEON6_WIDE_ENA_QUEUES: i32 = 16;
-
-/// And the count a size that holds HALF the host or more is given: the queues of the whole
-/// adapter, which a bare metal guest drives directly.
-const XEON6_WHOLE_HOST_ENA_QUEUES: i32 = 32;

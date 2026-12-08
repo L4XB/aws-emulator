@@ -396,7 +396,7 @@ async fn the_network_optimized_rows_are_not_a_function_of_the_size() {
     for (instance_type, baseline, peak, queues) in [
         ("m5n.large", 2.1, 25.0, 8.0),
         ("r5n.xlarge", 4.1, 25.0, 8.0),
-        ("m5dn.2xlarge", 8.125, 25.0, 16.0),
+        ("m5dn.2xlarge", 8.125, 25.0, 8.0),
         ("m5n.4xlarge", 16.25, 25.0, 32.0),
         ("m5dn.8xlarge", 25.0, 25.0, 32.0),
         ("r5n.12xlarge", 50.0, 50.0, 32.0),
@@ -427,9 +427,8 @@ async fn the_network_optimized_rows_are_not_a_function_of_the_size() {
     }
 
     // The core counts a caller may configure: every count up to the default on the narrow sizes,
-    // the published steps of two where the cores sit on two sockets, the one count the largest
-    // virtualized size takes its cores all at once in, and every count on the size that holds
-    // the whole host.
+    // the published steps of two where the cores sit on two sockets — the largest virtualized
+    // size included — and every count on the size that holds the whole host.
     for (instance_type, expected) in [
         ("m5n.large", vec![1_i64]),
         ("m5n.xlarge", vec![1, 2]),
@@ -437,8 +436,8 @@ async fn the_network_optimized_rows_are_not_a_function_of_the_size() {
         ("m5n.2xlarge", vec![2, 4]),
         ("m5dn.4xlarge", vec![2, 4, 6, 8]),
         ("r5n.16xlarge", (1..=16).map(|step| step * 2).collect()),
-        ("r5n.24xlarge", vec![48]),
-        ("m5dn.24xlarge", vec![48]),
+        ("r5n.24xlarge", (1..=24).map(|step| step * 2).collect()),
+        ("m5dn.24xlarge", (1..=24).map(|step| step * 2).collect()),
         ("m5n.metal", (1..=48).collect()),
     ] {
         let case = instance_type;

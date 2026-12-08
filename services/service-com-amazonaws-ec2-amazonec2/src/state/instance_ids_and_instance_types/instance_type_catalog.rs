@@ -1305,6 +1305,22 @@ const WHOLE_HOST_ENA_QUEUES_PER_INTERFACE: i32 = 128;
 /// are exactly the ones its published interfaces are given by default.
 const NO_ADDITIONAL_FLEXIBLE_INTERFACES: i32 = 0;
 
+/// The ENA queues each interface of a WIDE size on the eighth generation Intel host is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the step of that adapter's
+/// published ladder above the eight an interface of a narrower size is handed, which every
+/// family on the host — with the `b` capability letter and without it — publishes from the width
+/// its own row names up.
+pub(super) const XEON6_WIDE_ENA_QUEUES: i32 = 16;
+
+/// And the count an interface of a size that holds HALF that host or more is given: the queues
+/// of the whole adapter, there being no other instance on the host to hand them to.
+pub(super) const XEON6_WHOLE_HOST_ENA_QUEUES: i32 = 32;
+
+/// The ENA queues ONE network card of a size that holds a WHOLE host of this hardware generation
+/// holds (`NetworkCardInfo$MaximumEnaQueueCount`): four queues for each of the host's vCPUs,
+/// which is the count this adapter's published ladder carries at every width of it.
+pub(super) const XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD: i32 = 1_536;
+
 /// The ENA queues each interface of a VIRTUALIZED size on the network optimized Ice Lake host
 /// is given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count the
 /// adapter that host's network cards carry hands an interface, which a size narrower than that

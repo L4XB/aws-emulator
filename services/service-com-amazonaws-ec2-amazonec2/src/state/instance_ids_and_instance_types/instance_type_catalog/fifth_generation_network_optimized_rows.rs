@@ -34,9 +34,9 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
     // reaching 19,000 Mbps and 80,000 IOPS on the whole host — while the NETWORK is the family's
     // own 100 Gigabit host, the share of it each size publishes being what the one network card
     // of that size carries. Each interface is given the queues of the family's adapter: eight on
-    // the two narrowest sizes, sixteen on the `2xlarge` and the adapter's full thirty-two from
-    // the `4xlarge` up. The published core counts go up in twos from the `2xlarge`, the largest
-    // virtualized size takes its cores all at once and the size that holds the whole host takes
+    // every size that shares its host up to the `2xlarge`, and the adapter's full thirty-two from
+    // the `4xlarge` up. The published core counts go up in twos from the `2xlarge` — the largest
+    // virtualized size included — and the size that holds the whole host takes
     // any count. The Elastic Fabric Adapter is offered on the two sizes that hold the whole host
     // and NOT on the `16xlarge` below them. Every size is migrated to another host on a
     // user-initiated reboot — the bare metal one included, where the move is the HOST's to make
@@ -47,20 +47,20 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
     PublishedInstanceTypeFacts::of("m5n.large")
         .ebs(650, 3_600, 4_750, 18_750)
         .network_bandwidth(2.1, 25.0)
-        .ena_queues(8)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("m5n.xlarge")
         .ebs(1_150, 6_000, 4_750, 18_750)
         .network_bandwidth(4.1, 25.0)
-        .ena_queues(8)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("m5n.2xlarge")
         .cores_in_steps_of(2)
         .ebs(2_300, 12_000, 4_750, 18_750)
         .network_bandwidth(8.125, 25.0)
-        .ena_queues(16)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("m5n.4xlarge")
@@ -95,10 +95,9 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("m5n.24xlarge")
-        // The largest virtualized size takes its cores ALL at once, so the one count it can be
-        // configured with is its default, where every size below it takes them two at a time and
-        // the size that holds the whole host takes any count.
-        .cores_all_at_once()
+        // The largest virtualized size publishes its core counts two at a time like every size
+        // between the `2xlarge` and it, while the size that holds the whole host takes any count.
+        .cores_in_steps_of(2)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .network_bandwidth(100.0, 100.0)
         .ena_queues(32)
@@ -130,14 +129,14 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .ebs(650, 3_600, 4_750, 18_750)
         .instance_store(1, 75)
         .network_bandwidth(2.1, 25.0)
-        .ena_queues(8)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5dn.xlarge")
         .ebs(1_150, 6_000, 4_750, 18_750)
         .instance_store(1, 150)
         .network_bandwidth(4.1, 25.0)
-        .ena_queues(8)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5dn.2xlarge")
@@ -145,7 +144,7 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .ebs(2_300, 12_000, 4_750, 18_750)
         .instance_store(1, 300)
         .network_bandwidth(8.125, 25.0)
-        .ena_queues(16)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5dn.4xlarge")
@@ -182,7 +181,7 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5dn.24xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(2)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .instance_store(4, 900)
         .network_bandwidth(100.0, 100.0)
@@ -208,20 +207,20 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
     PublishedInstanceTypeFacts::of("r5n.large")
         .ebs(650, 3_600, 4_750, 18_750)
         .network_bandwidth(2.1, 25.0)
-        .ena_queues(8)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("r5n.xlarge")
         .ebs(1_150, 6_000, 4_750, 18_750)
         .network_bandwidth(4.1, 25.0)
-        .ena_queues(8)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("r5n.2xlarge")
         .cores_in_steps_of(2)
         .ebs(2_300, 12_000, 4_750, 18_750)
         .network_bandwidth(8.125, 25.0)
-        .ena_queues(16)
+        .ena_queues(FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES)
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("r5n.4xlarge")
@@ -254,7 +253,7 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .hibernation(false)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("r5n.24xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(2)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .network_bandwidth(100.0, 100.0)
         .ena_queues(32)
@@ -367,6 +366,12 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .host_features(true, false)
         .boot_modes(LEGACY_BIOS_BOOT_MODE),
 ];
+
+/// The ENA queues each interface of a size of the three network optimized families that SHARES
+/// its host's network is given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`):
+/// the published count of their adapter for such a size, which is the same at every size up to
+/// the `2xlarge` rather than a per-vCPU share.
+const FIFTH_GENERATION_SHARED_HOST_ENA_QUEUES: i32 = 8;
 
 /// The sustained frequency, in GHz, of the frequency-optimized fifth generation host: the
 /// all-core turbo its specification page publishes, which is what

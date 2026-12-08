@@ -94,9 +94,10 @@ fn published_cards() -> Vec<PublishedCard> {
         row("m5d.metal", 25.0, 25.0, "25 Gigabit", 8),
         // The network optimized family of that generation, on a 100 Gigabit host: baselines
         // that are not whole Gigabit at all, a burst ceiling well above 10, and a queue count
-        // that GROWS with the size up to the adapter's thirty-two.
+        // that JUMPS from the eight an interface of a size sharing the host is given to the
+        // adapter's thirty-two at the first size holding a dedicated share.
         row("m5n.large", 2.1, 25.0, "Up to 25 Gigabit", 8),
-        row("m5n.2xlarge", 8.125, 25.0, "Up to 25 Gigabit", 16),
+        row("m5n.2xlarge", 8.125, 25.0, "Up to 25 Gigabit", 8),
         row("m5n.4xlarge", 16.25, 25.0, "Up to 25 Gigabit", 32),
         row("m5n.12xlarge", 50.0, 50.0, "50 Gigabit", 32),
     ]

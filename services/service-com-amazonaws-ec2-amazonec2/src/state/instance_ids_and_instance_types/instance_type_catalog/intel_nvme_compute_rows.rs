@@ -401,11 +401,6 @@ const XEON6_2XLARGE_BASELINE_GBPS: f64 = 3.75;
 /// share.
 const XEON6_4XLARGE_BASELINE_GBPS: f64 = 7.5;
 
-/// The ENA queues ONE network card of a size that holds a WHOLE host of this hardware generation
-/// holds (`NetworkCardInfo$MaximumEnaQueueCount`): four queues for each of the host's vCPUs,
-/// which is the count this adapter's published ladder carries at every width of it.
-const XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD: i32 = 1_536;
-
 /// The ENA queues each interface of a size that SHARES this host is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the published ladder of this adapter
 /// hands an interface one queue per vCPU up to this many, which is where it stops for every size

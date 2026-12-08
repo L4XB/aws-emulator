@@ -206,7 +206,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // The statement names appstream, but for an action that is not assuming the
-            // role, so it grants nothing: a trust policy governs `sts:AssumeRole`.
+            // role, so it grants nothing: a trust policy governs `sts:AssumeRole`. The other
+            // action is one of STS's role-session ones, the only actions such a document may
+            // name.
             case: "a role that allows appstream an action that is not assuming it",
             document: Some(
                 json!({
@@ -214,7 +216,7 @@ fn rows() -> Vec<Row> {
                     "Statement": [{
                         "Effect": "Allow",
                         "Principal": { "Service": SERVICE_PRINCIPAL },
-                        "Action": "s3:GetObject"
+                        "Action": "sts:TagSession"
                     }]
                 })
                 .to_string(),

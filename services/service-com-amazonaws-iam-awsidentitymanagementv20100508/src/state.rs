@@ -48,6 +48,9 @@ pub mod policy_document_reports;
 pub mod policy_element_order;
 pub mod policy_statement_grammar;
 pub mod reported_entities;
+/// The policy-language version a MANAGED policy's document declares: the current language,
+/// which a document declaring the version it supersedes is held to.
+pub mod policy_language_version;
 pub mod reported_services;
 pub mod role_templates;
 /// What this account knows about a role having been USED, which is the detail a reader of a
@@ -66,6 +69,9 @@ pub mod supplied_tags;
 /// kind of credential an access key id names, read by this service's own gate.
 pub mod temporary_credentials;
 pub mod trust_policy;
+/// Which ACTIONS a role's trust policy may grant: the STS role-session actions, the only
+/// ones a document governing the taking-on of a role may name.
+pub mod trust_policy_actions;
 pub mod trust_policy_identity_principals;
 pub mod trust_policy_principal_forms;
 pub mod trust_policy_principals;
@@ -101,6 +107,7 @@ pub use permissions_boundary::*;
 pub use policy_arn_identity::*;
 pub use policy_document_reports::*;
 pub use policy_element_order::*;
+pub use policy_language_version::*;
 pub use policy_statement_grammar::*;
 pub use reported_entities::*;
 pub use reported_services::*;
@@ -113,6 +120,7 @@ pub use statement_positions::*;
 pub use supplied_tags::*;
 pub use temporary_credentials::*;
 pub use trust_policy::*;
+pub use trust_policy_actions::*;
 pub use trust_policy_identity_principals::*;
 pub use trust_policy_principal_forms::*;
 pub use trust_policy_principals::*;

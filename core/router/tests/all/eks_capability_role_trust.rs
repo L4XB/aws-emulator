@@ -138,7 +138,10 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                 ),
                 (
                     "capability-wrong-action-role",
-                    trust_policy("Allow", "\"ssm:SendCommand\"", CAPABILITIES_PRINCIPAL),
+                    // A trust policy may name only STS's role-session actions, so the WRONG
+                    // action here is one of those rather than another service's: it still is
+                    // not an assume this service makes.
+                    trust_policy("Allow", "\"sts:SetSourceIdentity\"", CAPABILITIES_PRINCIPAL),
                 ),
             ];
             for (name, policy) in &fixtures {

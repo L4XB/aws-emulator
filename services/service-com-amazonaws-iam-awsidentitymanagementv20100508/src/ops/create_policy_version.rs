@@ -239,6 +239,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A managed policy is held to the CURRENT policy language, whichever operation
+        // writes its document: a version the current one supersedes is one the language
+        // still defines but not one a managed policy may be written in, so no version is
+        // minted from such a document. The clause and its sentence are the shared ones
+        // (`crate::state::superseded_policy_language_version`).
+        if crate::state::superseded_policy_language_version(&input.policy_document) {
+            return Err(
+                CreatePolicyVersionErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(
+                            crate::state::superseded_policy_language_version_message(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Beside the elements the document carries, the VALUES it declares are read
         // against the IAM policy language: the version it declares has to exist, a
         // statement's effect has to be one the language defines (compared literally), and

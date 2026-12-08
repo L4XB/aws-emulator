@@ -205,7 +205,9 @@ fn role_fixtures() -> Vec<RoleFixture> {
         RoleFixture {
             role_name: "other-action-role",
             path: None,
-            policy: trust_policy("Allow", "\"s3:GetObject\"", SERVICE_PRINCIPAL),
+            // A trust policy may name only STS's role-session actions, so the OTHER action
+            // is one of those rather than another service's: it still is not the assume.
+            policy: trust_policy("Allow", "\"sts:TagSession\"", SERVICE_PRINCIPAL),
         },
         RoleFixture {
             role_name: "denied-role",

@@ -367,10 +367,12 @@ fn rows() -> Vec<Row> {
             exports: false,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             case: "a statement about another action entirely",
             trust: Some(trust(
                 "Allow",
-                "s3:GetObject",
+                "sts:TagSession",
                 &format!("\"{metric_streams}\""),
             )),
             exports: false,

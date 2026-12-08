@@ -152,7 +152,9 @@ fn role_fixtures() -> Vec<(&'static str, String)> {
         ),
         (
             "other-action-role",
-            trust_policy("Allow", json!("s3:GetObject"), json!(SERVICE_PRINCIPAL)),
+            // A trust policy may name only STS's role-session actions, so the OTHER action
+            // is one of those rather than another service's: it still is not the assume.
+            trust_policy("Allow", json!("sts:TagSession"), json!(SERVICE_PRINCIPAL)),
         ),
         (
             "denied-role",

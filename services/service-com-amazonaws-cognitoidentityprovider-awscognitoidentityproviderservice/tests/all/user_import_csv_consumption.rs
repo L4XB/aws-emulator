@@ -1195,8 +1195,10 @@ fn role_cases() -> Vec<RoleCase> {
             served: false,
         },
         RoleCase {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             case: "an action that is not assuming the role",
-            document: trust("Allow", COGNITO_PRINCIPAL, "logs:PutLogEvents"),
+            document: trust("Allow", COGNITO_PRINCIPAL, "sts:TagSession"),
             served: false,
         },
         RoleCase {

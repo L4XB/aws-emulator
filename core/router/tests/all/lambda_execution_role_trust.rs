@@ -412,11 +412,12 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // A trust policy governs `sts:AssumeRole`; naming lambda for some other
-            // action grants it nothing.
+            // action grants it nothing. That other action is one of STS's role-session
+            // ones, the only actions such a document may name.
             case: "lambda allowed an action that is not assuming the role",
             document: trust(
                 "Allow",
-                json!("s3:GetObject"),
+                json!("sts:TagSession"),
                 json!({ "Service": LAMBDA_PRINCIPAL }),
             ),
             accepted: false,

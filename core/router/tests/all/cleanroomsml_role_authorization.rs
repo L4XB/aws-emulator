@@ -504,14 +504,15 @@ async fn a_role_clean_rooms_ml_cannot_assume_is_refused() {
         ),
         (
             // A trust policy governs `sts:AssumeRole`, so a statement naming this service for
-            // another action grants nothing.
+            // another action grants nothing. That other action is one of STS's role-session
+            // ones, the only actions such a document may name.
             "clean rooms ml allowed an action that is not assuming the role",
             json!({
                 "Version": "2012-10-17",
                 "Statement": [{
                     "Effect": "Allow",
                     "Principal": { "Service": SERVICE_PRINCIPAL },
-                    "Action": "s3:GetObject"
+                    "Action": "sts:TagSession"
                 }]
             })
             .to_string(),

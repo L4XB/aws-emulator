@@ -484,12 +484,14 @@ fn rows() -> Vec<Row> {
             role: Role::Held {
                 name: "medialive-channel-role-other-action",
                 path: "/",
+                // The other action is one of STS's role-session ones, the only actions a
+                // trust policy may name — and still not the assume MediaLive makes.
                 document: json!({
                     "Version": "2012-10-17",
                     "Statement": [{
                         "Effect": "Allow",
                         "Principal": { "Service": SERVICE_PRINCIPAL },
-                        "Action": "s3:GetObject"
+                        "Action": "sts:TagSession"
                     }]
                 })
                 .to_string(),

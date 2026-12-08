@@ -139,7 +139,10 @@ fn a_pod_identity_association_is_written_only_for_a_role_that_trusts_pod_identit
                 ),
                 (
                     "pod-identity-wrong-action",
-                    trust_policy("Allow", "\"s3:GetObject\"", PODS_PRINCIPAL),
+                    // A trust policy may name only STS's role-session actions, so the WRONG
+                    // action here is one of those rather than another service's: it still is
+                    // not an assume this service makes.
+                    trust_policy("Allow", "\"sts:SetSourceIdentity\"", PODS_PRINCIPAL),
                 ),
             ];
             for (name, policy) in &fixtures {

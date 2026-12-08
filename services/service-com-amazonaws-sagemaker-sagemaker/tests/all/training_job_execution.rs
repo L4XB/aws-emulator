@@ -1281,6 +1281,8 @@ async fn an_admitted_execution_role_runs_the_job_whatever_form_its_trust_documen
             admitted: false,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume SageMaker makes.
             case: "the service principal, for another action",
             role: "control-other-action",
             trust: json!({
@@ -1288,7 +1290,7 @@ async fn an_admitted_execution_role_runs_the_job_whatever_form_its_trust_documen
                 "Statement": [{
                     "Effect": "Allow",
                     "Principal": { "Service": SERVICE_PRINCIPAL },
-                    "Action": "s3:GetObject",
+                    "Action": "sts:TagSession",
                 }],
             }),
             admitted: false,

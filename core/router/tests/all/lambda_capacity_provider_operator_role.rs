@@ -316,10 +316,12 @@ fn rows() -> Vec<Row> {
             outcome: Outcome::OperatorRoleInvalid,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume Lambda makes.
             case: "a role trusting lambda for an action that is not assuming it",
             role: Role::Held(trust(
                 "Allow",
-                json!("s3:GetObject"),
+                json!("sts:TagSession"),
                 json!({ "Service": LAMBDA_PRINCIPAL }),
             )),
             outcome: Outcome::OperatorRoleInvalid,

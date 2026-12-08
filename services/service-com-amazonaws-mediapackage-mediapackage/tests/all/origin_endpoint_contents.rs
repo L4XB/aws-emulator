@@ -645,9 +645,11 @@ async fn a_role_mediapackage_cannot_assume_is_refused_on_an_origin_endpoint_writ
         ),
         (
             "a policy granting an action that is not assuming the role",
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             Some(policy(
                 "Allow",
-                "\"s3:PutObject\"",
+                "\"sts:TagSession\"",
                 &format!("\"{PRINCIPAL}\""),
             )),
             false,

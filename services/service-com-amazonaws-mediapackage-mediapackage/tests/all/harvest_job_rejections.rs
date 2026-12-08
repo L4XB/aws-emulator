@@ -474,9 +474,11 @@ fn roles() -> Vec<Role> {
         },
         Role {
             case: "a policy naming an action that is not assuming the role",
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             named: Named::Held(policy(
                 "Allow",
-                "\"s3:PutObject\"",
+                "\"sts:TagSession\"",
                 &format!("\"{PRINCIPAL}\""),
             )),
             accepted: false,

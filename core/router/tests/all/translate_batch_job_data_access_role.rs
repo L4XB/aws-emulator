@@ -321,14 +321,15 @@ async fn start_text_translation_job_refuses_a_role_whose_trust_policy_withholds_
         Row {
             // The statement names translate, but for an action that is not
             // assuming the role, so it grants nothing: a trust policy governs
-            // `sts:AssumeRole`.
+            // `sts:AssumeRole`. The other action is one of STS's role-session ones, the only
+            // actions such a document may name.
             case: "translate allowed an action that is not assuming the role",
             document: json!({
                 "Version": "2012-10-17",
                 "Statement": [{
                     "Effect": "Allow",
                     "Principal": { "Service": SERVICE_PRINCIPAL },
-                    "Action": "s3:GetObject"
+                    "Action": "sts:TagSession"
                 }]
             })
             .to_string(),

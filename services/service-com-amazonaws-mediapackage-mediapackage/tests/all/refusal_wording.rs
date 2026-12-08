@@ -111,7 +111,9 @@ fn withholding_policies() -> Vec<(&'static str, String)> {
         ),
         (
             "an action that is not assuming the role",
-            policy("Allow", "\"s3:PutObject\"", &format!("\"{PRINCIPAL}\"")),
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
+            policy("Allow", "\"sts:TagSession\"", &format!("\"{PRINCIPAL}\"")),
         ),
     ]
 }

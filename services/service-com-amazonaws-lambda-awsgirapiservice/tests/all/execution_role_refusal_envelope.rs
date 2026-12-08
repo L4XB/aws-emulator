@@ -101,10 +101,12 @@ async fn rows(router: &MultiServiceRouter) -> Vec<Row> {
         router,
         "a held role granting this service another action",
         "refusal-envelope-other-action",
+        // The other action is one of STS's role-session ones, the only actions a trust
+        // policy may name — and still not the assume this service makes.
         &document(json!([{
             "Effect": "Allow",
             "Principal": { "Service": LAMBDA_PRINCIPAL },
-            "Action": "s3:GetObject",
+            "Action": "sts:TagSession",
         }])),
     )
     .await;

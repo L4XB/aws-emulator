@@ -366,11 +366,13 @@ fn trust_rows() -> Vec<Row> {
             replicated: false,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume Amazon S3 makes.
             case: "a trust document naming an action that is not the assume",
             trust: Some(trust(
                 "Allow",
                 &format!("\"{S3_SERVICE_PRINCIPAL}\""),
-                "s3:GetObject",
+                "sts:TagSession",
             )),
             replicated: false,
         },

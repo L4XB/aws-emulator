@@ -373,11 +373,13 @@ fn rows() -> Vec<Row> {
             configured: true,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             case: "a statement naming this service and another action",
             name: "other-action",
             document: Some(trust(
                 "Allow",
-                "\"s3:GetObject\"",
+                "\"sts:TagSession\"",
                 "\"logs.amazonaws.com\"",
             )),
             kind: Kind::Kinesis,

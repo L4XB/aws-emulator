@@ -305,12 +305,13 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
         ),
         (
             // A trust policy governs `sts:AssumeRole`; naming this service for some other
-            // action grants it nothing.
+            // action grants it nothing. That other action is one of STS's role-session ones,
+            // the only actions such a document may name.
             "a role allowing this service an action that is not assuming it",
             "/",
             trust(
                 "Allow",
-                json!("s3:GetObject"),
+                json!("sts:TagSession"),
                 json!({ "Service": COMPREHEND_MEDICAL_PRINCIPAL }),
             ),
             false,

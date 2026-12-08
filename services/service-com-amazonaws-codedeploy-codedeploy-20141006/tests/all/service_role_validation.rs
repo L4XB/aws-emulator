@@ -194,12 +194,14 @@ async fn a_service_role_is_judged_by_its_trust_policy() {
         ),
         (
             "a role trusting CodeDeploy for another action",
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume CodeDeploy makes.
             json!({
                 "Version": "2012-10-17",
                 "Statement": [{
                     "Effect": "Allow",
                     "Principal": {"Service": SERVICE_PRINCIPAL},
-                    "Action": "s3:GetObject",
+                    "Action": "sts:TagSession",
                 }],
             })
             .to_string(),

@@ -59,9 +59,11 @@ fn withholding_rows() -> Vec<(&'static str, String, String)> {
             trust_policy("Deny", "\"sts:AssumeRole\"", &principal),
         ),
         (
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             "an action that is not assuming the role",
             "twinmaker+role=name,with.every@admitted-char".to_string(),
-            trust_policy("Allow", "\"s3:GetObject\"", &principal),
+            trust_policy("Allow", "\"sts:TagSession\"", &principal),
         ),
         (
             "a statement list granting nothing",

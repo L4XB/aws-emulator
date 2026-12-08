@@ -244,9 +244,10 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // A trust policy governs `sts:AssumeRole`; a statement naming some other
-            // action grants nothing here.
+            // action grants nothing here. That other action is one of STS's role-session
+            // ones, the only actions such a document may name.
             case: "cloudformation allowed an action that is not assuming the role",
-            document: policy("Allow", "\"s3:GetObject\"", "\"cloudformation.amazonaws.com\""),
+            document: policy("Allow", "\"sts:TagSession\"", "\"cloudformation.amazonaws.com\""),
             accepted: false,
         },
         Row {

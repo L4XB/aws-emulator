@@ -256,12 +256,14 @@ async fn create_pipe_fails_the_creation_of_a_pipe_whose_role_it_cannot_assume() 
         Row {
             case: "an-action-that-is-not-the-assume",
             trust: Some(|| {
+                // The other action is one of STS's role-session ones, the only actions a
+                // trust policy may name — and still not the assume this service makes.
                 json!({
                     "Version": "2012-10-17",
                     "Statement": [{
                         "Effect": "Allow",
                         "Principal": { "Service": SERVICE_PRINCIPAL },
-                        "Action": "s3:GetObject",
+                        "Action": "sts:TagSession",
                     }],
                 })
             }),

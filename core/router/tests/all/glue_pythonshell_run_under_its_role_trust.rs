@@ -301,9 +301,11 @@ fn rows() -> Vec<Row> {
             expected: Expected::Ran,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume Glue makes.
             case: "a role whose statement names Glue under another action",
             label: "other_action",
-            trust_document: service_trust("Allow", json!(GLUE_PRINCIPAL), json!("s3:GetObject")),
+            trust_document: service_trust("Allow", json!(GLUE_PRINCIPAL), json!("sts:TagSession")),
             expected: Expected::RoleNotAssumable,
         },
         Row {

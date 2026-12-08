@@ -268,13 +268,15 @@ fn rows() -> Vec<Row> {
             served: false,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume Amazon Cognito makes.
             case: "cognito-idp allowed an action that is not assuming the role",
             document: json!({
                 "Version": "2012-10-17",
                 "Statement": [{
                     "Effect": "Allow",
                     "Principal": { "Service": COGNITO_PRINCIPAL },
-                    "Action": "s3:GetObject"
+                    "Action": "sts:TagSession"
                 }]
             })
             .to_string(),

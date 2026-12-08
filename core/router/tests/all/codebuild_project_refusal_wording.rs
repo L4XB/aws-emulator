@@ -267,7 +267,8 @@ async fn an_unassumable_service_role_states_awss_own_three_conditions() {
 
     // A role whose trust policy names this service for an action that is not the assume:
     // a trust policy governs `sts:AssumeRole`, so a statement about anything else grants
-    // nothing.
+    // nothing. That other action is one of STS's role-session ones, the only actions such a
+    // document may name.
     let other_action = role_with_trust(
         &router,
         "codebuild-wording-action",
@@ -276,7 +277,7 @@ async fn an_unassumable_service_role_states_awss_own_three_conditions() {
             "Statement": [{
                 "Effect": "Allow",
                 "Principal": { "Service": "codebuild.amazonaws.com" },
-                "Action": "s3:GetObject"
+                "Action": "sts:TagSession"
             }]
         })
         .to_string(),

@@ -265,6 +265,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A role's trust policy governs the role it is attached to, so the grammar gives its
+        // statements no resource to name: a statement carrying the element describes a grant
+        // over something else. The rule is the shared one both writers of this member apply
+        // (`crate::state::prohibited_trust_policy_element`), the sentence names the element
+        // the statement carried, and nothing is created.
+        if let Some(element) =
+            crate::state::prohibited_trust_policy_element(&input.assume_role_policy_document)
+        {
+            return Err(CreateRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(crate::state::policy_states_prohibited_element(element)),
+                },
+            )
+            .into());
+        }
+
         // Every action the document names, and every condition key it holds its grant under,
         // names the SERVICE whose action or key it is: the policy language reads that vendor
         // prefix wherever a document names an action, a trust policy included, so a bare
@@ -280,6 +296,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(
                         ::service_common::iam_policy::ACTION_WITHOUT_VENDOR_MESSAGE.to_string(),
                     ),
+                },
+            )
+            .into());
+        }
+
+        // What a trust policy governs is the taking-on of the role, so the only actions it
+        // may name are STS's role-session ones: a statement naming another service's action
+        // describes a grant a trust policy cannot carry. The rule is the shared one both
+        // writers of this member apply (`crate::state::trust_policy_states_foreign_action`),
+        // the sentence is the fixed one IAM words it with, and nothing is created.
+        if crate::state::trust_policy_states_foreign_action(&input.assume_role_policy_document) {
+            return Err(CreateRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(crate::state::TRUST_POLICY_FOREIGN_ACTION.to_string()),
                 },
             )
             .into());

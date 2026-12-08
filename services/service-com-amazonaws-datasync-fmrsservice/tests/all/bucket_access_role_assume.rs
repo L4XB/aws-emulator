@@ -360,7 +360,9 @@ async fn create_location_s3_proves_datasync_can_assume_the_bucket_access_role() 
             Held::Role {
                 name: "trusts-another-action",
                 path: None,
-                trust: trust("Allow", json!(SERVICE_PRINCIPAL), json!("s3:GetObject")),
+                // The other action is one of STS's role-session ones, the only actions a
+                // trust policy may name — and still not the assume this service makes.
+                trust: trust("Allow", json!(SERVICE_PRINCIPAL), json!("sts:TagSession")),
             },
             false,
         ),

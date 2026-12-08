@@ -440,10 +440,12 @@ async fn a_knowledge_base_is_created_only_under_a_role_bedrock_can_assume() {
             accepted: false,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume Bedrock makes.
             case: "a role naming Bedrock for another action",
             trust: Some(trust_policy(
                 "Allow",
-                json!("s3:GetObject"),
+                json!("sts:TagSession"),
                 json!("bedrock.amazonaws.com"),
             )),
             accepted: false,

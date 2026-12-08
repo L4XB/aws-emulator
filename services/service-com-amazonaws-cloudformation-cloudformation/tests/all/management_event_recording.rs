@@ -470,7 +470,9 @@ async fn a_record_names_the_request_the_caller_was_answered_for() {
         ),
         (
             "a role trusted for another action",
-            trust("cloudformation.amazonaws.com").replace("sts:AssumeRole", "s3:GetObject"),
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume CloudFormation makes.
+            trust("cloudformation.amazonaws.com").replace("sts:AssumeRole", "sts:TagSession"),
             false,
         ),
         (

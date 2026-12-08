@@ -69,6 +69,42 @@ const PROHIBITED_IDENTITY_STATEMENT_ELEMENTS: &[&str] = &["Principal", "NotPrinc
 /// the same two spellings, which that kind of document REQUIRES one of.
 const PRINCIPAL_STATEMENT_ELEMENTS: &[&str] = &["Principal", "NotPrincipal"];
 
+/// The elements the IAM JSON policy grammar PROHIBITS in a statement of a role's TRUST
+/// policy: the resource element and its complement, in both spellings the grammar admits.
+///
+/// A role's trust policy governs ONE resource — the role the document is attached to — so
+/// the grammar gives its statements no resource to name: "the `Resource` element … is
+/// supported in resource-based policies only as a complement to the resource the policy is
+/// attached to", and a role trust policy names it implicitly. A statement that carries the
+/// element describes a grant over something else, which the document cannot govern.
+const PROHIBITED_TRUST_STATEMENT_ELEMENTS: &[&str] = &["Resource", "NotResource"];
+
+/// How IAM refuses a policy document whose statement carries an element the document's own
+/// class prohibits: fixed text naming THAT ELEMENT, and nothing else of the document.
+pub fn policy_states_prohibited_element(element: &str) -> String {
+    format!("Has prohibited field {element}")
+}
+
+/// The first element a statement of `document` carries that a role's TRUST policy prohibits
+/// ([`PROHIBITED_TRUST_STATEMENT_ELEMENTS`]), or `None` when none of its statements carries
+/// one.
+///
+/// The element's PRESENCE is what the clause refuses — what the statement then says under it
+/// cannot make the grant one a trust policy governs — and the statements are the same ones
+/// the rest of this reading walks, so a document written as one statement object or as a
+/// list of them is held alike. The ONE definition of the rule, shared by both operations
+/// that write the member (`CreateRole` and `UpdateAssumeRolePolicy`).
+pub fn prohibited_trust_policy_element(document: &str) -> Option<&'static str> {
+    let statements = declared_statements(document).ok()?;
+    statements.iter().find_map(|statement| {
+        let elements = statement.as_object()?;
+        PROHIBITED_TRUST_STATEMENT_ELEMENTS
+            .iter()
+            .copied()
+            .find(|spelling| elements.contains_key(*spelling))
+    })
+}
+
 /// The statements `document` declares, or the defect that says it declares none.
 ///
 /// `Statement` is read both as the LIST and as the single statement object the grammar
@@ -400,5 +436,67 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {defect:?} for {document}"
             );
         }
+    }
+
+    /// RULE: a role's trust policy governs the role it is attached to, so no statement of it
+    /// carries a resource element; the refusal names the element the statement carried.
+    #[test]
+    fn a_trust_policy_states_no_resource() {
+        // Rows differ along what the rule generalises over: which spelling carries the
+        // element, the form `Statement` takes, the position of the offending statement, the
+        // value under the element, and whether the document carries one at all.
+        let rows: [(&str, &str, Option<&str>); 9] = [
+            (
+                "a complete trust statement",
+                r#"{"Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#,
+                None,
+            ),
+            ("no statement at all", r#"{"Statement":[]}"#, None),
+            (
+                "the resource element",
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole","Resource":"*"}]}"#,
+                Some("Resource"),
+            ),
+            (
+                "the resource element written as a list",
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole","Resource":["arn:aws:iam::000000000000:role/one"]}]}"#,
+                Some("Resource"),
+            ),
+            (
+                "the resource element naming nothing",
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole","Resource":[]}]}"#,
+                Some("Resource"),
+            ),
+            (
+                "the resource element declared as null",
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole","Resource":null}]}"#,
+                Some("Resource"),
+            ),
+            (
+                "the complement spelling",
+                r#"{"Statement":{"Effect":"Deny","NotPrincipal":"*","NotAction":"sts:AssumeRole","NotResource":"*"}}"#,
+                Some("NotResource"),
+            ),
+            (
+                "the second statement carrying one",
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"sts:AssumeRole"},{"Effect":"Deny","Principal":"*","Action":"sts:TagSession","Resource":"*"}]}"#,
+                Some("Resource"),
+            ),
+            ("a document that is no policy", "not a policy", None),
+        ];
+
+        for (case, document, expected) in rows {
+            let prohibited = prohibited_trust_policy_element(document);
+            assert_eq!(
+                prohibited, expected,
+                "case {case:?}: expected {expected:?}, got {prohibited:?} for {document}"
+            );
+        }
+
+        let message = policy_states_prohibited_element("Resource");
+        assert_eq!(
+            message, "Has prohibited field Resource",
+            "case the prohibited-element refusal: got {message}"
+        );
     }
 }

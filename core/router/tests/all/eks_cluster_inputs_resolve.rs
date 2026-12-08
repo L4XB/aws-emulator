@@ -400,7 +400,10 @@ fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
                 (
                     "wrong-action-connector",
                     None,
-                    trust_policy("Allow", "\"ssm:SendCommand\"", ssm),
+                    // A trust policy may name only STS's role-session actions, so the WRONG
+                    // action here is one of those rather than another service's: it still is
+                    // not the assume.
+                    trust_policy("Allow", "\"sts:SetSourceIdentity\"", ssm),
                 ),
                 (
                     "capability-role",

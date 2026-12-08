@@ -301,10 +301,12 @@ const ROLE_CASES: &[RoleCase] = &[
         set: "other-action-set",
         role_name: "other-action-role",
         role: Role::Held(|| {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             trust(json!([{
                 "Effect": "Allow",
                 "Principal": {"Service": SES_SERVICE_PRINCIPAL},
-                "Action": "s3:GetObject",
+                "Action": "sts:TagSession",
             }]))
         }),
         refused: true,

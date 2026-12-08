@@ -369,10 +369,12 @@ fn rows() -> Vec<Row> {
             served: false,
         },
         Row {
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             case: "a role whose grant is for another action",
             created: Some((
                 "rh-other-action",
-                trust_policy("Allow", "\"s3:GetObject\"", "\"resiliencehub.amazonaws.com\""),
+                trust_policy("Allow", "\"sts:TagSession\"", "\"resiliencehub.amazonaws.com\""),
             )),
             named: "rh-other-action".to_string(),
             served: false,

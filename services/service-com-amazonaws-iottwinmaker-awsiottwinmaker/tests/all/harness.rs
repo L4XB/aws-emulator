@@ -1250,8 +1250,10 @@ pub(crate) fn trust_policy_rows() -> Vec<(&'static str, Option<String>, bool)> {
             false,
         ),
         (
+            // The other action is one of STS's role-session ones, the only actions a trust
+            // policy may name — and still not the assume this service makes.
             "an action that is not assuming the role",
-            Some(trust_policy("Allow", "\"s3:GetObject\"", &principal)),
+            Some(trust_policy("Allow", "\"sts:TagSession\"", &principal)),
             false,
         ),
         (

@@ -409,10 +409,15 @@ async fn a_managed_policy_write_is_held_to_the_same_clauses() {
 
     // The same policy takes a second version whose every declared value the language
     // defines, which is what shows the refusals above are the clauses and not the write.
+    // The same policy takes a second version whose every declared value the language
+    // defines, which is what shows the refusals above are the clauses and not the write.
+    // The row is one declaring the CURRENT policy language, because a MANAGED policy's
+    // document is held to it (`tests/all/managed_policy_language_version.rs`) where an
+    // inline write embeds the version it supersedes as well.
     let (status, body) = call(
         &router,
         "CreatePolicyVersion",
-        &[("PolicyArn", arn.as_str()), ("PolicyDocument", ACCEPTED[2].1)],
+        &[("PolicyArn", arn.as_str()), ("PolicyDocument", ACCEPTED[5].1)],
     )
     .await;
     assert_eq!(

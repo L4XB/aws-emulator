@@ -156,14 +156,22 @@ pub fn session_parameter_key_refusal(
 /// name that resolves to a document of any other type names no document this operation can
 /// open a session with — the refusal `InvalidDocument` reports.
 ///
-/// The sentence is the one this service states a document of the WRONG TYPE in
-/// ([`super::not_of_document_type_message`]), with the type a session needs: the condition a
-/// calendar read meets is the condition a session start meets, so the two cannot word it two
-/// ways. The recorded refusal of this operation is `InvalidDocument` with HTTP 400 (corpus
-/// `simparity-behavioral-aws-v1`, unit `ssm.start-session-command-document-rejected`), whose
-/// own sentence that recording does not disclose.
-pub fn not_a_session_document_message(name: &str) -> String {
-    super::not_of_document_type_message(name, super::DOCUMENT_TYPE_SESSION)
+/// Session Manager words that condition about the TYPE: the sentence states the type the
+/// resolved document is of and the one type a session runs, and nothing else of the request
+/// — not the document's name, not the target, not any id. The variable part is read from
+/// this endpoint's own document record ([`super::DocumentRecord::document_type`]), so a
+/// document of any type the model declares states itself.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.start-session-command-document-rejected`): a start naming a document that exists and
+/// is `Active` but is not of the session type is answered 400 `InvalidDocument` with exactly
+/// this sentence.
+pub fn not_a_session_document_message(document_type: &str) -> String {
+    format!(
+        "Document type: '{document_type}' is not supported. Only type: '{}' is supported for \
+         session manager.",
+        super::DOCUMENT_TYPE_SESSION
+    )
 }
 
 /// Whether `document_type` is the type of a document a session start may run.

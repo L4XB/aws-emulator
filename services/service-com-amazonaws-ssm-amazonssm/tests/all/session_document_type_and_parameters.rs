@@ -7,7 +7,9 @@
 //! parameters, or preferences for the session", and a document is of one type, so a name
 //! that resolves to a document of any OTHER type names no session document at all: the start
 //! is refused `InvalidDocument` ("The specified SSM document doesn't exist", HTTP 400) and no
-//! session exists afterwards.
+//! session exists afterwards. The refusal states the TYPE the resolved document is of and the
+//! one type a session runs, and nothing else of the request — so two spellings of ONE
+//! document (its name and its ARN) are refused with the very same sentence.
 //!
 //! RULE 2: the values a start supplies are the resolved document's own. `Parameters` is "the
 //! values you want to specify for the parameters defined in the Session document", and "you
@@ -151,11 +153,15 @@ async fn sessions(router: &MultiServiceRouter, state: &str) -> Vec<Value> {
     body["Sessions"].as_array().cloned().unwrap_or_default()
 }
 
-/// The sentence this service states a document of the wrong TYPE in
-/// (`service_com_amazonaws_ssm_amazonssm::state::not_of_document_type_message`), over the
-/// type a session needs — the same sentence a Change Calendar read states it in.
-fn not_a_session_document(name: &str) -> String {
-    format!("A document exists with the name '{name}', but it is not of type 'Session'.")
+/// The sentence Session Manager refuses a document whose type is not the session type in
+/// (`service_com_amazonaws_ssm_amazonssm::state::sessions::not_a_session_document_message`):
+/// fixed text around the type the resolved document IS of, naming the one type a session
+/// runs, and nothing of the request.
+fn not_a_session_document(document_type: &str) -> String {
+    format!(
+        "Document type: '{document_type}' is not supported. Only type: 'Session' is supported \
+         for session manager."
+    )
 }
 
 /// The sentence a start states every OTHER way the values are not the document's in: the
@@ -193,7 +199,8 @@ async fn a_start_runs_only_a_session_document() {
         "Automation.ChangeTemplate",
         "CloudFormation",
     ];
-    let mut rows: Vec<(String, String)> = Vec::new();
+    // (case, the name the start writes, the DocumentType the name resolves to)
+    let mut rows: Vec<(String, String, String)> = Vec::new();
     for document_type in created_types {
         let name = format!("NotASession{}", document_type.replace('.', ""));
         let case = format!("a created {document_type} document");
@@ -205,7 +212,7 @@ async fn a_start_runs_only_a_session_document() {
             &body_of_type(document_type),
         )
         .await;
-        rows.push((case, name));
+        rows.push((case, name, document_type.to_string()));
     }
     // The same rule on documents nobody created: the catalogue publishes documents of other
     // types, and one of them is no more a session document than a created one is.
@@ -217,16 +224,18 @@ async fn a_start_runs_only_a_session_document() {
         rows.push((
             format!("the published {document_type} document {published}"),
             published.to_string(),
+            document_type.to_string(),
         ));
     }
     // And the other spelling of one of them: a document named by ARN resolves to the same
-    // document, so it is refused for the same reason.
+    // document, so it is refused for the same reason, in the same words.
     rows.push((
         "a created Command document named by its ARN".to_string(),
         document_arn("NotASessionCommand"),
+        "Command".to_string(),
     ));
 
-    for (case, named) in &rows {
+    for (case, named, document_type) in &rows {
         let (status, body) = start(&router, &json!({ "Target": NODE, "DocumentName": named })).await;
         assert_eq!(
             status, 400,
@@ -240,9 +249,13 @@ async fn a_start_runs_only_a_session_document() {
         let message = error_message(&body);
         assert_eq!(
             message,
-            not_a_session_document(named),
+            not_a_session_document(document_type),
             "case {case:?}: expected {:?}, got {message:?}",
-            not_a_session_document(named)
+            not_a_session_document(document_type)
+        );
+        assert!(
+            !message.contains(named.as_str()),
+            "case {case:?}: the refusal states the type, not the document, got {message:?}"
         );
     }
 

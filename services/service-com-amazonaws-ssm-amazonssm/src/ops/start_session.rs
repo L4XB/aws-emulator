@@ -35,7 +35,10 @@
 //!   So is a name that resolves to a document of another TYPE: what a start runs is "the SSM
 //!   document you want to use to define the type of session", whose parameters are "the
 //!   parameters defined in the Session document", so a document that is not of the session
-//!   type is no session document of that name.
+//!   type is no session document of that name. That refusal states the TYPE the resolved
+//!   document is of and the one type a session runs
+//!   ([`crate::state::sessions::not_a_session_document_message`]), because the type is what
+//!   is wrong — nothing of the request is repeated back.
 //!   A request that names NO document launches "a shell to the managed node … by default",
 //!   which is no document of the account: there is nothing to resolve, the session
 //!   reports no `DocumentName`, and there is no declaration for its `Parameters` to be read
@@ -336,11 +339,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // you want to use to define the type of session", whose parameters are "the
                     // parameters defined in the Session document". A document is of one type,
                     // so a name that resolves to a document of any other type names no session
-                    // document — the same reading every operation of this service applies to a
-                    // document of the wrong type, and the miss `InvalidDocument` reports.
+                    // document — the miss `InvalidDocument` reports, stated over the TYPE that
+                    // document is of rather than over the name the request wrote.
                     if !sessions::is_session_document_type(&document.document_type) {
                         return Err(StartSessionErrorModeled::InvalidDocument(InvalidDocument {
-                            message: Some(sessions::not_a_session_document_message(named)),
+                            message: Some(sessions::not_a_session_document_message(
+                                &document.document_type,
+                            )),
                         })
                         .into());
                     }

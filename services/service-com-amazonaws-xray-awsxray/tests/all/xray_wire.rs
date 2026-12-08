@@ -429,30 +429,56 @@ impl Xray {
     /// Fails the case when a page is refused or the walk does not end, because
     /// neither answer is a map.
     pub async fn walked_services(&self, case: &str, start: f64, end: f64) -> Vec<Value> {
-        let mut services: Vec<Value> = Vec::new();
+        self.paged(case, "/ServiceGraph", &json!({ "StartTime": start, "EndTime": end }))
+            .await
+            .iter()
+            .flat_map(|page| array(&page.body, "Services").iter().cloned())
+            .collect()
+    }
+
+    /// Every page the read at `path` answers the request `request` with, in the
+    /// order it serves them — the walk a client's paginator makes over any of
+    /// this service's `@paginated` reads: `NextToken` out of one page is
+    /// `NextToken` into the next, and the walk ends when the service stops
+    /// issuing one.
+    ///
+    /// The page walk of the reads a suite asks whole in ONE call, so a suite does
+    /// not rebuild the loop per operation; `request` carries whatever else the
+    /// read is selected by (a window, trace ids, a selector expression), and the
+    /// token is the only member this walk sets. The summaries walk beside it
+    /// ([`Self::trace_summary_pages`]) keeps its own, because the pages of that
+    /// query are STEPS of its window and a long window takes far more of them
+    /// than the bound here allows.
+    ///
+    /// Fails the case when a page is refused or the walk does not end, because
+    /// neither answer is the read.
+    pub async fn paged(&self, case: &str, path: &str, request: &Value) -> Vec<Answer> {
+        let mut pages: Vec<Answer> = Vec::new();
         let mut token: Option<String> = None;
-        let mut pages = 0usize;
         loop {
-            let mut body = json!({ "StartTime": start, "EndTime": end });
-            if let Some(token) = token.as_deref() {
-                body["NextToken"] = json!(token);
-            }
-            let answer = self.call("/ServiceGraph", &body).await;
+            let mut body = request.clone();
+            let object = body
+                .as_object_mut()
+                .expect("a paginated request is a JSON object");
+            match token.as_deref() {
+                Some(token) => object.insert("NextToken".to_string(), json!(token)),
+                None => object.remove("NextToken"),
+            };
+            let page = self.call(path, &body).await;
             assert_eq!(
-                answer.status, 200,
-                "case {case:?}: every page of the map must be answered, got {answer:?}"
+                page.status, 200,
+                "case {case:?}: every page of {path} must be answered, got {page:?}"
             );
-            services.extend(array(&answer.body, "Services").iter().cloned());
-            pages += 1;
-            token = answer.get("NextToken").as_str().map(str::to_string);
+            token = page.get("NextToken").as_str().map(str::to_string);
+            pages.push(page);
             if token.is_none() {
-                return services;
+                return pages;
             }
             assert!(
-                pages < MAX_SERVICE_GRAPH_PAGES,
-                "case {case:?}: the walk of this window must end; it is still unread after \
-                 {pages} pages carrying {} services",
-                services.len()
+                pages.len() < MAX_PAGES_A_WALK_FOLLOWS,
+                "case {case:?}: the walk of {path} must end; it is still unread after \
+                 {} pages",
+                pages.len()
             );
         }
     }
@@ -505,9 +531,9 @@ impl Xray {
     }
 }
 
-/// More pages than the map of any window a suite here builds is cut into, so a
+/// More pages than the answer of any read a suite here walks is cut into, so a
 /// walk that does not terminate fails its case instead of hanging.
-const MAX_SERVICE_GRAPH_PAGES: usize = 20;
+const MAX_PAGES_A_WALK_FOLLOWS: usize = 20;
 
 /// How long a configured destination switch is waited FOR before a case gives up:
 /// generous on purpose, because what the wait is bounded by is the CONDITION — the

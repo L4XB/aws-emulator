@@ -43,3 +43,32 @@ Actual (mismatch): the check never completes; it is cut off at the replay ceilin
 4. xray.put_telemetry_records(EC2InstanceId='i-<17 hex>', Hostname='probe-telonly', ResourceARN='*', TelemetryRecords=[{'Timestamp': now, 'SegmentsReceivedCount': 5, 'SegmentsSentCount': 5, 'SegmentsSpilloverCount': 0, 'SegmentsRejectedCount': 0}]) — observe HTTP 200.
 5. Page xray.get_service_graph(StartTime=now-600, EndTime=now+300) following NextToken, collecting every Services[*].Name and Services[*].Names[*]. Expected: 'probe-traced' present, 'probe-telonly' absent. Repeat the paged read a few times over the following minutes and confirm 'probe-traced' stays present and 'probe-telonly' never appears, each read answering promptly.
 6. Re-replay check xray.telemetry-only-host-absent-from-service-graph and confirm it reaches a verdict within the harness budget.
+
+## Resolution (cause 1 declined: the only difference is the check's own per-run poll budget)
+
+The report's first hypothesis is ruled out, as the two earlier cycles of this same check id already
+ruled it out (`issues/things-that-now-work/20261125T193309Z-xray-getservicegraph-a-service-whose-segment-puttracesegments-just.md`
+and `issues/things-that-now-work/20261204T114033Z-xray-the-telemetry-vs-trace-pipeline-separation-check.md`):
+a segment `PutTraceSegments` accepts is a node of the very first `GetServiceGraph` whose window holds
+its `start_time` — `Name` set, the paged walk ending by itself — and no value `PutTelemetryRecords`
+stored is ever a node. `tests/all/service_map_reachability.rs`,
+`tests/all/service_map_read_is_repeatable.rs`, `tests/all/service_map_sdk_client_walk.rs` and
+`tests/all/service_map_across_the_destination_pin.rs` pin that over a crowded account, over every
+shape of window, over an SDK paginator's own walk and across the account trace-segment destination
+state this check's pinning helper leaves behind.
+
+What is left is arithmetic in the harness, not a response difference: the presence poll is satisfied
+by its first read, and the absence watch that follows then sleeps 2 s per re-check over its own
+multi-minute budget, while the replay ceiling is 60.0 s. No status, error code, error message or body
+this service answers can buy the check its verdict — against AWS the same check spent 25-65 s on the
+presence poll alone — so the cause is declined as the per-run value it is.
+
+What landed is the rule one level more general than the cited pair of operations, which no suite
+covered yet: `tests/all/telemetry_source_is_no_part_of_a_derived_read.rs` pins that NO read derived
+from the stored segment documents — the service map of a window, the graph of a trace, the trace
+summaries of a window, the stored documents of a trace, the time series of a named entity — reports a
+value that only ever identified a telemetry reporting source, under each reporter member and all
+three at once, while each of those reads does report the service a stored segment named and the
+summaries report the instance, zone and resource ARN the DOCUMENT named. The page walk the suite
+reads every one of them through is the shared wire harness's one walk
+(`tests/all/xray_wire.rs::Xray::paged`), which the service-map walk beside it now delegates to.

@@ -22,8 +22,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    resource_name_violation, ComAmazonawsLambdawebLambdawebState, Revision, RevisionState,
-    WebFunction, PROVISIONING_DELAY,
+    resource_name_violation, ComAmazonawsLambdawebLambdawebState, FunctionKey, Revision,
+    RevisionState, WebFunction, PROVISIONING_DELAY,
 };
 
 /// The longest `endpointName` the service accepts.
@@ -997,13 +997,13 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// the create reports is the routing every later reader of the endpoint reports.
     pub fn add_endpoint(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         new: NewEndpoint,
         home_region: &str,
         published_domain_name: &str,
         now: SystemTime,
     ) -> Option<String> {
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         let endpoint = Endpoint {
             endpoint_arn: endpoint_arn(&function.function_arn, &new.endpoint_name),
             endpoint_name: new.endpoint_name.clone(),
@@ -1045,8 +1045,8 @@ impl ComAmazonawsLambdawebLambdawebState {
         Some(endpoint_name)
     }
 
-    /// Apply `update` to the endpoint `endpoint_name` of `function_name`, reporting
-    /// whether both are stored.
+    /// Apply `update` to the endpoint `endpoint_name` of the function `key` names,
+    /// reporting whether both are stored.
     ///
     /// The switch an endpoint in the [`AUTO_DEPLOYMENT_MODE_LATEST_REVISION`] mode is
     /// owed is taken where its mode is WRITTEN — so an update that turns the mode on
@@ -1061,12 +1061,12 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// revision becomes the one it follows, not because somebody read the endpoint.
     pub fn update_endpoint(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         endpoint_name: &str,
         update: EndpointUpdate,
         now: SystemTime,
     ) -> bool {
-        let Some(function) = self.functions.get_mut(function_name) else {
+        let Some(function) = self.functions.get_mut(key) else {
             return false;
         };
         // The revision the auto-deployment mode follows right now, read before the write
@@ -1092,8 +1092,9 @@ impl ComAmazonawsLambdawebLambdawebState {
         true
     }
 
-    /// Remove the endpoint `endpoint_name` of `function_name`, returning the record that
-    /// was removed, or `None` when the function or the endpoint is not stored.
+    /// Remove the endpoint `endpoint_name` of the function `key` names, returning the
+    /// record that was removed, or `None` when the function or the endpoint is not
+    /// stored.
     ///
     /// Removing an endpoint mutates the function, so its `updated_at` moves to `now`, and
     /// the listener the removed endpoint's published address answered on is released with
@@ -1102,11 +1103,11 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// delete releases the addresses of every endpoint it took with it.
     pub fn remove_endpoint(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         endpoint_name: &str,
         now: SystemTime,
     ) -> Option<Endpoint> {
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         let removed = function.endpoints.remove(endpoint_name)?;
         function.updated_at = now;
         self.prune_endpoint_planes();

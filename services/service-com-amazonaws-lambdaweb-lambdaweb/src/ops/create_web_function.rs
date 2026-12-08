@@ -155,13 +155,15 @@ impl From<CreateWebFunctionErrorModeled> for CreateWebFunctionError {
     }
 }
 
-/// Refuse a create under a name the store already holds: a web function's name is its
-/// identity, so a create under a taken name conflicts with the stored resource.
+/// Refuse a create under a name the Region already holds a web function under: a web
+/// function's Region and name are its identity, so a create under a taken name
+/// conflicts with the stored resource — and a name another Region holds is another
+/// resource, which this create does not touch.
 fn refuse_if_taken(
     state: &crate::state::ComAmazonawsLambdawebLambdawebState,
-    function_name: &str,
+    key: &crate::state::FunctionKey,
 ) -> Result<(), CreateWebFunctionError> {
-    let Some(existing) = state.functions.get(function_name) else {
+    let Some(existing) = state.functions.get(key) else {
         return Ok(());
     };
     Err(
@@ -264,8 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARN names the region the call was signed for and the emulator's
         // canonical account, never anything the request body supplied. It is also
         // the endpoint's HOME region: the Region "where you created the web
-        // function".
+        // function", and — with the name — the identity the store keys the new record
+        // by, so a create in one Region neither takes a name another Region holds nor
+        // reaches that Region's record.
         let region = crate::state::request_region(ctx.parts());
+        let key = crate::state::FunctionKey::new(&region, &input.function_name);
 
         // The initial endpoint's own rules, checked BEFORE anything is stored so a
         // refused create creates nothing at all. An endpoint serves revisions and
@@ -339,7 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let mut state = state.lock();
             state.materialise_due_transitions(::std::time::SystemTime::now());
-            refuse_if_taken(&state, &input.function_name)?;
+            refuse_if_taken(&state, &key)?;
             refuse_if_at_the_quota(&state)?;
         }
 
@@ -395,12 +400,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored: the endpoint reports it as its `domainName`, and this emulator answers
         // the endpoint's own HTTP requests there. An emulator that vends no listener
         // answers a modelled server error rather than publishing a domain nothing serves.
+        //
+        // The listener is handed WHICH endpoint it publishes and no decision of this
+        // create's: what a request there has to present is the stored endpoint's own
+        // `authType`, read from the record on every request the address answers
+        // (`crate::state::endpoint_plane::serve_request`), so an `IamAuth` endpoint
+        // refuses a request presenting no SigV4 credential.
         let endpoint_plane = match (&input.endpoint_config, &input.revision_config) {
             (Some(config), Some(_)) => Some(
                 crate::state::open_endpoint_plane(
                     &*self.engine,
                     &state,
-                    &input.function_name,
+                    &key,
                     &config.endpoint_name,
                 )
                 .await
@@ -422,14 +433,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         store.materialise_due_transitions(now);
 
-        refuse_if_taken(&store, &input.function_name)?;
+        refuse_if_taken(&store, &key)?;
         refuse_if_at_the_quota(&store)?;
 
         // The ARN names the region the call was signed for and the emulator's
         // canonical account, never anything the request body supplied.
         let function_arn = crate::state::function_arn(&region, &input.function_name);
         store.functions.insert(
-            input.function_name.clone(),
+            key.clone(),
             crate::state::WebFunction {
                 function_name: input.function_name.clone(),
                 function_arn,
@@ -455,7 +466,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut initial_revision_id = None;
         if let Some(config) = input.revision_config {
             initial_revision_id = store.add_revision(
-                &input.function_name,
+                &key,
                 crate::state::NewRevision {
                     description: config.description,
                     kms_key_arn: config.kms_key_arn,
@@ -475,7 +486,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (input.endpoint_config, &initial_revision_id, &endpoint_plane)
         {
             initial_endpoint_name = store.add_endpoint(
-                &input.function_name,
+                &key,
                 crate::state::NewEndpoint {
                     endpoint_name: config.endpoint_name,
                     description: config.description,
@@ -501,7 +512,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let (Some(endpoint_name), Some(plane)) = (&initial_endpoint_name, endpoint_plane) {
             let endpoint_arn = store
                 .functions
-                .get(&input.function_name)
+                .get(&key)
                 .and_then(|function| function.endpoints.get(endpoint_name))
                 .map(|endpoint| endpoint.endpoint_arn.clone());
             if let Some(endpoint_arn) = endpoint_arn {
@@ -514,7 +525,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // above left in the store.
         let stored = store
             .functions
-            .get(&input.function_name)
+            .get(&key)
             .expect("the function inserted above is in the store");
         let initial_endpoint = initial_endpoint_name.and_then(|name| stored.endpoints.get(&name));
         // The audit record for a state change: who, what, outcome. No secret and no
@@ -566,11 +577,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             );
             if let Some(sealed) = sealed {
-                state.lock().attach_sealed_code_key(
-                    &input.function_name,
-                    revision_id,
-                    sealed,
-                );
+                state.lock().attach_sealed_code_key(&key, revision_id, sealed);
             }
         }
         Ok(output)

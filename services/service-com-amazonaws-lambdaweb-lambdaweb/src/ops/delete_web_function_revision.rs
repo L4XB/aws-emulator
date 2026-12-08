@@ -242,12 +242,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.materialise_due_transitions(now);
 
         // Either resource may be named by name or by ARN; both resolve to the one stored
-        // record.
-        let function_name = crate::state::resolve_function_name(&input.function_name).to_string();
+        // record of the Region the call was signed for — a web function is a REGIONAL
+        // resource (`crate::state::addressed_function_key`), so this delete removes a
+        // revision of a function of that Region and of no same-named function of another.
+        let region = crate::state::request_region(ctx.parts());
+        let key = crate::state::addressed_function_key(&region, &input.function_name)
+            .ok_or_else(|| {
+                not_found(crate::state::function_not_found_message(
+                    &input.function_name,
+                ))
+            })?;
         let revision_id = crate::state::resolve_revision_id(&input.revision_id).to_string();
 
         {
-            let function = state.functions.get(&function_name).ok_or_else(|| {
+            let function = state.functions.get(&key).ok_or_else(|| {
                 not_found(crate::state::function_not_found_message(
                     &input.function_name,
                 ))
@@ -287,14 +295,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let removed = state
-            .remove_revision(&function_name, &revision_id, now)
+            .remove_revision(&key, &revision_id, now)
             .ok_or_else(unavailable)?;
 
         // The audit record for the state change.
         ::tracing::info!(
             operation = "DeleteWebFunctionRevision",
             akid = %akid,
-            function_name = %function_name,
+            function_name = %key.name,
             revision_arn = %removed.revision_arn,
             outcome = "deleted",
             "web function revision deleted"

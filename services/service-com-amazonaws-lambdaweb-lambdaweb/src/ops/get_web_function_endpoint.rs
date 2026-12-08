@@ -192,7 +192,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // The documented rule for the name form of an addressing member (see
         // `crate::state::addressed_function_name_violation`), taken before the store
         // is consulted.
@@ -225,9 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
         // Either resource may be named by name or by ARN; both resolve to the one
-        // stored record.
-        let function_name = crate::state::resolve_function_name(&input.function_name);
-        let Some(function) = state.functions.get(function_name) else {
+        // stored record. A web function is a REGIONAL resource, so the function this
+        // endpoint hangs off is resolved among the functions of the Region the call
+        // was signed for (`crate::state::addressed_function_key`).
+        let region = crate::state::request_region(ctx.parts());
+        let Some(function) = state.addressed_function(&region, &input.function_name) else {
             return Err(
                 GetWebFunctionEndpointErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

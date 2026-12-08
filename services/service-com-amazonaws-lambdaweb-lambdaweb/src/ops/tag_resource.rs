@@ -207,11 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // The `resource` names the web function the tags hang off; the store keys
-        // that function by name, exactly as every other reader resolves it.
-        let name = crate::state::resolve_function_name(&input.resource).to_string();
-        let Some(merged) = state.tag_count_after_merge(&name, input.tags.keys().map(String::as_str))
-        else {
+        // The `resource` names the web function the tags hang off, and a web function
+        // is a REGIONAL resource: the record is resolved among the functions of the
+        // Region the call was signed for, and the Region and account the ARN itself
+        // names have to be that Region and this account
+        // (`crate::state::addressed_function_key`).
+        let region = crate::state::request_region(ctx.parts());
+        let addressed = crate::state::addressed_function_key(&region, &input.resource);
+        let Some((key, merged)) = addressed.and_then(|key| {
+            let merged = state.tag_count_after_merge(&key, input.tags.keys().map(String::as_str))?;
+            Some((key, merged))
+        }) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::function_not_found_message(&input.resource),
@@ -240,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // How many keys the request applies, read before the map is moved into the
         // store below.
         let applied = input.tags.len();
-        let stored = state.merge_tags(&name, input.tags).ok_or_else(|| {
+        let stored = state.merge_tags(&key, input.tags).ok_or_else(|| {
             TagResourceErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the web function store is unavailable".to_string()),
             })

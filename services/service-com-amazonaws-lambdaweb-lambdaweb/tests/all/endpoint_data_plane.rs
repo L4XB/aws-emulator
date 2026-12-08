@@ -30,6 +30,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::service_state;
 
 use super::revision_build_outcome::{archive, create_bucket, stage_object, BUCKET};
@@ -280,7 +281,13 @@ async fn requested(
         }
         let request = builder.body(Vec::new()).expect("a well-formed request");
         let state = service_state(&**emulator.engine()).expect("this service's store");
-        let answered = serve_request(&state, function_name, endpoint_name, &request).await;
+        let answered = serve_request(
+            &state,
+            &FunctionKey::new(REGION, function_name),
+            endpoint_name,
+            &request,
+        )
+        .await;
         if !is_the_saturation_answer(&answered) || std::time::Instant::now() >= deadline {
             return answered;
         }

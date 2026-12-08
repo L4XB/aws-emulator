@@ -33,6 +33,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::revision_key::{
     asymmetric_key_message, unsymmetric_key_message, REVISION_ENCRYPTION_CONTEXT_NAME,
     SERVICE_PRINCIPAL,
@@ -650,7 +651,8 @@ async fn serving_an_encrypted_revision_decrypts_under_its_key_as_the_service_pri
         .body(Vec::new())
         .expect("a well-formed request");
     let state = service_state(&**emulator.engine()).expect("this service's store");
-    let answered = serve_request(&state, function, "ep", &request).await;
+    let answered =
+        serve_request(&state, &FunctionKey::new(REGION, function), "ep", &request).await;
     assert_eq!(
         answered.status().as_u16(),
         200,

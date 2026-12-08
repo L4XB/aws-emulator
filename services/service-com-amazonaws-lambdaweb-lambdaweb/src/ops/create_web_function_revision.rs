@@ -159,19 +159,20 @@ impl From<CreateWebFunctionRevisionErrorModeled> for CreateWebFunctionRevisionEr
     }
 }
 
-/// Refuse a create addressed at a web function this store does not hold. `name` is the stored
-/// key the request's `functionName` resolved to; `identifier` is the value the request
-/// addressed the function by, which the refusal names verbatim.
+/// Refuse a create addressed at a web function this store does not hold in the Region the
+/// call was signed for. `key` is the identity the request's `functionName` resolved to;
+/// `identifier` is the value the request addressed the function by, which the refusal names
+/// verbatim.
 ///
 /// Taken twice: once before the two reads out of the handler, so a request that is going to be
 /// refused neither fetches a deployment package nor asks KMS about a key, and once under the
 /// guard that does the writing, which is the one that decides.
 fn refuse_if_absent(
     state: &crate::state::ComAmazonawsLambdawebLambdawebState,
-    name: &str,
+    key: &crate::state::FunctionKey,
     identifier: &str,
 ) -> Result<(), CreateWebFunctionRevisionError> {
-    if state.functions.contains_key(name) {
+    if state.functions.contains_key(key) {
         return Ok(());
     }
     Err(
@@ -250,19 +251,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store may have moved in between.
         //
         // The caller may name the function by name or by ARN; both resolve to the one stored
-        // record.
-        let name = crate::state::resolve_function_name(&input.function_name).to_string();
+        // record of the Region the call was signed for — a web function is a REGIONAL
+        // resource (`crate::state::addressed_function_key`), so this create adds a revision
+        // to a function of that Region and to no same-named function of another.
+        let region = crate::state::request_region(ctx.parts());
+        let Some(key) = crate::state::addressed_function_key(&region, &input.function_name) else {
+            return Err(
+                CreateWebFunctionRevisionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::function_not_found_message(&input.function_name),
+                        resource_id: None,
+                        resource_type: None,
+                    },
+                )
+                .into(),
+            );
+        };
         {
             let mut state = state.lock();
             state.materialise_due_transitions(::std::time::SystemTime::now());
-            refuse_if_absent(&state, &name, &input.function_name)?;
+            refuse_if_absent(&state, &key, &input.function_name)?;
         }
 
         // What this revision's BUILD reads, established with no store guard held: the
         // deployment package its code object names, fetched from the emulator's own Amazon S3.
         // A package the build cannot read an archive in settles the revision `Failed` rather
         // than `Active` — see `crate::state::code_package`.
-        let region = crate::state::request_region(ctx.parts());
         let resolved = crate::state::code_package::resolve(
             ctx,
             &region,
@@ -292,10 +306,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut state = state.lock();
             state.materialise_due_transitions(now);
 
-            refuse_if_absent(&state, &name, &input.function_name)?;
+            refuse_if_absent(&state, &key, &input.function_name)?;
             let function = state
                 .functions
-                .get(&name)
+                .get(&key)
                 .expect("the function just refused on is in the store");
 
             // The key the revision would be encrypted under, judged before the quota and
@@ -331,7 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // always name the same function, region and account.
             revision_id = state
                 .add_revision(
-                    &name,
+                    &key,
                     crate::state::NewRevision {
                         description: input.description,
                         kms_key_arn: input.kms_key_arn.clone(),
@@ -346,7 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let function = state
                 .functions
-                .get(&name)
+                .get(&key)
                 .expect("the function found above is in the store");
             let revision = function
                 .revisions
@@ -393,7 +407,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(sealed) = sealed {
             state
                 .lock()
-                .attach_sealed_code_key(&name, &revision_id, sealed);
+                .attach_sealed_code_key(&key, &revision_id, sealed);
         }
         Ok(output)
     }

@@ -152,7 +152,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the web function store is unavailable".to_string()),
@@ -163,10 +162,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owed, which were due whether or not anybody called.
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // The `resource` names the web function the tags hang off; the store keys
-        // that function by name, exactly as every other reader resolves it.
-        let name = crate::state::resolve_function_name(&input.resource).to_string();
-        let Some(tags) = state.tags(&name) else {
+        // The `resource` names the web function the tags hang off, and a web function
+        // is a REGIONAL resource: the record is resolved among the functions of the
+        // Region the call was signed for, and the Region and account the ARN itself
+        // names have to be that Region and this account
+        // (`crate::state::addressed_function_key`).
+        let region = crate::state::request_region(ctx.parts());
+        let Some(tags) = crate::state::addressed_function_key(&region, &input.resource)
+            .and_then(|key| state.tags(&key))
+        else {
             return Err(ListTagsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::function_not_found_message(&input.resource),

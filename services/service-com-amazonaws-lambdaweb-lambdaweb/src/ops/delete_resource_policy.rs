@@ -188,10 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // The `resourceArn` names the web function the policy hangs off; the store
-        // keys that function by name, exactly as every other reader resolves it.
-        let name = crate::state::resolve_function_name(&input.resource_arn).to_string();
-        if !state.functions.contains_key(&name) {
+        // The `resourceArn` names the web function the policy hangs off, and a web
+        // function is a REGIONAL resource: the record is resolved among the functions
+        // of the Region the call was signed for, and the Region and account the ARN
+        // itself names have to be that Region and this account
+        // (`crate::state::addressed_function_key`).
+        let region = crate::state::request_region(ctx.parts());
+        let Some(key) = crate::state::addressed_function_key(&region, &input.resource_arn)
+            .filter(|key| state.functions.contains_key(key))
+        else {
             return Err(DeleteResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::function_not_found_message(&input.resource_arn),
@@ -200,9 +205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
+        };
 
-        let Some(policy) = state.resource_policy(&name) else {
+        let Some(policy) = state.resource_policy(&key) else {
             return Err(DeleteResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::POLICY_NOT_FOUND_MESSAGE.to_string(),
@@ -227,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let removed = state.remove_resource_policy(&name).ok_or_else(|| {
+        let removed = state.remove_resource_policy(&key).ok_or_else(|| {
             DeleteResourcePolicyErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the web function store is unavailable".to_string()),
             })

@@ -209,14 +209,23 @@ impl std::fmt::Debug for EndpointPlane {
     }
 }
 
-/// Open the listener the endpoint `endpoint_name` of `function_name` is served on.
+/// Open the listener the endpoint `endpoint_name` of the web function `function` names is
+/// served on.
+///
+/// The listener carries WHICH endpoint it publishes and nothing the create decided about
+/// it: the endpoint's `authType` — the member that says whether a request there has to be
+/// signed — is read from the STORED endpoint record on every request this address answers
+/// ([`addressed`], applied by [`serve_request`]), so an `IamAuth` endpoint refuses a
+/// request presenting no SigV4 credential, and an update that changes the member changes
+/// what the already-published address admits at once rather than leaving a copy taken at
+/// open time to decide.
 ///
 /// `None` when this engine vends no listener, which leaves the caller to answer with a
 /// modelled server error rather than publish an address nothing serves.
 pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ServiceState>,
-    function_name: &str,
+    function: &super::FunctionKey,
     endpoint_name: &str,
 ) -> Option<EndpointPlane> {
     let listeners = super::shared_engine(engine)?.listeners();
@@ -227,7 +236,7 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     state.lock().key_leg.establish(engine);
     let handler = EndpointFrontDoor {
         state: state.clone(),
-        function_name: function_name.to_string(),
+        function: function.clone(),
         endpoint_name: endpoint_name.to_string(),
         // The core's own TLS server, lent to this plaintext listener so the `https://`
         // half of the address is terminated by the core rather than here. A listener this
@@ -253,7 +262,11 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
 /// store, over the scheme the client opened with.
 struct EndpointFrontDoor {
     state: ::engine::ServiceState<ServiceState>,
-    function_name: String,
+    /// WHICH stored web function this address serves an endpoint of: its Region and its
+    /// name, which is the identity the store keys a function by
+    /// ([`super::FunctionKey`]) — so the address answers from the one record the create
+    /// that opened it addressed, and from no same-named function of another Region.
+    function: super::FunctionKey,
     endpoint_name: String,
     upgrader: Option<TlsUpgrader>,
 }
@@ -264,7 +277,7 @@ impl ::emulator_server::NativeHandler for EndpointFrontDoor {
     fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(serve_connection(
             self.state.clone(),
-            self.function_name.clone(),
+            self.function.clone(),
             self.endpoint_name.clone(),
             self.upgrader.clone(),
             conn,
@@ -284,7 +297,7 @@ impl ::emulator_server::NativeHandler for EndpointFrontDoor {
 /// may carry cannot hold the connection permit the core issued for it.
 async fn serve_connection(
     state: ::engine::ServiceState<ServiceState>,
-    function_name: String,
+    function: super::FunctionKey,
     endpoint_name: String,
     upgrader: Option<TlsUpgrader>,
     conn: ListenerConn,
@@ -295,7 +308,7 @@ async fn serve_connection(
     let io = ::hyper_util::rt::TokioIo::new(conn);
     let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
         let state = state.clone();
-        let function_name = function_name.clone();
+        let function = function.clone();
         let endpoint_name = endpoint_name.clone();
         async move {
             // A panic anywhere behind this address is CONTAINED here and answered as the
@@ -306,7 +319,7 @@ async fn serve_connection(
             Ok::<_, ::std::convert::Infallible>(
                 ::emulator_server::contain_panics(
                     facts,
-                    answer(state, function_name, endpoint_name, request),
+                    answer(state, function, endpoint_name, request),
                 )
                 .await,
             )
@@ -334,7 +347,7 @@ async fn serve_connection(
 /// so a request larger than this address accepts is refused rather than buffered.
 async fn answer(
     state: ::engine::ServiceState<ServiceState>,
-    function_name: String,
+    function: super::FunctionKey,
     endpoint_name: String,
     request: ::http::Request<::hyper::body::Incoming>,
 ) -> ::http::Response<::http_body_util::Full<::bytes::Bytes>> {
@@ -360,7 +373,7 @@ async fn answer(
         return served(plain(false, PAYLOAD_TOO_LARGE, BODY_TOO_LARGE));
     };
     let buffered = ::http::Request::from_parts(parts, collected.to_bytes().to_vec());
-    served(serve_request(&state, &function_name, &endpoint_name, &buffered).await)
+    served(serve_request(&state, &function, &endpoint_name, &buffered).await)
 }
 
 /// One answer of [`serve_request`] as the connection writes it.
@@ -480,7 +493,7 @@ const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\
 /// anybody connected, so reaching an endpoint changes nothing a later caller sees.
 pub async fn serve_request(
     state: &::engine::ServiceState<ServiceState>,
-    function_name: &str,
+    function: &super::FunctionKey,
     endpoint_name: &str,
     req: &::http::Request<Vec<u8>>,
 ) -> ::http::Response<Vec<u8>> {
@@ -494,7 +507,7 @@ pub async fn serve_request(
     // What the STORE says about this request, taken under the guard and released before any
     // of the revision's code runs: the endpoint's own decision, and the revision one
     // request routes to.
-    let addressed = addressed(state, function_name, endpoint_name, &request_id);
+    let addressed = addressed(state, function, endpoint_name, &request_id);
     let Some(addressed) = addressed else {
         return attributed(plain(head, 404, NO_ENDPOINT_AT_THIS_ADDRESS), &request_id);
     };
@@ -746,13 +759,13 @@ struct Serving {
 /// The one write is the clock's own, owed at this instant whether or not anybody connected.
 fn addressed(
     state: &::engine::ServiceState<ServiceState>,
-    function_name: &str,
+    function: &super::FunctionKey,
     endpoint_name: &str,
     request_id: &str,
 ) -> Option<Addressed> {
     let mut store = state.lock();
     store.materialise_due_transitions(SystemTime::now());
-    let function = store.functions.get(function_name)?;
+    let function = store.functions.get(function)?;
     let endpoint = function
         .endpoints
         .get(endpoint_name)

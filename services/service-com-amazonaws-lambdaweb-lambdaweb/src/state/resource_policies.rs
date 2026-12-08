@@ -14,7 +14,7 @@
 
 use std::time::SystemTime;
 
-use super::{hex_uuid_shape, ComAmazonawsLambdawebLambdawebState};
+use super::{hex_uuid_shape, ComAmazonawsLambdawebLambdawebState, FunctionKey};
 
 /// The high half of every policy `revisionId` this service mints, which keeps a
 /// policy generation's id distinct from a function revision's id (minted with `0`)
@@ -106,7 +106,7 @@ impl ComAmazonawsLambdawebLambdawebState {
         hex_uuid_shape(POLICY_REVISION_ID_PREFIX, self.next_policy_revision_seq)
     }
 
-    /// Attach `document` to `function_name` as a NEW generation of its
+    /// Attach `document` to the function `key` names as a NEW generation of its
     /// resource-based policy, returning the generation stored, or `None` when no
     /// such function is stored.
     ///
@@ -115,15 +115,15 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// to carry, and the id a reader reports until this is superseded.
     pub fn put_resource_policy(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         document: &str,
         now: SystemTime,
     ) -> Option<ResourcePolicy> {
-        if !self.functions.contains_key(function_name) {
+        if !self.functions.contains_key(key) {
             return None;
         }
         let revision_id = self.mint_policy_revision_id();
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         let stored = ResourcePolicy {
             document: document.to_string(),
             revision_id,
@@ -133,20 +133,15 @@ impl ComAmazonawsLambdawebLambdawebState {
         Some(stored)
     }
 
-    /// Remove `function_name`'s resource-based policy, returning the generation
-    /// removed, or `None` when the function is not stored or carries no policy.
-    pub fn remove_resource_policy(&mut self, function_name: &str) -> Option<ResourcePolicy> {
-        self.functions
-            .get_mut(function_name)?
-            .resource_policy
-            .take()
+    /// Remove the resource-based policy of the function `key` names, returning the
+    /// generation removed, or `None` when the function is not stored or carries no
+    /// policy.
+    pub fn remove_resource_policy(&mut self, key: &FunctionKey) -> Option<ResourcePolicy> {
+        self.functions.get_mut(key)?.resource_policy.take()
     }
 
-    /// The resource-based policy stored for `function_name`, if it has one.
-    pub fn resource_policy(&self, function_name: &str) -> Option<&ResourcePolicy> {
-        self.functions
-            .get(function_name)?
-            .resource_policy
-            .as_ref()
+    /// The resource-based policy stored for the function `key` names, if it has one.
+    pub fn resource_policy(&self, key: &FunctionKey) -> Option<&ResourcePolicy> {
+        self.functions.get(key)?.resource_policy.as_ref()
     }
 }

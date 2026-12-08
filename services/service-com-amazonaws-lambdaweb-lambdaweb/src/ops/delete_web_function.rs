@@ -201,11 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // The caller may name the function by name or by ARN; both resolve to the
-        // one stored record. Removing it removes everything stored under it — its
-        // revisions and its tags live in the same record.
-        let name = crate::state::resolve_function_name(&input.function_name);
-        let Some(removed) = state.functions.remove(name) else {
+        // A web function is a REGIONAL resource, so this delete removes a function of
+        // the Region the call was signed for and no other: a Region's own listing is
+        // what says which functions it holds, and a call signed for one Region can
+        // destroy nothing another Region's listing reports
+        // (`crate::state::addressed_function_key`). The caller may name the function
+        // by name or by ARN; both resolve to the one stored record of that Region.
+        // Removing it removes everything stored under it — its revisions and its tags
+        // live in the same record.
+        let region = crate::state::request_region(ctx.parts());
+        let removed = crate::state::addressed_function_key(&region, &input.function_name)
+            .and_then(|key| state.functions.remove(&key));
+        let Some(removed) = removed else {
             // Nothing is stored under that name, so the end state this call asks for
             // already holds and it settles as the modelled success: no record is
             // touched, and no error shape is reported for work there was none of.

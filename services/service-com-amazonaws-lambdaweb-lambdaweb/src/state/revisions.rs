@@ -13,7 +13,7 @@
 
 use std::time::SystemTime;
 
-use super::{ComAmazonawsLambdawebLambdawebState, Revision, WebFunction};
+use super::{ComAmazonawsLambdawebLambdawebState, FunctionKey, Revision, WebFunction};
 
 /// The `revisionId` a request names, resolved to the key the store holds.
 ///
@@ -91,8 +91,9 @@ pub fn revision_serving_traffic_message(revision_id: &str, endpoint_name: &str) 
 }
 
 impl ComAmazonawsLambdawebLambdawebState {
-    /// Remove the revision `revision_id` of `function_name`, returning the record that
-    /// was removed, or `None` when the function or the revision is not stored.
+    /// Remove the revision `revision_id` of the function `key` names, returning the
+    /// record that was removed, or `None` when the function or the revision is not
+    /// stored.
     ///
     /// Removing a revision mutates the function, so its `updated_at` moves to `now`, and
     /// the function's `latestRevisionId` is re-derived from the revisions that are LEFT —
@@ -101,11 +102,11 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// revision the store still holds.
     pub fn remove_revision(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         revision_id: &str,
         now: SystemTime,
     ) -> Option<Revision> {
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         let removed = function.revisions.remove(revision_id)?;
         function.latest_revision_id = function
             .revisions

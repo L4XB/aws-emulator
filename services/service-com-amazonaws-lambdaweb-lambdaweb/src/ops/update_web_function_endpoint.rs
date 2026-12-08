@@ -239,17 +239,17 @@ fn unavailable() -> UpdateWebFunctionEndpointError {
     .into()
 }
 
-/// The stored web function `function_name` names, or the modelled 404 for a function this
-/// store does not hold. `identifier` is what the request named it by, which is what the
-/// refusal quotes back.
+/// The stored web function `key` names, or the modelled 404 for a function this store does
+/// not hold in the Region the call was signed for. `identifier` is what the request named it
+/// by, which is what the refusal quotes back.
 fn require_function<'store>(
     state: &'store crate::state::ComAmazonawsLambdawebLambdawebState,
-    function_name: &str,
+    key: &crate::state::FunctionKey,
     identifier: &str,
 ) -> Result<&'store crate::state::WebFunction, UpdateWebFunctionEndpointError> {
     state
         .functions
-        .get(function_name)
+        .get(key)
         .ok_or_else(|| not_found(crate::state::function_not_found_message(identifier)))
 }
 
@@ -391,8 +391,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
         // Either resource may be named by name or by ARN; both resolve to the one stored
-        // record.
-        let function_name = crate::state::resolve_function_name(&input.function_name).to_string();
+        // record of the Region the call was signed for — a web function is a REGIONAL
+        // resource (`crate::state::addressed_function_key`), so this update changes an
+        // endpoint of a function of that Region and of no same-named function of another.
+        let region = crate::state::request_region(ctx.parts());
+        let key = crate::state::addressed_function_key(&region, &input.function_name)
+            .ok_or_else(|| not_found(crate::state::function_not_found_message(&input.function_name)))?;
         let endpoint_name = crate::state::resolve_endpoint_name(&input.endpoint_name).to_string();
 
         // ONE guard decides and writes, so nothing can move between the refusals below
@@ -402,7 +406,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialise_due_transitions(now);
 
         {
-            let function = require_function(&store, &function_name, &input.function_name)?;
+            let function = require_function(&store, &key, &input.function_name)?;
             let endpoint = require_endpoint(function, &endpoint_name, &input.endpoint_name)?;
             refuse_requested_weights(function, input.revision_weights.as_deref())?;
             refuse_unservable_revisions(function, endpoint, &input)?;
@@ -425,7 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         if !store.update_endpoint(
-            &function_name,
+            &key,
             &endpoint_name,
             crate::state::EndpointUpdate {
                 description: input.description,
@@ -442,7 +446,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every member below comes out of the stored record, so what this update reports
         // is what the endpoint readers of this service report for the same endpoint.
-        let function = store.functions.get(&function_name).ok_or_else(unavailable)?;
+        let function = store.functions.get(&key).ok_or_else(unavailable)?;
         let endpoint = function
             .endpoints
             .get(&endpoint_name)

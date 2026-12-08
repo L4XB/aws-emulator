@@ -30,6 +30,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::service_state;
 
 use super::revision_build_outcome::{archive, create_bucket, stage_object, BUCKET};
@@ -267,10 +268,15 @@ async fn published_status(emulator: &Emulator, name: &str, endpoint_name: &str) 
         .body(Vec::new())
         .expect("a well-formed request");
     let state = service_state(&**emulator.engine()).expect("this service's store");
-    serve_request(&state, name, endpoint_name, &request)
-        .await
-        .status()
-        .as_u16()
+    serve_request(
+        &state,
+        &FunctionKey::new(REGION, name),
+        endpoint_name,
+        &request,
+    )
+    .await
+    .status()
+    .as_u16()
 }
 
 /// One row of the update table: the weights the `PATCH` names, and the revision the

@@ -235,15 +235,15 @@ fn conflict(message: String) -> CreateWebFunctionEndpointError {
     .into()
 }
 
-/// The stored web function `function_name` names, or the modelled 404 for a function
-/// this store does not hold. `identifier` is what the request named it by, which is
-/// what the refusal quotes back.
+/// The stored web function `key` names, or the modelled 404 for a function this store
+/// does not hold in the Region the call was signed for. `identifier` is what the request
+/// named it by, which is what the refusal quotes back.
 fn require_function<'store>(
     state: &'store crate::state::ComAmazonawsLambdawebLambdawebState,
-    function_name: &str,
+    key: &crate::state::FunctionKey,
     identifier: &str,
 ) -> Result<&'store crate::state::WebFunction, CreateWebFunctionEndpointError> {
-    state.functions.get(function_name).ok_or_else(|| {
+    state.functions.get(key).ok_or_else(|| {
         CreateWebFunctionEndpointErrorModeled::ResourceNotFoundException(
             ResourceNotFoundException {
                 message: crate::state::function_not_found_message(identifier),
@@ -379,10 +379,10 @@ fn home_region(function: &crate::state::WebFunction, signed_for: &str) -> String
 fn decide(
     store: &crate::state::ComAmazonawsLambdawebLambdawebState,
     input: &CreateWebFunctionEndpointInput,
-    function_name: &str,
+    key: &crate::state::FunctionKey,
     signed_for: &str,
 ) -> Result<(Vec<RevisionWeight>, String), CreateWebFunctionEndpointError> {
-    let function = require_function(store, function_name, &input.function_name)?;
+    let function = require_function(store, key, &input.function_name)?;
     refuse_if_taken(function, &input.endpoint_name)?;
     refuse_if_at_the_quota(function)?;
     let revision_weights = revision_weights_for(function, input.revision_weights.as_deref())?;
@@ -509,8 +509,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The caller may name the function by name or by ARN; both resolve to the one
-        // stored record.
-        let function_name = crate::state::resolve_function_name(&input.function_name).to_string();
+        // stored record of the Region the call was signed for — a web function is a
+        // REGIONAL resource (`crate::state::addressed_function_key`), so this create adds
+        // an endpoint to a function of that Region and to no same-named function of
+        // another.
+        let Some(key) = crate::state::addressed_function_key(&signed_for, &input.function_name)
+        else {
+            return Err(
+                CreateWebFunctionEndpointErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::function_not_found_message(&input.function_name),
+                        resource_id: None,
+                        resource_type: None,
+                    },
+                )
+                .into(),
+            );
+        };
 
         // The whole refusal sequence ([`decide`]), taken under a guard of its own and
         // BEFORE the address below is opened: a request that is going to be refused should
@@ -519,17 +534,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let mut store = state.lock();
             store.materialise_due_transitions(::std::time::SystemTime::now());
-            decide(&store, &input, &function_name, &signed_for)?;
+            decide(&store, &input, &key, &signed_for)?;
         }
 
         // The ADDRESS this endpoint is published on, opened before anything is stored:
         // the endpoint reports it as its `domainName`, and this emulator answers the
         // endpoint's own HTTP requests there. An emulator that vends no listener answers a
         // modelled server error rather than publishing a domain nothing serves.
+        //
+        // The listener is handed WHICH endpoint it publishes and no decision of this
+        // create's: what a request there has to present is the stored endpoint's own
+        // `authType`, read from the record on every request the address answers
+        // (`crate::state::endpoint_plane::serve_request`), so an `IamAuth` endpoint
+        // refuses a request presenting no SigV4 credential and an update of the member
+        // moves what the published address admits at once.
         let plane = crate::state::open_endpoint_plane(
             &*self.engine,
             &state,
-            &function_name,
+            &key,
             &input.endpoint_name,
         )
         .await
@@ -549,11 +571,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The guard that DECIDES: the same sequence the pre-flight took, over the store
         // as it stands now.
-        let (revision_weights, region) = decide(&store, &input, &function_name, &signed_for)?;
+        let (revision_weights, region) = decide(&store, &input, &key, &signed_for)?;
 
         let endpoint_name = store
             .add_endpoint(
-                &function_name,
+                &key,
                 crate::state::NewEndpoint {
                     endpoint_name: input.endpoint_name.clone(),
                     description: input.description,
@@ -576,7 +598,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // delete of the endpoint (or of its function) closes it.
         let endpoint_arn = store
             .functions
-            .get(&function_name)
+            .get(&key)
             .and_then(|function| function.endpoints.get(&endpoint_name))
             .map(|endpoint| endpoint.endpoint_arn.clone())
             .expect("the endpoint stored above is under that function");
@@ -586,7 +608,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is what the endpoint readers of this service report for the same endpoint.
         let function = store
             .functions
-            .get(&function_name)
+            .get(&key)
             .expect("the function found above is in the store");
         let endpoint = function
             .endpoints

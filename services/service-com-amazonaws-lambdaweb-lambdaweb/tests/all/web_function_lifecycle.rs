@@ -1385,9 +1385,18 @@ async fn a_function_arn_names_the_region_the_request_was_signed_for() {
             created.body
         );
 
-        // And the stored ARN is what every later reader reports, whatever region
-        // that reader signed for.
-        let fetched = emulator.get(name).await;
+        // And the stored ARN is what every later reader of that Region's function
+        // reports. A web function belongs to the Region its create was signed for, so
+        // the read is signed for that Region too; what a call signed for ANOTHER
+        // Region answers is pinned by `single_resource_region_scope`.
+        let fetched = emulator
+            .send(
+                "GET",
+                &format!("/web-functions/{name}"),
+                region,
+                None,
+            )
+            .await;
         assert_eq!(
             fetched.string("functionArn"),
             Some(expected_arn(region, name)),

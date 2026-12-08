@@ -198,10 +198,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialise_due_transitions(::std::time::SystemTime::now());
 
-        // The `resource` names the web function the tags hang off; the store keys
-        // that function by name, exactly as every other reader resolves it.
-        let name = crate::state::resolve_function_name(&input.resource).to_string();
-        let Some(removed) = state.remove_tags(&name, input.tag_keys.iter().map(String::as_str))
+        // The `resource` names the web function the tags hang off, and a web function
+        // is a REGIONAL resource: the record is resolved among the functions of the
+        // Region the call was signed for, and the Region and account the ARN itself
+        // names have to be that Region and this account
+        // (`crate::state::addressed_function_key`).
+        let region = crate::state::request_region(ctx.parts());
+        let Some(removed) = crate::state::addressed_function_key(&region, &input.resource)
+            .and_then(|key| state.remove_tags(&key, input.tag_keys.iter().map(String::as_str)))
         else {
             return Err(UntagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

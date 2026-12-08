@@ -33,6 +33,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::service_state;
 
 use crate::web_function_lifecycle::{expected_arn, percent_encoded, Emulator, Reply};
@@ -259,10 +260,15 @@ async fn served_status(emulator: &Emulator, function_name: &str, endpoint_name: 
         .body(Vec::new())
         .expect("a well-formed request");
     let state = service_state(&**emulator.engine()).expect("this service's store");
-    serve_request(&state, function_name, endpoint_name, &request)
-        .await
-        .status()
-        .as_u16()
+    serve_request(
+        &state,
+        &FunctionKey::new(REGION, function_name),
+        endpoint_name,
+        &request,
+    )
+    .await
+    .status()
+    .as_u16()
 }
 
 /// A stored web function with one revision and one `ApplicationManaged` endpoint per

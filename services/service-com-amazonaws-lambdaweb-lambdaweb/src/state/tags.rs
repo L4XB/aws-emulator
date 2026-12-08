@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::ComAmazonawsLambdawebLambdawebState;
+use super::{ComAmazonawsLambdawebLambdawebState, FunctionKey};
 
 /// The tag key namespace a caller may not write to.
 ///
@@ -82,28 +82,28 @@ pub fn modeled_tag_map(tags: &BTreeMap<String, String>) -> HashMap<String, Strin
 }
 
 impl ComAmazonawsLambdawebLambdawebState {
-    /// The tags stored for `function_name`, or `None` when no such function is
-    /// stored.
+    /// The tags stored for the function `key` names, or `None` when no such
+    /// function is stored.
     ///
     /// A function that carries no tags answers an EMPTY map, which is a different
     /// answer from `None`: the function exists and holds nothing, and `Tags`
     /// admits the empty map (`@length(min: 0)`).
-    pub fn tags(&self, function_name: &str) -> Option<&BTreeMap<String, String>> {
-        self.functions.get(function_name).map(|f| &f.tags)
+    pub fn tags(&self, key: &FunctionKey) -> Option<&BTreeMap<String, String>> {
+        self.functions.get(key).map(|f| &f.tags)
     }
 
-    /// How many tags `function_name` would hold once `keys` were merged into its
-    /// stored map, or `None` when no such function is stored.
+    /// How many tags the function `key` names would hold once `keys` were merged
+    /// into its stored map, or `None` when no such function is stored.
     ///
     /// A key the function already carries is overwritten rather than added, so it
     /// is counted once — which is what keeps re-tagging an existing key clear of
     /// the bound in [`MAX_TAGS_PER_FUNCTION`].
     pub fn tag_count_after_merge<'a>(
         &self,
-        function_name: &str,
+        key: &FunctionKey,
         keys: impl IntoIterator<Item = &'a str>,
     ) -> Option<usize> {
-        let stored = &self.functions.get(function_name)?.tags;
+        let stored = &self.functions.get(key)?.tags;
         // Only the keys the function does not already carry add to the count, and a
         // key named twice adds once.
         let added: BTreeSet<&str> = keys
@@ -113,8 +113,9 @@ impl ComAmazonawsLambdawebLambdawebState {
         Some(stored.len() + added.len())
     }
 
-    /// Merge `tags` into `function_name`'s stored map, returning how many tags the
-    /// function holds afterwards, or `None` when no such function is stored.
+    /// Merge `tags` into the stored map of the function `key` names, returning how
+    /// many tags the function holds afterwards, or `None` when no such function is
+    /// stored.
     ///
     /// A merge, not a replacement: a key the request names takes the value it
     /// carries ("If a tag key already exists, the existing value is overwritten
@@ -125,30 +126,30 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// configuration is unchanged.
     pub fn merge_tags(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         tags: impl IntoIterator<Item = (String, String)>,
     ) -> Option<usize> {
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         function.tags.extend(tags);
         Some(function.tags.len())
     }
 
-    /// Remove every key of `keys` from `function_name`'s stored map, returning how
-    /// many of them were actually there, or `None` when no such function is
-    /// stored.
+    /// Remove every key of `keys` from the stored map of the function `key` names,
+    /// returning how many of them were actually there, or `None` when no such
+    /// function is stored.
     ///
     /// A key the function does not carry is passed over rather than refused, which
     /// is what makes the removal `@idempotent` as the model declares it: repeating
     /// it, or naming a key that was never set, leaves the same stored map.
     pub fn remove_tags<'a>(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         keys: impl IntoIterator<Item = &'a str>,
     ) -> Option<usize> {
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         let removed = keys
             .into_iter()
-            .filter(|key| function.tags.remove(*key).is_some())
+            .filter(|tag_key| function.tags.remove(*tag_key).is_some())
             .count();
         Some(removed)
     }

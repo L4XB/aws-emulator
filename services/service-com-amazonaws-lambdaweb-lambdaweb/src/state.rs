@@ -46,6 +46,12 @@ pub use endpoint_plane::{open_endpoint_plane, EndpointPlane};
 mod endpoints;
 pub use endpoints::*;
 
+/// How a request addresses ONE stored web function: the Region-and-name identity the
+/// store keys a function by, and the rule every single-resource operation resolves it
+/// with.
+mod function_addressing;
+pub use function_addressing::*;
+
 /// The grammar a resource-based policy document has to follow before the put
 /// will attach it.
 mod policy_document;
@@ -387,11 +393,11 @@ impl WebFunction {
     /// web function", which is the Region its own stored ARN names.
     ///
     /// A web function is a REGIONAL resource — the create mints its ARN in the
-    /// Region the call was signed for ([`function_arn`]) — so the stored ARN is
-    /// where the Region it belongs to is recoverable from, for every reader that
-    /// has to tell one Region's functions from another's. A stored ARN whose Region
-    /// field is not a Region label names no Region, and leaves `signed_for`: the
-    /// Region the reading call was made in.
+    /// Region the call was signed for ([`function_arn`]) — so the stored ARN names
+    /// the same Region as the record's own key ([`FunctionKey::region`]), and it is
+    /// where a reader holding the record alone recovers that Region from. A stored
+    /// ARN whose Region field is not a Region label names no Region, and leaves
+    /// `signed_for`: the Region the reading call was made in.
     pub fn home_region<'value>(&'value self, signed_for: &'value str) -> &'value str {
         ::service_common::arn::region_of(&self.function_arn, ARN_NAMESPACE).unwrap_or(signed_for)
     }
@@ -520,10 +526,14 @@ pub struct NewRevision {
 /// Per-service state for com-amazonaws-lambdaweb-lambdaweb. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsLambdawebLambdawebState {
-    /// Every stored web function, keyed by `functionName` — the resource's
-    /// identity in this API. A `BTreeMap`, so `ListWebFunctions` walks one stable
-    /// order and a cursor taken on one page resumes at the right place.
-    pub functions: BTreeMap<String, WebFunction>,
+    /// Every stored web function, keyed by [`FunctionKey`] — the Region the function
+    /// belongs to and its `functionName`, which together are the resource's identity
+    /// in this API, since a web function is REGIONAL and two Regions' functions are
+    /// different resources even under one name. A `BTreeMap` ordered Region first, so
+    /// one Region's records are a contiguous run in `functionName` order:
+    /// `ListWebFunctions` walks one stable order and a cursor taken on one page
+    /// resumes at the right place.
+    pub functions: BTreeMap<FunctionKey, WebFunction>,
     /// Monotonic counter behind every minted `revisionId`, so two revisions —
     /// of one function or of two — never share an id.
     pub next_revision_seq: u64,
@@ -559,25 +569,26 @@ impl ComAmazonawsLambdawebLambdawebState {
         }
     }
 
-    /// The stored web functions that belong to `region` — the ones whose own ARN
-    /// names it ([`WebFunction::home_region`]).
+    /// The stored web functions that belong to `region` — the ones whose own key
+    /// names it ([`FunctionKey`]).
     ///
     /// The store holds every Region's functions together, so a reader that reports
     /// on ONE Region takes this view of it rather than the whole map. Walks the
-    /// same `functionName` order `functions` is keyed in.
+    /// same `functionName` order `functions` is keyed in within that Region.
     ///
-    /// A record is read against [`DEFAULT_REGION`] rather than against the Region
-    /// the asking call was signed for, so each stored function belongs to exactly
-    /// ONE Region — the one its ARN names, or, for an ARN that names no Region
-    /// label at all, the Region a request that names none is treated as having been
-    /// made in — and the Regions' views partition the store between them.
+    /// Each stored function belongs to exactly ONE Region — the one the create that
+    /// minted it was signed for, which is also the Region its stored ARN names — so
+    /// the Regions' views partition the store between them, here and in every
+    /// operation that addresses a single function
+    /// ([`addressed_function_key`]).
     pub fn functions_in_region<'view>(
         &'view self,
         region: &'view str,
     ) -> impl Iterator<Item = &'view WebFunction> + 'view {
         self.functions
-            .values()
-            .filter(move |function| function.home_region(DEFAULT_REGION) == region)
+            .iter()
+            .filter(move |(key, _)| key.region == region)
+            .map(|(_, function)| function)
     }
 
     /// Close the listener of every endpoint this store no longer holds.
@@ -616,28 +627,28 @@ impl ComAmazonawsLambdawebLambdawebState {
         hex_uuid_shape(0, self.next_revision_seq)
     }
 
-    /// Mint and persist a revision of `function_name`, returning its `revisionId`,
-    /// or `None` when no such function is stored.
+    /// Mint and persist a revision of the function `key` names, returning its
+    /// `revisionId`, or `None` when no such function is stored.
     ///
     /// Adding a revision mutates the function, so its `updated_at` moves to `now`.
     pub fn add_revision(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         new: NewRevision,
         now: SystemTime,
     ) -> Option<String> {
-        if !self.functions.contains_key(function_name) {
+        if !self.functions.contains_key(key) {
             return None;
         }
         let revision_id = self.mint_revision_id();
-        let function = self.functions.get_mut(function_name)?;
+        let function = self.functions.get_mut(key)?;
         let revision = Revision {
             revision_arn: revision_arn(&function.function_arn, &revision_id),
             revision_id: revision_id.clone(),
             description: new.description,
             kms_key_arn: new.kms_key_arn,
             build_config: new.build_config,
-            service_config: adopt_service_config(new.service_config, function_name),
+            service_config: adopt_service_config(new.service_config, &key.name),
             state: RevisionState::Pending,
             state_reason: REVISION_PENDING_REASON.to_string(),
             // A build that is still running has encountered nothing yet: its outcome, and
@@ -669,13 +680,13 @@ impl ComAmazonawsLambdawebLambdawebState {
     /// dropped with it.
     pub fn attach_sealed_code_key(
         &mut self,
-        function_name: &str,
+        key: &FunctionKey,
         revision_id: &str,
         sealed: revision_key::SealedRevisionKey,
     ) {
         if let Some(revision) = self
             .functions
-            .get_mut(function_name)
+            .get_mut(key)
             .and_then(|function| function.revisions.get_mut(revision_id))
         {
             revision.sealed_code_key = Some(sealed);
@@ -738,7 +749,7 @@ pub fn function_arn(region: &str, function_name: &str) -> String {
     ::engine::emulator_arn(
         ARN_NAMESPACE,
         region,
-        &format!("web-function/{function_name}"),
+        &format!("{FUNCTION_RESOURCE_TYPE}/{function_name}"),
     )
 }
 
@@ -749,22 +760,6 @@ pub fn function_arn(region: &str, function_name: &str) -> String {
 /// URI (`/web-functions/{functionName}/revisions/{revisionId}`).
 pub fn revision_arn(function_arn: &str, revision_id: &str) -> String {
     format!("{function_arn}/revision/{revision_id}")
-}
-
-/// The `functionName` a request names, resolved to the key the store holds.
-///
-/// The member's documentation says the caller "can specify either of the
-/// following: The function name, for example my-function. The function ARN."
-/// (source: `smithy_query(query="doc", shape="GetWebFunctionRequest",
-/// member="functionName")`), so a value in the ARN form resolves to the name in
-/// its `web-function/<name>` resource segment. Anything else is already a name.
-pub fn resolve_function_name(value: &str) -> &str {
-    if !is_arn_form(value) {
-        return value;
-    }
-    value
-        .split_once(":web-function/")
-        .map_or(value, |(_, name)| name)
 }
 
 /// Whether `value` names a resource in the ARN form rather than by its bare name.

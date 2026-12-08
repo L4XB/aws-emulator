@@ -27,7 +27,7 @@ use service_com_amazonaws_lambdaweb_lambdaweb::ops::types::{
 };
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::{
-    service_state, MAX_ENDPOINTS_PER_FUNCTION, MAX_MAX_RESULTS, PROVISIONING_DELAY,
+    service_state, FunctionKey, MAX_ENDPOINTS_PER_FUNCTION, MAX_MAX_RESULTS, PROVISIONING_DELAY,
 };
 
 use super::absent_function_message::absent_function_message;
@@ -2739,7 +2739,13 @@ async fn request_endpoint(
     }
     let request = builder.body(Vec::new()).expect("a well-formed request");
     let state = service_state(&**emulator.engine()).expect("this service's store");
-    serve_request(&state, function_name, endpoint_name, &request).await
+    serve_request(
+        &state,
+        &FunctionKey::new(REGION, function_name),
+        endpoint_name,
+        &request,
+    )
+    .await
 }
 
 /// The endpoint a configuration row asks for: the members every create of an endpoint

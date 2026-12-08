@@ -21,6 +21,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambdaweb_lambdaweb::state::endpoint_plane::serve_request;
+use service_com_amazonaws_lambdaweb_lambdaweb::state::FunctionKey;
 use service_com_amazonaws_lambdaweb_lambdaweb::state::service_state;
 
 use super::endpoint_data_plane::{is_the_saturation_answer, poll_until_the_build_settles};
@@ -154,7 +155,13 @@ async fn served(
             .body(body.clone())
             .expect("a well-formed request");
         let state = service_state(&**emulator.engine()).expect("this service's store");
-        let answered = serve_request(&state, function_name, "ep", &request).await;
+        let answered = serve_request(
+            &state,
+            &FunctionKey::new(REGION, function_name),
+            "ep",
+            &request,
+        )
+        .await;
         // The emulator's own saturation answer is not the endpoint's decision, and its own
         // sentence tells the client to ask again: this suite does.
         if !is_the_saturation_answer(&answered) || std::time::Instant::now() >= deadline {

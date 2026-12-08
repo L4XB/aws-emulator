@@ -104,38 +104,43 @@ use crate::service::validation;
 /// One member account's lifecycle of an organization recommendation, as the
 /// modelled `AccountRecommendationLifecycleSummary`.
 ///
-/// Every member is read off the member account's own recommendation: the
-/// account id is that recommendation's ARN account segment (so the two can
-/// never disagree), taken through [`crate::state::arn_account_id`] — the one
-/// derivation every view of a stored resource's owning account shares — and
-/// `lifecycleStage`, `updateReason`, `updateReasonCode`
-/// and `lastUpdatedAt` are the ones a caller last wrote through
-/// `UpdateRecommendationLifecycle` on it.
+/// Only TWO of the eight members are this shape's own: the account id, which is
+/// the member recommendation's ARN account segment (so the two can never
+/// disagree), taken through [`crate::state::arn_account_id`] — the one
+/// derivation every view of a stored resource's owning account shares — and that
+/// ARN itself.
 ///
-/// `lifecycleStage`, `updateReason` and `updateReasonCode` go through
-/// [`crate::state::priority_scoped`]: the model sources all three from Trusted
-/// Advisor Priority, so a member account's recommendation the service produced
-/// automatically reports none of them, exactly as the account-level read of that
-/// same recommendation does. `lastUpdatedAt` carries no such scoping.
+/// The other six are the lifecycle of the member account's own recommendation,
+/// which this shape reports exactly as the account-level read of that same
+/// recommendation does, so they are read through the crate's ONE projection of a
+/// stored recommendation rather than off the entry a second time:
+/// [`crate::state::recommendation_lifecycle`] for the stage and the
+/// `lastUpdatedAt` stamp (the two members `RecommendationSummary` reports from
+/// it too) and [`crate::state::recommendation_detail`] for the two reason
+/// members and the TAM attribution. That is what makes this view unable to
+/// disagree with the account-level one — including about which members the
+/// Trusted Advisor Priority scoping withholds for a recommendation the service
+/// produced automatically — instead of agreeing only while two copies of the
+/// projection happen to be written identically.
 ///
-/// `updatedOnBehalfOf`/`updatedOnBehalfOfJobTitle` are documented as "only
-/// available when a Technical Account Manager takes an action on a
-/// recommendation" managed for the account
-/// (`smithy_query(query="doc",shape="AccountRecommendationLifecycleSummary",member="updatedOnBehalfOf")`):
-/// this API models no TAM action, so nothing in the store attributes an update
-/// to a TAM and there is no such attribution to report.
+/// `recommendation_detail` is read in the default language: this operation
+/// models no `language`, and the members taken from it carry no localized text
+/// (the `description` it projects beside them belongs to the full recommendation
+/// shapes, which this one is not).
 fn account_lifecycle_summary(
     entry: &crate::state::RecommendationEntry,
 ) -> AccountRecommendationLifecycleSummary {
+    let lifecycle = crate::state::recommendation_lifecycle(entry);
+    let detail = crate::state::recommendation_detail(entry, None);
     AccountRecommendationLifecycleSummary {
         account_id: crate::state::arn_account_id(&entry.arn),
         account_recommendation_arn: Some(entry.arn.clone()),
-        lifecycle_stage: crate::state::priority_scoped(&entry.r#type, &entry.lifecycle_stage),
-        updated_on_behalf_of: None,
-        updated_on_behalf_of_job_title: None,
-        update_reason: crate::state::priority_scoped(&entry.r#type, &entry.update_reason),
-        update_reason_code: crate::state::priority_scoped(&entry.r#type, &entry.update_reason_code),
-        last_updated_at: Some(crate::state::date_time(entry.last_updated_at_millis)),
+        lifecycle_stage: lifecycle.lifecycle_stage,
+        updated_on_behalf_of: detail.updated_on_behalf_of,
+        updated_on_behalf_of_job_title: detail.updated_on_behalf_of_job_title,
+        update_reason: detail.update_reason,
+        update_reason_code: detail.update_reason_code,
+        last_updated_at: Some(lifecycle.last_updated_at),
     }
 }
 

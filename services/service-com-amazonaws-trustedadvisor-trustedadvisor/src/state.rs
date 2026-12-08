@@ -939,6 +939,44 @@ impl RecommendationReportable for OrganizationRecommendationEntry {
     }
 }
 
+/// The two members of a stored recommendation's lifecycle that a view reports
+/// WITHOUT belonging to one recommendation shape: the stage and the instant the
+/// recommendation was last updated at.
+///
+/// Projected by [`recommendation_lifecycle`], which [`recommendation_summary`]
+/// reports them from — and so does the per-account view of a member
+/// recommendation's lifecycle, the one shape that reports a stored
+/// recommendation's lifecycle members without reporting the recommendation.
+pub struct ReportedLifecycle {
+    pub lifecycle_stage: Option<String>,
+    pub last_updated_at: ::aws_smithy_types::DateTime,
+}
+
+/// The stage and the `lastUpdatedAt` stamp of a stored recommendation, as every
+/// view of its lifecycle reports them.
+///
+/// `lifecycleStage` goes through [`priority_scoped`]: the model sources it from
+/// Trusted Advisor Priority ("The lifecycle stage from AWS Trusted Advisor
+/// Priority", on every shape that declares it), so a recommendation the service
+/// produced automatically has no Priority stage to report. `lastUpdatedAt`
+/// ("When the Recommendation was last updated") carries no such condition and is
+/// reported for either type, rendered through [`date_time`].
+///
+/// Stated here rather than at each view for the reason
+/// [`recommendation_summary`] and [`recommendation_detail`] are: a change to
+/// which members the scoping guards, or to how the instant is rendered, has to
+/// reach every view at once instead of reaching the views that happen to share
+/// one copy of it.
+pub fn recommendation_lifecycle<Entry: RecommendationReportable>(
+    entry: &Entry,
+) -> ReportedLifecycle {
+    let reported = entry.reported();
+    ReportedLifecycle {
+        lifecycle_stage: priority_scoped(reported.r#type, reported.lifecycle_stage),
+        last_updated_at: date_time(reported.last_updated_at_millis),
+    }
+}
+
 /// The stored recommendation, as the modelled `RecommendationSummary`, with its
 /// `name` in the language the request asked for (`None` when it named none, and
 /// at a level that models no `language` at all).
@@ -958,10 +996,11 @@ impl RecommendationReportable for OrganizationRecommendationEntry {
 /// instead of agreeing only while four copies of the projection happen to be
 /// written identically.
 ///
-/// `createdAt` goes through [`priority_created_at`] and `lifecycleStage` through
-/// [`priority_scoped`], which apply the scoping the model states for a member it
-/// sources from Trusted Advisor Priority; `lastUpdatedAt` carries no such
-/// scoping and is reported for either type. `statusReason` is absent: the store
+/// `createdAt` goes through [`priority_created_at`], and `lifecycleStage` and
+/// `lastUpdatedAt` through [`recommendation_lifecycle`], which applies the
+/// scoping the model states for the stage — a member it sources from Trusted
+/// Advisor Priority — and renders the stamp, which carries no such scoping and
+/// is reported for either type. `statusReason` is absent: the store
 /// records no discrepancy in how a status was determined, and the member is
 /// optional.
 ///
@@ -977,12 +1016,13 @@ pub fn recommendation_summary<Entry: RecommendationReportable>(
     language: Option<&str>,
 ) -> RecommendationSummary {
     let reported = entry.reported();
+    let lifecycle = recommendation_lifecycle(entry);
     RecommendationSummary {
         id: reported.id.to_string(),
         r#type: reported.r#type.to_string(),
         check_arn: reported.check_arn.map(str::to_string),
         status: reported.status.to_string(),
-        lifecycle_stage: priority_scoped(reported.r#type, reported.lifecycle_stage),
+        lifecycle_stage: lifecycle.lifecycle_stage,
         pillars: reported.pillars.to_vec(),
         source: reported.source.to_string(),
         aws_services: Some(reported.aws_services.to_vec()),
@@ -990,7 +1030,7 @@ pub fn recommendation_summary<Entry: RecommendationReportable>(
         resources_aggregates,
         pillar_specific_aggregates,
         created_at: priority_created_at(reported.r#type, reported.created_at_millis),
-        last_updated_at: Some(date_time(reported.last_updated_at_millis)),
+        last_updated_at: Some(lifecycle.last_updated_at),
         arn: reported.arn.to_string(),
         status_reason: None,
     }

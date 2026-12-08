@@ -254,6 +254,50 @@ fn by_name(stream_name: &str, selector: serde_json::Value) -> serde_json::Value 
     serde_json::json!({ "StreamName": stream_name, "StartSelector": selector })
 }
 
+/// Matroska `Segment` (the level-0 master a chunk's media and its metadata sit in) and
+/// `Cluster` (the media itself). The ids a chunk that IS a Matroska document is read by
+/// here; the `Tags` family's ids are the service's own
+/// (`media::ops::get_media::ID_TAGS` and friends).
+pub(crate) const ID_SEGMENT: &[u8] = &[0x18, 0x53, 0x80, 0x67];
+pub(crate) const ID_CLUSTER: &[u8] = &[0x1F, 0x43, 0xB6, 0x75];
+
+/// One EBML element as this reader sees it: its id, its body, and the whole element's
+/// own bytes (id, size and body), so an element can be compared, re-read or measured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Element<'a> {
+    pub(crate) id: &'a [u8],
+    pub(crate) body: &'a [u8],
+    pub(crate) bytes: &'a [u8],
+}
+
+/// Every element `bytes` is a sequence of, in order, or `None` when the bytes are not
+/// exactly such a sequence (a truncated element, or trailing bytes that are not one).
+pub(crate) fn read_elements(bytes: &[u8]) -> Option<Vec<Element<'_>>> {
+    let mut elements = Vec::new();
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        let (id, body, used) = read_ebml_element(&bytes[offset..])?;
+        elements.push(Element {
+            id,
+            body,
+            bytes: &bytes[offset..offset + used],
+        });
+        offset += used;
+    }
+    Some(elements)
+}
+
+/// `media` read as a Matroska DOCUMENT: its top-level elements, when the bytes are a
+/// sequence of elements that opens a Segment. `None` for media that is not one — opaque
+/// bytes written straight into a stream's log, which carry no element tree at all.
+pub(crate) fn read_document(media: &[u8]) -> Option<Vec<Element<'_>>> {
+    let elements = read_elements(media)?;
+    elements
+        .iter()
+        .any(|element| element.id == ID_SEGMENT)
+        .then_some(elements)
+}
+
 /// The decoded form of one emitted chunk: the media bytes and its `AWS_KINESISVIDEO_*`
 /// tags.
 #[derive(Debug)]
@@ -273,8 +317,15 @@ impl EmittedChunk {
 }
 
 /// Split a payload into its chunks, given the media bytes each emitted fragment was
-/// seeded with: every chunk is its stored bytes followed by exactly one `Tags`
-/// element, and the payload ends with the last one.
+/// stored with: every chunk is its stored bytes WITH exactly one `Tags` element of this
+/// service's own, and the payload ends with the last chunk.
+///
+/// WHERE that element sits is the stored bytes' own business, because `Tags` is a level-1
+/// Matroska element — a child of the Segment: a chunk the ingest plane stored as a
+/// Matroska document carries it INSIDE that chunk's Segment, in front of the media it
+/// describes, with every other element the document held still there and in order
+/// ([`framed_document`]); stored bytes that are no document at all have no tree to carry
+/// it in and are served verbatim, followed by the element.
 pub(crate) fn split_payload(
     case: &str,
     payload: &[u8],
@@ -283,30 +334,15 @@ pub(crate) fn split_payload(
     let mut chunks = Vec::new();
     let mut offset = 0usize;
     for media in expected_media {
-        let end = offset + media.len();
-        assert!(
-            payload.len() >= end && &payload[offset..end] == *media,
-            "case {case:?}: expected the stored chunk {media:?} at offset {offset}, \
-             got payload {:?}",
-            &payload[offset.min(payload.len())..]
-        );
-        let (_, _, used) = read_ebml_element(&payload[end..]).unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected a Tags element after the chunk at offset {end}, \
-                 got {:?}",
-                &payload[end.min(payload.len())..]
-            )
-        });
-        let tags = read_kvs_tags(&payload[end..]);
-        assert!(
-            !tags.is_empty(),
-            "case {case:?}: the element after the chunk at offset {end} carried no MKV tags"
-        );
+        let (tags, used) = match read_document(media) {
+            Some(stored) => framed_document(case, &payload[offset.min(payload.len())..], &stored),
+            None => verbatim_then_tags(case, payload, offset, media),
+        };
         chunks.push(EmittedChunk {
             media: media.to_vec(),
             tags,
         });
-        offset = end + used;
+        offset += used;
     }
     assert_eq!(
         offset,
@@ -316,6 +352,142 @@ pub(crate) fn split_payload(
         &payload[offset.min(payload.len())..]
     );
     chunks
+}
+
+/// The tags of the chunk at the start of `served`, which must be the stored document
+/// `stored` with one `Tags` element carried into its Segment, and how many bytes that
+/// chunk occupied.
+///
+/// Reads exactly as many top-level elements as the stored document holds, so a payload
+/// carrying further chunks after this one is left to the next call.
+fn framed_document(
+    case: &str,
+    served: &[u8],
+    stored: &[Element<'_>],
+) -> (Vec<(String, String)>, usize) {
+    let mut used = 0usize;
+    let mut tags: Vec<(String, String)> = Vec::new();
+    for (index, held) in stored.iter().enumerate() {
+        let (id, body, consumed) = read_ebml_element(&served[used.min(served.len())..])
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the stored document's top-level element {index} \
+                     ({:?}) at offset {used} of the chunk, got {:?}",
+                    held.id,
+                    &served[used.min(served.len())..]
+                )
+            });
+        assert_eq!(
+            id, held.id,
+            "case {case:?}: top-level element {index} of the chunk must be the stored \
+             document's own element {:?}, got {id:?}",
+            held.id
+        );
+        if id == ID_SEGMENT {
+            tags = carried_tags(case, held.body, body);
+        } else {
+            assert_eq!(
+                body, held.body,
+                "case {case:?}: top-level element {index} ({id:?}) must be served exactly \
+                 as it was stored"
+            );
+        }
+        used += consumed;
+    }
+    assert!(
+        !tags.is_empty(),
+        "case {case:?}: the chunk's Segment carried no AWS_KINESISVIDEO_* tags"
+    );
+    (tags, used)
+}
+
+/// The tags of the one `Tags` element the served Segment carries that the stored one did
+/// not — which must sit in FRONT of the Segment's media, with every stored child still
+/// served, in order and unchanged.
+fn carried_tags(case: &str, stored_body: &[u8], served_body: &[u8]) -> Vec<(String, String)> {
+    let stored = read_elements(stored_body).unwrap_or_else(|| {
+        panic!("case {case:?}: the stored Segment does not read as EBML elements")
+    });
+    let served = read_elements(served_body).unwrap_or_else(|| {
+        panic!("case {case:?}: the served Segment does not read as EBML elements")
+    });
+    let mut carried: Vec<(usize, Element<'_>)> = Vec::new();
+    let mut at = 0usize;
+    for (index, element) in served.iter().enumerate() {
+        if stored.get(at).is_some_and(|held| {
+            held.id == element.id && held.body == element.body
+        }) {
+            at += 1;
+        } else {
+            carried.push((index, element.clone()));
+        }
+    }
+    assert_eq!(
+        at,
+        stored.len(),
+        "case {case:?}: every element of the stored Segment must be served, in order: \
+         {} of {} matched",
+        at,
+        stored.len()
+    );
+    assert_eq!(
+        carried.len(),
+        1,
+        "case {case:?}: expected exactly one element carried into the Segment, got {:?}",
+        carried.iter().map(|(_, held)| held.id).collect::<Vec<_>>()
+    );
+    let (index, element) = &carried[0];
+    assert_eq!(
+        element.id, ID_TAGS,
+        "case {case:?}: the element carried into the Segment must be a Tags element, \
+         got {:?}",
+        element.id
+    );
+    let first_cluster = served
+        .iter()
+        .position(|held| held.id == ID_CLUSTER)
+        .unwrap_or(served.len());
+    assert!(
+        *index < first_cluster,
+        "case {case:?}: the Tags element must sit in front of the Segment's media, \
+         got it at child {index} with the first Cluster at {first_cluster}"
+    );
+    let tags = read_kvs_tags(element.bytes);
+    assert!(
+        !tags.is_empty(),
+        "case {case:?}: the Tags element carried into the Segment held no MKV tags"
+    );
+    tags
+}
+
+/// The tags of a chunk whose stored bytes are no Matroska document: those bytes
+/// verbatim, then the one `Tags` element, and how many bytes the two occupied.
+fn verbatim_then_tags(
+    case: &str,
+    payload: &[u8],
+    offset: usize,
+    media: &[u8],
+) -> (Vec<(String, String)>, usize) {
+    let end = offset + media.len();
+    assert!(
+        payload.len() >= end && &payload[offset..end] == media,
+        "case {case:?}: expected the stored chunk {media:?} at offset {offset}, \
+         got payload {:?}",
+        &payload[offset.min(payload.len())..]
+    );
+    let (_, _, used) = read_ebml_element(&payload[end..]).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a Tags element after the chunk at offset {end}, \
+             got {:?}",
+            &payload[end.min(payload.len())..]
+        )
+    });
+    let tags = read_kvs_tags(&payload[end..]);
+    assert!(
+        !tags.is_empty(),
+        "case {case:?}: the element after the chunk at offset {end} carried no MKV tags"
+    );
+    (tags, media.len() + used)
 }
 
 /// The indexes of `numbers` in the order a `GetMedia` payload delivers the chunks

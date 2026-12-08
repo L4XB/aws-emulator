@@ -68,7 +68,12 @@ pub const MAX_INGESTED_BYTES_PER_REQUEST: usize = 25_000_000;
 /// submitted tree has. It is far above any producer's session (one Cluster carries its
 /// timecode and its frames), so no honest ingest reaches it, and the elements past it are
 /// left unread exactly as the ceilings above leave their Clusters.
-const MAX_ELEMENTS_PER_REQUEST: usize = 1_000_000;
+///
+/// The read plane re-reads one STORED chunk under this same ceiling, which is why it is
+/// stated here rather than twice: [`crate::ops::get_media`] carries each served chunk's
+/// framing into that document's Segment, so a chunk this plane admitted is never too
+/// large to be read back.
+pub const MAX_ELEMENTS_PER_REQUEST: usize = 1_000_000;
 
 /// The most elements the submitted container's HEADER may carry — the elements before the
 /// first Cluster, which every chunk is written with.

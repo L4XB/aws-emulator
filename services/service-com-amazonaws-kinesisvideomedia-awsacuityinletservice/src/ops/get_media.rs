@@ -5,8 +5,9 @@
 //! Reads a contiguous run of a stream's persisted chunks and answers them as the
 //! response payload, in the order this operation states for the stream it returns — by
 //! fragment number — framed the way Kinesis Video Streams frames
-//! them: each stored chunk is followed by the Matroska `Tags` element carrying that
-//! chunk's `AWS_KINESISVIDEO_*` metadata, including the continuation token that resumes
+//! them: each stored chunk INCLUDES the Matroska `Tags` element carrying that chunk's
+//! `AWS_KINESISVIDEO_*` metadata, carried into the chunk's own Segment in front of the
+//! media it describes, including the continuation token that resumes
 //! the stream with the chunks of the session that follow it.
 //!
 //! Nothing here is canned: every byte of the payload, every fragment number and
@@ -155,6 +156,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use ::std::io::Cursor;
+
+use ::webm_iterable::matroska_spec::{Master, MatroskaSpec};
+use ::webm_iterable::{WebmIterator, WebmWriter};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -660,21 +666,31 @@ fn fragment_number_order(left: &str, right: &str) -> std::cmp::Ordering {
 // only channel the model gives an error that stops a session that has already been
 // answered, so the framing is part of this operation's contract.
 //
-// The producer's media bytes are passed through untouched — this operation neither
-// parses nor re-muxes them — and the only thing written here is one `Tags` master
-// element per emitted chunk (and one more for a session an error stopped), built from
-// fixed Matroska elements whose ids the Matroska specification defines and whose sizes
-// are EBML variable-size integers (RFC 8794 section 4). A Matroska reader/muxer crate
-// would be the right tool for parsing or rewriting media; emitting these fixed metadata
-// blocks is the whole of the format work here, so it is written against the spec
-// directly. This module therefore carries a WRITER only: no code path in this crate
-// parses EBML.
+// `Tags` is a LEVEL-1 Matroska element — a child of the Segment — and the values it
+// carries describe the chunk they were written for, so the element belongs INSIDE that
+// chunk's own Segment, in front of the media it describes: the payload's chunks
+// "include" these tags rather than being followed by them. A stored chunk is a complete
+// Matroska document (the ingest plane closes the Segment of every chunk it writes), so
+// carrying an element into one means writing into its element TREE — which is the
+// maintained Matroska reader/writer's business and not this emulator's: a served chunk
+// is read with `webm-iterable`'s reader and written back with that crate's writer,
+// element for element, so nothing the producer wrote is dropped or re-muxed. It is the
+// reading the same stream's archive plane serves its chunks by, so one producer reads
+// the live chunks and the archived ones by one rule.
+//
+// Stored bytes that are not such a document have no tree to carry the element in, and
+// the error that stops a session belongs to no chunk at all: those are the one `Tags`
+// element written OUTSIDE a document, from fixed Matroska elements whose ids the
+// Matroska specification defines and whose sizes are EBML variable-size integers
+// (RFC 8794 section 4).
 
 /// Matroska `Tags` (level-1 master element). Element ids are written verbatim: an id
 /// is itself already an EBML variable-size integer.
 pub const ID_TAGS: &[u8] = &[0x12, 0x54, 0xC3, 0x67];
 /// Matroska `Tag` (a group of `SimpleTag`s inside `Tags`).
 pub const ID_TAG: &[u8] = &[0x73, 0x73];
+/// Matroska `Targets` (what a `Tag` describes; empty for a tag on the whole Segment).
+pub const ID_TARGETS: &[u8] = &[0x63, 0xC0];
 /// Matroska `SimpleTag` (one name/value pair).
 pub const ID_SIMPLE_TAG: &[u8] = &[0x67, 0xC8];
 /// Matroska `TagName` (the pair's name, UTF-8).
@@ -725,27 +741,27 @@ fn push_ebml_size(out: &mut Vec<u8>, size: u64) {
 
 /// Append one EBML element: its id, its size, then `body`.
 ///
-/// This writer is the whole of this crate's EBML surface: the chunk framing a
-/// `GetMedia` payload carries. There is no reader here — this operation never parses
-/// media or metadata, it only emits it (`tests/all/get_media.rs` carries the inverse
-/// reader that checks what this writes).
+/// The writer of the one `Tags` element written outside a document; a chunk's own
+/// framing is carried into its element tree by the maintained Matroska writer instead
+/// ([`carried_into_segment`]). `tests/all/get_media.rs` carries the inverse reader that
+/// checks what this writes.
 pub fn push_ebml_element(out: &mut Vec<u8>, id: &[u8], body: &[u8]) {
     out.extend_from_slice(id);
     push_ebml_size(out, body.len() as u64);
     out.extend_from_slice(body);
 }
 
-/// The `Tags` element Kinesis Video Streams appends to one returned chunk, carrying
-/// the five `AWS_KINESISVIDEO_*` values `GetMediaOutput$Payload` documents for a chunk.
-/// Both timestamps are epoch milliseconds, the unit the service reports them in.
-fn kvs_tags_element(
+/// The `AWS_KINESISVIDEO_*` name/value pairs one returned chunk's framing states: the
+/// five values `GetMediaOutput$Payload` documents for a chunk. Both timestamps are epoch
+/// milliseconds, the unit the service reports them in.
+fn kvs_tag_pairs(
     fragment_number: &str,
     server_timestamp_millis: i64,
     producer_timestamp_millis: i64,
     continuation_token: &str,
     millis_behind_now: i64,
-) -> Vec<u8> {
-    tags_element(&[
+) -> Vec<(&'static str, String)> {
+    vec![
         (
             "AWS_KINESISVIDEO_FRAGMENT_NUMBER",
             fragment_number.to_string(),
@@ -766,7 +782,7 @@ fn kvs_tags_element(
             "AWS_KINESISVIDEO_MILLIS_BEHIND_NOW",
             millis_behind_now.to_string(),
         ),
-    ])
+    ]
 }
 
 /// The `Tags` element that ends a session an error stopped, carrying the other pair
@@ -780,11 +796,18 @@ fn kvs_error_tags_element(stop: SessionStop) -> Vec<u8> {
     ])
 }
 
-/// One Matroska `Tags` element over `pairs`: a single `Tag` holding one `SimpleTag` per
-/// name/value pair, in the order given. The one writer of this framing, so a chunk's
-/// metadata and a stopped session's error are written the same shape.
+/// One Matroska `Tags` element over `pairs`, written as bytes of its own: a single `Tag`
+/// holding one `SimpleTag` per name/value pair, in the order given.
+///
+/// The element written OUTSIDE any document — for media that is not a Matroska document
+/// this can carry it into, and for the error that stops a session, which belongs to no
+/// chunk. The same element [`tags_tree`] carries into a chunk's Segment, so this service
+/// states its framing one shape wherever it is written.
 fn tags_element(pairs: &[(&str, String)]) -> Vec<u8> {
     let mut tag_body = Vec::new();
+    // What the tag describes, stated as Matroska states "the whole Segment": an empty
+    // `Targets`, which is the one child a `Tag` is required to carry.
+    push_ebml_element(&mut tag_body, ID_TARGETS, &[]);
     for (name, value) in pairs {
         let mut simple_tag = Vec::new();
         push_ebml_element(&mut simple_tag, ID_TAG_NAME, name.as_bytes());
@@ -796,6 +819,121 @@ fn tags_element(pairs: &[(&str, String)]) -> Vec<u8> {
     let mut element = Vec::new();
     push_ebml_element(&mut element, ID_TAGS, &tags_body);
     element
+}
+
+/// The same framing as the element TREE it is carried into a chunk's Segment as: one
+/// `Tags` master over a single `Tag` of one `SimpleTag` per name/value pair, in the order
+/// given, in front of empty `Targets` — Matroska's way of saying the tag describes the
+/// whole Segment, which here is the one fragment the chunk carries.
+fn tags_tree(pairs: &[(&str, String)]) -> Vec<MatroskaSpec> {
+    let mut tree = vec![
+        MatroskaSpec::Tags(Master::Start),
+        MatroskaSpec::Tag(Master::Start),
+        MatroskaSpec::Targets(Master::Start),
+        MatroskaSpec::Targets(Master::End),
+    ];
+    for (name, value) in pairs {
+        tree.push(MatroskaSpec::SimpleTag(Master::Start));
+        tree.push(MatroskaSpec::TagName((*name).to_string()));
+        tree.push(MatroskaSpec::TagString(value.clone()));
+        tree.push(MatroskaSpec::SimpleTag(Master::End));
+    }
+    tree.push(MatroskaSpec::Tag(Master::End));
+    tree.push(MatroskaSpec::Tags(Master::End));
+    tree
+}
+
+/// Write one emitted chunk into `payload` as this operation frames it: the stored chunk
+/// with its own `Tags` element carried INTO the Segment its media sits in, in front of
+/// that media.
+///
+/// Stored bytes that do not read as a Matroska document with a Segment of their own carry
+/// no tree to put the element in — media written straight into the log rather than
+/// ingested as a container, or a document larger than one read is allowed to walk — and
+/// are served exactly as they were stored, with the element written after them: the
+/// framing is part of this operation's contract (it is the only channel the continuation
+/// token reaches the client through), so it is never dropped.
+fn push_framed_chunk(payload: &mut Vec<u8>, media: &[u8], pairs: &[(&str, String)]) {
+    match carried_into_segment(media, pairs) {
+        Some(document) => payload.extend_from_slice(&document),
+        None => {
+            payload.extend_from_slice(media);
+            payload.extend_from_slice(&tags_element(pairs));
+        }
+    }
+}
+
+/// `media` written back with the framing `pairs` state carried into its Segment, or
+/// `None` when those bytes are not a Matroska document the element can be written into.
+fn carried_into_segment(media: &[u8], pairs: &[(&str, String)]) -> Option<Vec<u8>> {
+    let elements = chunk_elements(media)?;
+    let tree = tags_tree(pairs);
+    let mut written: Vec<u8> = Vec::with_capacity(media.len().saturating_add(TAGS_ELEMENT_BUDGET));
+    {
+        let mut writer = WebmWriter::new(&mut written);
+        let mut carried = false;
+        for element in &elements {
+            if !carried && at_insertion_point(element) {
+                for tag in &tree {
+                    writer.write(tag).ok()?;
+                }
+                carried = true;
+            }
+            writer.write(element).ok()?;
+        }
+        // A document with nowhere to carry the element is not one this writes back: the
+        // chunk would then be served with its framing silently dropped.
+        if !carried {
+            return None;
+        }
+    }
+    Some(written)
+}
+
+/// Where the framing is carried in: the first element of the Segment that is media, or
+/// the one that closes the Segment for a chunk carrying no media at all.
+///
+/// In FRONT of the media it describes, so a client reading the chunk forwards knows which
+/// fragment a frame belongs to by the time it reads one — the place the same stream's
+/// archive plane carries the same family's tags at.
+fn at_insertion_point(element: &MatroskaSpec) -> bool {
+    matches!(
+        element,
+        MatroskaSpec::Cluster(Master::Start) | MatroskaSpec::Segment(Master::End)
+    )
+}
+
+/// The elements of one stored chunk, in document order, or `None` when those bytes are
+/// not a Matroska document whose Segment an element can be carried into.
+///
+/// The container is read by the maintained Matroska reader: the element tree, its
+/// variable-size integers and every element's own value are that crate's business. What
+/// this requires of the tree is that it OPENS and CLOSES the Segment the media sits in —
+/// a document the framing has a place in and that can be written back whole. Every chunk
+/// this service's ingest plane persists is such a document
+/// ([`crate::service::matroska`]); anything else is served as it was stored.
+///
+/// Bounded by the same step budget the ingest plane reads a whole submitted container
+/// under, so the work one read can ask for is bounded whatever shape the stored bytes
+/// have and no chunk that plane admitted is too large to re-read here.
+fn chunk_elements(media: &[u8]) -> Option<Vec<MatroskaSpec>> {
+    if media.is_empty() {
+        return None;
+    }
+    let mut elements: Vec<MatroskaSpec> = Vec::new();
+    for read in WebmIterator::new(Cursor::new(media), &[]) {
+        if elements.len() >= crate::service::matroska::MAX_ELEMENTS_PER_REQUEST {
+            return None;
+        }
+        elements.push(read.ok()?);
+    }
+    let opens = elements
+        .iter()
+        .any(|element| matches!(element, MatroskaSpec::Segment(Master::Start)));
+    let closes = elements
+        .iter()
+        .any(|element| matches!(element, MatroskaSpec::Segment(Master::End)));
+    (opens && closes).then_some(elements)
 }
 
 // ---------------------------------------------------------------------------
@@ -1288,8 +1426,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // The payload: each stored chunk verbatim, followed by its own `Tags` element.
-        // The media bytes are copied once, straight out of the store. The slice is
+        // The payload: each stored chunk, carrying its own `Tags` element inside the
+        // Segment its media sits in ([`push_framed_chunk`]). The media bytes are read
+        // once, straight out of the store. The slice is
         // taken through `get`, so the cursor can only ever bound the run the block
         // above measured under this same lock — and a registered stream with no log
         // here carries no chunk at all, which is the empty payload.
@@ -1314,8 +1453,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 };
                 let server_millis = crate::state::epoch_millis(fragment.server_timestamp);
-                payload.extend_from_slice(&fragment.chunk);
-                payload.extend_from_slice(&kvs_tags_element(
+                let pairs = kvs_tag_pairs(
                     &fragment.fragment_number,
                     server_millis,
                     crate::state::epoch_millis(fragment.producer_timestamp),
@@ -1325,7 +1463,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // measured from is the greatest the log carries, so no chunk's own
                     // stamp is after it.
                     newest_server_millis.saturating_sub(server_millis),
-                ));
+                );
+                push_framed_chunk(&mut payload, &fragment.chunk, &pairs);
             }
         }
         drop(store);

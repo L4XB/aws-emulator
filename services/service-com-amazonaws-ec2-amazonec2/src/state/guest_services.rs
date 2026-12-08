@@ -224,6 +224,19 @@ pub struct GuestRuntime {
     /// an earlier boot started is gone with that boot, and the units the init system brings up
     /// again are ones this emulator holds.
     pub unperformed_program: bool,
+    /// What a program of this guest asked the MACHINE ITSELF to do — power off, or restart —
+    /// and `None` for a machine nothing asked to go anywhere
+    /// ([`super::guest_power`], which is where the programs that ask for it live).
+    ///
+    /// It is a REQUEST rather than a state: the init system has taken it, and the instance's
+    /// own lifecycle is what carries it out
+    /// ([`ComAmazonawsEc2Amazonec2State::apply_guest_power_request`], which TAKES it as it
+    /// applies it, so one request moves one instance once).
+    ///
+    /// A fact of the BOOT for the same reason the flag above is: what a program of an earlier
+    /// boot asked for was carried out then, and a machine that has come up again was asked for
+    /// nothing.
+    pub power_request: Option<super::guest_power::GuestPowerRequest>,
 }
 
 impl GuestRuntime {
@@ -256,6 +269,10 @@ impl GuestRuntime {
             // emulator holds — so what it listens on is known again until this boot's own
             // program asks for something this emulator does not have.
             unperformed_program: false,
+            // ... and the machine this boot is of was asked to go nowhere: the power request an
+            // earlier boot's program left was carried out by that boot
+            // ([`super::guest_power`]).
+            power_request: None,
         };
         for unit in &self.enabled {
             if let Some(package) = package_named(unit) {
@@ -356,6 +373,19 @@ impl GuestServices {
     pub fn note_unresolved_commands(&self, commands: usize) {
         if commands > 0 {
             self.held().unperformed_program = true;
+        }
+    }
+
+    /// Record that a program of this guest asked the MACHINE to `requested`
+    /// ([`GuestRuntime::power_request`]).
+    ///
+    /// The FIRST request stands: a machine already going down does not change where it is
+    /// going because a later command asked for something else, exactly as an init system that
+    /// has begun a shutdown does not take a second one.
+    pub fn request_power(&self, requested: super::guest_power::GuestPowerRequest) {
+        let mut held = self.held();
+        if held.power_request.is_none() {
+            held.power_request = Some(requested);
         }
     }
 
@@ -1013,10 +1043,15 @@ pub fn installed_programs(
     // ... and the one that reports the INITIALISATION of this boot
     // ([`super::guest_cloud_init`]), which every machine of this emulator is brought up by,
     // asked last for the same reason.
-    ::service_common::posix_shell_session::layered(
+    let own = ::service_common::posix_shell_session::layered(
         own,
         super::guest_cloud_init::cloud_init_programs(stage),
-    )
+    );
+    // ... and the ones that take the MACHINE ITSELF down or restart it
+    // ([`super::guest_power`]), which every machine has, asked after the programs above for
+    // the same reason — and after the init control program in particular, whose UNIT verbs are
+    // answered above and whose POWER verbs are answered here.
+    ::service_common::posix_shell_session::layered(own, super::guest_power::power_programs(services))
 }
 
 /// Everything one guest has installed, as one environment.

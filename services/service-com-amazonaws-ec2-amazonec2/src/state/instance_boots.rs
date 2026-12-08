@@ -171,6 +171,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // ... and the tags it asked to put on resources of the account go on those resources,
         // which is the write `CreateTags` performs ([`super::guest_aws_cli`]).
         self.apply_guest_tag_writes(&tag_writes.taken());
+        // ... and a machine this boot's own program asked to POWER OFF or RESTART goes where
+        // its instance's own `InstanceInitiatedShutdownBehavior` takes it
+        // ([`super::guest_power`]): the request is on the init record the boot just left, so it
+        // is carried out here, once, after the boot that asked for it is recorded.
+        self.apply_guest_power_request(instance_id, at);
     }
 
     /// Materialise every guest boot the clock already owes at `now`.

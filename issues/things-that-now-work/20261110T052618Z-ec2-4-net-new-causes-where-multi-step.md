@@ -72,3 +72,33 @@ Cause 4 — ec2.shutdown-in-guest-halt-with-terminate-behavior-terminates-the-in
 3. Cause 2: CreateStack for the SSH-reachability EC2 estate template in us-east-1 and wait for a terminal status. Expect CREATE_COMPLETE; observe ROLLBACK_COMPLETE, then read DescribeStackEvents for the resource reported CREATE_FAILED.
 4. Cause 3: CreateRouteServer / CreateRouteServerEndpoint / CreateRouteServerPeer, associate the route server with the VPC, run the in-VPC eBGP speaker that announces 192.0.2.0/24, and poll the route server states plus GetRouteServerRoutingDatabase and the propagated route table. Expect each to reach its terminal state and the prefix to appear.
 5. Cause 4: RunInstances with InstanceInitiatedShutdownBehavior='terminate', wait running, halt the guest from inside, then poll DescribeInstances. Expect the instance to reach 'terminated'.
+
+## Resolution
+
+Causes 1, 2 and 4 now work; cause 3 does NOT and is BLOCKED — this file records that so a later
+scan does not read it as working.
+
+* Cause 1 (stack outputs carry no OutputValue) and cause 2 (an EC2 estate stack rolls back) were
+  already fixed before this report was picked up: both replay keys pass.
+* Cause 4 (an in-guest halt never terminates the instance) is fixed. A program of an instance's
+  guest can now take its own machine down — the init system's `shutdown`, `halt`, `poweroff`,
+  `reboot`, the init control program's power verbs, a run level, and the kernel's magic SysRq
+  trigger (`services/service-com-amazonaws-ec2-amazonec2/src/state/guest_power.rs`) — and the
+  instance then follows its stored `InstanceInitiatedShutdownBehavior`: `terminate` settles it in
+  `terminated`, `stop` in `stopped`, each with the `Client.InstanceInitiatedShutdown` state reason.
+* Cause 3 (route-server BGP propagation never settles) is STILL OPEN, blocked on the read-only
+  core, and is re-filed as its own report so a scan keyed on this directory does not read it as
+  working:
+  `issues/things-that-do-not-work/20261110T052619Z-ec2-route-server-bgp-propagation-never-settles.md`.
+  Serving it faithfully needs a core-owned loopback listener speaking the server half of
+  BGP-4 at the address the control plane reports for the endpoint
+  (`RouteServerEndpoint$EniAddress`), on BGP's well-known port 179 — the model gives
+  `RouteServerEndpoint` no port member, so no other port can be reported. The core's listener API
+  cannot bind that port: `Listeners::tcp_plaintext` (`vendor/server/src/listeners.rs:230`) and
+  `Listeners::tcp` (`:204`) take only a handler, and the binds they call (`bind_tokio`, `:88`;
+  `bind_std`, `:67`) choose an OS-assigned ephemeral port or the operator's
+  `EMULATOR_LISTENER_PORT_RANGE`. Required core change: a `Listeners` entry point that takes the
+  protocol's well-known port (e.g. `tcp_plaintext_on(port, handler)`) for a wire whose port the
+  protocol fixes. Until then no change under `services/` can make this flow converge, and nothing
+  was written for it — a prefix minted for a session nothing established, or a peer reported `up`
+  without one, would be routing data this emulator never learned.

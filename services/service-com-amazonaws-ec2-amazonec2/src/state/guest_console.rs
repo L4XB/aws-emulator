@@ -1020,11 +1020,13 @@ fn run_guest_program(
     .with_block_device_bytes(::std::sync::Arc::new(disks.clone()));
     // ... and where a write to the machine's own storage is reported: the volume that storage IS,
     // so the bytes this program writes into a file of the root filesystem are I/O on the root
-    // volume ([`super::guest_disk_io::storage_write_sink`]).
-    let volume = match super::guest_disk_io::storage_write_sink(disks, &machine.block_devices) {
-        Some(sink) => volume.with_file_write_sink(sink),
-        None => volume,
-    };
+    // volume ([`super::guest_disk_io::storage_write_sink`]) — and, in the same sink, the kernel's
+    // magic SysRq trigger, a write to which asks the machine itself to go down
+    // ([`super::guest_power::power_write_sink`]).
+    let volume = volume.with_file_write_sink(super::guest_power::power_write_sink(
+        services,
+        super::guest_disk_io::storage_write_sink(disks, &machine.block_devices),
+    ));
     let mut session = ShellSession::in_volume(
         guest_environment(machine, number),
         SessionConfig {

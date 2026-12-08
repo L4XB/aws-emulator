@@ -3014,6 +3014,12 @@ pub use guest_mounts::*;
 pub mod guest_services;
 pub use guest_services::*;
 
+/// How one instance's GUEST powers its own machine down or restarts it, and the request its
+/// programs leave for the instance's own lifecycle to carry out. A SUBMODULE for the same
+/// reason [`image_usage_reports`] is one, and re-exported the way [`guest_services`] is.
+pub mod guest_power;
+pub use guest_power::*;
+
 /// The AWS AGENTS one instance's guest can hold — a unit of the machine rather than a server
 /// on a port — and the programs the documented procedure that installs one invokes. A
 /// SUBMODULE for the same reason [`image_usage_reports`] is one.

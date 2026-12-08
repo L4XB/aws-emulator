@@ -1281,6 +1281,23 @@ pub const INSTANCE_STATE_REASON_USER_INITIATED_HIBERNATE: &str = "Client.UserIni
 pub const INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_HIBERNATE: &str =
     "Client.UserInitiatedHibernate: User initiated hibernate";
 
+/// The `StateReason$Code` EC2 records on an instance whose SHUTDOWN came from inside it:
+/// "`Client.InstanceInitiatedShutdown`: The instance was shut down from the operating system
+/// of the instance" (`smithy_query(query="doc",shape="StateReason",member="Message")`).
+///
+/// What tells a client a guest-initiated shutdown from the one
+/// [`INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN`] records, which is the one "using the
+/// Amazon EC2 API" (same doc): the two are different classes of the same move, so the reason is
+/// what a caller reading the instance back branches on.
+pub const INSTANCE_STATE_REASON_INSTANCE_INITIATED_SHUTDOWN: &str =
+    "Client.InstanceInitiatedShutdown";
+
+/// The `StateReason$Message` that goes with
+/// [`INSTANCE_STATE_REASON_INSTANCE_INITIATED_SHUTDOWN`], the same shape as the two messages
+/// above it: the code followed by its description.
+pub const INSTANCE_STATE_REASON_MESSAGE_INSTANCE_INITIATED_SHUTDOWN: &str =
+    "Client.InstanceInitiatedShutdown: Instance initiated shutdown";
+
 /// The `StateReason$Code` and `$Message` of an instance that is still being launched.
 ///
 /// "The reason for the most recent state transition" (`Instance$StateReason`): the most

@@ -172,13 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            deduplicate_ids, request_region, require_instance_record,
-            require_service_state, user_initiated_reason,
+            deduplicate_ids, request_region, require_instance_record, require_service_state,
             INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_HIBERNATE,
             INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_SHUTDOWN,
             INSTANCE_STATE_REASON_USER_INITIATED_HIBERNATE,
-            INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN, InstanceStateName, PendingTransition,
-            MAX_RESOURCE_IDS,
+            INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN, MAX_RESOURCE_IDS,
         };
 
         // EC2 is a REGIONAL service: the instances this call may stop are the ones of the
@@ -284,29 +282,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one already stopping or stopped moved nowhere here and announces nothing.
         let mut moved: Vec<String> = Vec::new();
         for instance_id in &instance_ids {
-            let Some(instance) = store.instances.get_mut(instance_id) else {
+            // The crate's ONE writer of a stop, so this call and the one an instance's own
+            // operating system makes leave the same record behind
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::begin_instance_stop_for`]):
+            // `stopping` and `stopped` are already at or on their way to the state this call
+            // asks for, so the call reports what it found.
+            let Some((previous, stopped_now)) =
+                store.begin_instance_stop_for(instance_id, now, reason_code, reason_message)
+            else {
                 continue;
             };
-            let previous = instance.state;
-            // `stopping` and `stopped` are already at or on their way to the state
-            // this call asks for, so the call reports what it found.
-            if matches!(
-                previous,
-                InstanceStateName::Pending | InstanceStateName::Running
-            ) {
-                instance.state = InstanceStateName::Stopping;
-                instance.pending_transition = Some(PendingTransition::starting_now(
-                    InstanceStateName::Stopped,
-                ));
-                instance.state_transition_reason = Some(user_initiated_reason(now));
-                instance.state_reason =
-                    Some((reason_code.to_string(), reason_message.to_string()));
+            if stopped_now {
                 moved.push(instance_id.clone());
             }
+            // The state the instance is in NOW, read back out of the store rather than
+            // assumed, so what this call publishes is what a later read will report.
+            let current = store
+                .instances
+                .get(instance_id)
+                .map_or(previous, |instance| instance.state);
             changes.push(InstanceStateChange {
                 instance_id: Some(instance_id.clone()),
                 previous_state: Some(previous.view()),
-                current_state: Some(instance.state.view()),
+                current_state: Some(current.view()),
             });
         }
         // The memory image each instance this call really stopped wrote to its root volume,

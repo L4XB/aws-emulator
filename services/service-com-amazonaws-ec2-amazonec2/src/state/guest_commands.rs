@@ -538,12 +538,13 @@ impl ComAmazonawsEc2Amazonec2State {
         .with_block_device_bytes(::std::sync::Arc::new(disks.clone()));
         // ... and where a write to the machine's own storage is reported: the volume that storage
         // IS, so the bytes a script writes into a file of the root filesystem are I/O on the root
-        // volume ([`super::guest_disk_io::storage_write_sink`]).
-        let volume = match super::guest_disk_io::storage_write_sink(&disks, &machine.block_devices)
-        {
-            Some(sink) => volume.with_file_write_sink(sink),
-            None => volume,
-        };
+        // volume ([`super::guest_disk_io::storage_write_sink`]) — and, in the same sink, the
+        // kernel's magic SysRq trigger, a write to which asks the machine itself to go down
+        // ([`super::guest_power::power_write_sink`]).
+        let volume = volume.with_file_write_sink(super::guest_power::power_write_sink(
+            &services,
+            super::guest_disk_io::storage_write_sink(&disks, &machine.block_devices),
+        ));
         let session = ShellSession::in_volume(
             guest_environment(&machine, number),
             SessionConfig {
@@ -661,6 +662,10 @@ impl ComAmazonawsEc2Amazonec2State {
             instance.guest_files = files;
             instance.guest_runtime = runtime;
         }
+        // ... and a machine the run asked to POWER OFF or RESTART goes where its instance's own
+        // `InstanceInitiatedShutdownBehavior` takes it ([`super::guest_power`]): the request is
+        // on the init record this call just kept, so it is carried out here, once.
+        self.apply_guest_power_request(&instance_id, ::std::time::SystemTime::now());
         self.apply_guest_disk_writes(disks, ::std::time::SystemTime::now());
         run
     }

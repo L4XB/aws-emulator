@@ -446,16 +446,39 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Start the termination of the instance `instance_id` names, as of `at`, and answer the
     /// state it was in — `None` when this store holds no such instance.
     ///
-    /// The ONE writer of a termination, so every path that terminates an instance (a caller
-    /// naming it, or a Spot Fleet cancellation terminating what the fleet launched) leaves
-    /// the same record behind: `shutting-down` with the clock owing `terminated`, and the
-    /// reason EC2 records for a shutdown somebody asked for. A termination is IDEMPOTENT — an
-    /// instance already on its way to, or at, `terminated` keeps the transition it has — so
-    /// the state answered here is the one a caller is told it was in.
+    /// The termination a CALLER asked for, with the reason EC2 records for one
+    /// ([`INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN`]). Every other path that terminates
+    /// an instance goes through [`Self::begin_instance_termination_for`] with its own reason,
+    /// so the record left behind differs in nothing but that reason.
     pub fn begin_instance_termination(
         &mut self,
         instance_id: &str,
         at: SystemTime,
+    ) -> Option<InstanceStateName> {
+        self.begin_instance_termination_for(
+            instance_id,
+            at,
+            INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN,
+            INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_SHUTDOWN,
+        )
+    }
+
+    /// [`Self::begin_instance_termination`] with the `StateReason` the termination carries
+    /// stated by the caller: the CLASS of shutdown this one was.
+    ///
+    /// The ONE writer of a termination, so every path that terminates an instance (a caller
+    /// naming it, a Spot Fleet cancellation terminating what the fleet launched, or the
+    /// instance's own operating system shutting itself down) leaves the same record behind:
+    /// `shutting-down` with the clock owing `terminated`, and the reason that path records. A
+    /// termination is IDEMPOTENT — an instance already on its way to, or at, `terminated` keeps
+    /// the transition it has — so the state answered here is the one a caller is told it was
+    /// in.
+    pub fn begin_instance_termination_for(
+        &mut self,
+        instance_id: &str,
+        at: SystemTime,
+        reason_code: &str,
+        reason_message: &str,
     ) -> Option<InstanceStateName> {
         let instance = self.instances.get_mut(instance_id)?;
         let previous = instance.state;
@@ -466,10 +489,8 @@ impl ComAmazonawsEc2Amazonec2State {
             instance.pending_transition =
                 Some(PendingTransition::starting_now(InstanceStateName::Terminated));
             instance.state_transition_reason = Some(user_initiated_reason(at));
-            instance.state_reason = Some((
-                INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN.to_string(),
-                INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_SHUTDOWN.to_string(),
-            ));
+            instance.state_reason =
+                Some((reason_code.to_string(), reason_message.to_string()));
             // "`terminated` - an instance was terminated by the user" is an event of the
             // history of the Spot Fleet request that placed this instance, if a fleet placed
             // it: this writer is IDEMPOTENT — an instance already terminating is left as it
@@ -498,6 +519,45 @@ impl ComAmazonawsEc2Amazonec2State {
             }
         }
         Some(previous)
+    }
+
+    /// Start the STOP of the instance `instance_id` names, as of `at`, with the `StateReason`
+    /// the stop carries stated by the caller — and answer the state it was in beside whether
+    /// this call is the one that MOVED it. `None` when this store holds no such instance.
+    ///
+    /// The ONE writer of a stop, so every path that stops an instance (a caller naming it, or
+    /// the instance's own operating system shutting itself down) leaves the same record
+    /// behind: `stopping` now, with the clock owing `stopped` one [`TRANSITION_DELAY`] later
+    /// whether or not anybody calls again ([`Self::materialize_due_transitions`]), the
+    /// documented transition reason, and the reason that path records. The counterpart of
+    /// [`Self::begin_instance_termination_for`], and differing from it in nothing but which
+    /// move it makes.
+    ///
+    /// Only an instance that is `pending` or `running` moves: one already `stopping` or
+    /// `stopped` is at or on its way to where the call asks for, and one that is terminating
+    /// or gone has no stop to make — so the second half of the answer is `false` for each of
+    /// them and the record is left exactly as it stands.
+    pub fn begin_instance_stop_for(
+        &mut self,
+        instance_id: &str,
+        at: SystemTime,
+        reason_code: &str,
+        reason_message: &str,
+    ) -> Option<(InstanceStateName, bool)> {
+        let instance = self.instances.get_mut(instance_id)?;
+        let previous = instance.state;
+        if !matches!(
+            previous,
+            InstanceStateName::Pending | InstanceStateName::Running
+        ) {
+            return Some((previous, false));
+        }
+        instance.state = InstanceStateName::Stopping;
+        instance.pending_transition =
+            Some(PendingTransition::starting_now(InstanceStateName::Stopped));
+        instance.state_transition_reason = Some(user_initiated_reason(at));
+        instance.state_reason = Some((reason_code.to_string(), reason_message.to_string()));
+        Some((previous, true))
     }
 
     /// Set the detailed monitoring of the instance `instance_id` names on its way to

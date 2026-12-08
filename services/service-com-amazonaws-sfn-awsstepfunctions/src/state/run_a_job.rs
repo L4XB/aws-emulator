@@ -285,7 +285,16 @@ async fn resolve<Eng: Send + Sync + 'static>(
     // Phase 1, under the lock: read what the continuation needs, and stop if there is
     // nothing left to continue. The lock is RELEASED before the walk, so no other
     // request waits on an interpretation.
-    let Some((definition, input, start_date, machine_arn, context, previous_event_id, entered_at)) = ({
+    let Some((
+        definition,
+        input,
+        start_date,
+        machine_arn,
+        context,
+        previous_event_id,
+        entered_at,
+        outstanding,
+    )) = ({
         let mut store = state.lock();
         store.settle(now);
         let execution = store
@@ -338,6 +347,11 @@ async fn resolve<Eng: Send + Sync + 'static>(
                     &task.state_name,
                     &task.frames,
                 )),
+                // The work this execution has handed over and is still waiting at: the
+                // continuation reaches those concurrent units again and must not hand
+                // their work over a second time ([`asl::OutstandingWork`]). A parked job
+                // is no such task, so none is left out.
+                store.outstanding_work_of(execution_arn, ""),
             )
         })
     }) else {
@@ -350,6 +364,7 @@ async fn resolve<Eng: Send + Sync + 'static>(
         // The concurrent states that state is nested inside, as the parked record
         // kept them: the continuation re-enters them to reach it.
         frames: task.frames.clone(),
+        outstanding,
         outcome,
         entered_event_id: entered_at,
     };
@@ -426,12 +441,14 @@ async fn resolve<Eng: Send + Sync + 'static>(
         let mut store = state.lock();
         store.settle(now);
         let waiting = planned.waiting;
+        let refreshed = planned.refreshed;
         let parked = planned.parked;
         let parked_wait = planned.parked_wait;
         let parked_map_run = planned.parked_map_run;
-        let extra_bytes = waiting
-            .as_ref()
-            .map_or(0, super::PlannedActivityTask::measure)
+        let extra_bytes = super::planned_task_bytes(&waiting)
+            // The frames written over the tasks this continuation re-reports can GROW,
+            // because the concurrent units beside them have produced results since.
+            + store.refreshed_frame_growth(&refreshed)
             + parked.as_ref().map_or(0, super::PlannedJob::measure)
             + parked_wait.as_ref().map_or(0, super::PlannedWait::measure)
             + parked_map_run
@@ -460,10 +477,14 @@ async fn resolve<Eng: Send + Sync + 'static>(
         {
             return;
         }
-        // The continuation reached an activity task, or parked at another job of its own:
-        // each is recorded exactly as the first one was.
-        if let Some(waiting) = waiting {
+        // The continuation reached activity tasks, or parked at another job of its own:
+        // each is recorded exactly as the first one was, and the work this execution had
+        // already handed over that the continuation reached again carries on where it is.
+        for waiting in waiting {
             store.schedule_activity_task(execution_arn, waiting);
+        }
+        for refreshed in refreshed {
+            store.refresh_task_frames(&refreshed.token, refreshed.frames);
         }
         if let Some(parked) = parked {
             store.park_job(execution_arn, parked, &region);

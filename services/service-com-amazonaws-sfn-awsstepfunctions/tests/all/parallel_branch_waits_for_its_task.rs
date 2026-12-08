@@ -183,9 +183,13 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// One execution waits at ONE unit of work whose answer comes from outside it: a second
-/// concurrent suspension in a sibling branch of the same `Parallel` is REFUSED, in either
-/// order, so no record is left naming a branch its own state does not live in.
+/// One execution waits at ONE unit of work PER CONCURRENT UNIT that reached some, and the
+/// run-a-job (`.sync`) pattern is the one that does not join them: that job is polled through
+/// a record of the execution's own, so a branch that starts one while a sibling is already
+/// waiting at work — or reaches an activity task while a sibling's job is parked — is
+/// REFUSED, in either order, and no record is left naming a branch its own state does not
+/// live in. A `Parallel` whose branches each hand over an ACTIVITY task is the case that is
+/// served, which `parallel_branches_hand_over_their_own_work` reads.
 ///
 /// The rows differ along which kind of work suspends FIRST — a `Parallel` whose branch 0
 /// schedules an activity task and whose branch 1 starts a run-a-job (`.sync`) child, and

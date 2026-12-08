@@ -146,10 +146,10 @@ fn first_resumed_step_event_mut(planned: &mut Planned) -> Option<&mut HistoryEve
 /// What one planned run of a definition left for the store to record.
 ///
 /// At most one of `pending`, `waiting` and `parked` is set, with ONE exception: a walk
-/// either reached a terminal outcome the clock owes, stopped at an activity task the
+/// either reached a terminal outcome the clock owes, stopped at the activity tasks the
 /// execution is waiting for, or parked at the job a run-a-job integration started — and
-/// a walk whose concurrent state failed while a task it had already scheduled was
-/// outstanding reports both that outcome and that task, which the clock stops when the
+/// a walk whose concurrent state failed while tasks it had already scheduled were
+/// outstanding reports both that outcome and those tasks, which the clock stops when the
 /// outcome comes due ([`asl::Run::aborted_task`]).
 #[derive(Debug, Clone)]
 pub struct Planned {
@@ -160,9 +160,16 @@ pub struct Planned {
     pub opening: Vec<HistoryEvent>,
     /// The terminal outcome the walk computed, owed to the clock.
     pub pending: Option<PendingOutcome>,
-    /// The activity task the walk suspended on, or the one its concurrent state's
-    /// failure aborted while it was outstanding.
-    pub waiting: Option<PlannedActivityTask>,
+    /// The activity tasks the walk suspended on, or the ones its concurrent state's
+    /// failure aborted while they were outstanding.
+    ///
+    /// ONE per concurrent unit that reached work somebody else answers, because "the
+    /// branches [of a `Parallel`] run concurrently" ([`asl::Run::waiting`]).
+    pub waiting: Vec<PlannedActivityTask>,
+    /// The tasks this execution had ALREADY handed over that the walk reached again,
+    /// with the frames it recomputed for each: the store writes those frames over the
+    /// ones the task carries and changes nothing else about it ([`asl::Run::refreshed`]).
+    pub refreshed: Vec<asl::OutstandingWork>,
     /// The job of a run-a-job integration the walk parked at.
     pub parked: Option<PlannedJob>,
     /// The `Wait` state the walk parked at, with the offset the walk reported turned
@@ -328,6 +335,19 @@ impl PlannedMapRun {
 /// The bytes a run of planned Map Runs retains together.
 pub fn planned_map_run_bytes(planned: &[PlannedMapRun]) -> usize {
     planned.iter().map(PlannedMapRun::measure).sum()
+}
+
+/// The bytes the activity tasks a plan SCHEDULES retain together, so the call that
+/// records them is admitted against its own bytes AND theirs.
+///
+/// A walk can schedule SEVERAL — one per concurrent unit that reached work somebody else
+/// answers ([`Planned::waiting`]). The tasks it only re-reports ([`Planned::refreshed`])
+/// are already in the store and keep every byte of their own record, so what an admission
+/// counts for them is the GROWTH of the frames written over them, which the store reads off
+/// the records it holds
+/// (`ComAmazonawsSfnAwsstepfunctionsState::refreshed_frame_growth`).
+pub fn planned_task_bytes(planned: &[PlannedActivityTask]) -> usize {
+    planned.iter().map(PlannedActivityTask::measure).sum()
 }
 
 /// As [`plan_run`], with the delay after which the outcome settles stated by the
@@ -696,7 +716,8 @@ pub fn plan_task_failure(
             diagnosed_state: None,
             events: vec![ended],
         }),
-        waiting: None,
+        waiting: Vec::new(),
+        refreshed: Vec::new(),
         parked: None,
         parked_wait: None,
         // Nothing was walked here, so no job was started and none abandoned, and no
@@ -765,7 +786,8 @@ pub fn plan_attempt_that_cannot_run(
             diagnosed_state: None,
             events: vec![ended],
         }),
-        waiting: None,
+        waiting: Vec::new(),
+        refreshed: Vec::new(),
         parked: None,
         parked_wait: None,
         // Nothing was walked, so no job was started and none abandoned, and no Map state
@@ -1017,20 +1039,29 @@ fn plan_from_run(
             processor_definition: map_run.processor_definition,
         })
         .collect();
-    // A walk that SUSPENDED computed no outcome: what it produced is the task it is
-    // waiting at, available to a worker once the clock reaches the offset the walk
+    // A walk that SUSPENDED computed no outcome: what it produced is the tasks it is
+    // waiting at, each available to a worker once the clock reaches the offset the walk
     // got to — every `Wait` before the state is still owed, and nothing slept for
     // them. The events of the states it walked are history, so they are recorded now
-    // rather than parked.
-    if let Some(waiting) = run.waiting {
+    // rather than parked. A walk that reached no NEW task but left one it had already
+    // handed over outstanding suspends the same way: the execution is waiting at that
+    // task ([`asl::Run::refreshed`]).
+    if !run.waiting.is_empty() || !run.refreshed.is_empty() {
         let mut history = opened;
         history.extend(events);
-        let scheduled = planned_activity_task(waiting, start, false);
-        record_what_was_scheduled(&mut history, &scheduled);
+        let scheduled: Vec<PlannedActivityTask> = run
+            .waiting
+            .into_iter()
+            .map(|waiting| planned_activity_task(waiting, start, false))
+            .collect();
+        for task in &scheduled {
+            record_what_was_scheduled(&mut history, task);
+        }
         return Planned {
             opening: history,
             pending: None,
-            waiting: Some(scheduled),
+            waiting: scheduled,
+            refreshed: run.refreshed,
             parked: None,
             parked_wait: None,
             parked_map_run: None,
@@ -1049,7 +1080,8 @@ fn plan_from_run(
         return Planned {
             opening: history,
             pending: None,
-            waiting: None,
+            waiting: Vec::new(),
+            refreshed: Vec::new(),
             parked: Some(planned_job(parked, start)),
             parked_wait: None,
             parked_map_run: None,
@@ -1076,7 +1108,8 @@ fn plan_from_run(
         return Planned {
             opening: history,
             pending: None,
-            waiting: None,
+            waiting: Vec::new(),
+            refreshed: Vec::new(),
             parked: None,
             parked_wait: Some(waits),
             parked_map_run: None,
@@ -1097,7 +1130,8 @@ fn plan_from_run(
         return Planned {
             opening: history,
             pending: None,
-            waiting: None,
+            waiting: Vec::new(),
+            refreshed: Vec::new(),
             parked: None,
             parked_wait: None,
             parked_map_run: Some(PlannedMapRunPark {
@@ -1110,17 +1144,21 @@ fn plan_from_run(
             stopped_at,
         };
     }
-    // The task a sibling unit's failure ABORTED was already queued under its activity,
+    // Every task a sibling unit's failure ABORTED was already queued under its activity,
     // so it is recorded beside the outcome the clock owes: a worker polling that
     // activity is handed it until the outcome comes due, when the task goes with the
     // execution it belonged to.
     let mut events = events;
     let mut opening = opened;
-    let aborted = run
+    let aborted: Vec<PlannedActivityTask> = run
         .aborted_task
-        .map(|task| planned_activity_task(task, start, true));
-    if let Some(aborted) = &aborted {
-        record_what_was_scheduled(&mut events, aborted);
+        .into_iter()
+        .map(|task| planned_activity_task(task, start, true))
+        .collect();
+    if !aborted.is_empty() {
+        for aborted in &aborted {
+            record_what_was_scheduled(&mut events, aborted);
+        }
         // The events of the states this walk ALREADY RAN have happened, so they are
         // recorded now rather than left owed, exactly as a walk that suspended at a task
         // records them ([`Planned::opening`]). That is what makes the ids they carry
@@ -1151,6 +1189,10 @@ fn plan_from_run(
             events,
         }),
         waiting: aborted,
+        // A walk that reached an OUTCOME is waiting at nothing it had handed over
+        // before: a task of a concurrent unit the failure stopped goes with the
+        // execution when that outcome comes due, so its frames are not written again.
+        refreshed: Vec::new(),
         parked: None,
         parked_wait: None,
         parked_map_run: None,
@@ -1196,11 +1238,15 @@ fn record_what_was_scheduled(events: &mut [HistoryEvent], scheduled: &PlannedAct
     let Some(activity_arn) = scheduled.activity_arn.clone() else {
         return;
     };
-    let Some(event) = events
-        .iter_mut()
-        .rev()
-        .find(|event| event.event_type == EVENT_ACTIVITY_SCHEDULED)
-    else {
+    // The event of the STATE that scheduled THIS task, and one no earlier task of the
+    // same state has already been reported through: a `Parallel` whose branches each
+    // entered a `Task` state scheduled one task per branch, so this walk recorded one
+    // such event per task and each reports its own ([`asl::Run::waiting`]).
+    let Some(event) = events.iter_mut().rev().find(|event| {
+        event.event_type == EVENT_ACTIVITY_SCHEDULED
+            && event.state_name.as_deref() == Some(scheduled.state_name.as_str())
+            && event.details.resource.is_none()
+    }) else {
         return;
     };
     event.details = EventDetails {

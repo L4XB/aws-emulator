@@ -301,6 +301,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The concurrent states that state is nested inside, which the walk that
             // continues the execution re-enters to reach it.
             let frames = task.frames.clone();
+            // And the OTHER work this execution has handed over and is still waiting at:
+            // the walk that continues it reaches those concurrent units again and must
+            // not hand their work over a second time
+            // ([`crate::state::asl::OutstandingWork`]).
+            let outstanding = store.outstanding_work_of(&execution_arn, &input.task_token);
             // The activity this task is queued under can be DELETED while the task is
             // outstanding, which leaves the task with no activity to be answered for:
             // the modelled `TaskDoesNotExist`, whose own documentation is "the
@@ -474,6 +479,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     also_answers: &[],
                     retries_taken,
                     frames,
+                    outstanding,
                 },
             )
         };
@@ -550,12 +556,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             store.settle(now);
             let waiting = planned.waiting;
+            let refreshed = planned.refreshed;
             let parked = planned.parked;
             let parked_wait = planned.parked_wait;
             let parked_map_run = planned.parked_map_run;
-            let task_bytes = waiting
-                .as_ref()
-                .map_or(0, crate::state::PlannedActivityTask::measure)
+            let task_bytes = crate::state::planned_task_bytes(&waiting)
+                // The frames written over the tasks this continuation re-reports can GROW,
+                // because the concurrent units beside them have produced results since.
+                + store.refreshed_frame_growth(&refreshed)
                 + parked.as_ref().map_or(0, crate::state::PlannedJob::measure)
                 + parked_wait
                     .as_ref()
@@ -577,8 +585,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The continuation is waiting again: the state's `Retry` made its
                     // integration call for the next attempt, which handed out a token
                     // of its own, or a state after a `Catch` scheduled an activity task.
-                    if let Some(waiting) = waiting {
+                    for waiting in waiting {
                         store.schedule_activity_task(&execution_arn, waiting);
+                    }
+                    // And the work this execution had already handed over that the
+                    // continuation reached again carries on where it is, with the frames
+                    // this walk recomputed for it.
+                    for refreshed in refreshed {
+                        store.refresh_task_frames(&refreshed.token, refreshed.frames);
                     }
                     store.append_map_runs(&execution_arn, &machine_arn, map_runs);
                     let watching = parked.is_some();

@@ -1510,20 +1510,22 @@ impl Interpreter<'_> {
             ))
             .at(at));
         }
-        // One execution waits at ONE unit of work whose answer comes from outside it:
-        // the record that holds it names the state it belongs to, and the answer that
-        // resolves it resumes that one state. So a second concurrent suspension — a
-        // sibling branch of the same `Parallel` reaching a task or a job of its own — is
-        // not scheduled either. The same question the run-a-job path and the callback
-        // path ask ([`Interpreter::suspended_in_a_branch`]). A child workflow execution
-        // of a Distributed Map waits at a task of ITS OWN, which is not this execution
-        // waiting at one, so the question is not asked of it: each child is one execution
-        // and each of them waits at one task.
-        if !self.suspends_a_child() && self.suspended_in_a_branch() {
+        // One execution waits at ONE unit of work PER CONCURRENT UNIT that reached some:
+        // "the branches [of a `Parallel`] run concurrently", so a branch that enters this
+        // state schedules its task whatever a sibling branch is doing, and a worker
+        // polling that activity is handed it ([`Interpreter::run_branches`]). What is
+        // bounded is how many of them one execution may hold at once
+        // ([`MAX_OUTSTANDING_WORK`]), because the branch counts of nested `Parallel`
+        // states multiply. A walk already PARKED at a run-a-job job is the one
+        // combination left out: that job is polled through a record of the execution's
+        // own, which holds one.
+        if !self.suspends_a_child()
+            && (self.parked.is_some()
+                || self.waiting.len() + self.refreshed.len() >= MAX_OUTSTANDING_WORK)
+        {
             return Err(runtime(format!(
-                "state '{name}' schedules a second activity task while this execution is \
-                 already waiting at one, which this emulator does not wait at, so nothing was \
-                 run for it"
+                "state '{name}' schedules an activity task while this execution is already \
+                 waiting at work this emulator cannot hold beside it, so nothing was run for it"
             ))
             .at(at));
         }
@@ -1696,7 +1698,7 @@ impl Interpreter<'_> {
                             }
                         };
                         self.push(super::super::EVENT_ACTIVITY_SCHEDULED, name, next);
-                        self.waiting = Some(ScheduledActivity {
+                        self.waiting.push(ScheduledActivity {
                             activity_arn: Some(resource.to_string()),
                             token: None,
                             state_name: name.to_string(),
@@ -1766,7 +1768,7 @@ impl Interpreter<'_> {
         // other task.
         match self.suspends_a_child() {
             true => self.suspended_item = Some(scheduled),
-            false => self.waiting = Some(scheduled),
+            false => self.waiting.push(scheduled),
         }
         Ok(StateStep {
             value: input,
@@ -3029,17 +3031,23 @@ impl Interpreter<'_> {
                 at,
             ));
         }
-        // And one execution waits at ONE such unit of work, so a second concurrent
-        // suspension — a sibling branch of the same `Parallel` reaching a task or a job of
-        // its own — hands out no token either.
-        if call.callback && self.suspended_in_a_branch() {
+        // And one execution waits at ONE such unit of work PER CONCURRENT UNIT that
+        // reached some, exactly as an activity's task is ([`activity_task_state`]): a
+        // sibling branch of the same `Parallel` is handed a token of its own, up to how
+        // many of them one execution may hold at once ([`MAX_OUTSTANDING_WORK`]). A walk
+        // already PARKED at a run-a-job job is the combination left out, because that job
+        // is polled through a record of the execution's own.
+        if call.callback
+            && (self.parked.is_some()
+                || self.waiting.len() + self.refreshed.len() >= MAX_OUTSTANDING_WORK)
+        {
             return Err(self.task_fault(
                 name,
                 &work,
                 runtime(format!(
-                    "state '{name}' waits for a second task token while this execution is \
-                     already waiting at one, which this emulator does not wait at, so nothing \
-                     was run for it"
+                    "state '{name}' waits for a task token while this execution is already \
+                     waiting at work this emulator cannot hold beside it, so nothing was \
+                     run for it"
                 )),
                 at,
             ));
@@ -3065,6 +3073,10 @@ impl Interpreter<'_> {
             .as_ref()
             .filter(|reply| reply.state_name == name)
             .map(|reply| reply.retries_taken.clone());
+        // What this walk had handed over BEFORE this state, so what decides whether THIS
+        // state suspended is what it added ([`Interpreter::suspended_since`]): a sibling
+        // branch of an enclosing `Parallel` can already be waiting at work of its own.
+        let handed_over = self.handed_over();
         let (outcome, end) = self.with_retries(state, at, &mut |me, at| {
             // A `SendTask*` has ANSWERED the callback this state's call carried: that
             // answer is this attempt's outcome, so the call is not made a second time
@@ -3502,7 +3514,7 @@ impl Interpreter<'_> {
                                 // token, and the task the store records for it is
                                 // what a later `SendTask*` answers.
                                 None => {
-                                    me.waiting = Some(ScheduledActivity {
+                                    me.waiting.push(ScheduledActivity {
                                         // A callback task belongs to no activity: no
                                         // poll claims it, and what answers it is the
                                         // token the call just carried.
@@ -3560,7 +3572,7 @@ impl Interpreter<'_> {
             // yet, so the walk stops here and the execution waits for the answer. The
             // document the record carries is the one that call answered, which is what
             // the submission event reports.
-            Ok(submitted) if self.parked.is_some() || self.waiting.is_some() => Ok(StateStep {
+            Ok(submitted) if self.suspended_since(handed_over) => Ok(StateStep {
                 value: submitted,
                 at: end,
                 next: Next::Suspended,

@@ -22,7 +22,72 @@ impl Interpreter<'_> {
     /// way: a branch that suspended leaves the state with no result, and the frame the
     /// suspension records is what the continuation re-enters the state through.
     pub(super) fn suspended_in_a_branch(&self) -> bool {
-        self.parked.is_some() || self.waiting.is_some()
+        self.parked.is_some() || !self.waiting.is_empty() || !self.refreshed.is_empty()
+    }
+
+    /// What this walk has handed over so far, as a baseline a later
+    /// [`Interpreter::suspended_since`] is read against.
+    ///
+    /// An execution waits at ONE unit of work per concurrent unit that reached some, so
+    /// the question "did THIS state suspend" is about what the state itself added: a
+    /// `Parallel` whose first branch is still waiting at a task does not make the second
+    /// branch's completed `Task` state a suspended one.
+    pub(super) fn handed_over(&self) -> (usize, usize, bool) {
+        (
+            self.waiting.len(),
+            self.refreshed.len(),
+            self.parked.is_some(),
+        )
+    }
+
+    /// Whether this walk has suspended at work handed over SINCE `baseline`
+    /// ([`Interpreter::handed_over`]).
+    pub(super) fn suspended_since(&self, baseline: (usize, usize, bool)) -> bool {
+        let (waiting, refreshed, parked) = baseline;
+        self.waiting.len() > waiting
+            || self.refreshed.len() > refreshed
+            || (!parked && self.parked.is_some())
+    }
+
+    /// The work this execution has already handed over that sits inside `branch` of the
+    /// `Parallel` state `state_name`, which the walk is about to consider entering.
+    ///
+    /// A walk that continues an execution REPLAYS its definition, so it reaches the
+    /// concurrent units whose work is still outstanding: such a unit is not run again and
+    /// its work is not handed over twice, so this is what the walk reports in its place.
+    /// The frames each outstanding record carries name the branch it is in at every level
+    /// ([`ParkedFrame`]), so what is matched is the whole path to this branch — the units
+    /// the walk is already inside ([`Interpreter::inside`]) and then this one — which is
+    /// what tells two `Parallel` states of the same name in different branches apart.
+    ///
+    /// Each record answers with the frames INSIDE this branch alone: the frame for this
+    /// level is the one this state contributes as the walk leaves it, built from what its
+    /// branches have produced BY NOW.
+    pub(super) fn outstanding_in_branch(
+        &self,
+        state_name: &str,
+        branch: usize,
+    ) -> Vec<OutstandingWork> {
+        let depth = self.inside.len();
+        self.outstanding
+            .iter()
+            .filter(|work| {
+                work.frames.len() > depth
+                    && work
+                        .frames
+                        .iter()
+                        .zip(self.inside.iter())
+                        .all(|(frame, (name, index))| {
+                            frame.state_name == *name && frame.branch == *index
+                        })
+                    && work.frames[depth].state_name == state_name
+                    && work.frames[depth].branch == branch
+            })
+            .map(|work| OutstandingWork {
+                token: work.token.clone(),
+                frames: work.frames[depth + 1..].to_vec(),
+            })
+            .collect()
     }
 
     // -----------------------------------------------------------------------
@@ -78,6 +143,10 @@ impl Interpreter<'_> {
             Some(frame) if frame.state_name == name => Some(self.resume_frames.remove(0)),
             _ => None,
         };
+        // What this walk had handed over BEFORE this state: a branch of a `Parallel`
+        // enclosing this one can already be waiting at work of its own, which is no
+        // suspension of THIS state ([`Interpreter::suspended_since`]).
+        let handed_over = self.handed_over();
         let (outcome, end) = self.with_retries(state, at, &mut |me, at| {
             // "Parameters ... The effective input each branch receives" —
             // `Arguments` in JSONata. The branches are handed that document, so it is
@@ -98,7 +167,7 @@ impl Interpreter<'_> {
             // A branch that SUSPENDED leaves the state with no outcome at all, so the
             // state records neither of the events an outcome is reported by: what
             // happens next is the job finishing, or the task being answered.
-            if me.suspended_in_a_branch() {
+            if me.suspended_since(handed_over) {
                 return (outcome, end);
             }
             // An attempt that SUCCEEDED is the state's outcome, so it records the event
@@ -119,7 +188,7 @@ impl Interpreter<'_> {
             .as_ref()
             .err()
             .is_some_and(|failure| !failure.is_payload_quota_breach())
-            && !self.suspended_in_a_branch()
+            && !self.suspended_since(handed_over)
         {
             self.push(super::super::EVENT_PARALLEL_STATE_FAILED, name, end);
         }
@@ -128,7 +197,7 @@ impl Interpreter<'_> {
             // over — the job a run-a-job task started, or the task a worker or a token
             // answers: the walk stops here and the execution waits for it, exactly as it
             // does for a task at the top level of the definition.
-            Ok(value) if self.suspended_in_a_branch() => Ok(StateStep {
+            Ok(value) if self.suspended_since(handed_over) => Ok(StateStep {
                 value,
                 at: end,
                 next: Next::Suspended,
@@ -179,11 +248,19 @@ impl Interpreter<'_> {
     /// list does not decide the outcome; this walk runs them one after another, in the
     /// order the definition lists them.
     ///
-    /// One branch may SUSPEND, at the job a run-a-job task of it started: the state
-    /// has no result then, so the walk reports the suspension by way of
-    /// [`Interpreter::parked`] and records the frame that lets the continuation
-    /// re-enter this state ([`ParkedFrame`]). `resume` is that frame, for the walk
-    /// that is continuing: the branches it names as finished are not walked again.
+    /// Branches may SUSPEND, each at the work one of its own states handed over: the
+    /// state has no result then, so the walk reports every such suspension by way of
+    /// [`Interpreter::waiting`] or [`Interpreter::parked`] and records, on each of them,
+    /// the frame that lets the continuation re-enter this state ([`ParkedFrame`]). "The
+    /// branches run concurrently", so EVERY branch that reaches work somebody else
+    /// answers hands that work over — a worker polling the activity of one branch's `Task`
+    /// state is handed its task whatever the other branches are doing — and the state has
+    /// a result only once every one of them has been answered.
+    ///
+    /// `resume` is this state's frame, for the walk that is continuing: the branches it
+    /// names as finished are not walked again, and neither is a branch whose own work this
+    /// execution is still waiting at ([`Interpreter::outstanding_in_branch`]) — what the
+    /// walk reports for that branch is the work the store already holds.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_branches(
         &mut self,
@@ -218,7 +295,19 @@ impl Interpreter<'_> {
         // state's failure aborted can be cut back to the instant it failed.
         let mut units: Vec<Unit> = Vec::with_capacity(count);
         let mut failed: Option<(Failure, Duration)> = None;
-        let mut suspended: Option<usize> = None;
+        // Which branch each suspension THIS state's branches produced belongs to, as a
+        // span of each of the two lists the walk reports them through: the frame this
+        // state contributes names the branch the record is in, so the records of two
+        // branches that both suspended get two different frames.
+        let mut suspended: Vec<(usize, std::ops::Range<usize>, std::ops::Range<usize>)> =
+            Vec::new();
+        // And which branch PARKED at a job, for the one record a walk parks at.
+        let mut parked_branch: Option<usize> = None;
+        let parked_before = self.parked.is_some();
+        // Where this state's own suspensions begin, so what a failure of it aborts is its
+        // own branches' work and never an enclosing state's.
+        let waiting_before = self.waiting.len();
+        let refreshed_before = self.refreshed.len();
         // What stops the branches still to be walked, for the branches of a state
         // ENCLOSING this one that has already failed: this state's own branches are
         // stopped by its own failure below, and the enclosing bound is put back once
@@ -235,12 +324,44 @@ impl Interpreter<'_> {
                 .as_ref()
                 .filter(|frame| frame.branch == index)
                 .and_then(|_| self.resume_entry());
+            // A branch whose own work this execution is STILL waiting at is not walked
+            // again: it did not get past the state that handed that work over, so
+            // nothing of it has happened since and none of its events is recorded a
+            // second time. What the walk reports for it is the work the store already
+            // holds, with the frame this state is about to contribute
+            // ([`OutstandingWork`]).
+            let outstanding = match resumed.is_some() {
+                true => Vec::new(),
+                false => self.outstanding_in_branch(state_name, index),
+            };
+            if !outstanding.is_empty() {
+                let from = self.refreshed.len();
+                self.refreshed.extend(outstanding);
+                suspended.push((index, 0..0, from..self.refreshed.len()));
+                continue;
+            }
             let (start_state, branch_input) = match resumed {
                 Some((state, state_input)) => (state, state_input),
                 None => ((*start_at).to_string(), input.clone()),
             };
             let from = self.steps.len();
             let map_runs_from = self.map_runs.len();
+            let waiting_from = self.waiting.len();
+            let refreshed_from = self.refreshed.len();
+            // Which concurrent unit the walk is inside while this branch runs, so work
+            // the branch hands over can be told from a sibling's
+            // ([`Interpreter::inside`]).
+            self.inside.push((state_name.to_string(), index));
+            // A branch may itself declare `Parallel` states, so this re-enters the walk one
+            // level deeper. Two bounds of the walk itself dominate that nesting and the
+            // PRODUCT the levels multiply, so neither is counted again here: the walk refuses
+            // a definition nesting past [`MAX_NESTING_DEPTH`] levels
+            // ([`Interpreter::too_deeply_nested`], checked by `nested_walk` before it
+            // descends), and every transition any level makes charges the interpretation's
+            // own allowance ([`MAX_INTERPRET_WORK`], spent per transition in
+            // [`Interpreter::walk_one`]) — which is what bounds how many transitions ONE
+            // interpretation makes however cheap each of them is, and so what a product of
+            // branch counts can ask for.
             let branch = self.nested_walk(
                 states,
                 &start_state,
@@ -249,15 +370,26 @@ impl Interpreter<'_> {
                 &Scope::default(),
                 false,
             );
+            self.inside.pop();
+            let handed_over = (
+                waiting_from..self.waiting.len(),
+                refreshed_from..self.refreshed.len(),
+            );
+            if !handed_over.0.is_empty() || !handed_over.1.is_empty() {
+                suspended.push((index, handed_over.0, handed_over.1));
+            }
+            if parked_branch.is_none() && !parked_before && self.parked.is_some() {
+                parked_branch = Some(index);
+            }
             units.push(Unit {
                 steps: (from..self.steps.len()).collect(),
                 map_runs_from,
             });
             if branch.suspended {
-                // The branch is parked at a job: it has produced nothing yet, and the
-                // state cannot have a result until it does.
+                // The branch is waiting at the work one of its states handed over: it
+                // has produced nothing yet, and the state cannot have a result until
+                // every branch has.
                 end = end.max(branch.end);
-                suspended = Some(index);
                 continue;
             }
             match branch.outcome {
@@ -323,6 +455,10 @@ impl Interpreter<'_> {
                 self.abandoned.push(parked);
             }
             self.abort_units(when, &units, Some(&mut failure));
+            // Nor is a task of a sibling branch this execution was ALREADY waiting at
+            // reported again: the execution's own outcome is the failure this state
+            // computed, and every task of it goes when that outcome comes due.
+            self.refreshed.truncate(refreshed_before);
             // A task a sibling branch had already SCHEDULED is work this execution
             // really handed over: it is queued under its activity from the instant the
             // state was entered, so a worker polling that activity is handed it. The
@@ -330,39 +466,56 @@ impl Interpreter<'_> {
             // somebody else is holding takes a span ([`super::HANDOVER_STOP_DELAY`]) —
             // so the state's failure is dated at the instant that work was stopped, and
             // the task stays claimable until then.
-            let Some(aborted) = self.waiting.take() else {
+            let aborted: Vec<ScheduledActivity> = self.waiting.drain(waiting_before..).collect();
+            if aborted.is_empty() {
                 return (Err(failure), when);
-            };
-            let stopped = when.max(
-                aborted
-                    .at
-                    .saturating_add(super::super::HANDOVER_STOP_DELAY),
-            );
-            if let Some(event_type) = aborted_event(TASK_STATE_TYPE) {
-                self.push(event_type, &aborted.state_name, stopped);
             }
-            self.aborted_task = Some(aborted);
+            let mut stopped = when;
+            for aborted in &aborted {
+                stopped = stopped.max(
+                    aborted
+                        .at
+                        .saturating_add(super::super::HANDOVER_STOP_DELAY),
+                );
+            }
+            if let Some(event_type) = aborted_event(TASK_STATE_TYPE) {
+                for aborted in &aborted {
+                    self.push(event_type, &aborted.state_name, stopped);
+                }
+            }
+            self.aborted_task.extend(aborted);
             return (Err(failure), stopped);
         }
-        if let Some(branch) = suspended {
-            // The frame this state contributes to the suspended record: which branch is
-            // waiting, and what the others produced, so the continuation re-enters
-            // this state without re-running any of them. One of the two records is set
-            // — a job the branch parked at, or a task it is waiting at — and the frame
-            // is the same either way.
-            let frame = ParkedFrame {
+        if !suspended.is_empty() || parked_branch.is_some() {
+            // The frame this state contributes to each suspended record: which branch
+            // the record is in, and what the others produced, so the continuation
+            // re-enters this state without re-running any of them. The frame is the
+            // same shape whichever record carries it — a job a branch parked at, a task
+            // a branch is waiting at, or a task a branch was ALREADY waiting at.
+            let frame = |branch: usize| ParkedFrame {
                 state_name: state_name.to_string(),
                 state_input: state_input.clone(),
                 branch,
-                done,
+                done: done.clone(),
             };
-            if let Some(parked) = self.parked.as_mut() {
-                parked.frames.insert(0, frame.clone());
+            for (branch, waiting, refreshed) in suspended {
+                for slot in waiting {
+                    if let Some(record) = self.waiting.get_mut(slot) {
+                        record.frames.insert(0, frame(branch));
+                    }
+                }
+                for slot in refreshed {
+                    if let Some(record) = self.refreshed.get_mut(slot) {
+                        record.frames.insert(0, frame(branch));
+                    }
+                }
             }
-            if let Some(waiting) = self.waiting.as_mut() {
-                waiting.frames.insert(0, frame);
+            if let Some(branch) = parked_branch {
+                if let Some(parked) = self.parked.as_mut() {
+                    parked.frames.insert(0, frame(branch));
+                }
             }
-            // The state has no result: `parallel_state` reads the suspended record and
+            // The state has no result: `parallel_state` reads the suspended records and
             // suspends there, so this value is never placed.
             return (Ok(Value::Null), end);
         }

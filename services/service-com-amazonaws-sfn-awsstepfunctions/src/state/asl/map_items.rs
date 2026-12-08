@@ -982,7 +982,8 @@ impl Interpreter<'_> {
             && self.continued_entry.is_none()
             && self.resume_frames.is_empty()
             && !self.skipping_entry
-            && self.waiting.is_none()
+            && self.waiting.is_empty()
+            && self.refreshed.is_empty()
             && self.parked.is_none()
     }
 

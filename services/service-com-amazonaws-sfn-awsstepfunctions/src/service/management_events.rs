@@ -16,7 +16,9 @@
 //! * the Region and the account the call was served for;
 //! * the session a call's temporary credential belongs to, so a call made with a role
 //!   session is attributed to that session and to the role that issued it;
-//! * the members whose values its records WITHHOLD ([`SENSITIVE_MEMBERS`]); and
+//! * the members whose values its records WITHHOLD ([`SENSITIVE_MEMBERS`]), and the one
+//!   record that reports what the call answered rather than withholding it
+//!   ([`POLLED_WITHHELD_MEMBERS`]); and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
 //!   off a request, so it is stated per operation in [`audited_table`].
 //!
@@ -42,6 +44,7 @@ use std::sync::Arc;
 use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{
     AuditedResource, ManagementEventLog, RecordedSession, ServedApiCall, SessionAuditDirectory,
+    WithheldFromRecord,
 };
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
@@ -204,7 +207,53 @@ impl<Eng: Send + Sync + 'static> AuditedService for StepFunctionsAudit<Eng> {
     fn sensitive_members(&self) -> &'static [&'static str] {
         SENSITIVE_MEMBERS
     }
+
+    fn withheld_from(&self, operation: &str) -> WithheldFromRecord<'static> {
+        WithheldFromRecord {
+            redacted: match operation {
+                // The token a WORKER'S POLL was answered with is the one value of this set
+                // a record reports: it names the task the poll handed that worker, which is
+                // what a reader of the trail correlates the record with, and it is the
+                // operation's own answer rather than anything a caller sent. Every other
+                // call carrying a `taskToken` carries one it was GIVEN — a `SendTask*`
+                // settles the task the token identifies — and withholds it.
+                //
+                // Which members a record withholds is CloudTrail's own per API and not the
+                // model's `@sensitive` set ([`AuditedService::withheld_from`]): this
+                // operation's OTHER sensitive member, the work the worker was handed, is
+                // withheld here exactly as it is everywhere else.
+                POLL_OPERATION => POLLED_WITHHELD_MEMBERS,
+                _ => SENSITIVE_MEMBERS,
+            },
+            omitted: self.omitted_members(),
+            redacted_as: None,
+        }
+    }
+
+    fn records_data_event_answer(&self, operation: &str) -> bool {
+        // A worker's poll answers the TOKEN that identifies the task it was handed, which
+        // is what the record reports ([`Self::withheld_from`]); this service's synchronous
+        // data plane answers the run's own output, which is the state machine's contents
+        // and is recorded nowhere.
+        operation == POLL_OPERATION
+    }
 }
+
+/// The operation whose record reports what it answered: "used by workers to retrieve a task
+/// (with the specified activity ARN) which has been scheduled for execution by a running
+/// state machine".
+const POLL_OPERATION: &str = "GetActivityTask";
+
+/// What a WORKER'S POLL's record withholds: the work that worker was handed, and nothing
+/// else — the `taskToken` its own answer carries is what the record REPORTS.
+///
+/// Stated in full rather than derived from the set above, because this operation's whole
+/// surface is four members: `activityArn` and `workerName` in the request, `taskToken` and
+/// `input` in the answer, of which the model marks `input` and `taskToken` `@sensitive`
+/// (`smithy_query(query="operation",operation="GetActivityTask",model_path="services/service-com-amazonaws-sfn-awsstepfunctions/smithy-model/com-amazonaws-sfn-awsstepfunctions.json")`).
+/// So this is that set with the one member the record reports taken out, and a member name
+/// this operation does not carry would say nothing here.
+const POLLED_WITHHELD_MEMBERS: &[&str] = &["input"];
 
 /// The account's management-event log in the shared engine.
 ///

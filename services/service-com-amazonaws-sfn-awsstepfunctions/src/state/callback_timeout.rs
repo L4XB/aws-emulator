@@ -154,6 +154,10 @@ struct Facts {
     /// The id of the event that history holds the ENTRY of the waiting state at, which
     /// the continuation does not record again.
     entered_event_id: Option<i64>,
+    /// The OTHER work this execution has handed over and is still waiting at, which the
+    /// continuation reports again instead of handing over twice
+    /// ([`asl::OutstandingWork`]).
+    outstanding: Vec<asl::OutstandingWork>,
 }
 
 impl Facts {
@@ -202,6 +206,7 @@ impl Facts {
             // ([`asl::job_entry_state`]).
             entered_event_id: execution
                 .entered_event_id(asl::job_entry_state(&task.state_name, &task.frames)),
+            outstanding: store.outstanding_work_of(&task.execution_arn, &task.token),
         })
     }
 }
@@ -228,6 +233,7 @@ async fn continue_one<Eng: Send + Sync + 'static>(
         context,
         previous_event_id,
         entered_event_id,
+        outstanding,
     } = facts;
     let execution_arn = task.execution_arn.clone();
     let reply = asl::CallbackReply {
@@ -250,6 +256,7 @@ async fn continue_one<Eng: Send + Sync + 'static>(
         // The concurrent states that state is nested inside, which this continuation
         // re-enters to reach it.
         frames: task.frames.clone(),
+        outstanding,
         entered_event_id,
     };
 
@@ -319,11 +326,15 @@ async fn continue_one<Eng: Send + Sync + 'static>(
     let (parked_a_job, held_at, suspended_at) = {
         let mut store = state.lock();
         let waiting = planned.waiting;
+        let refreshed = planned.refreshed;
         let parked = planned.parked;
         let parked_wait = planned.parked_wait;
         let parked_map_run = planned.parked_map_run;
         let map_runs = planned.map_runs;
-        let extra_bytes = waiting.as_ref().map_or(0, super::PlannedActivityTask::measure)
+        let extra_bytes = super::planned_task_bytes(&waiting)
+            // The frames written over the tasks this continuation re-reports can GROW,
+            // because the concurrent units beside them have produced results since.
+            + store.refreshed_frame_growth(&refreshed)
             + parked.as_ref().map_or(0, super::PlannedJob::measure)
             + parked_wait.as_ref().map_or(0, super::PlannedWait::measure)
             + parked_map_run
@@ -345,9 +356,14 @@ async fn continue_one<Eng: Send + Sync + 'static>(
         // The continuation is waiting again — the state's `Retry` made its call for the
         // next attempt, which handed out a token of its own, or a state after a `Catch`
         // scheduled an activity task — or it parked at a job: each is recorded exactly as
-        // the first one was.
-        if let Some(waiting) = waiting {
+        // the first one was. The work this execution had already handed over that the
+        // continuation reached again carries on where it is, with the frames this walk
+        // recomputed for it.
+        for waiting in waiting {
             store.schedule_activity_task(&execution_arn, waiting);
+        }
+        for refreshed in refreshed {
+            store.refresh_task_frames(&refreshed.token, refreshed.frames);
         }
         let parked_a_job = parked.is_some();
         if let Some(parked) = parked {

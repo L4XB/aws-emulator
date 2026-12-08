@@ -178,7 +178,7 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         // same seam an execution's is, by whatever the operation handed this walk
         // ([`StateTest::tasks`]), and a mocked state's work is the mock instead.
         tasks: test.tasks,
-        waiting: None,
+        waiting: Vec::new(),
         parked: None,
         // `TestState` tests ONE state and reports what it computed in the call that
         // asked, so a `Wait` state under test waits for nothing here: there is no
@@ -195,7 +195,12 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         // park inside, no job of its own to abandon and no sibling branch whose
         // failure could stop it.
         abandoned: Vec::new(),
-        aborted_task: None,
+        aborted_task: Vec::new(),
+        // It continues no execution either, so it reaches no work an execution had
+        // already handed over and is inside no concurrent unit.
+        refreshed: Vec::new(),
+        outstanding: Vec::new(),
+        inside: Vec::new(),
         cancel_after: None,
         resume_frames: Vec::new(),
         map_depth: 0,

@@ -377,6 +377,84 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         self.activity_tasks.insert(token, task);
     }
 
+    /// Write `frames` over the ones the task `token` names carries, and report whether
+    /// the store held one.
+    ///
+    /// The ONE thing a walk that reached an outstanding task again changes about it: the
+    /// task itself is left exactly as it stands — the worker that claimed it keeps it,
+    /// its `available_at` stands and its own bounds go on running — and what is written
+    /// is the record the NEXT answer to it replays from, because the concurrent units
+    /// beside it have produced results since ([`asl::OutstandingWork`]).
+    ///
+    /// The frames are a caller's documents, so what the record retains moves with them,
+    /// exactly as it does when the task is first queued.
+    pub fn refresh_task_frames(&mut self, token: &str, frames: Vec<asl::ParkedFrame>) -> bool {
+        let Some(task) = self.activity_tasks.get_mut(token) else {
+            return false;
+        };
+        let before = task.retained_bytes;
+        task.frames = frames;
+        task.retained_bytes = task.measure();
+        let after = task.retained_bytes;
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add(after)
+            .saturating_sub(before);
+        true
+    }
+
+    /// The bytes the frames `planned` would ADD to the tasks it re-reports, which is what
+    /// the call recording a continuation admits for them.
+    ///
+    /// A re-reported task retains what it already did ([`Self::refresh_task_frames`] writes
+    /// nothing else), so what can GROW is its frames: each one carries what the concurrent
+    /// units BESIDE that task produced ([`asl::ParkedFrame::done`]), so a unit that finished
+    /// since the task was queued adds its result to every record that replays through the
+    /// state it is in. A token the store no longer holds is written nowhere and adds nothing,
+    /// and frames that shrank add nothing either.
+    pub fn refreshed_frame_growth(&self, planned: &[asl::OutstandingWork]) -> usize {
+        planned
+            .iter()
+            .filter_map(|work| {
+                let task = self.activity_tasks.get(&work.token)?;
+                Some(
+                    super::frames_bytes(&work.frames)
+                        .saturating_sub(super::frames_bytes(&task.frames)),
+                )
+            })
+            .sum()
+    }
+
+    /// The work the execution `execution_arn` has handed over and is still waiting at,
+    /// other than the task `answered` names, for the walk that continues it.
+    ///
+    /// "The branches [of a `Parallel`] run concurrently", so an execution can be waiting
+    /// at several tasks at once. A continuation REPLAYS the definition, so it reaches the
+    /// concurrent units those tasks belong to: this is what tells it which of them it must
+    /// not run — and must not hand work over for — a second time
+    /// ([`asl::OutstandingWork`]). The task being answered is left out, because that one
+    /// IS what the walk continues from.
+    ///
+    /// Read in the order the tokens sort, so one continuation of one execution answers the
+    /// same whichever order the store happens to hold its tasks in.
+    pub fn outstanding_work_of(
+        &self,
+        execution_arn: &str,
+        answered: &str,
+    ) -> Vec<asl::OutstandingWork> {
+        let mut outstanding: Vec<asl::OutstandingWork> = self
+            .activity_tasks
+            .values()
+            .filter(|task| task.execution_arn == execution_arn && task.token != answered)
+            .map(|task| asl::OutstandingWork {
+                token: task.token.clone(),
+                frames: task.frames.clone(),
+            })
+            .collect();
+        outstanding.sort_by(|one, other| one.token.cmp(&other.token));
+        outstanding
+    }
+
     /// Hand the longest-waiting available task of `activity_arn` to a worker, and
     /// report the task as it now stands — or `None` when the activity has none to
     /// hand out.

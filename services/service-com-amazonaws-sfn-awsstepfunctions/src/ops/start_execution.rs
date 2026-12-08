@@ -708,9 +708,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let parked = planned.parked;
             let parked_wait = planned.parked_wait;
             let parked_map_run = planned.parked_map_run;
-            let task_bytes = waiting
-                .as_ref()
-                .map_or(0, crate::state::PlannedActivityTask::measure)
+            let task_bytes = crate::state::planned_task_bytes(&waiting)
                 + parked.as_ref().map_or(0, crate::state::PlannedJob::measure)
                 + parked_wait
                     .as_ref()
@@ -736,10 +734,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `ListMapRuns` reports for this execution and `DescribeMapRun` by its own
             // ARN.
             store.record_map_runs(&arn, &machine_arn, planned.map_runs);
-            // The walk reached an activity task: it is queued under its activity's ARN
+            // The walk reached activity tasks: each is queued under its activity's ARN
             // for a worker to claim with `GetActivityTask`, and the execution waits at
-            // that state until one answers it.
-            if let Some(waiting) = waiting {
+            // the state that scheduled it until one answers it. There is one per
+            // concurrent unit that reached such work, because "the branches [of a
+            // `Parallel`] run concurrently".
+            for waiting in waiting {
                 store.schedule_activity_task(&arn, waiting);
             }
             // The walk PARKED at the job a run-a-job (`.sync`) task started: the task

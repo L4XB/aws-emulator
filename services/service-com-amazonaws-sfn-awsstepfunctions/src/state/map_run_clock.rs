@@ -323,12 +323,14 @@ async fn run_on<Eng: Send + Sync + 'static>(
         let mut store = state.lock();
         store.settle(now);
         let waiting = planned.waiting;
+        let refreshed = planned.refreshed;
         let parked_job = planned.parked;
         let parked_wait = planned.parked_wait;
         let parked_map_run = planned.parked_map_run;
-        let extra_bytes = waiting
-            .as_ref()
-            .map_or(0, super::PlannedActivityTask::measure)
+        let extra_bytes = super::planned_task_bytes(&waiting)
+            // The frames written over the tasks this entry re-reports can GROW, because the
+            // concurrent units beside them have produced results since.
+            + store.refreshed_frame_growth(&refreshed)
             + parked_job.as_ref().map_or(0, super::PlannedJob::measure)
             + parked_wait.as_ref().map_or(0, super::PlannedWait::measure)
             + parked_map_run
@@ -347,10 +349,15 @@ async fn run_on<Eng: Send + Sync + 'static>(
         {
             return None;
         }
-        // The entry reached an activity task, or parked at a job of its own: each is
-        // recorded exactly as the call that started the execution records one.
-        if let Some(waiting) = waiting {
+        // The entry reached activity tasks, or parked at a job of its own: each is
+        // recorded exactly as the call that started the execution records one, and the
+        // work this execution had already handed over that the entry reached again
+        // carries on where it is.
+        for waiting in waiting {
             store.schedule_activity_task(execution_arn, waiting);
+        }
+        for refreshed in refreshed {
+            store.refresh_task_frames(&refreshed.token, refreshed.frames);
         }
         let watching = parked_job.is_some();
         if let Some(parked_job) = parked_job {

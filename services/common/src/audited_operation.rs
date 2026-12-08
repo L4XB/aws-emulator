@@ -586,6 +586,24 @@ pub trait AuditedService: Send + Sync + 'static {
         )
     }
 
+    /// Whether a DATA event's record carries what the call ANSWERED, as its
+    /// `responseElements`.
+    ///
+    /// CloudTrail decides this per API, exactly as it decides which members a record
+    /// withholds ([`Self::withheld_from`]): a call that reaches into one resource's
+    /// CONTENTS mostly answers that resource's own data, which such a record does not
+    /// carry — so the default is `false`, and nothing is rendered for it.
+    ///
+    /// A service answers `true` for an operation whose record DOES report what the call
+    /// answered, which is the case when that answer is not the resource's data but the
+    /// IDENTIFIER of the work the call handed out — the thing a reader of the trail
+    /// correlates the record with. Such a service states member by member what that
+    /// document still withholds.
+    fn records_data_event_answer(&self, operation: &str) -> bool {
+        let _ = operation;
+        false
+    }
+
     /// The members this service's records leave OUT entirely: no key for them at all,
     /// rather than a key carrying the redaction literal.
     ///
@@ -896,13 +914,18 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         // "responseElements" is what the call ANSWERED with, which the serving service
         // reports ([`AuditedService::recorded_answer`]): the output of a mutating call by
         // default, and nothing for a read — CloudTrail records a read with a null
-        // `responseElements`. Neither does a DATA event carry one: what such a call answers
-        // IS the contents of the resource it acted on, and CloudTrail logs the call on those
-        // contents rather than the data itself — the same reason the payload a data call
-        // carried is withheld.
-        let response_elements = match self.recorded_as {
-            RecordedAs::Data => None,
-            RecordedAs::Management => self.service.recorded_answer(RecordedAnswer {
+        // `responseElements`. A DATA event carries one only where the serving API reports
+        // it ([`AuditedService::records_data_event_answer`]): what such a call answers is
+        // mostly the contents of the resource it acted on, and CloudTrail logs the call on
+        // those contents rather than the data itself — the same reason the payload a data
+        // call carried is withheld.
+        let records_answer = match self.recorded_as {
+            RecordedAs::Data => self.service.records_data_event_answer(O::NAME),
+            RecordedAs::Management => true,
+        };
+        let response_elements = match records_answer {
+            false => None,
+            true => self.service.recorded_answer(RecordedAnswer {
                 operation: O::NAME,
                 answered: match (self.kind, outcome.as_ref().ok()) {
                     (CallKind::Mutating, Some(output)) => {

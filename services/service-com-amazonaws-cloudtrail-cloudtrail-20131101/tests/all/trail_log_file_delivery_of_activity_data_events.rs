@@ -19,8 +19,11 @@
 //! `managementEvent` false, the operation's own read/write semantics as `readOnly`, the
 //! resource it acted on by TYPE and ARN — which is what a selector selects it by — the
 //! parameters the request carried, the id the CALLER was answered under as `requestID`, and,
-//! for a REFUSED call, the error code and the message its caller was answered with. Every
-//! value the model declares `@sensitive` carries the redaction literal instead.
+//! for a REFUSED call, the error code and the message its caller was answered with. A value
+//! the serving API withholds — the work a poll handed its worker — carries the redaction
+//! literal instead, while the `taskToken` that answer names the task by is REPORTED, because
+//! which members a record withholds is CloudTrail's own per API and not the model's
+//! `@sensitive` set.
 //!
 //! The rows span what the rule generalises over rather than the one call that motivated it:
 //! which fields the trail's selector pins (the category alone with the resource type, the
@@ -862,7 +865,8 @@ async fn a_refused_activity_poll_is_delivered_with_the_fault_its_caller_saw() {
 
 /// RULE's third side: a DATA event is not event history — a poll of an activity reaches
 /// `LookupEvents` never, while the control-plane calls that administer the same activity do,
-/// and the record a trail delivered withholds every value the model declares `@sensitive`.
+/// and the record a trail delivered withholds the work the worker was handed while reporting
+/// the token that identifies it.
 #[tokio::test]
 async fn an_activity_poll_reaches_event_history_never() {
     let emulator = Emulator::new();
@@ -937,9 +941,9 @@ async fn an_activity_poll_reaches_event_history_never() {
         "case \"the lookup\": a data event reaches no event history, got {names:?}"
     );
 
-    // The delivered record of the poll carries the activity's ARN and none of the work the
-    // worker was handed: the token it was answered with is `@sensitive`, and a data event
-    // carries no response at all.
+    // The delivered record of the poll carries the activity's ARN, the token the poll
+    // ANSWERED — which is what a reader of the trail correlates the record with the task by
+    // — and none of the work the worker was handed.
     let delivered = emulator.delivered(bucket, &delivery_prefix(key_prefix)).await;
     let polls: Vec<&(String, Value)> = delivered
         .iter()
@@ -953,18 +957,20 @@ async fn an_activity_poll_reaches_event_history_never() {
     let (_, record) = polls[0];
     assert_poll_record("a claimed task", record, &activity, &polled.request_id);
     assert_eq!(
-        record.get("responseElements"),
-        Some(&Value::Null),
-        "case \"a claimed task\": a data event reports no responseElements, got {record}"
+        record.pointer("/responseElements/taskToken"),
+        Some(&json!(&token)),
+        "case \"a claimed task\": expected the record to report the token the poll handed \
+         the worker, got {record}"
     );
-    let written = record.to_string();
-    assert!(
-        !written.contains(&token),
-        "case \"a claimed task\": no record may carry the token the worker was handed, got \
-         {written}"
+    assert_eq!(
+        record.pointer("/responseElements/input"),
+        Some(&json!(HIDDEN)),
+        "case \"a claimed task\": expected the work the worker was handed withheld, got \
+         {record}"
     );
     // The reply's own record is a management event, and the token it carried is withheld
-    // there: the one place a token could otherwise be read back out of the audit trail.
+    // there: a `SendTask*` carries a token it was GIVEN, so that record is not where one can
+    // be read back out of the audit trail.
     let reply = events
         .iter()
         .find(|event| text(event, "EventName") == REPLY_OPERATION)

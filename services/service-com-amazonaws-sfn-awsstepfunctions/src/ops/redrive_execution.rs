@@ -481,9 +481,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let parked = planned.parked;
             let parked_wait = planned.parked_wait;
             let parked_map_run = planned.parked_map_run;
-            let task_bytes = waiting
-                .as_ref()
-                .map_or(0, crate::state::PlannedActivityTask::measure)
+            let task_bytes = crate::state::planned_task_bytes(&waiting)
                 + parked.as_ref().map_or(0, crate::state::PlannedJob::measure)
                 + parked_wait
                     .as_ref()
@@ -508,9 +506,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             match redriven {
                 Ok(redrive_date) => {
-                    // The re-run reached an activity task: it is queued for a worker to
+                    // The re-run reached activity tasks: each is queued for a worker to
                     // claim exactly as a first attempt's is.
-                    if let Some(waiting) = waiting {
+                    for waiting in waiting {
                         store.schedule_activity_task(&input.execution_arn, waiting);
                     }
                     // The re-run re-entered this execution's Distributed Map states, so

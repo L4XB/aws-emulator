@@ -749,3 +749,193 @@ async fn the_callers_this_gate_cannot_judge_are_served() {
         );
     }
 }
+
+/// WHICH step of the one guard sequence answered the request, in the order the steps are
+/// taken: the `ConnectionId`'s own shape, then the authorization decision, then the
+/// connection store, and otherwise the operation's own answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    IdShape,
+    Authorization,
+    Store,
+    Served,
+}
+
+/// One row of the sequence table: the `ConnectionId` the call carries, the document in force
+/// on the caller, and the step the sequence owes the answer.
+struct Walked {
+    case: &'static str,
+    /// Whether the id is one API Gateway's encoding could have MINTED; otherwise a value it
+    /// could never have produced.
+    mintable: bool,
+    /// Whether the registry HOLDS a connection for it.
+    held: bool,
+    /// Whether the caller's own policies allow the action.
+    granted: bool,
+    step: Step,
+}
+
+/// Each row makes the condition of every LATER step true as well, so what it pins is which
+/// step answered rather than that the condition itself is noticed.
+const WALKED: &[Walked] = &[
+    Walked {
+        case: "an id that could never have been minted, held by nothing, with no grant",
+        mintable: false,
+        held: false,
+        granted: false,
+        step: Step::IdShape,
+    },
+    Walked {
+        case: "a live connection's own id, with no grant",
+        mintable: true,
+        held: true,
+        granted: false,
+        step: Step::Authorization,
+    },
+    Walked {
+        case: "a well-formed id nothing holds, with the grant",
+        mintable: true,
+        held: false,
+        granted: true,
+        step: Step::Store,
+    },
+    Walked {
+        case: "a live connection's own id, with the grant",
+        mintable: true,
+        held: true,
+        granted: true,
+        step: Step::Served,
+    },
+];
+
+/// The three operations walk ONE sequence of decisions, so the same request stops at the same
+/// step whichever of them it is addressed to: a `ConnectionId` that could never have been
+/// minted is refused `400` from the value alone, a caller holding no grant is refused `403`
+/// without the store being read, an id of the minted shape the store holds nothing for is
+/// `410`, and only a request past all three earns the operation's own answer.
+///
+/// Driven once per operation — the `GET`, the `POST` and the `DELETE` — so the sequence they
+/// now share is exercised through each of them, and a change to it that only some of them
+/// took would fail here.
+#[tokio::test]
+async fn the_one_guard_sequence_stops_every_operation_at_the_same_step() {
+    let unmintable = crate::support::ids_api_gateway_does_not_mint();
+    let (unmintable_form, unmintable_id) = unmintable
+        .first()
+        .cloned()
+        .expect("the catalog of ids API Gateway does not mint holds a row");
+    for (method, payload, served_status) in OPERATIONS {
+        for row in WALKED {
+            let engine = engine_with_a_session();
+            let document = row
+                .granted
+                .then(|| statement("Allow", MANAGE_CONNECTIONS, "*"));
+            given_policy(&engine, document.as_ref());
+            // The one connection every row's registry holds, so a row that reaches the store
+            // reaches a record that is really there.
+            let live = crate::support::RECORDED_ID;
+            crate::support::register(&engine, live, "192.0.2.25", "pusher/6", connected_at());
+            let connection_id = match (row.mintable, row.held) {
+                (false, _) => unmintable_id.clone(),
+                (true, true) => live.to_string(),
+                // Of the shape API Gateway mints, and nothing registered it.
+                (true, false) => crate::support::ALL_A_MARKED_ID.to_string(),
+            };
+
+            let case = format!("{method} with {}", row.case);
+            let (status, headers, body) = call_signed_by(
+                &engine,
+                SESSION_KEY_ID,
+                HOST,
+                method,
+                &path(&connection_id),
+                payload.to_vec(),
+            )
+            .await;
+            match row.step {
+                Step::IdShape => {
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?} ({unmintable_form}): expected HTTP 400, got {status} {}",
+                        rendered(&body)
+                    );
+                    assert_eq!(
+                        error_code(&headers),
+                        "BadRequestException",
+                        "case {case:?}: expected BadRequestException, got {}",
+                        error_code(&headers)
+                    );
+                    let expected = mgmt::state::invalid_connection_id_message(&connection_id);
+                    assert_eq!(
+                        error_message(&body),
+                        expected,
+                        "case {case:?}: expected {expected:?}, got {}",
+                        rendered(&body)
+                    );
+                }
+                Step::Authorization => {
+                    assert_eq!(
+                        status, 403,
+                        "case {case:?}: expected HTTP 403, got {status} {}",
+                        rendered(&body)
+                    );
+                    assert_eq!(
+                        error_code(&headers),
+                        ACCESS_DENIED,
+                        "case {case:?}: expected {ACCESS_DENIED}, got {}",
+                        error_code(&headers)
+                    );
+                    let expected = refusal_sentence(method, &no_grant());
+                    assert_eq!(
+                        error_message(&body),
+                        expected,
+                        "case {case:?}: expected {expected:?}, got {}",
+                        rendered(&body)
+                    );
+                }
+                Step::Store => {
+                    assert_eq!(
+                        status, 410,
+                        "case {case:?}: expected HTTP 410, got {status} {}",
+                        rendered(&body)
+                    );
+                    assert_eq!(
+                        error_code(&headers),
+                        "GoneException",
+                        "case {case:?}: expected GoneException, got {}",
+                        error_code(&headers)
+                    );
+                }
+                Step::Served => {
+                    assert_eq!(
+                        status, served_status,
+                        "case {case:?}: expected the operation's own {served_status}, got \
+                         {status} {}",
+                        rendered(&body)
+                    );
+                }
+            }
+
+            // What a refusal leaves behind: the live connection is still there, unread and
+            // unmarked, whichever step refused the call — the store is the last thing the
+            // sequence reaches and the first three steps never write.
+            let stored = mgmt::state::connection(&*engine, live);
+            if row.step == Step::Served && method == "DELETE" {
+                assert!(
+                    stored.is_none(),
+                    "case {case:?}: the served DELETE must have removed the connection"
+                );
+                continue;
+            }
+            let stored = stored.unwrap_or_else(|| {
+                panic!("case {case:?}: the connection must still exist, got nothing")
+            });
+            let delivered = u64::from(row.step == Step::Served && method == "POST");
+            assert_eq!(
+                stored.delivered_count, delivered,
+                "case {case:?}: expected {delivered} deliveries, got {}",
+                stored.delivered_count
+            );
+        }
+    }
+}

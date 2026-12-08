@@ -165,28 +165,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(crate::state::registry_unavailable(Self::NAME));
-        };
-        // A `ConnectionId` that is not of the shape this service issues names no connection
-        // anywhere, so it is refused from the VALUE alone — the request is malformed, which
-        // the endpoint reads off the path it was addressed with before it asks IAM anything
-        // (`crate::state::invalid_connection_id`).
-        if !crate::state::is_well_formed_connection_id(&input.connection_id) {
-            return Err(crate::state::invalid_connection_id(&input.connection_id));
-        }
-        // Every `@connections` call is authorized by IAM on the stage it addressed, and that
-        // decision is taken BEFORE the connection store is consulted: a caller holding no
-        // `execute-api:ManageConnections` grant learns nothing about which connections exist
-        // (`crate::service::manage_connections_authorization`).
-        if let Some(denied) =
-            crate::service::manage_connections_authorization::denial(&*self.engine, ctx)
-        {
-            return Err(crate::scaffolded::Scaffolded::access_denied(denied));
-        }
-        // Which api's connections this request addresses is decided by the endpoint it
-        // reached; see `crate::state`.
-        let addressed_at = crate::state::addressed_at(ctx.parts());
+        // The registry, the `ConnectionId`'s own shape, the IAM decision and the endpoint
+        // this request addresses, in the ONE order all three operations take them in and the
+        // one place that order is stated (`crate::service::connections_guard`).
+        let crate::service::connections_guard::Admitted {
+            state,
+            addressed_at,
+        } = crate::service::connections_guard::admit(
+            &*self.engine,
+            Self::NAME,
+            &input.connection_id,
+            ctx,
+        )?;
 
         // Removing the entry IS the delete: the registry is the only record of the
         // connection, so a second delete of the same id finds nothing. The connection's own

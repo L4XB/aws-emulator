@@ -353,11 +353,13 @@ fn reported_resource(resource: &str) -> String {
 /// The sentence THIS request is refused with, or `None` when the caller may manage the
 /// connections of the stage it addressed.
 ///
-/// The one entry point the three operations take, so all three apply one decision at the same
-/// point of their own walk: after the `ConnectionId`'s own SHAPE is judged — a value that
-/// could never have been minted is a malformed request, which the endpoint reads off the path
-/// it was addressed with and refuses without asking IAM anything — and before the connection
-/// store is consulted, which is the only thing the decision guards.
+/// The one entry point the three operations take, and they take it at ONE point of the one
+/// walk they share (`super::connections_guard`): after the `ConnectionId`'s own SHAPE is
+/// judged — a value that could never have been minted is a malformed request, which the
+/// endpoint reads off the path it was addressed with and refuses without asking IAM anything
+/// — and before the connection store is consulted, which is the only thing the decision
+/// guards. That ordering is stated and applied where the walk lives, so this gate cannot be
+/// reached at a different point by one operation than by another.
 ///
 /// `None` is also the answer for everything this gate cannot decide — no owner of apis and
 /// stages mounted, an addressing that resolves no stage, a request carrying no SigV4

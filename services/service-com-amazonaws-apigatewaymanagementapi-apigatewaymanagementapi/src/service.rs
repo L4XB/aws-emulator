@@ -47,6 +47,10 @@
 /// The ENDPOINT a `@connections` request was addressed through, and the refusal an endpoint
 /// serving no deployed stage earns.
 mod connections_endpoint;
+/// The ORDERED guard the three operations walk before they read the connection store — the
+/// registry, the `ConnectionId`'s shape, the IAM decision and the endpoint scope, in one
+/// place.
+pub(crate) mod connections_guard;
 /// Whether IAM lets the caller MANAGE the connections of the stage it addressed — the
 /// `execute-api:ManageConnections` decision the three operations take before they read the
 /// connection store.

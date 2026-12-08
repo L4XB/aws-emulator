@@ -221,7 +221,8 @@ fn rows() -> Vec<Row> {
             adjustable: true,
             description: Some(
                 "The maximum number of UploadLayerPart requests that you can make per second \
-                 in the current Region.",
+                 in the current Region. When an image is pushed, the UploadLayerPart API is \
+                 called once per each new image layer part.",
             ),
             period: Some((1, "SECOND")),
             metric: Some(call_count("ECR", "UploadLayerPart")),
@@ -286,10 +287,10 @@ fn rows() -> Vec<Row> {
             unit: "None",
             adjustable: false,
             description: Some(
-                "The maximum number of file system operations per second for all connected \
-                 clients for a file system using General Purpose performance mode. Data or \
-                 metadata read operations consume one file operation, and data or metadata \
-                 write operations consume five file operations.",
+                "The maximum number of file operations per second for all connected \
+                 clients on an EFS file system that is configured in General Purpose mode. \
+                 Data or metadata read operations consume one file operation, and data or \
+                 metadata write operations consume five file operations.",
             ),
             period: None,
             metric: None,

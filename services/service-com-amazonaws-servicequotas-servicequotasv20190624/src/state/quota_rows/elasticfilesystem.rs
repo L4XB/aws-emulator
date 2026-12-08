@@ -53,6 +53,13 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 /// file system's provisioned throughput under `L-1E30FF38`, in seconds. The
 /// `DescribeFileSystems` rate and the per-Availability Zone mount-target plane those two
 /// displaced join the same gap.
+///
+/// It states one further binding and four published sentences. The BURSTING-THROUGHPUT
+/// plane is published under `L-CDCE244F`, in megabytes, at the limit and with the sentence
+/// it states for the row — the `DescribeReplicationConfigurations` rate that binding
+/// displaced joins the same gap — and the sentences published under `L-03A6A61D`,
+/// `L-1E30FF38`, `L-29770CF9` and `L-336A920F` are the ones it states for those codes
+/// rather than this catalog's wording of the plane.
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // This service publishes its per-API rates as NOT adjustable — a per-second API rate is
     // a property of the service rather than a ceiling an account can have raised — so the
@@ -80,7 +87,7 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-03A6A61D")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of VPCs allowed per file system",
+                "The maximum number of VPCs that you can apply to an EFS file system",
             )),
         // The throughput plane of ONE NFS client: how much a single client may drive,
         // published in megabytes over a one-second window rather than as a rate per second
@@ -113,8 +120,8 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
         .unit("Seconds")
         .fixed()
         .describe(&plane_sentence(
-            "The minimum amount of time that you must wait between two decreases of a file \
-             system's provisioned throughput",
+            "The minimum amount of time that you have to wait after decreasing the amount of \
+             Provisioned Throughput before you can decrease it again",
         )),
         // The NAME plane of a file system: how long a file-system name may be, published in
         // the bytes it is measured in and as fixed. The recorded listing states this code
@@ -137,7 +144,7 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-29770CF9")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of tags allowed per file system",
+                "The maximum number of tags that you can apply to an EFS file system",
             )),
         // The file-system operation rate, which the service publishes as a count with no
         // window of its own rather than as one of the per-API rates below, and as FIXED:
@@ -149,8 +156,8 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-336A920F")
             .fixed()
             .describe(
-                "The maximum number of file system operations per second for all connected \
-                 clients for a file system using General Purpose performance mode. Data or \
+                "The maximum number of file operations per second for all connected clients \
+                 on an EFS file system that is configured in General Purpose mode. Data or \
                  metadata read operations consume one file operation, and data or metadata \
                  write operations consume five file operations.",
             ),
@@ -238,7 +245,22 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                  EFS file system",
             )),
         rate("L-C8C0D2A0", "DescribeMountTargets", 100.0),
-        rate("L-CDCE244F", "DescribeReplicationConfigurations", 100.0),
+        // The BURSTING-THROUGHPUT plane, published under the code, in the megabytes, at the
+        // limit and with the sentence the recorded listing states for it, over the
+        // one-second window a throughput is counted in and as fixed: the throughput all of
+        // a file system's connected clients may burst to together, published beside the
+        // provisioned-throughput plane above and in the same form. The
+        // `DescribeReplicationConfigurations` rate this catalog had served here names no
+        // other code that listing states, so it is left to the default-quota-set gap.
+        quota("Bursting throughput", 3072.0)
+            .code("L-CDCE244F")
+            .unit("Megabytes")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(&plane_sentence(
+                "The maximum total bursting throughput for all connected clients on an EFS \
+                 file system",
+            )),
         rate("L-D6548EE7", "PutBackupPolicy", 10.0),
         rate("L-F3C5D9EF", "PutLifecycleConfiguration", 10.0),
         // The user plane of ONE NFS client: how many users it may have files open for at

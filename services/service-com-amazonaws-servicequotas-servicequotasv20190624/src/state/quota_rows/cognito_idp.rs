@@ -113,6 +113,14 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
         // reports under this code, so the row carries the shared-quota sentence of the
         // class.
         cognito_user_pool_category_rate("L-259E3368", "UserList", PER_USER_POOL, 30.0, false),
+        // The LIMIT MANAGEMENT category, whose rate the recorded listing reports under
+        // this code as one request per second, on the plane the quota's own name states
+        // (no account suffix). That listing does not state whether the rate can be
+        // provisioned, so the row carries the NOT-provisionable adjustability of the
+        // class — the form every category rate this listing states adjustability for
+        // except the three provisionable ones carries — and is replaced the moment this
+        // code's own adjustability can be sourced.
+        cognito_user_pool_category_rate("L-2D4120F0", "LimitManagement", PER_USER_POOL, 1.0, false),
         cognito_user_pool_category_rate(
             "L-574C86AE",
             "UserResourceUpdate",
@@ -160,6 +168,17 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             "UserAccountRecovery",
             PER_USER_POOL,
             30.0,
+            false,
+        ),
+        // The app-client READ category, whose rate AWS serves for the WHOLE ACCOUNT as a
+        // fixed 15 requests per second: the plane, value, adjustability, one-second window
+        // and category call count the recorded listing reports under this code, so the row
+        // carries the shared-quota sentence of the class.
+        cognito_user_pool_category_rate(
+            "L-A412573D",
+            "UserPoolClientRead",
+            PER_ACCOUNT,
+            15.0,
             false,
         ),
         cognito_user_pool_category_rate(

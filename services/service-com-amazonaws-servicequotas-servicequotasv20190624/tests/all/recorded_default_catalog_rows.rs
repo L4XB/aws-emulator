@@ -534,6 +534,49 @@ const ROWS: &[Row] = &[
         },
         context: None,
     },
+    // The LIMIT-MANAGEMENT category, whose rate AWS serves for ONE USER POOL at one request
+    // per second, and the app-client READ category, whose rate it serves for the WHOLE
+    // ACCOUNT beside the app-client UPDATE category above.
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-2D4120F0",
+        quota_name: "Rate of LimitManagement requests",
+        value: 1.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum combined call rate (requests per second) for all API \
+                      operations in the LimitManagement category. All operations within a \
+                      category share the same quota. For the list of included operations, see \
+                      https://docs.aws.amazon.com/cognito/\
+                      latest/developerguide/limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "LimitManagement",
+        },
+        context: None,
+    },
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-A412573D",
+        quota_name: "Rate of UserPoolClientRead requests per account",
+        value: 15.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum combined call rate (requests per second) for all API \
+                      operations in the UserPoolClientRead category. All operations within a \
+                      category share the same quota. For the list of included operations, see \
+                      https://docs.aws.amazon.com/cognito/\
+                      latest/developerguide/limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserPoolClientRead",
+        },
+        context: None,
+    },
     // Amazon Comprehend publishes a per-operation throttle in transactions per second,
     // and the number of jobs one operation may have running.
     Row {
@@ -571,9 +614,69 @@ const ROWS: &[Row] = &[
         quota_name: "CreateDocumentClassifier throttle limit in transactions per second",
         value: 1.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         description: "The maximum number of CreateDocumentClassifier requests allowed per \
                       account per second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    // The three further per-operation throttles the recorded listing states the published
+    // rate and adjustability of — the batch key-phrase call, the recognizer create and the
+    // sentiment-job stop — beside the DATASET creations an account may have running at
+    // once, which that listing publishes as a concurrency rather than a throttle.
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-DFE056B4",
+        quota_name: "BatchDetectKeyPhrases throttle limit in transactions per second",
+        value: 25.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of BatchDetectKeyPhrases requests allowed per account \
+                      per second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-A207C175",
+        quota_name: "CreateEntityRecognizer throttle limit in transactions per second",
+        value: 1.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of CreateEntityRecognizer requests allowed per account \
+                      per second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-10AEC0BE",
+        quota_name: "StopSentimentDetectionJob throttle limit in transactions per second",
+        value: 1.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of StopSentimentDetectionJob requests allowed per \
+                      account per second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-0C094DCD",
+        quota_name: "Datasets max concurrent creates",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of datasets that you can create concurrently per \
+                      account, in the current Region",
         period: None,
         metric: Metric::None,
         context: None,
@@ -863,9 +966,10 @@ const ROWS: &[Row] = &[
     },
     // The ROUTE plane of one BGP session and the TRANSIT virtual interfaces of one
     // dedicated connection: both counted per resource, the second metered with the
-    // service's resource count over the window those counts are published over. Each is
+    // service's resource count over the window those counts are published over. The route
+    // plane carries the sentence AWS publishes under its code; the interface plane is
     // worded in the counted-plane voice this service's sourced rows are published in, the
-    // sentence AWS publishes under either code not being among the data available here.
+    // sentence AWS publishes under that code not being among the data available here.
     Row {
         service_code: "directconnect",
         service_name: "AWS Direct Connect",
@@ -874,8 +978,8 @@ const ROWS: &[Row] = &[
         value: 100.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of routes per BGP session on private or transit \
-                      virtual interfaces.",
+        description: "The maximum Routes per Border Gateway Protocol (BGP) on a private \
+                      virtual interface or a transit virtual interface.",
         period: None,
         metric: Metric::None,
         context: Some(Context {
@@ -883,6 +987,48 @@ const ROWS: &[Row] = &[
             scope_type: "AWS::DirectConnect::PrivateAndTransitVirtualInterfaces",
             adjustable_at_level: "ALL",
         }),
+    },
+    // The DIRECT CONNECT GATEWAY plane of one transit gateway and the DEDICATED CONNECTION
+    // plane of one location, at the limits the recorded listing states for their codes: the
+    // first a hard limit OF the transit gateway, metered with the service's resource count
+    // over the window those counts are published over, the second a count of the account's
+    // own connections, so it carries neither a resource scope nor a count, and both
+    // published as NOT adjustable. Neither
+    // sentence is one this catalog can cite, so both are worded in this service's
+    // counted-plane voice.
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
+        quota_code: "L-65FD60CB",
+        quota_name: "Direct Connect gateways per transit gateway",
+        value: 20.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of Direct Connect gateways per AWS Transit Gateway.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "Direct Connect",
+            resource: "DirectConnectGatewaysPerTransitGateway",
+        },
+        context: Some(Context {
+            scope: "RESOURCE",
+            scope_type: "AWS::EC2::TransitGateways",
+            adjustable_at_level: "ALL",
+        }),
+    },
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
+        quota_code: "L-A2659207",
+        quota_name: "Dedicated connections per location",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of dedicated connections per AWS Direct Connect \
+                      location.",
+        period: None,
+        metric: Metric::None,
+        context: None,
     },
     Row {
         service_code: "directconnect",
@@ -1142,6 +1288,51 @@ const ROWS: &[Row] = &[
         metric: Metric::None,
         context: None,
     },
+    // The FLEET ADVISOR planes of the service: the collector instances the account may
+    // run, the database objects one collection may process and the objects one collector
+    // may monitor, each at the limit and with the adjustability the recorded listing states
+    // for its code, and worded in
+    // the terse voice this service words its `Number of …` planes in, which is a wording of
+    // this catalog rather than a published sentence.
+    Row {
+        service_code: "dms",
+        service_name: "AWS Database Migration Service (AWS DMS)",
+        quota_code: "L-8D962DAE",
+        quota_name: "Number of DMS Fleet Advisor collector instances",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "Maximum number of DMS Fleet Advisor collector instances",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "dms",
+        service_name: "AWS Database Migration Service (AWS DMS)",
+        quota_code: "L-70AA6054",
+        quota_name: "Number of database objects DMS Fleet Advisor can process",
+        value: 50_000_000.0,
+        unit: "None",
+        adjustable: false,
+        description: "Maximum number of database objects DMS Fleet Advisor can process",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "dms",
+        service_name: "AWS Database Migration Service (AWS DMS)",
+        quota_code: "L-49123F1B",
+        quota_name: "Number of monitored objects in DMS Fleet Advisor collector",
+        value: 2000.0,
+        unit: "None",
+        adjustable: false,
+        description: "Maximum number of monitored objects in DMS Fleet Advisor collector",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
     Row {
         service_code: "dms",
         service_name: "AWS Database Migration Service (AWS DMS)",
@@ -1150,16 +1341,15 @@ const ROWS: &[Row] = &[
         value: 60.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "Maximum number of instance profiles",
         period: None,
         metric: Metric::None,
         context: None,
     },
     // The CORE CAPACITY planes of the service: the replication instances, migration tasks
     // and subnet-group subnets it counts, beside the replication storage it MEASURES in
-    // gigabytes. The replication-instance plane carries the sentence AWS publishes under its
-    // code; the sentence of the others is one this catalog cannot cite, so those rows
-    // publish no `Description`.
+    // gigabytes. Each carries the sentence AWS publishes under its own code, except the
+    // migration-task plane, whose sentence is one this catalog cannot cite.
     Row {
         service_code: "dms",
         service_name: "AWS Database Migration Service (AWS DMS)",
@@ -1196,7 +1386,7 @@ const ROWS: &[Row] = &[
         value: 60.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of subnets allowed per subnet group.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1209,7 +1399,8 @@ const ROWS: &[Row] = &[
         value: 30_000.0,
         unit: "Gigabytes",
         adjustable: true,
-        description: "",
+        description: "The maximum total storage (in GB) for all replication instances added \
+                      together.",
         period: None,
         metric: Metric::None,
         context: None,

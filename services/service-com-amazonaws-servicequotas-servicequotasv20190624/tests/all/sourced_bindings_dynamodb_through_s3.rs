@@ -354,10 +354,11 @@ const ROWS: &[Row] = &[
         value: 250_000.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of file system operations per second for all \
-                      connected clients for a file system using General Purpose performance \
-                      mode. Data or metadata read operations consume one file operation, and \
-                      data or metadata write operations consume five file operations.",
+        description: "The maximum number of file operations per second for all \
+                      connected clients on an EFS file system that is configured in General \
+                      Purpose mode. Data or metadata read operations consume one file \
+                      operation, and data or metadata write operations consume five file \
+                      operations.",
         period: None,
         metric: None,
     },
@@ -929,7 +930,9 @@ async fn a_plane_a_sourced_binding_displaced_leaves_the_code_it_moved_off() {
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
         ("elasticfilesystem", "Security groups per mount target"),
         ("elasticfilesystem", "Rate of CreateMountTarget requests"),
-        ("elasticloadbalancing", "Listeners per Network Load Balancer"),
+        ("elasticfilesystem", "Rate of DescribeReplicationConfigurations requests"),
+        ("elasticloadbalancing", "Application Load Balancers per Region"),
+        ("elasticloadbalancing", "Gateway Load Balancers per Region"),
         (
             "elasticloadbalancing",
             "Targets per Availability Zone per Gateway Load Balancer",

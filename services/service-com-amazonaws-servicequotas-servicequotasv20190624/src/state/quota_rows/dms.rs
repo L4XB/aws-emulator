@@ -30,15 +30,15 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
             .code("L-2146F1FD")
             .describe("The maximum number of endpoints allowed per replication instance."),
         // The CORE CAPACITY planes of the service, under the codes the recorded listing
-        // binds them to and with the name, value, unit and adjustability it reports for
-        // each: how many subnets one replication subnet group may hold (here), how many
-        // migration tasks the account may hold (`L-7FD3593B`), how much replication storage
-        // it may hold in total (`L-BBDCBDC8`, a size, so that row carries the unit AWS
-        // measures it in rather than counting resources) and how many replication instances
-        // it may hold (`L-C2341CDC`, whose sentence that listing states). The sentence AWS
-        // publishes for the subnet and storage planes is not among the data available here,
-        // so neither row carries one.
-        quota("Subnets per subnet group", 60.0).code("L-4182EDE9"),
+        // binds them to and with the name, value, unit, adjustability and sentence it
+        // reports for each: how many subnets one replication subnet group may hold (here),
+        // how many migration tasks the account may hold (`L-7FD3593B`), how much
+        // replication storage it may hold in total (`L-BBDCBDC8`, a size, so that row
+        // carries the unit AWS measures it in rather than counting resources) and how many
+        // replication instances it may hold (`L-C2341CDC`).
+        quota("Subnets per subnet group", 60.0)
+            .code("L-4182EDE9")
+            .describe("The maximum number of subnets allowed per subnet group."),
         // Three more planes of the account the recorded listing states the published name
         // and limit of: the replication SUBNET GROUPS beside the subnets of one of them
         // above, the instance profiles and the data providers of the migration planes. The
@@ -53,7 +53,9 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
                 "The maximum number of subnet groups allowed in this account in the current \
                  Region.",
             ),
-        quota("Number of Instance Profiles", 60.0).code("L-D12045C2"),
+        quota("Number of Instance Profiles", 60.0)
+            .code("L-D12045C2")
+            .describe("Maximum number of instance profiles"),
         quota("Number of Data Providers", 1000.0)
             .code("L-9A47CA81")
             .describe("Maximum number of data providers"),
@@ -75,7 +77,10 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
             .describe("The maximum number of tasks allowed in this account in the current Region."),
         quota("Total storage", 30_000.0)
             .code("L-BBDCBDC8")
-            .unit("Gigabytes"),
+            .unit("Gigabytes")
+            .describe(
+                "The maximum total storage (in GB) for all replication instances added together.",
+            ),
         // The REPLICATION-INSTANCE plane of the account, with the sentence the recorded
         // listing states under this code — the voice this service words the counted planes
         // of an account in.
@@ -105,6 +110,32 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
         quota("Number of running Data Migrations", 500.0)
             .code("L-FBEA20FB")
             .describe("Maximum number of running data migrations simultaneously."),
+        // The FLEET ADVISOR planes of the service, under the codes the recorded listing
+        // binds them to, at the limit and with the adjustability it reports for each: the
+        // collector instances the account may run, the database objects one collection may
+        // process and the objects one collector may monitor. That listing states no
+        // sentence for any of the three, so each carries the terse `Maximum number of …`
+        // voice this service words its `Number of …` planes in (`L-1AB41EE0`, `L-9A47CA81`
+        // and `L-DE63148C` carry the cited form of it), and each is replaced the moment its
+        // own sentence can be sourced.
+        quota("Number of DMS Fleet Advisor collector instances", 10.0)
+            .code("L-8D962DAE")
+            .fixed()
+            .describe("Maximum number of DMS Fleet Advisor collector instances"),
+        quota(
+            "Number of database objects DMS Fleet Advisor can process",
+            50_000_000.0,
+        )
+        .code("L-70AA6054")
+        .fixed()
+        .describe("Maximum number of database objects DMS Fleet Advisor can process"),
+        quota(
+            "Number of monitored objects in DMS Fleet Advisor collector",
+            2000.0,
+        )
+        .code("L-49123F1B")
+        .fixed()
+        .describe("Maximum number of monitored objects in DMS Fleet Advisor collector"),
         // The certificates of the account in the Region.
         quota("Certificate count", 100.0)
             .code("L-FE918D88")

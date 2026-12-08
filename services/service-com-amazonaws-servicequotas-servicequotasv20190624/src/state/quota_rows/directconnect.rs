@@ -73,15 +73,12 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
              Connect hosted connection.",
         ),
         // The ROUTE plane of one BGP session on a private or a transit virtual interface,
-        // published under the code, at the limit and with the whole quota context the
-        // recorded listing states for it: the plane is counted on the virtual interfaces
-        // themselves, so every record of it reports the `RESOURCE` scope and names that
-        // resource type. That listing states no window or usage metric for the row, so it
-        // carries neither. The sentence AWS publishes for it is not among the data
-        // available here, so it is worded in the counted-plane voice this service's sourced
-        // rows are published in rather than cited, and it is replaced the moment the
-        // published one can be sourced. Its adjustability is the one this
-        // catalog's resource planes are published with.
+        // published under the code, at the limit, with the whole quota context and with the
+        // SENTENCE the recorded listing states for it: the plane is counted on the virtual
+        // interfaces themselves, so every record of it reports the `RESOURCE` scope and
+        // names that resource type. That listing states no window or usage metric for the
+        // row, so it carries neither. Its adjustability is the one this catalog's resource
+        // planes are published with.
         quota(
             "Routes per BGP session on private or transit virtual interfaces",
             100.0,
@@ -93,12 +90,10 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
             "AWS::DirectConnect::PrivateAndTransitVirtualInterfaces",
         )
         .counted_per_resource()
-        .describe(&format!(
-            "{}.",
-            maximum_number_phrase(
-                "routes per BGP session on private or transit virtual interfaces"
-            )
-        )),
+        .describe(
+            "The maximum Routes per Border Gateway Protocol (BGP) on a private virtual interface \
+             or a transit virtual interface.",
+        ),
         // The TRANSIT virtual-interface plane of one DEDICATED connection, beside the
         // public-or-private plane of the same connection above: published under the code, at
         // the limit, with the resource type and under the `AWS/Usage` resource count the
@@ -141,6 +136,38 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
                 "The maximum number of dedicated connections or interconnects per link \
                  aggregation group (LAG).",
             ),
+        // The DIRECT CONNECT GATEWAY plane of one transit gateway: published under this
+        // code at the limit, adjustability, resource scope, resource type and `AWS/Usage`
+        // resource count the recorded listing states for it, which is what sets the
+        // five-minute window those counts are published over. The sentence AWS publishes
+        // for it is not among the data available here, so it is worded in the per-resource
+        // voice this service's sourced rows are published in rather than cited, and it is
+        // replaced the moment the published one can be sourced.
+        quota("Direct Connect gateways per transit gateway", 20.0)
+            .code("L-65FD60CB")
+            .fixed()
+            .adjustable_at(LEVEL_ALL, "AWS::EC2::TransitGateways")
+            .counted_per_resource()
+            .metric(directconnect_resource_count(
+                "DirectConnectGatewaysPerTransitGateway",
+            ))
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("Direct Connect gateways per AWS Transit Gateway")
+            )),
+        // The DEDICATED CONNECTION plane of one Direct Connect location, at the limit and
+        // with the adjustability the recorded listing states under this code. It is a count
+        // of the account's own resources rather than a hard limit of one resource, so it
+        // carries neither a resource scope nor a resource type; that listing states no
+        // sentence for it, so the row is worded in the counted voice of this service's
+        // sourced rows and is replaced the moment this code's own sentence can be sourced.
+        quota("Dedicated connections per location", 10.0)
+            .code("L-A2659207")
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("dedicated connections per AWS Direct Connect location")
+            )),
         // The prefix plane of one transit gateway, which AWS publishes as a hard limit of
         // that gateway: a quota counted per resource, whose records name the EC2 transit
         // gateway type the plane applies to. The recorded listing states no window or

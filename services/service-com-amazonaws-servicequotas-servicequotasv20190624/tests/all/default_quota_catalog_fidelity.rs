@@ -323,6 +323,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // under the CloudWatch display name rather than under the plane's code.
     ("cloudwatchpredictions", "CloudWatch"),
     ("ebs", "EBS"),
+    // The EBS DIRECT APIs publish their call counts as a service of their own rather than
+    // under the control plane's display name, which is the dimension value the recorded
+    // default-quota listing of `ebs` carries on its metered direct-API row.
+    ("ebs", "EBSDirect"),
     ("ec2", "EC2"),
     ("ecr", "ECR"),
     ("elasticache", "ElastiCache"),

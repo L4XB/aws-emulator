@@ -335,7 +335,7 @@ const ROWS: &[Row] = &[
         value: 1.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of VPCs allowed per file system",
+        description: "The maximum number of VPCs that you can apply to an EFS file system",
         period: None,
         metric: Metric::None,
     },

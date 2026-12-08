@@ -13,7 +13,7 @@
 //! The table spans the whole published `cognito-idp` catalog, and its rows differ along
 //! everything the rule generalises over: a quota published as a RATE against one
 //! published as a COUNT, an adjustable one against a fixed one, a rate served per user
-//! pool against one served for the whole account, and values from 15 to 1000. Each row is
+//! pool against one served for the whole account, and values from 1 to 1000. Each row is
 //! asserted through the listing, through both single reads and in two Regions, because
 //! the facts travel with the quota's code rather than with the call that reads it.
 //!
@@ -119,6 +119,17 @@ const ROWS: &[Row] = &[
             category: "ClientAuthentication",
         },
     },
+    // The LIMIT-MANAGEMENT category, whose rate AWS serves for ONE USER POOL at the lowest
+    // rate this catalog publishes for a category — one request per second.
+    Row {
+        quota_code: "L-2D4120F0",
+        quota_name: "Rate of LimitManagement requests",
+        value: 1.0,
+        adjustable: false,
+        kind: Published::CategoryRate {
+            category: "LimitManagement",
+        },
+    },
     // A category rate AWS publishes as FIXED.
     Row {
         quota_code: "L-574C86AE",
@@ -178,6 +189,17 @@ const ROWS: &[Row] = &[
         adjustable: false,
         kind: Published::CategoryRate {
             category: "UserAccountRecovery",
+        },
+    },
+    // The app-client READ category, whose rate AWS serves for the WHOLE ACCOUNT as a fixed
+    // rate, beside the app-client UPDATE category above.
+    Row {
+        quota_code: "L-A412573D",
+        quota_name: "Rate of UserPoolClientRead requests per account",
+        value: 15.0,
+        adjustable: false,
+        kind: Published::CategoryRate {
+            category: "UserPoolClientRead",
         },
     },
     // A category whose rate AWS serves for the WHOLE ACCOUNT, which is the plane the

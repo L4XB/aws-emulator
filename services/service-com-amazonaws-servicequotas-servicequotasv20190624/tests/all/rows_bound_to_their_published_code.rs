@@ -420,10 +420,11 @@ const ROWS: &[Row] = &[
         value: 250_000.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of file system operations per second for all \
-                      connected clients for a file system using General Purpose performance \
-                      mode. Data or metadata read operations consume one file operation, and \
-                      data or metadata write operations consume five file operations.",
+        description: "The maximum number of file operations per second for all \
+                      connected clients on an EFS file system that is configured in General \
+                      Purpose mode. Data or metadata read operations consume one file \
+                      operation, and data or metadata write operations consume five file \
+                      operations.",
         period: None,
         metric: Metric::None,
         context: None,

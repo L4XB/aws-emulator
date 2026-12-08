@@ -152,14 +152,16 @@ const ROWS: &[Row] = &[
     },
     // The storage plane that binding displaced, now published under `L-9CF3C2EB`, the code
     // the recorded listing states for it; the Cold HDD (sc1) storage plane THAT binding
-    // displaced is what `L-8D977E7E` carries, a code whose own quota no source names.
+    // displaced is what `L-8656991D` carries, a code whose own quota no source names — at
+    // the adjustability that listing reports for ITS code, which is the member of the row
+    // the code's own listing states.
     Row {
         service_code: "ebs",
-        quota_code: "L-8D977E7E",
+        quota_code: "L-8656991D",
         quota_name: "Storage for Cold HDD (sc1) volumes, in TiB",
         value: 50.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         description: "The maximum aggregated amount of storage, in TiB, that can be provisioned \
                       across Cold HDD (sc1) volumes in this Region.",
         period: None,
@@ -841,6 +843,9 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("ebs", "Rate of LockSnapshot requests"),
         ("ebs", "Rate of DetachVolume requests"),
         ("ebs", "Rate of CreateVolume requests"),
+        ("ebs", "Rate of AttachVolume requests"),
+        ("ecr", "Maximum image layer size"),
+        ("ecr", "Images per repository"),
         ("ecr", "Filters per lifecycle policy rule"),
         ("ecr", "Rate of DescribeImages requests"),
         ("ecr", "Rate of ListImages requests"),
@@ -852,14 +857,13 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("elasticfilesystem", "Rate of CreateMountTarget requests"),
         ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
         ("elasticfilesystem", "Security groups per mount target"),
+        ("elasticfilesystem", "Rate of DescribeReplicationConfigurations requests"),
+        ("elasticloadbalancing", "Application Load Balancers per Region"),
+        ("elasticloadbalancing", "Gateway Load Balancers per Region"),
+        ("elasticloadbalancing", "Tags per load balancer"),
         ("elasticloadbalancing", "Subnets per Availability Zone per load balancer"),
-        (
-            "elasticloadbalancing",
-            "Target groups per action per Application Load Balancer",
-        ),
         ("elasticloadbalancing", "Target groups per Region"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
-        ("elasticloadbalancing", "Listeners per Network Load Balancer"),
         (
             "elasticloadbalancing",
             "Targets per Availability Zone per Gateway Load Balancer",

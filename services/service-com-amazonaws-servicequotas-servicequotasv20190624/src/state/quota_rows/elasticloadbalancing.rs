@@ -111,6 +111,15 @@ fn elb_description(counted: &str) -> String {
 /// `L-7A15E3C5`, `L-A8F7060B` and `L-0BB7B635`, codes the listing states in this
 /// catalog whose own quotas no source available here names (see the module header).
 ///
+/// It states four further bindings this catalog had bound elsewhere: the TARGET-GROUP plane
+/// of one ACTION of an Application Load Balancer (`L-057ECE54`), the LISTENER plane of a
+/// Network Load Balancer (`L-57A373D6`) — each at the limit, with the adjustability and
+/// under the resource count it states for the plane — the CA-CERTIFICATE SUBJECT SIZE plane
+/// of a trust store (`L-F31E307C`, under the name it states for the code) and the sentence
+/// published under `L-B22855CB`. The per-Region Application Load Balancer, Gateway Load
+/// Balancer and tag planes those bindings displaced name no other code that listing states,
+/// so all three are left to the default-quota-set gap.
+///
 /// Adjustability is published PER CODE and is not a property of the plane: the recorded
 /// listing reports the trust-store, certificate, security-group, tag and
 /// reserved-capacity planes as adjustable and both condition planes of a rule as fixed, so
@@ -141,13 +150,23 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             .describe(&elb_description(counted))
     };
     vec![
-        metered(
-            "L-057ECE54",
-            "Application Load Balancers per Region",
-            50.0,
-            "ApplicationLoadBalancersPerRegion",
-            "Application Load Balancers",
-        ),
+        // The TARGET-GROUP plane of one ACTION of an Application Load Balancer, published
+        // under the code, at the limit, with the adjustability and under the resource count
+        // the recorded listing states for it: the target groups one listener action may
+        // forward to, metered like this service's other counted planes. Its sentence is not
+        // among the data available here, so it is worded in this service's plane voice
+        // rather than cited. The per-Region Application Load Balancer plane this catalog
+        // had served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota("Target Groups per Action per Application Load Balancer", 5.0)
+            .code("L-057ECE54")
+            .fixed()
+            .metric(elb_plane_metric(
+                "TargetGroupsPerActionPerApplicationLoadBalancer",
+            ))
+            .describe(&elb_description(
+                "target groups per action per Application Load Balancer",
+            )),
         // The quota this code publishes is one no source available here names, so the row
         // carries the plane a sourced binding below displaced: the target plane of one
         // Network Load Balancer target group, with that plane's own resource count. It is
@@ -230,13 +249,17 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             "NetworkLoadBalancersPerRegion",
             "Network Load Balancers",
         ),
-        metered(
-            "L-57A373D6",
-            "Gateway Load Balancers per Region",
-            100.0,
-            "GatewayLoadBalancersPerRegion",
-            "Gateway Load Balancers",
-        ),
+        // The LISTENER plane of a Network Load Balancer, published under the code, at the
+        // limit, with the adjustability and under the resource count the recorded listing
+        // states for it. Its sentence is not among the data available here, so it is worded
+        // in this service's plane voice rather than cited. The per-Region Gateway Load
+        // Balancer plane this catalog had served here names no other code that listing
+        // states, so it is left to the default-quota-set gap.
+        quota("Listeners per Network Load Balancer", 50.0)
+            .code("L-57A373D6")
+            .fixed()
+            .metric(elb_plane_metric("ListenersPerNetworkLoadBalancer"))
+            .describe(&elb_description("listeners per Network Load Balancer")),
         // The two Gateway Load Balancer planes the certificate bindings above displaced:
         // each takes a code that binding vacated, keeping the adjustability and the
         // resource count the recorded listing reports for THAT code.
@@ -385,17 +408,16 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
         .describe(&elb_description(
             "targets per availability zone per Network Load Balancer",
         )),
-        // The TARGET-GROUP plane of the Region, published under the code, at the limit and
-        // under the resource count the recorded listing states for it. That listing publishes
-        // no window for the row, so it carries the count alone; its sentence is not among the
-        // data available here, so it is worded in this service's per-Region plane voice
-        // rather than cited. The load balancers one target group may be used by, which this
-        // code had carried, are carried by `L-A8F7060B` above.
+        // The TARGET-GROUP plane of the Region, published under the code, at the limit,
+        // under the resource count and with the SENTENCE the recorded listing states for
+        // it. That listing publishes no window for the row, so it carries the count alone.
+        // The load balancers one target group may be used by, which this code had carried,
+        // are carried by `L-A8F7060B` above.
         plane(
             "L-B22855CB",
             "Target Groups per Region",
             3000.0,
-            "target groups in this account in the current Region",
+            "target groups per Region",
         ),
         plane(
             "L-B6DF7632",
@@ -444,6 +466,16 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             3000.0,
             "targets per Network Load Balancer",
         ),
-        unmetered("L-F31E307C", "Tags per load balancer", 50.0, "tags per load balancer"),
+        // The CA-CERTIFICATE SUBJECT SIZE plane of a trust store, published under the name
+        // the recorded listing states for this code: the size the certificate subjects of
+        // one trust store may run to, which that listing counts in `None` rather than in a
+        // unit of its own. The limit and the sentence it states for the row are not among
+        // the data available here, so the row keeps the limit it has carried and is worded
+        // in this service's plane voice, and both are replaced the moment they can be
+        // sourced. The tag plane of a load balancer this catalog had served here names no
+        // other code that listing states, so it is left to the default-quota-set gap.
+        quota("CA certificates subject size per trust store", 50.0)
+            .code("L-F31E307C")
+            .describe("The maximum CA certificates subject size per trust store"),
     ]
 }

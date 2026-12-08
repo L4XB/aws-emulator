@@ -163,7 +163,7 @@ fn rows() -> Vec<Row> {
             quota_name: "CreateDocumentClassifier throttle limit in transactions per second",
             value: 1.0,
             unit: "None",
-            adjustable: true,
+            adjustable: false,
             sentence: Sentence::Published(
                 "The maximum number of CreateDocumentClassifier requests allowed per account \
                  per second, in the current Region",
@@ -397,14 +397,14 @@ fn rows() -> Vec<Row> {
             service_code: "ebs",
             quota_code: "L-1D4D9345",
             quota_name: "CompleteSnapshot requests per account",
-            value: 50.0,
+            value: 10.0,
             unit: "None",
             adjustable: false,
             sentence: Sentence::Published(
                 "The maximum number of CompleteSnapshot requests allowed per account.",
             ),
             period: Some((1, "SECOND")),
-            metric: Some(call_count("EBS", "CompleteSnapshot")),
+            metric: Some(call_count("EBSDirect", "CompleteSnapshot")),
             context: None,
         },
         Row {
@@ -771,7 +771,7 @@ async fn a_displaced_plane_leaves_the_code_it_moved_off() {
     // A plane a sourced binding took the code of is published under the ONE code that
     // carries it now, never under two.
     const REBOUND: &[(&str, &str, &str)] = &[
-        ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-8D977E7E"),
+        ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-8656991D"),
         ("ebs", "Storage for Magnetic (standard) volumes, in TiB", "L-9CF3C2EB"),
         ("ecr", "Repository policy length", "L-CFEB8E8D"),
         (

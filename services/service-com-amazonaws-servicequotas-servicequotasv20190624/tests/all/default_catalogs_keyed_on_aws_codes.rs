@@ -277,11 +277,11 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "ecr",
         quota_code: "L-343F3D94",
-        quota_name: "Maximum image layer size",
-        value: 52.0,
-        unit: "Gigabytes",
+        quota_name: "Maximum layer part size",
+        value: 10.0,
+        unit: "None",
         adjustable: false,
-        description: "The maximum size, in GiB, of one image layer.",
+        description: "The maximum size (MiB) of a layer part.",
         period: None,
         metric: Metric::None,
     },
@@ -387,16 +387,16 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-057ECE54",
-        quota_name: "Application Load Balancers per Region",
-        value: 50.0,
+        quota_name: "Target Groups per Action per Application Load Balancer",
+        value: 5.0,
         unit: "None",
-        adjustable: true,
-        description: "The maximum number of Application Load Balancers in this account in the \
-                      current Region",
+        adjustable: false,
+        description: "The maximum number of target groups per action per Application Load \
+                      Balancer",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",
-            resource: "ApplicationLoadBalancersPerRegion",
+            resource: "TargetGroupsPerActionPerApplicationLoadBalancer",
         },
     },
     Row {
@@ -406,8 +406,7 @@ const ROWS: &[Row] = &[
         value: 3000.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of target groups in this account in the current \
-                      Region",
+        description: "The maximum number of target groups per Region",
         period: None,
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",

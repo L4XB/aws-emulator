@@ -298,6 +298,12 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
          in the current Region",
     ),
     (
+        "comprehend",
+        "Datasets max concurrent creates",
+        "The maximum number of datasets that you can create concurrently per account, in the \
+         current Region",
+    ),
+    (
         "cognito-idp",
         "Resource servers per user pool",
         "The maximum number of resource servers per user pool. A resource server is a server \

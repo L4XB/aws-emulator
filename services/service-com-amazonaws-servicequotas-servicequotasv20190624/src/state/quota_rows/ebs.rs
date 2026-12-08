@@ -8,6 +8,15 @@ use super::*;
 /// is the `Service` dimension of every metered EBS quota.
 const EBS_USAGE_SERVICE: &str = "EBS";
 
+/// The `AWS/Usage` display name the EBS DIRECT APIs publish their call counts under,
+/// which is the `Service` dimension of a metered direct-API quota.
+///
+/// SOURCE: the recorded default-quota listing of `ebs`, whose metered direct-API row
+/// carries this display name rather than the control plane's
+/// ([`EBS_USAGE_SERVICE`]): the direct APIs publish their usage as a service of their
+/// own.
+const EBS_DIRECT_USAGE_SERVICE: &str = "EBSDirect";
+
 /// One of the EBS direct-API request planes: so many requests of one operation PER SECOND
 /// against one scope — a single snapshot, or the account.
 ///
@@ -115,7 +124,7 @@ const IOPS_COUNTED: &str = "number of IOPS";
 /// plane of the Cold HDD (sc1) type and the `CompleteSnapshot` rate of the account, so those
 /// codes carry those planes here. The provisioned-storage plane of the MAGNETIC (standard)
 /// type is published under `L-9CF3C2EB`, the code that listing states for it, and the Cold
-/// HDD (sc1) storage plane that binding displaced is carried by `L-8D977E7E`, a code whose
+/// HDD (sc1) storage plane that binding displaced is carried by `L-8656991D`, a code whose
 /// own quota no source available here names.
 /// The listing also states `L-309BACF6` for the SNAPSHOT plane of the Region and
 /// `L-59C8FC87` for the storage-modification plane of the General Purpose SSD (gp3) type,
@@ -141,6 +150,20 @@ const IOPS_COUNTED: &str = "number of IOPS";
 /// `ModifyVolume`, `CompleteSnapshot`, `DescribeVolumes` and `LockSnapshot` rates those
 /// bindings displaced name no other code that listing states, so they are left to the
 /// default-quota-set gap.
+///
+/// It states five further bindings, each of which this catalog had bound to another of this
+/// service's planes: the provisioned-IOPS plane of the Provisioned IOPS SSD (io2) type
+/// (`L-8D977E7E`, at the limit and with the aggregated sentence it states for it), the
+/// block-READ rate of ONE SNAPSHOT (`L-028ACFB9`, in the direct-API class and at the limit
+/// it states), the snapshot ARCHIVES that may be in progress for the account (`L-3A0E616D`,
+/// at the limit it states), the block-WRITE rate of the ACCOUNT (`L-AFAE1BE8`, with the
+/// direct-API sentence it states for it) and the `AWS/Usage` display name and limit of the
+/// metered `CompleteSnapshot` row (`L-1D4D9345`, whose usage is published under the direct
+/// APIs' own display name — [`EBS_DIRECT_USAGE_SERVICE`]). The io2 IOPS plane and the
+/// `DescribeSnapshots` rate those bindings displaced are carried by `L-8656991D` and
+/// `L-D0291BE3`, codes whose own quotas no source available here names; the `AttachVolume`
+/// rate names no other code that listing states, so it is left to the default-quota-set
+/// gap.
 pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
     let rate =
         |code: &str, api: &str, per_second: f64| request_rate(code, EBS_USAGE_SERVICE, api, per_second);
@@ -185,8 +208,13 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         .describe(&modification_description(IOPS_COUNTED, volume_type))
     };
     vec![
-        // The one volume-attachment rate AWS publishes as not adjustable.
-        rate("L-028ACFB9", "AttachVolume", 100.0).fixed(),
+        // The block-READ rate of ONE SNAPSHOT, published under the code, at the limit and
+        // in the class the recorded listing states for it: one of the EBS direct-API
+        // request planes, so it carries that class's one-second window, its scoped name
+        // and its sentence, and the adjustability that listing reports for this code. The
+        // `AttachVolume` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap.
+        direct_api_rate("L-028ACFB9", "GetSnapshotBlock", "snapshot", 1000.0),
         // The snapshot RESTORES from the archive storage tier that may be in progress for
         // the account at once, published under the code, at the limit and with the sentence
         // the recorded listing states for it; the `CompleteSnapshot` rate this catalog had
@@ -210,20 +238,17 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         direct_api_rate("L-1774F84A", "PutSnapshotBlock", "snapshot", 1000.0),
         direct_api_rate("L-18E976AB", "ListSnapshotBlocks", "account", 50.0),
         // The COMPLETION rate of the EBS direct `StartSnapshot` API for the account,
-        // published under the code and in the class the recorded listing states for it: one
-        // of the EBS direct-API request planes, so it carries that class's one-second
-        // window and its account-scoped name and sentence. It is the one row of that class
-        // the listing reports an `AWS/Usage` call count for, under this service's display
-        // name and the operation it throttles, so the metric is named at this call site
-        // rather than in the class. The limit that listing states
-        // for the row is not among the data available here, so the row carries the figure
-        // the service publishes for the CLASS on the same scope — the rate its other
-        // per-account direct-API rows carry (`L-18E976AB` and `L-DB2FBAA1` below) — and it
-        // is replaced the moment its own figure can be sourced. The `CreateVolume` rate
-        // this catalog had served here names no other code that listing states, so it is
-        // left to the default-quota-set gap.
-        direct_api_rate("L-1D4D9345", "CompleteSnapshot", "account", 50.0)
-            .metric(call_count_metric(EBS_USAGE_SERVICE, "CompleteSnapshot")),
+        // published under the code, in the class, at the limit and with the `AWS/Usage`
+        // call count the recorded listing states for it: one of the EBS direct-API request
+        // planes, so it carries that class's one-second window and its account-scoped name
+        // and sentence. It is the one row of that class the listing reports a call count
+        // for, under the DIRECT APIs' own display name and the operation it throttles, so
+        // the metric is named at this call site rather than in the class. The
+        // `CreateVolume` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap.
+        direct_api_rate("L-1D4D9345", "CompleteSnapshot", "account", 10.0).metric(
+            call_count_metric(EBS_DIRECT_USAGE_SERVICE, "CompleteSnapshot"),
+        ),
         storage("L-17AF77E8", "Throughput Optimized HDD (st1)", 50.0),
         // The snapshot plane of the Region, published under the code the recorded listing
         // states for it: the snapshots the account may hold there at once. The
@@ -242,7 +267,16 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
                 "Maximum number of concurrent copy volume operations allowed per account in \
                  this region.",
             ),
-        rate("L-3A0E616D", "DescribeSnapshots", 100.0),
+        // The snapshot ARCHIVES that may be in progress for the account at once, published
+        // under the code, at the limit and in the class the recorded listing states for it.
+        // The `DescribeSnapshots` rate this catalog had served here is carried by
+        // `L-D0291BE3` below, the code this binding displaced it onto.
+        account_plane(
+            "L-3A0E616D",
+            "In-progress snapshot archives",
+            "in-progress snapshot archives",
+            25.0,
+        ),
         // The storage-modification plane of the General Purpose SSD (gp3) type, published
         // under the code the recorded listing states for it; the `DescribeVolumeStatus`
         // rate this catalog had served here names no other code that listing states, so it
@@ -265,18 +299,24 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         // The EBS direct APIs: the block-level read and write rates of a snapshot,
         // which AWS publishes far above its control-plane rates.
         rate("L-835364B2", "GetSnapshotBlock", 1000.0).fixed(),
-        iops("L-8656991D", "Provisioned IOPS SSD (io2)", 100_000.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // plane the sourced `L-8D977E7E` binding below displaced: the provisioned-storage
+        // plane of the Cold HDD (sc1) type, at the limit it carried that plane at and with
+        // the adjustability the recorded listing reports for THIS code. It is not a claim
+        // that AWS publishes that plane under this code — see the module header — and it is
+        // replaced the moment the quota this code publishes can be sourced.
+        storage("L-8656991D", "Cold HDD (sc1)", 50.0).fixed(),
         // The storage-modification plane of the Throughput Optimized HDD type, which the
         // recorded listing publishes under this code; the `ListChangedBlocks` rate this
         // catalog had served here names no other code that listing states, so it is left to
         // the default-quota-set gap.
         storage_modifications("L-87C9DEA6", "Throughput Optimized HDD (st1)", 500.0),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the sourced `L-9CF3C2EB` binding below displaced: the provisioned-storage
-        // plane of the Cold HDD (sc1) type, at the limit it carried that plane at. It is not
-        // a claim that AWS publishes that plane under this code — see the module header —
-        // and it is replaced the moment the quota this code publishes can be sourced.
-        storage("L-8D977E7E", "Cold HDD (sc1)", 50.0),
+        // The provisioned-IOPS plane of the Provisioned IOPS SSD (io2) type, published
+        // under the code, at the limit and with the aggregated sentence the recorded
+        // listing states for it, and at the adjustability it reports for this code. The
+        // Cold HDD (sc1) storage plane this binding displaced is carried by `L-8656991D`
+        // above, a code whose own quota no source available here names.
+        iops("L-8D977E7E", "Provisioned IOPS SSD (io2)", 100_000.0),
         rate("L-915A3DBB", "ListSnapshotBlocks", 100.0).fixed(),
         // The snapshots created with the EBS direct `StartSnapshot` API that may be PENDING
         // at once for the account, published under the code, at the limit and in the class
@@ -306,7 +346,7 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         storage_modifications("L-9A0E0F82", "Provisioned IOPS SSD (io2)", 20.0),
         // The provisioned-storage plane of the MAGNETIC (standard) type, published under
         // the code the recorded listing states for it, at the limit that code carries; the
-        // Cold HDD (sc1) storage plane this binding displaced is carried by `L-8D977E7E`
+        // Cold HDD (sc1) storage plane this binding displaced is carried by `L-8656991D`
         // above, a code whose own quota no source available here names.
         storage("L-9CF3C2EB", "Magnetic (standard)", 50.0),
         rate("L-9F6E7C4E", "ModifySnapshotTier", 10.0).fixed(),
@@ -327,7 +367,13 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
              that can be requested across concurrent volume creation requests in this \
              Region.",
         ),
-        rate("L-AFAE1BE8", "PutSnapshotBlock", 1000.0),
+        // The block-WRITE rate of the ACCOUNT, published under the code, in the class and
+        // with the sentence the recorded listing states for it: one of the EBS direct-API
+        // request planes, so it carries that class's one-second window and its
+        // account-scoped name. The limit that listing states for the row is not among the
+        // data available here, so the row keeps the figure it has carried and is replaced
+        // the moment its own figure can be sourced.
+        direct_api_rate("L-AFAE1BE8", "PutSnapshotBlock", "account", 1000.0).adjustable(),
         rate("L-AFEBDF7A", "ResetSnapshotAttribute", 100.0).fixed(),
         iops("L-B3A130E6", "Provisioned IOPS SSD (io1)", 300_000.0),
         rate("L-B9F7C487", "RestoreSnapshotTier", 10.0),
@@ -338,13 +384,13 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         // names no other code that listing states, so it is left to the default-quota-set
         // gap.
         direct_api_rate("L-C125AE42", "GetSnapshotBlock", "account", 5000.0).adjustable(),
-        quota("In-progress snapshot archives per account", 5.0)
-            .code("L-D0291BE3")
-            .fixed()
-            .describe(
-                "The maximum number of snapshot archives that can be in progress at once in \
-                 this account in the current Region.",
-            ),
+        // A code whose own published quota no source available here states, carrying the
+        // plane the sourced `L-3A0E616D` binding above displaced — the `DescribeSnapshots`
+        // request rate — at the limit this code is published with, which is the one member
+        // of the row the recorded listing states. It is not a claim that AWS publishes that
+        // plane under this code (see the module header), and it is replaced the moment the
+        // quota this code publishes can be sourced.
+        rate("L-D0291BE3", "DescribeSnapshots", 5.0).fixed(),
         storage("L-D18FCD1D", "General Purpose SSD (gp2)", 50.0),
         rate("L-D8F37C68", "StartSnapshot", 10.0).fixed(),
         quota("Concurrent snapshot copies per destination Region", 20.0)

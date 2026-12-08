@@ -259,13 +259,22 @@ fn identification_evidence(sample: &str) -> f64 {
 /// is what keeps every reported `Score` strictly below 1.
 ///
 /// Its weight is what puts the tally on the scale a confidence is read on, and it is
-/// stated in the same unit as the evidence itself: it weighs as much as ONE character
-/// of the document's own material. So a one-character document leaves the
-/// identification an even bet against a language the engine does not model, a short
-/// sentence leaves it a few hundredths and a paragraph a few thousandths — the
-/// confidence approaches 1 with the text the identification was made from without
-/// reaching it, and the fallback branch a caller takes when it cannot trust the
-/// detected language stays reachable.
+/// stated in the same unit as the evidence itself: a hundredth of ONE character of the
+/// document's own material. The confidence therefore approaches 1 with the text the
+/// identification was made from without reaching it, and the fallback branch a caller
+/// takes when it cannot trust the detected language stays reachable.
+///
+/// Why it has to stay a RESIDUAL beside that material. A room of the order of the
+/// evidence itself — one whole character, where a document of a few dozen letters
+/// carries a few dozen — caps EVERY identification of such a document at the same
+/// `evidence / (evidence + room)` however clear the engine was about it, squeezes the
+/// engine's margin between two candidates under that cap, and so orders the documents
+/// of one batch by which of them is LONGER instead of by which identification the
+/// engine was surer of, which is the one thing the member is read for. A hundredth of a
+/// character puts the cap above the engine's own margin for any document long enough to
+/// identify, so what separates two documents is the margin the engine measured, while
+/// the room still falls away with the text the identification rests on and still keeps
+/// every reported `Score` strictly below 1.
 ///
 /// It is weighed BESIDE the engine's own reading of the document rather than applied
 /// as a factor over it, which is what keeps the engine's margin the thing that
@@ -273,7 +282,7 @@ fn identification_evidence(sample: &str) -> f64 {
 /// identification of it can be, and the engine's confidence decides where inside that
 /// bound each candidate lands. A scaling by a function of length alone would order two
 /// documents by which was longer, whatever the engine made of either.
-const UNMODELLED_LANGUAGE_WEIGHT: f64 = 1.0;
+const UNMODELLED_LANGUAGE_WEIGHT: f64 = 0.01;
 
 /// How far below the dominant language a candidate may be scored and still be
 /// reported as a runner-up.

@@ -5,15 +5,15 @@
 //!
 //! Both rules below are the same one: a reported confidence is the supported reading's
 //! share of everything that token's or that grouping's own evidence leaves open, so it
-//! moves with the evidence — and for a token, whose evidence never closes off the
-//! reading that the tagger read it wrongly altogether, it stays strictly below the full
-//! confidence 1 however settled the token is.
+//! moves with the evidence — and for a token whose evidence and whose position leave
+//! nothing competing for the class reported, that share is the whole of it, so the
+//! analysis is reported at full certainty.
 //!
 //! 1. `DetectSyntax` reports `PartOfSpeech.Score`, "the confidence that Amazon
 //!    Comprehend has that the part of speech was correctly identified". A token one
 //!    word class claims, or one its Unicode categories decide, carries ONE reading and
-//!    is reported next to 1 at what its own characters leave; a token whose class rests
-//!    on the POSITION it stands in is reported below that, by the share the reading that
+//!    is reported at exactly 1; a token whose class rests on the POSITION it stands in
+//!    is reported below that, by the share the reading that
 //!    position displaced still holds — a hair, where the position rules the other
 //!    reading out, and visibly more where the word really keeps both readings. So the
 //!    confidence tells a caller which identifications rest on their position instead of
@@ -142,17 +142,16 @@ async fn a_tokens_confidence_is_the_share_the_readings_it_displaced_leave_it() {
             .unwrap_or_else(|| panic!("case {case:?}: no token {word:?} in {tokens:?}"));
         let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
         assert!(
-            score > 0.0 && score < 1.0,
-            "case {case:?}: a confidence is reported inside (0, 1), got {score} in {token}"
+            score > 0.0 && score <= 1.0,
+            "case {case:?}: a confidence is reported inside (0, 1], got {score} in {token}"
         );
         match readings {
-            // One reading, nothing to take a share of the confidence but the reading
-            // nothing closes off: reported next to 1 at what the token's own characters
-            // leave, and never at the certainty itself.
+            // One reading, and nothing left to take a share of the confidence: the
+            // analysis is certain of the token, so it is reported at full certainty.
             Readings::Uncontested => assert!(
-                score < 1.0 && score > SETTLED_FLOOR,
-                "case {case:?}: nothing competes for {word:?}, so expected a confidence \
-                 inside ({SETTLED_FLOOR}, 1), got {score} in {token}"
+                (score - 1.0).abs() < f64::EPSILON,
+                "case {case:?}: nothing competes for {word:?}, so expected it to be \
+                 reported at exactly 1, got {score} in {token}"
             ),
             // The word carries the displaced reading wherever else it stands, so it
             // keeps a hair of the confidence: the identification rests on the position,

@@ -1480,6 +1480,25 @@ const NEUTRAL_MATERIAL_WEIGHT: f64 = 0.3;
 /// document onto one reported value.
 const SENTIMENT_CONTRAST_EXPONENT: i32 = 6;
 
+/// How much the material a document holds of BOTH polarities supports the MIXED
+/// reading, against what each polarity alone supports its own reading with.
+///
+/// `SentimentScore$Mixed` is "the level of confidence that Amazon Comprehend has in the
+/// accuracy of its detection of the MIXED sentiment", and MIXED is the reading that the
+/// text expresses a positive AND a negative sentiment at once. What the document holds
+/// of both at once is the LESSER of its two polarities — one unit of each polarity makes
+/// one unit of material carrying both — so that is the material supporting the reading,
+/// and this is its weight against the material supporting the two one-sided readings.
+///
+/// Above 1, because the lesser polarity is evidence of BOTH readings it takes part in
+/// while the material of one polarity speaks for one reading only. The value is where
+/// the MIXED reading overtakes the predominant one-sided reading: a document carrying
+/// one unit of its weaker polarity for every three of its stronger is read as MIXED
+/// rather than as the stronger of the two, and one leaning further than that is read as
+/// the direction it leans. It is the ONE such weight of this projection, applied
+/// identically to every document, so no request can select it.
+const MIXED_READING_WEIGHT: f64 = 3.0;
+
 /// The weight of a reading the document leaves OPEN, per WORD of the document that
 /// leaves it open.
 ///
@@ -1676,13 +1695,16 @@ fn open_signed_shares(compound: f64) -> (f64, f64) {
 ///    of `Neutral` — the hypothesis that the document carries no sentiment — so a
 ///    document of plain fact comes back NEUTRAL however long it is, and one whose
 ///    every word is evaluative comes back with a classifier's confidence.
-/// 2. HOW that confidence splits between the signed classes: over the
-///    sentiment-bearing weight alone, `p` and `n` are the positive and negative
-///    shares (`p + n = 1`). `Mixed` is the part of it carrying BOTH polarities,
-///    `2 * min(p, n)`, which is what MIXED means, and the rest, `|p - n|`, goes to
-///    whichever direction predominates. The three sum to 1, so the four shares sum to
-///    1, and a document carrying both polarities in balance is MIXED rather than the
-///    stronger of the two.
+/// 2. HOW that confidence splits between the three readings a document carrying
+///    sentiment leaves open: over the sentiment-bearing weight alone, `p` and `n` are
+///    the positive and negative shares (`p + n = 1`). Each of the three readings is
+///    supported by the material the document holds FOR it — the positive reading by
+///    `p`, the negative reading by `n`, and `Mixed` by what the document holds of BOTH
+///    at once, `min(p, n)` weighed by [`MIXED_READING_WEIGHT`] — and the three are
+///    normalised to the confidence of step 1, so the four sum to 1. A document carrying
+///    both polarities in balance is MIXED rather than the stronger of the two, and the
+///    weaker direction is reported at the weight of its OWN material rather than at
+///    nothing.
 /// 3. The four shares read as CONFIDENCES: each raised to
 ///    [`SENTIMENT_CONTRAST_EXPONENT`] and the four renormalised, which leaves the
 ///    distribution concentrated on the reading the document's own material
@@ -1736,17 +1758,25 @@ pub(crate) fn score_sentiment(
         0.0
     };
 
-    // Step 2: how that confidence splits, from the balance of the two polarities
-    // over the sentiment-bearing weight alone.
+    // Step 2: how that confidence splits between the three readings a document
+    // carrying sentiment leaves open, from the balance of the two polarities over the
+    // sentiment-bearing weight alone. Each of the three is supported by the material
+    // the document holds FOR it — the positive reading by the positive material, the
+    // negative reading by the negative material, and MIXED by what the document holds
+    // of both at once ([`MIXED_READING_WEIGHT`]) — and the three are normalised to the
+    // confidence that the document carries sentiment at all, so the four readings still
+    // sum to 1. So a reading the document carries material for is reported at the
+    // weight of that material, which splitting the signed weight between MIXED and the
+    // direction that PREDOMINATES cannot do: that leaves the other direction supported
+    // by exactly nothing for every document of both polarities, and so reported at the
+    // room kept for a reading the lexicon could merely have missed.
     let (positive, negative, mixed) = if signed > 0.0 {
         let positive_part = positive_share / signed;
         let negative_part = negative_share / signed;
-        let both = 2.0 * positive_part.min(negative_part);
-        (
-            carries_sentiment * (positive_part - negative_part).max(0.0),
-            carries_sentiment * (negative_part - positive_part).max(0.0),
-            carries_sentiment * both,
-        )
+        let both = MIXED_READING_WEIGHT * positive_part.min(negative_part);
+        let supported = positive_part + negative_part + both;
+        let share = carries_sentiment / supported.max(f64::MIN_POSITIVE);
+        (share * positive_part, share * negative_part, share * both)
     } else {
         // The engine found no polarity to split: the whole confidence that the
         // document carries sentiment has nowhere to go, so the document is neutral.

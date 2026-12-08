@@ -190,13 +190,13 @@ async fn a_name_is_read_from_the_word_and_its_position_not_from_its_case() {
                 );
             }
         }
-        // Nothing is reported as certainly identified: `PartOfSpeech.Score` is a
-        // confidence, so it stays strictly inside (0, 1) however settled the token is.
+        // `PartOfSpeech.Score` is the share the readings a token leaves open hold, so it
+        // is inside (0, 1]: full certainty only where nothing competes for the class.
         for token in single["SyntaxTokens"].as_array().cloned().unwrap_or_default() {
             let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
             assert!(
-                score > 0.0 && score < 1.0,
-                "case {case:?}: expected a Score inside (0, 1), got {score} in {token}"
+                score > 0.0 && score <= 1.0,
+                "case {case:?}: expected a Score inside (0, 1], got {score} in {token}"
             );
         }
     }

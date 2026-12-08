@@ -19,9 +19,10 @@
 //!    how much sentiment-bearing material the document holds.
 //! 3. `BatchDetectSyntax`: a tag is the reading the token's own evidence and the
 //!    context it stands in support, so the same word in two contexts can come back
-//!    with two tags, and the confidence is a share of everything the token leaves open
-//!    — strictly below 1 even where no competing reading of the token is left, and
-//!    visibly below that where one of its readings stays live.
+//!    with two tags, and the confidence is the share the readings the token leaves open
+//!    hold — full certainty where no competing reading of the token is left, a hair
+//!    below it where its position ruled a reading out, and visibly below that where one
+//!    of its readings stays live.
 //!
 //! The fourth analyser of the family, `BatchDetectKeyPhrases`, is held in
 //! `noun_phrase_key_phrases.rs`, which reads this suite's batch helpers.
@@ -34,27 +35,77 @@ use serde_json::{json, Value};
 
 use crate::comprehend_client::Comprehend;
 
-/// The `ResultList` of one batched call, asserted to carry one entry per document at
-/// that document's own index.
+/// The `ResultList` and the `ErrorList` of one batched call, with the envelope
+/// invariants every `BatchDetect*` answer shares: "the results are sorted in ascending
+/// order by the Index field and match the order of the documents in the input list", an
+/// `ErrorList` holding "one object for each document that contained an error", and every
+/// submitted document accounted for by exactly one of the two lists.
 ///
-/// Shared with `noun_phrase_key_phrases.rs`: every suite of the `BatchDetect*` family
+/// The reader for a suite that exercises the modelled per-document error path; a suite
+/// submitting an ACCEPTED batch reads [`batch_results`] instead.
+pub(crate) async fn batch_envelope(
+    comprehend: &Comprehend,
+    operation: &str,
+    body: &Value,
+) -> (Vec<Value>, Vec<Value>) {
+    let output = comprehend.ok(operation, body).await;
+    let results = output["ResultList"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{operation}: expected a ResultList array, got {output}"))
+        .clone();
+    let errors = output["ErrorList"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{operation}: expected an ErrorList array, got {output}"))
+        .clone();
+    assert_eq!(
+        results.len() + errors.len(),
+        body["TextList"].as_array().map_or(0, Vec::len),
+        "{operation}: expected every submitted document in one of the two lists, got \
+         {output}"
+    );
+    for (list, entries) in [("ResultList", &results), ("ErrorList", &errors)] {
+        let mut previous: Option<u64> = None;
+        for entry in entries.iter() {
+            let index = entry["Index"].as_u64().unwrap_or_else(|| {
+                panic!("{operation}: expected an Index on every {list} entry, got {output}")
+            });
+            assert!(
+                previous.is_none_or(|before| before < index),
+                "{operation}: expected {list} in ascending order of Index, got {output}"
+            );
+            previous = Some(index);
+        }
+    }
+    (results, errors)
+}
+
+/// The `ResultList` of one batched ACCEPTED call, asserted to carry one entry per
+/// document at that document's own index.
+///
+/// An accepted batch leaves no document unanalysed — both conditions this family refuses
+/// a call for are preconditions of the REQUEST — so its `ErrorList` is empty and its
+/// `ResultList` is one entry per submitted document, in input order.
+///
+/// Shared with `noun_phrase_key_phrases.rs` and
+/// `batch_fan_out_confidence_members.rs`: every suite of the `BatchDetect*` family
 /// reads a result list the same way.
 pub(crate) async fn batch_results(
     comprehend: &Comprehend,
     operation: &str,
     body: &Value,
 ) -> Vec<Value> {
-    let output = comprehend.ok(operation, body).await;
-    let results = output["ResultList"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{operation}: expected a ResultList array, got {output}"))
-        .clone();
+    let (results, errors) = batch_envelope(comprehend, operation, body).await;
+    assert!(
+        errors.is_empty(),
+        "{operation}: an accepted batch leaves no document unanalysed, so its ErrorList \
+         is empty, got {errors:?}"
+    );
     for (position, entry) in results.iter().enumerate() {
         assert_eq!(
             entry["Index"].as_u64(),
             Some(position as u64),
             "{operation}: expected the entry at position {position} to carry that Index, \
-             got {output}"
+             got {results:?}"
         );
     }
     results
@@ -458,6 +509,12 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
                 "case {case:?}: expected {member} below the verdict's residual, got {}",
                 confidence(case, member)
             );
+            assert!(
+                leading > VERDICT_LEAD * confidence(case, member),
+                "case {case:?}: expected the reported {expected} sentiment to lead \
+                 {member} by at least {VERDICT_LEAD}x, got {leading} against {}",
+                confidence(case, member)
+            );
         }
     }
     // A document the engine read as one-sided leaves the opposite polarity negligible
@@ -498,10 +555,37 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
     }
 }
 
-/// How much of the distribution the reported `Sentiment` has to carry: past the 0.95
-/// a client gates an automated decision on, which a verdict sharing its document with
-/// a runner-up of comparable magnitude cannot clear.
-const VERDICT_CONCENTRATION: f64 = 0.95;
+/// How much of the distribution the reported `Sentiment` has to carry: enough that the
+/// verdict is not sharing its document with a runner-up of comparable magnitude, which
+/// is what a client gating an automated decision on the member it acted on reads.
+///
+/// Why the modelled behaviour admits a LESS concentrated distribution than a bound in
+/// the high nineties. The four members are confidences in four readings of one document,
+/// and the document that makes MIXED the arg-max is one carrying both polarities in near
+/// balance — so the two one-sided readings are readings its own words support, and the
+/// distribution has to report them at the weight of that material. A verdict for such a
+/// document therefore cannot carry nearly the whole distribution without contradicting
+/// the member documentation of `Positive` and `Negative`, each "the level of confidence
+/// … of its detection of the <SENTIMENT> sentiment": that only holds for a decomposition
+/// in which the weaker direction is supported by nothing at all, which is the defect this
+/// suite's subject was fixed for. What stays bounded per document, and is checked
+/// alongside this, is the LEAD ([`VERDICT_LEAD`]) and the ceiling on a reading the
+/// document carries no evidence for ([`UNSUPPORTED_CLASS_CEILING`], three orders of
+/// magnitude tighter than either bound here).
+const VERDICT_CONCENTRATION: f64 = 0.85;
+
+/// How far the reported `Sentiment` leads every other member of the distribution: the
+/// verdict is the reading the document's own material predominantly supports, so it
+/// leads the runner-up by close to an order of magnitude.
+///
+/// Above `VERDICT_CONCENTRATION / (1 - VERDICT_CONCENTRATION)`, so the ratio is a bound
+/// of its own rather than a restatement of the two bounds beside it: a distribution
+/// that cleared both of those could still leave the runner-up a sixth of the verdict,
+/// and this is what rules that out. And below the lead a document carrying both
+/// polarities in near balance leaves — the narrowest of the four readings — so the bound
+/// says the verdict is not one of two comparable readings, not that a document may not
+/// sit close to the MIXED boundary.
+const VERDICT_LEAD: f64 = 8.0;
 
 /// What a class the document carries NO evidence for may be reported at: the prior
 /// every hypothesis keeps and nothing more, which is orders below any threshold a
@@ -644,8 +728,8 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
                 .to_string();
             let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
             assert!(
-                score > 0.0 && score < 1.0,
-                "case {case:?}: expected a Score in (0, 1), got {score} in {token}"
+                score > 0.0 && score <= 1.0,
+                "case {case:?}: expected a Score in (0, 1], got {score} in {token}"
             );
             tagged.push((case, text, tag, score));
         }
@@ -687,16 +771,14 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
          got {auxiliary_tag:?} both times"
     );
 
-    // Next to full confidence — and never AT it — where the token's own evidence left
-    // ONE reading: a determiner one word class claims has no second reading for a
-    // position to overturn, so nothing takes a share of its confidence beyond the one
-    // reading no cue closes off, that the tagger read the token wrongly altogether.
+    // At FULL confidence where the token's own evidence left ONE reading: a determiner
+    // one word class claims has no second reading for a position to overturn, so nothing
+    // is left to take a share of its confidence and the analysis is certain of it.
     let (_, determiner) = reading(COPULA_CASE, "The");
     assert!(
-        determiner < 1.0 && determiner > CONTESTED_CONFIDENCE_CEILING,
+        (determiner - 1.0).abs() < f64::EPSILON,
         "case {COPULA_CASE:?}: expected \"The\", which one word class claims and \
-         nothing competes for, to be reported inside \
-         ({CONTESTED_CONFIDENCE_CEILING}, 1), got {determiner}"
+         nothing competes for, to be reported at exactly 1, got {determiner}"
     );
 
     // A HAIR below it where the position decided the class AGAINST a reading the word
@@ -715,10 +797,10 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
          {main_verb_score}"
     );
     assert!(
-        auxiliary_score < 1.0 && auxiliary_score > main_verb_score,
+        auxiliary_score <= 1.0 && auxiliary_score > main_verb_score,
         "case {PASSIVE_CASE:?}: expected \"was\", whose own word class is the reading \
-         the position leaves it, to be reported below 1 and above the same form whose \
-         reading a position displaced ({main_verb_score}), got {auxiliary_score}"
+         the position leaves it, to be reported at or below 1 and above the same form \
+         whose reading a position displaced ({main_verb_score}), got {auxiliary_score}"
     );
     assert!(
         main_verb_score < auxiliary_score,
@@ -762,8 +844,8 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
         .filter(|(_, text, _, _)| text.chars().any(char::is_alphabetic))
     {
         assert!(
-            *score > 0.0 && *score < 1.0,
-            "case {case:?}: expected {text:?} to be reported inside (0, 1), got {score}"
+            *score > 0.0 && *score <= 1.0,
+            "case {case:?}: expected {text:?} to be reported inside (0, 1], got {score}"
         );
         if *score > CONTESTED_CONFIDENCE_CEILING {
             settled.push(*score);
@@ -781,9 +863,9 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
     let spread = distinct(settled.iter().copied());
     assert!(
         spread > 1,
-        "expected the settled tokens to be reported from their own evidence — next to 1 \
-         where the word carries one reading and below it where the position displaced \
-         one — got {spread} distinct value(s) across {settled:?}"
+        "expected the settled tokens to be reported from their own evidence — at full \
+         certainty where the word carries one reading and below it where the position \
+         displaced one — got {spread} distinct value(s) across {settled:?}"
     );
 }
 
@@ -792,5 +874,6 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
 /// Not a rounding below 1: the share a live reading holds is a share of the question,
 /// so it shows in the third decimal place at the latest. A token whose class its
 /// position settled is reported ABOVE this and below 1 — the reading that position
-/// displaced keeps only a hair of the confidence — which is what tells the two apart.
+/// displaced keeps only a hair of the confidence — and a token nothing competes for at
+/// full certainty, which is what tells the three apart.
 const CONTESTED_CONFIDENCE_CEILING: f64 = 0.999;

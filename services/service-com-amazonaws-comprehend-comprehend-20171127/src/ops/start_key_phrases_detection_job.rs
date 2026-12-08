@@ -164,6 +164,112 @@ use crate::ops::detect_entities::{Characters, Reading};
 /// settles.
 const READING_NOT_A_KEY_PHRASE: f64 = 1e-3;
 
+/// How much room the document leaves a span it barely supports as a KEY phrase, against
+/// the span's own salience in it.
+///
+/// Why a key phrase needs a salience term at all. `KeyPhrase$Score` is "the level of
+/// confidence that Amazon Comprehend has in the accuracy of the detection", and the
+/// detection being reported is that THIS span is a key phrase OF THIS DOCUMENT — not
+/// that its words were correctly classified. Every well-formed noun phrase of a
+/// document is one the part-of-speech analysis settles, so reporting the analysis'
+/// confidence alone puts every phrase of every document inside one near-certain band:
+/// the document no longer has a least-supported phrase, and the within-document ranking
+/// a client reads to choose the phrases to index, display or send for review is the
+/// band's rather than the document's.
+///
+/// What this is: the room the document leaves the reading that a span it holds is not a
+/// key phrase of it, in odds form over the span's relative salience `s`
+/// ([`relative_saliences`]) — `s / (s + this * (1 - s))`, which is 1 for the document's
+/// most salient span, falls away with the salience, and reaches 0 only for a span the
+/// document gives no salience at all. Below 1 because a span the document's own
+/// candidates place at the top of its salience ordering is a key phrase of it and must
+/// come back near-certain, as the overwhelming majority of a document's phrases do; far
+/// enough below 1 that a span the document supports a fraction as strongly comes back
+/// measurably under its siblings rather than inside their band, which is the signal a
+/// client thresholding `Score` to drop noise acts on.
+///
+/// It is the ONE such weight of this extraction, applied identically to every phrase of
+/// every document and to both analysers below, so no request can select it.
+const UNSALIENT_PHRASE_WEIGHT: f64 = 0.05;
+
+/// How much the document supports `salience` as a key phrase of it, in `[0, 1]`: the
+/// span's own salience weighed against the room the document leaves a span it barely
+/// supports ([`UNSALIENT_PHRASE_WEIGHT`]).
+///
+/// Not this crate's [`Reading`] tally, although it has that tally's shape with nothing
+/// never-excluded: what a reading leaves open belongs to the question being ANSWERED,
+/// and the question answered here is not the one the response reports. This is evidence
+/// CARRIED INTO that question, so it is weighed on its own and the room the key-phrase
+/// question keeps ([`READING_NOT_A_KEY_PHRASE`]) is weighed once, where that question is
+/// tallied.
+fn keyness(salience: f64) -> f64 {
+    let salience = salience.clamp(0.0, 1.0);
+    if salience <= 0.0 {
+        return 0.0;
+    }
+    salience / (salience + UNSALIENT_PHRASE_WEIGHT * (1.0 - salience))
+}
+
+/// How salient each of one document's candidate phrases is, in the order given,
+/// relative to the most salient of them: a value in `[0, 1]`, 1 for the phrase the
+/// document is most about.
+///
+/// The word weights are RAKE's (Rose et al., "Automatic keyword extraction from
+/// individual documents"): a word's degree — the total length of the candidate phrases
+/// it occurs in — over how often it occurs, so a word that keeps company with others in
+/// longer phrases outweighs one that stands alone, and a word the document repeats
+/// across several phrases is weighed once for each.
+///
+/// A phrase takes the MEAN of its words' weights rather than their sum, which is what
+/// makes the result a confidence about the SPAN: RAKE's own sum grows with the number of
+/// words a phrase has, so normalising it against the document's highest would report a
+/// one-word phrase the document is plainly about as a fraction of a three-word one and
+/// make the reported confidence a function of phrase length. The mean asks instead how
+/// strongly the document's own material supports the words this span is built from,
+/// whatever its length.
+///
+/// `phrases` carries each candidate's words, lowercased, in document order; the ONE
+/// salience measure of this extraction, so a noun-phrase document and a content-run
+/// document are read on one scale. The words are borrowed where the caller already holds
+/// them lowercased, so a document of many candidates allocates per phrase rather than
+/// per word.
+fn relative_saliences<Word: AsRef<str>>(phrases: &[Vec<Word>]) -> Vec<f64> {
+    let mut frequency: HashMap<&str, f64> = HashMap::new();
+    let mut degree: HashMap<&str, f64> = HashMap::new();
+    for phrase in phrases {
+        let length = phrase.len() as f64;
+        for word in phrase {
+            *frequency.entry(word.as_ref()).or_default() += 1.0;
+            *degree.entry(word.as_ref()).or_default() += length;
+        }
+    }
+    let scores: Vec<f64> = phrases
+        .iter()
+        .map(|phrase| {
+            if phrase.is_empty() {
+                return 0.0;
+            }
+            let total: f64 = phrase
+                .iter()
+                .map(|word| {
+                    let occurrences = frequency
+                        .get(word.as_ref())
+                        .copied()
+                        .unwrap_or(1.0)
+                        .max(1.0);
+                    degree.get(word.as_ref()).copied().unwrap_or(0.0) / occurrences
+                })
+                .sum();
+            total / phrase.len() as f64
+        })
+        .collect();
+    let highest = scores.iter().copied().fold(0.0f64, f64::max);
+    if highest <= 0.0 {
+        return vec![0.0; phrases.len()];
+    }
+    scores.into_iter().map(|score| score / highest).collect()
+}
+
 /// The family every job this operation creates belongs to.
 const FAMILY: JobFamily = JobFamily::KeyPhrasesDetection;
 
@@ -412,28 +518,52 @@ impl KeyPhraseAnalyser {
 /// a coordination can gather (`Bob Zinn and Eve Sayx` is two), so a conjunction
 /// between either of those joins nothing.
 ///
-/// `Score` is the confidence of the detection, tallied over the phrase's own
-/// characters as the analysis read them, counted in what they NARROW in the document
-/// ([`Characters::information_in`]): each word's characters carry the confidence
-/// that word's class was identified with and leave the rest of their weight to the
-/// readings the analysis did not settle, weighed against the reading no rule closes
-/// off — that a phrase the document holds is not a KEY phrase of it
-/// ([`READING_NOT_A_KEY_PHRASE`]). So the confidence follows the phrase: one the
-/// document spells out at length and whose every word the analysis settles comes back
-/// near 1 but never at it, a shorter one comes back below it, one resting on a
-/// word the context only resolved comes back materially lower, by exactly the share
-/// the reading it did not pick holds, and two phrases of the same length written with
-/// different words are separated by their own spellings rather than reported with one
-/// value. Nothing here is invented: both the phrase and
+/// `Score` is the confidence of the detection, and the detection is that THIS span is a
+/// key phrase of THIS document, so the tally carries both halves of what the document
+/// says about it: how much of the span's material the analysis settled, and how salient
+/// the span is among the document's own candidate phrases ([`relative_saliences`],
+/// [`keyness`]). It runs over the phrase's own characters as the analysis read them,
+/// counted in what they NARROW in the document ([`Characters::information_in`]): each
+/// word's characters carry the confidence that word's class was identified with, damped
+/// by the span's keyness, and leave the rest of their weight against the phrase, weighed
+/// beside the reading no rule closes off — that a phrase the document holds is not a KEY
+/// phrase of it ([`READING_NOT_A_KEY_PHRASE`]). So the confidence follows the phrase:
+/// the span the document is most about and whose every word the analysis settles comes
+/// back near 1 but never at it, a span the document supports a fraction as strongly
+/// comes back measurably below its siblings, one resting on a word the context only
+/// resolved loses exactly the share the reading it did not pick holds, and two phrases
+/// of the same length written with different words are separated by their own spellings
+/// rather than reported with one value. Nothing here is invented: both the phrase and
 /// its confidence come from the analysis of the submitted document.
 fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
     let tokens = crate::ops::detect_syntax::analyse(text);
     // The document every phrase's own characters are counted against, built once per
     // document and read once per phrase.
     let document = Characters::of(text);
-    coordinated(&tokens, noun_phrase_runs(&tokens))
-        .into_iter()
-        .map(|(first, head)| noun_phrase(text, &document, &tokens, first, head))
+    let runs = coordinated(&tokens, noun_phrase_runs(&tokens));
+    // The words each phrase is built from, lowercased: what the document's candidate
+    // phrases are weighed by word over.
+    let phrase_words: Vec<Vec<String>> = runs
+        .iter()
+        .map(|(first, head)| {
+            tokens[*first..=*head]
+                .iter()
+                .filter(|token| token.text.chars().any(char::is_alphanumeric))
+                .map(|token| token.text.to_lowercase())
+                .collect()
+        })
+        .collect();
+    runs.into_iter()
+        .zip(relative_saliences(&phrase_words))
+        .enumerate()
+        // A run carrying no word at all leaves the document nothing to support it as a
+        // key phrase with, so it is no key phrase of the document — the same rule that
+        // reports no phrase for a run with no head — rather than one reported at a
+        // confidence of nothing.
+        .filter(|(position, _)| !phrase_words[*position].is_empty())
+        .map(|(_, ((first, head), salience))| {
+            noun_phrase(text, &document, &tokens, first, head, keyness(salience))
+        })
         .collect()
 }
 
@@ -560,19 +690,22 @@ fn coordinated(
 /// phrase occupies, and the confidence of the analysis that found it.
 ///
 /// `document` is the character distribution of the text the words were analysed in,
-/// which is what each word's characters are counted against.
+/// which is what each word's characters are counted against. `keyness` is how strongly
+/// the document supports this span as a key phrase of it ([`keyness`]), which is the
+/// other half of what the reported confidence is about.
 fn noun_phrase(
     text: &str,
     document: &Characters,
     tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
     first: usize,
     head: usize,
+    keyness: f64,
 ) -> KeyPhrase {
     let span = &tokens[first..=head];
     // The phrase's own characters, as the analysis read them: a character of a word
-    // whose class the analysis settled is evidence for the phrase, and one of a word
-    // the analysis left two readings open on carries only the share the reported
-    // reading holds, leaving the rest against it.
+    // whose class the analysis settled is evidence for the phrase as far as the document
+    // supports the span at all, and one of a word the analysis left two readings open on
+    // carries only the share the reported reading holds, leaving the rest against it.
     let mut reading = Reading {
         support: 0.0,
         competing: 0.0,
@@ -583,7 +716,7 @@ fn noun_phrase(
         // reading of THIS document rather than how many of them there are, which is how
         // every scorer of this service counts the material a detection rests on.
         let characters = document.information_in(token.text);
-        let settled = f64::from(token.score(document));
+        let settled = f64::from(token.score()) * keyness;
         reading.support += characters * settled;
         reading.competing += characters * (1.0 - settled);
     }
@@ -604,8 +737,8 @@ fn noun_phrase(
 /// Extraction is RAKE (Rose et al., "Automatic keyword extraction from individual
 /// documents"), computed over the document's own spans so each phrase reports the
 /// offsets it really occupies: candidate phrases are the runs of content words
-/// between stop words and punctuation, each word scores its degree over its
-/// frequency across the candidates, and a phrase scores the sum of its words'.
+/// between stop words and punctuation, and each word scores its degree over its
+/// frequency across the candidates ([`relative_saliences`]).
 ///
 /// `stopwords` is the language's set, built ONCE per request by
 /// [`KeyPhraseAnalyser::for_language`] and handed in, so a job of many documents does
@@ -613,15 +746,17 @@ fn noun_phrase(
 ///
 /// `Score` is the confidence of the detection, tallied over the phrase's own
 /// characters as the document writes them ([`Characters::information_in`]): each of
-/// them carries the phrase's salience — its RAKE score relative to
-/// the document's highest, a computed, document-relative weight in `(0, 1]` — as
-/// evidence and leaves the rest against it, weighed beside the reading no measure
-/// closes off, that the phrase is not a KEY phrase of the document
-/// ([`READING_NOT_A_KEY_PHRASE`]). So the phrase the document is most about comes back
-/// near 1 without reaching it, a phrase the document barely supports comes back far
-/// below, and two phrases of different length or salience — or of the same length and
-/// salience, written with different words — are not reported with one
-/// value. Nothing here is invented: a document with no content word produces no key
+/// them carries how strongly the document supports this span as a key phrase of it —
+/// the span's salience relative to the document's most salient one, weighed against the
+/// room the document leaves a span it barely supports ([`keyness`]) — as evidence and
+/// leaves the rest against it, weighed beside the reading no measure closes off, that
+/// the phrase is not a KEY phrase of the document ([`READING_NOT_A_KEY_PHRASE`]). So the
+/// phrase the document is most about comes back near 1 without reaching it, a phrase the
+/// document barely supports comes back measurably below it, and two phrases of different
+/// length or salience — or of the same length and salience, written with different words
+/// — are not reported with one value. The keyness and the tally are the ones the
+/// noun-phrase analyser above uses, so a document read by either analyser is reported on
+/// one scale. Nothing here is invented: a document with no content word produces no key
 /// phrase at all.
 fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
     let words = words(text);
@@ -629,63 +764,43 @@ fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
     // The document every phrase's own characters are counted against.
     let document = Characters::of(text);
 
-    // RAKE's word weights: how often a word occurs across the candidates, and the
-    // total length of the candidates it occurs in (its degree). A word that keeps
-    // company with others in longer phrases outweighs one that stands alone.
-    let mut frequency: HashMap<&str, f64> = HashMap::new();
-    let mut degree: HashMap<&str, f64> = HashMap::new();
-    for candidate in &candidates {
-        let length = candidate.words.len() as f64;
-        for index in &candidate.words {
-            let word = words[*index].lowercase.as_str();
-            *frequency.entry(word).or_default() += 1.0;
-            *degree.entry(word).or_default() += length;
-        }
-    }
+    // The words each candidate phrase is built from, lowercased: what the document's
+    // candidates are weighed by word over. Borrowed from the word list, which already
+    // holds each word's lowercased form.
+    let phrase_words: Vec<Vec<&str>> = candidates
+        .iter()
+        .map(|candidate| {
+            candidate
+                .words
+                .iter()
+                .map(|index| words[*index].lowercase.as_str())
+                .collect()
+        })
+        .collect();
 
-    let mut scored: Vec<(f64, KeyPhrase)> = Vec::new();
-    let mut highest = 0.0f64;
-    for candidate in &candidates {
-        let score: f64 = candidate
-            .words
-            .iter()
-            .map(|index| {
-                let word = words[*index].lowercase.as_str();
-                let occurrences = frequency.get(word).copied().unwrap_or(1.0).max(1.0);
-                degree.get(word).copied().unwrap_or(0.0) / occurrences
-            })
-            .sum();
-        let (Some(first), Some(last)) = (candidate.words.first(), candidate.words.last()) else {
-            continue;
-        };
-        let (first, last) = (&words[*first], &words[*last]);
-        highest = highest.max(score);
-        scored.push((
-            score,
-            KeyPhrase {
-                score: None,
-                text: Some(text[first.byte_begin..last.byte_end].to_string()),
+    candidates
+        .iter()
+        .zip(relative_saliences(&phrase_words))
+        .filter_map(|(candidate, salience)| {
+            let (first, last) = (candidate.words.first()?, candidate.words.last()?);
+            let (first, last) = (&words[*first], &words[*last]);
+            let phrase = text[first.byte_begin..last.byte_end].to_string();
+            let supported = keyness(salience);
+            Some(KeyPhrase {
+                score: Some(
+                    Reading::over_in(
+                        &document,
+                        &phrase,
+                        supported,
+                        1.0 - supported,
+                        READING_NOT_A_KEY_PHRASE,
+                    )
+                    .confidence(),
+                ),
+                text: Some(phrase),
                 begin_offset: Some(first.begin as i32),
                 end_offset: Some(last.end as i32),
-            },
-        ));
-    }
-
-    scored
-        .into_iter()
-        .map(|(score, mut phrase)| {
-            let salience = score / highest.max(f64::MIN_POSITIVE);
-            phrase.score = Some(
-                Reading::over_in(
-                    &document,
-                    phrase.text.as_deref().unwrap_or_default(),
-                    salience,
-                    1.0 - salience,
-                    READING_NOT_A_KEY_PHRASE,
-                )
-                .confidence(),
-            );
-            phrase
+            })
         })
         .collect()
 }

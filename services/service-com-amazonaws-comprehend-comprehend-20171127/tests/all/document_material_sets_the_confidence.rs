@@ -10,14 +10,16 @@
 //! 1. The same detection, read in two documents written with different material, is
 //!    reported with two confidences: the characters are counted in what they NARROW in
 //!    the document under analysis, so a confidence is a property of that document's own
-//!    analysis.
+//!    analysis. A part-of-speech confidence is NOT one of them: a tagging is a question
+//!    about the token and the position it stands in, so the same token in the same frame
+//!    is tagged with the same confidence whatever else the document is written with.
 //! 2. Two detections of one length, placed by one rule inside one document, are
 //!    separated by their own spellings rather than reported with one value, which is
 //!    what a confidence quantised onto the multiples of one per-character weight cannot
 //!    do.
-//! 3. A part-of-speech confidence is a confidence and never a certainty: every token of
-//!    every document — a one-character mark, a word, an unbroken span of many
-//!    characters — is reported strictly inside (0, 1).
+//! 3. A part-of-speech confidence is the share the readings a token leaves open hold:
+//!    full certainty where the analysis left exactly one reading, and strictly below it
+//!    for every token that keeps a second one.
 //! 4. Batching changes how many documents one request carries, never how a document is
 //!    analysed, so a batched document's confidences are the single-document answer for
 //!    the same text.
@@ -179,7 +181,6 @@ async fn one_detection_is_reported_as_part_of_the_document_it_stands_in() {
     }
 
     for (member, reported) in [
-        ("SyntaxTokens[*].PartOfSpeech.Score", &tokens),
         ("KeyPhrases[*].Score", &phrases),
         ("Entities[*].Mentions[*].Score", &mentions),
     ] {
@@ -201,6 +202,25 @@ async fn one_detection_is_reported_as_part_of_the_document_it_stands_in() {
             );
         }
     }
+
+    // The tagging confidence is the other way round, and for the same reason: it answers
+    // what class THIS token has in THIS position, so the material the rest of the
+    // document is written with has no bearing on it. The word is settled in every row, so
+    // every row reports the full certainty the analysis has in it.
+    for (case, score) in &tokens {
+        assert_eq!(
+            digits(*score),
+            digits(tokens[0].1),
+            "member \"SyntaxTokens[*].PartOfSpeech.Score\", case {case:?}: a tagging is a \
+             question about the token and its position, so the same settled token is \
+             reported alike in every document, got {tokens:?}"
+        );
+        assert!(
+            *score > 0.0 && *score <= 1.0,
+            "member \"SyntaxTokens[*].PartOfSpeech.Score\", case {case:?}: a confidence \
+             is reported inside (0, 1], got {score}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -219,7 +239,9 @@ async fn detections_of_one_length_in_one_document_are_separated_by_their_own_spe
     let case = "three names of one length";
 
     // The three given names: three characters each, all read as the same part of speech
-    // by the same cue.
+    // by the same cue, and all settled — a tagging is a question about the token and its
+    // position, so the three carry the same full certainty rather than being separated by
+    // material that does not bear on the question.
     let syntax = comprehend
         .ok("DetectSyntax", &document(EQUAL_LENGTH_DETECTIONS))
         .await;
@@ -231,11 +253,10 @@ async fn detections_of_one_length_in_one_document_are_separated_by_their_own_spe
     let distinct: BTreeSet<String> = given.iter().map(|(_, score)| digits(*score)).collect();
     assert_eq!(
         distinct.len(),
-        given.len(),
-        "case {case:?}: the three tokens carry the same number of characters and the \
-         same reading, so what is left to separate them is the characters themselves; \
-         one value standing for several tokens is a confidence quantised onto the \
-         multiples of one per-character weight: got {given:?}"
+        1,
+        "case {case:?}: the three tokens are read by the same cue in the same kind of \
+         position, and nothing competes for any of them, so the analysis is equally \
+         certain of all three: got {given:?}"
     );
 
     // And the two full names the key-phrase chunker reports: eight characters each,
@@ -257,14 +278,14 @@ async fn detections_of_one_length_in_one_document_are_separated_by_their_own_spe
 }
 
 // ---------------------------------------------------------------------------
-// 3. A part-of-speech confidence is never a certainty
+// 3. A part-of-speech confidence is the share the token's readings leave
 // ---------------------------------------------------------------------------
 
 /// Documents whose tokens differ in how much material each one carries: a
 /// one-character mark, ordinary words, an unbroken word of many characters (a mail
-/// address, a URL) and a figure. The longest of them is where a tally weighed against a
-/// never-excluded reading comes closest to 1, which is where saturating to the literal
-/// 1.0 shows.
+/// address, a URL) and a figure. Each row carries tokens no reading competes for, which
+/// is where a scorer weighing anything but the token's own readings into the answer
+/// shows: it reports them inside a band just below the certainty the analysis has.
 const TOKEN_MATERIAL: &[(&str, &str)] = &[
     ("one-character marks", "Yes, no: maybe!"),
     ("ordinary words", "The quarterly report is published today."),
@@ -280,7 +301,7 @@ const TOKEN_MATERIAL: &[(&str, &str)] = &[
 ];
 
 #[tokio::test]
-async fn no_part_of_speech_confidence_saturates() {
+async fn a_part_of_speech_confidence_is_full_only_where_nothing_competes() {
     let comprehend = Comprehend::new();
 
     for (case, text) in TOKEN_MATERIAL {
@@ -292,11 +313,22 @@ async fn no_part_of_speech_confidence_saturates() {
         );
         for (token, score) in &reported {
             assert!(
-                *score > 0.0 && *score < 1.0,
-                "case {case:?}: no part of speech is identified with certainty, so \
-                 {token:?} is reported strictly inside (0, 1), got {score} in {answer}"
+                *score > 0.0 && *score <= 1.0,
+                "case {case:?}: {token:?} is reported inside (0, 1], got {score} in \
+                 {answer}"
             );
         }
+        // Every one of these documents writes marks and words no second reading
+        // competes for, so the analysis is certain of them and says so: a scorer that
+        // weighs a residual of its own into the answer reports NONE of them at the
+        // certainty it has.
+        assert!(
+            reported
+                .iter()
+                .any(|(_, score)| (score - 1.0).abs() < f64::EPSILON),
+            "case {case:?}: expected the tokens nothing competes for to be reported at \
+             full certainty, got {reported:?}"
+        );
     }
 }
 

@@ -276,8 +276,8 @@ async fn a_capitalised_common_noun_is_the_noun_it_is_and_a_name_is_a_name() {
 
     // The confidence says which reading the tag rests on: a common noun the document
     // capitalises inside a sentence really can be a word of a name, so it is reported
-    // visibly below the same word in lower case, which nothing competes for. Both stay
-    // strictly inside (0, 1).
+    // visibly below the same word in lower case, which nothing competes for and which is
+    // therefore reported at the full certainty the analysis has in it.
     let scored = |output: &Value, word: &str| -> f64 {
         output["SyntaxTokens"]
             .as_array()
@@ -304,10 +304,9 @@ async fn a_capitalised_common_noun_is_the_noun_it_is_and_a_name_is_a_name() {
         let read = scored(&capitalised, word);
         let plain = scored(&lowercase, &word.to_lowercase());
         assert!(
-            read > 0.0 && read < plain && plain < 1.0,
+            read > 0.0 && read < plain,
             "case \"a capitalised common noun\": expected the capitalised reading of \
-             {word:?} below the lower-case one and both inside (0, 1), got {read} \
-             against {plain}"
+             {word:?} below the lower-case one, got {read} against {plain}"
         );
     }
 }

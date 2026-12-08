@@ -295,13 +295,14 @@ async fn a_capital_is_a_names_only_where_the_sentence_draws_a_case_distinction()
             .await;
         assert_tags(case, &tags_of(case, &single), expected);
 
-        // Every tag is strictly inside (0, 1): the reading the capital no longer speaks
-        // for is not reported as a certainty either.
+        // Every tag is inside (0, 1]: full certainty only where nothing competes for
+        // the class, and strictly below it for a token whose capital leaves a second
+        // reading live.
         for token in single["SyntaxTokens"].as_array().cloned().unwrap_or_default() {
             let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
             assert!(
-                score > 0.0 && score < 1.0,
-                "case {case:?}: expected a Score inside (0, 1), got {score} in {token}"
+                score > 0.0 && score <= 1.0,
+                "case {case:?}: expected a Score inside (0, 1], got {score} in {token}"
             );
         }
     }

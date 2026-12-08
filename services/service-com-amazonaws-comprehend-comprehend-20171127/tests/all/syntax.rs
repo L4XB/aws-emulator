@@ -362,16 +362,16 @@ async fn an_ambiguous_word_is_reported_with_a_lower_confidence_than_an_unambiguo
     );
 
     // Two words whose class is settled: "the" is a determiner and nothing else, so no
-    // second reading of it takes a share of the confidence and it is reported at what
-    // its own characters leave against the reading nothing closes off; "that" is also a
+    // second reading of it takes a share of the confidence and the analysis is CERTAIN
+    // of it; "that" is also a
     // pronoun and a subordinating conjunction but stands for the noun its clause
     // modifies, which settles it against readings the word really carries, so it is
     // reported below the determiner and far above the word no position settles.
     let determiner = score_of("The");
     assert!(
-        determiner < 1.0 && determiner > 0.999,
+        (determiner - 1.0).abs() < f64::EPSILON,
         "case \"ambiguity\": expected \"The\", which one word class claims and nothing \
-         competes for, to be reported inside (0.999, 1), got {determiner}"
+         competes for, to be reported at exactly 1, got {determiner}"
     );
     let relativizer = score_of("that");
     assert!(

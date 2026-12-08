@@ -498,13 +498,13 @@ type ConfidenceRow = (
     &'static [&'static str],
 );
 
-/// How close to 1 a token whose class the analysis SETTLED is reported.
+/// How close to full certainty a token whose class the analysis SETTLED is reported.
 ///
-/// A token one word class claims is reported at what its own characters leave against
-/// the reading nothing closes off — next to 1, never at it — and one whose class the
-/// position it stands in settled against a reading the word does carry is reported
-/// below that, by the share that displaced reading keeps. Both are settled, and both
-/// land above this; a token whose second reading stays live lands visibly below it.
+/// A token one word class claims, with no competing reading at all, is one the analysis
+/// is CERTAIN of and is reported at full certainty; one whose class the position it
+/// stands in settled against a reading the word does carry is reported a hair below it,
+/// by the share that displaced reading keeps. Both are settled, and both land above
+/// this; a token whose second reading stays live lands visibly below it.
 const SETTLED_FLOOR: f64 = 0.999;
 
 const CONFIDENCE_DOCUMENTS: &[ConfidenceRow] = &[
@@ -559,9 +559,9 @@ async fn a_settled_token_is_reported_next_to_full_confidence_and_a_contested_one
         for word in *settled {
             let score = score_of(word);
             assert!(
-                score > SETTLED_FLOOR && score < 1.0,
+                score > SETTLED_FLOOR && score <= 1.0,
                 "case {case:?}: expected {word:?}, whose class the analysis settles, to \
-                 be reported inside ({SETTLED_FLOOR}, 1), got {score} in {tokens:?}"
+                 be reported inside ({SETTLED_FLOOR}, 1], got {score} in {tokens:?}"
             );
         }
         for word in *live {
@@ -582,16 +582,15 @@ async fn a_settled_token_is_reported_next_to_full_confidence_and_a_contested_one
             .filter(|(text, _, _)| !live.contains(&text.as_str()))
         {
             assert!(
-                *score > SETTLED_FLOOR && *score < 1.0,
+                *score > SETTLED_FLOOR && *score <= 1.0,
                 "case {case:?}: expected {text:?}, which the row does not name as \
                  contested, to be reported as settled, got {score} in {tokens:?}"
             );
         }
-        // And a settled token is not reported from a per-rule constant, nor from the
-        // one saturated literal every settled token would otherwise share: the reading
-        // that the tagger read the token wrongly is closed off by nothing, so a token
-        // nothing competes for is still reported below 1, at what its own material
-        // leaves, and two such tokens of one document differ.
+        // And a settled token is not reported from a per-rule constant: a token nothing
+        // competes for is reported at exactly the full certainty the analysis has in it,
+        // while one whose position displaced a reading the word carries stays strictly
+        // below, so the two kinds of settled token are still told apart.
         let uncontested: Vec<f64> = tokens
             .iter()
             .filter(|(text, _, _)| text.chars().any(char::is_alphabetic))
@@ -599,14 +598,11 @@ async fn a_settled_token_is_reported_next_to_full_confidence_and_a_contested_one
             .map(|(_, _, score)| *score)
             .collect();
         assert!(
-            uncontested.iter().all(|score| *score < 1.0),
-            "case {case:?}: expected every token nothing competes for to be reported \
-             below the certainty no evidence closes off, got {tokens:?}"
-        );
-        assert!(
-            crate::batch_inference_calibration::distinct(uncontested.iter().copied()) > 1,
-            "case {case:?}: expected the tokens nothing competes for to be reported from \
-             their own material rather than from one shared literal, got {tokens:?}"
+            uncontested
+                .iter()
+                .any(|score| (score - 1.0).abs() < f64::EPSILON),
+            "case {case:?}: expected the tokens nothing competes for to be reported at \
+             the full certainty the analysis has in them, got {tokens:?}"
         );
     }
 }

@@ -921,8 +921,8 @@ async fn a_tokens_confidence_is_the_share_of_the_readings_its_evidence_leaves() 
             .unwrap_or_else(|| panic!("case {case:?}: no token {word:?} in {tokens:?}"));
         let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
         assert!(
-            score > 0.0 && score < 1.0,
-            "case {case:?}: a confidence is reported inside (0, 1), got {score} in {token}"
+            score > 0.0 && score <= 1.0,
+            "case {case:?}: a confidence is reported inside (0, 1], got {score} in {token}"
         );
         if *is_settled {
             // Nothing is left competing for the reading, so the confidence is at or
@@ -946,15 +946,14 @@ async fn a_tokens_confidence_is_the_share_of_the_readings_its_evidence_leaves() 
         }
     }
 
-    // A word only one word class claims, standing where no other reading is open, is
-    // identified with nothing competing for the confidence but the one reading no cue
-    // closes off — that the tagger read the token wrongly altogether — so it is
-    // reported next to 1 at what its own material leaves and never at the certainty.
+    // A word only one word class claims, standing where no other reading is open, has
+    // nothing left to take a share of the confidence, so it is the one case the analysis
+    // is CERTAIN of and is reported at exactly full certainty.
     let (case, unambiguous) = settled[0];
     assert!(
-        unambiguous < 1.0 && unambiguous > 0.99,
-        "case {case:?}: one reading and no competitor is reported inside (0.99, 1), got \
-         {unambiguous}"
+        (unambiguous - 1.0).abs() < f64::EPSILON,
+        "case {case:?}: one reading and no competitor leaves nothing to take a share of \
+         the confidence, so it is reported at exactly 1, got {unambiguous}"
     );
     // The two kinds are DISTINGUISHABLE, which is what a caller filtering on
     // confidence reads: every settled token is reported above every ambiguous one.

@@ -471,10 +471,14 @@ async fn every_part_of_speech_confidence_is_its_own_tokens() {
             !confidences.is_empty(),
             "case {case:?}: expected the document's tokens, got {entry}"
         );
-        // 1. The tagger's own evidence never closes off the reading that it read the
-        // token wrongly, so no token is reported at the certainty 1 — not the ones a
-        // single word class claims either.
-        inside_the_open_interval(case, "SyntaxTokens[*].PartOfSpeech.Score", &confidences);
+        // 1. Every confidence is on the modelled scale.
+        for score in &confidences {
+            assert!(
+                *score > 0.0 && *score <= 1.0,
+                "case {case:?}: expected every SyntaxTokens[*].PartOfSpeech.Score \
+                 inside (0, 1], got {score} in {entry}"
+            );
+        }
 
         // 2. The batch is a fan-out of the single-document tagger.
         let single = comprehend
@@ -490,10 +494,10 @@ async fn every_part_of_speech_confidence_is_its_own_tokens() {
             single["SyntaxTokens"], entry["SyntaxTokens"]
         );
 
-        // 3. The tokens whose class nothing contests are not one shared literal: each
-        // is reported at what its OWN material leaves, so two words of different
-        // length come back apart — and the token one of whose readings stays live is
-        // reported below every one of them.
+        // 3. The token one of whose readings stays live is reported BELOW every token
+        // the analysis settled, which is what a caller filtering on the confidence
+        // reads, and the settled ones are reported at the full certainty the analysis
+        // has in them.
         let of = |word: &str| -> f64 {
             entry["SyntaxTokens"]
                 .as_array()
@@ -519,9 +523,16 @@ async fn every_part_of_speech_confidence_is_its_own_tokens() {
             .map(|token| token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN))
             .collect();
         assert!(
-            distinct(uncontested.iter().copied()) > 1,
-            "case {case:?}: expected the tokens nothing contests to be reported from \
-             their own material rather than from one shared literal, got {uncontested:?}"
+            contested < 1.0,
+            "case {case:?}: expected {live:?}, one of whose readings stays live, to be \
+             reported below full certainty, got {contested} in {entry}"
+        );
+        assert!(
+            uncontested
+                .iter()
+                .any(|score| (score - 1.0).abs() < f64::EPSILON),
+            "case {case:?}: expected the tokens nothing contests to be reported at the \
+             full certainty the analysis has in them, got {uncontested:?} in {entry}"
         );
         for score in &uncontested {
             assert!(

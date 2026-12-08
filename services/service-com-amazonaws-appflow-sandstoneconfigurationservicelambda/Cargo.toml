@@ -22,9 +22,10 @@ tokio = { workspace = true, features = ["time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde = { workspace = true }
-# `serde_json`'s `RawValue`, so an array of records is taken apart into the raw text of
-# each element and a record is only built once the run's allowances have admitted it.
-serde_json = { workspace = true, features = ["raw_value"] }
+# `serde_json`: a source file's records are read as the members each of them carries, and
+# the records a run moves are written back out as JSON, by the maintained implementation of
+# the format rather than by a reader here.
+serde_json = { workspace = true }
 tracing = { workspace = true }
 # The AWS SDK for Secrets Manager, driven over the emulator's own IN-PROCESS transport: a
 # connector profile's credentials are held in a secret that service owns, and the ARN a read of

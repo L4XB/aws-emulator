@@ -1101,34 +1101,118 @@ fn parse_records(
 /// order the source file wrote them — which is the order they are written back out in.
 /// Anything that is not a record, or a set of them, is not this file type at all.
 ///
-/// An array is taken apart into the raw TEXT of each of its elements — a slice of the body
-/// rather than a record — and a record is built out of one element only once this run's
-/// allowances have admitted it, so a document holding more records than one run moves never
-/// has all of them materialised at once.
+/// An array is read ELEMENT BY ELEMENT, each record admitted by this run's allowances
+/// before the next one is read ([`AdmittedRecords`]), so a document holding more records
+/// than one run moves never has all of them materialised at once. Every member a record
+/// carries is read as a field of it, under the name the document wrote: the names of a
+/// record set are the caller's data, so no reading here reserves one of them for a purpose
+/// of its own.
+///
+/// WHICH shape a document is written in is settled by the first thing it holds, BEFORE any
+/// of it is read: an allowance is spent as a record is produced, so a shape attempted and
+/// then abandoned would charge a run for records another shape's reading charges it for
+/// again.
 fn parse_json(
     body: &[u8],
     names: &mut FieldNames,
     budget: &mut Budget,
 ) -> Result<Vec<Record>, &'static str> {
-    if let Ok(elements) = ::serde_json::from_slice::<Vec<&::serde_json::value::RawValue>>(body) {
-        let mut records = Vec::new();
-        for element in elements {
-            records.push(record_of(element.get().as_bytes(), names, budget)?);
+    match leading_token(body) {
+        // A set of records written as one document: an array of them.
+        Some(b'[') => {
+            let mut elements = ::serde_json::Deserializer::from_slice(body);
+            let read = ::serde::de::DeserializeSeed::deserialize(
+                AdmittedRecords { names, budget },
+                &mut elements,
+            )
+            .map_err(|_| UNREADABLE_SOURCE)?;
+            // An allowance of the run is spent, which is this run's outcome.
+            let records = read?;
+            // The array is a record set only if it is the whole document.
+            elements.end().map_err(|_| UNREADABLE_SOURCE)?;
+            Ok(records)
         }
-        return Ok(records);
+        // One record on its own: the whole document is that record — or, where it is not,
+        // the records that document was appended to, one per line.
+        Some(b'{') => match ::serde_json::from_slice::<ReadRecord>(body) {
+            Ok(read) => Ok(vec![admitted(read, names, budget)?]),
+            Err(_) => records_per_line(body, names, budget),
+        },
+        _ => records_per_line(body, names, budget),
     }
-    // One record on its own: the whole document is that record.
-    if let Ok(read) = ::serde_json::from_slice::<ReadRecord>(body) {
-        return Ok(vec![admitted(read, names, budget)?]);
-    }
-    // One record per line: the shape a record set is written in when it is appended to
-    // rather than built as one document.
+}
+
+/// The records of a document written one record per LINE: the shape a record set is written
+/// in when it is appended to rather than built as one document.
+fn records_per_line(
+    body: &[u8],
+    names: &mut FieldNames,
+    budget: &mut Budget,
+) -> Result<Vec<Record>, &'static str> {
     let text = ::std::str::from_utf8(body).map_err(|_| UNREADABLE_SOURCE)?;
     let mut records = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         records.push(record_of(line.as_bytes(), names, budget)?);
     }
     Ok(records)
+}
+
+/// The first thing a document holds, whatever white space leads up to it — the one byte
+/// that says which shape its record set is written in.
+fn leading_token(body: &[u8]) -> Option<u8> {
+    body.iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+}
+
+/// The records of a JSON array, read and admitted ONE element at a time.
+///
+/// A seed rather than a collection the whole array is read into first: each record is built
+/// and spent from the run's allowances as the element it comes from is reached, and the
+/// first record the allowances refuse stops the read — so a document holding more records,
+/// fields or cells than one run moves is refused as its records are produced rather than
+/// materialised and then refused.
+///
+/// It is also a reading in which a record's member NAMES are nothing but field names. A
+/// reading that borrows each element's raw text instead has to reserve one member name for
+/// the JSON implementation's own use, and a source record may carry any name a JSON
+/// document can write.
+struct AdmittedRecords<'run> {
+    names: &'run mut FieldNames,
+    budget: &'run mut Budget,
+}
+
+impl<'de> ::serde::de::DeserializeSeed<'de> for AdmittedRecords<'_> {
+    type Value = Result<Vec<Record>, &'static str>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> ::serde::de::Visitor<'de> for AdmittedRecords<'_> {
+    type Value = Result<Vec<Record>, &'static str>;
+
+    fn expecting(&self, formatter: &mut ::std::fmt::Formatter) -> ::std::fmt::Result {
+        formatter.write_str("an array of records")
+    }
+
+    fn visit_seq<A>(self, mut elements: A) -> Result<Self::Value, A::Error>
+    where
+        A: ::serde::de::SeqAccess<'de>,
+    {
+        let mut records = Vec::new();
+        while let Some(read) = elements.next_element::<ReadRecord>()? {
+            match admitted(read, &mut *self.names, &mut *self.budget) {
+                Ok(record) => records.push(record),
+                Err(refusal) => return Ok(Err(refusal)),
+            }
+        }
+        Ok(Ok(records))
+    }
 }
 
 /// One record out of the JSON text `body`, admitted by this run's allowances.

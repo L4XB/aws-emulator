@@ -166,6 +166,11 @@ pub mod parameter_refusals;
 /// the dispatch walk is told to leave alone, pinned so neither half can drift.
 pub mod launch_template_instance_types;
 
+/// The SPELLING a request gave a member this service reads without regard to case, held while
+/// the request is read ([`Ec2QueryEnvelope::deserialize_input`]) for the handler whose resource
+/// REPORTS that member back.
+pub mod values_as_sent;
+
 /// The `com-amazonaws-ec2-amazonec2` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -810,12 +815,20 @@ fn recased_body(body: &[u8], input_schema: &Schema) -> Option<Vec<u8>> {
 /// The spelling this service reads `value` as, when the member `key` names is one it reads
 /// without regard to ASCII case and the value spells one of that member's values in another
 /// case; `None` leaves the pair exactly as the request sent it.
+///
+/// The value AS SENT is held for the span of the walk ([`values_as_sent`]) whenever it is
+/// re-spelled, because this is the last place it is known: a member whose RESOURCE reports the
+/// value back reports the spelling the request gave it.
 fn declared_spelling(input_schema: &Schema, key: &str, value: &str) -> Option<&'static str> {
     // The input shape being read, which is what the enum table is keyed by beside the member
     // name.
     let shape = input_schema.shape_id().shape_name();
     let member = member_at(input_schema, key)?;
-    crate::state::declared_enum_spelling(shape, member, value)
+    let declared = crate::state::declared_enum_spelling(shape, member, value)?;
+    if declared != value {
+        values_as_sent::hold_value_as_sent(member, value);
+    }
+    Some(declared)
 }
 
 /// The MEMBER NAME a request key names, or `None` when the key names no member of
@@ -942,6 +955,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
             // either ([`parameter_refusals`]): cleared before the walk that fills it, so one
             // call's refusal can never be worded from another call's input.
             parameter_refusals::forget_input_being_read();
+            // Same for the spelling a request gave a member read without regard to case
+            // ([`values_as_sent`]): cleared before the walk that fills it, so one call's
+            // resource can never report another call's spelling.
+            values_as_sent::forget_values_as_sent();
             // Same for the subnet option sets a projection hands the response renderer
             // ([`recorded_response_members`]): cleared before the call that fills the slot,
             // so one call's reported subnets can never carry another call's answer.

@@ -185,7 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invalid_group_not_found, invalid_subnet_id_not_found, require_service_state,
             same_application_status_check_configuration, status_code_matcher_is_well_formed,
             system_time_to_date_time, tags_from_specifications, AGGREGATION_INCLUDED,
-            APPLICATION_STATUS_CHECK_ID_PREFIX, APPLICATION_STATUS_CHECK_INTERVAL_SECONDS,
+            APPLICATION_STATUS_CHECK_INTERVAL_SECONDS,
             APPLICATION_STATUS_CHECK_TAGGABLE_RESOURCE, APPLICATION_STATUS_CHECK_TIMEOUT_RANGE,
             DEFAULT_APPLICATION_STATUS_CHECK_FAILURE_THRESHOLD,
             DEFAULT_APPLICATION_STATUS_CHECK_DEVICE_INDEX,
@@ -350,6 +350,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // "The protocol to use for the health check. Valid values: http | https"
+        // (`$Protocol`): the modelled enum has already refused any other word, and EC2 reads
+        // this member without regard to ASCII case
+        // ([`crate::state::CASE_INSENSITIVE_MEMBERS`]) — so what is left to decide is the
+        // SPELLING the created check carries, which is the one the request gave it. The
+        // reading of the request re-spells such a value as the model declares it, before any
+        // handler runs, and holds what the caller sent
+        // ([`crate::service::values_as_sent`]); a request that spelled the value as the model
+        // does holds nothing there and is reported as it stands.
+        let protocol = crate::service::values_as_sent::value_as_sent("Protocol", &input.protocol)
+            .unwrap_or_else(|| input.protocol.clone());
+
         // "The number of seconds to wait before starting health checks after an instance is
         // launched" (`$InitializationGracePeriodSeconds`), whose modelled `@range` of -1..600
         // the boundary validator has already enforced — so no second bound is read here.
@@ -387,7 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             application_status_check_id: None,
             aggregation: Some(aggregation),
             health_check_paths: Some(health_check_paths),
-            protocol: Some(input.protocol.clone()),
+            protocol: Some(protocol),
             port: Some(input.port),
             path: Some(path),
             device_index: Some(device_index),
@@ -523,7 +535,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
         }
 
-        let application_status_check_id = store.next_id(APPLICATION_STATUS_CHECK_ID_PREFIX);
+        let application_status_check_id = store.mint_application_status_check_id();
         check.application_status_check_id = Some(application_status_check_id.clone());
         // "The date and time when the application status check was created"
         // (`$CreationTime`) — this call is that event, so the instant is read off the clock

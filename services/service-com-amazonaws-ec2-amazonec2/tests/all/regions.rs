@@ -104,30 +104,13 @@ fn announced_endpoint(region: &str) -> String {
     format!("ec2.{region}.{}", announced_zone())
 }
 
-/// The DNS suffix of `region`'s partition, as the partition metadata publishes it: the Region
-/// codes of a partition are what name it, and the commercial partition is every Region code no
-/// other partition claims.
-fn dns_suffix_of(region: &str) -> &'static str {
-    const PARTITIONS: [(&str, &str); 6] = [
-        ("cn-", "amazonaws.com.cn"),
-        ("us-gov-", "amazonaws.com"),
-        ("us-iso-", "c2s.ic.gov"),
-        ("us-isob-", "sc2s.sgov.gov"),
-        ("us-isof-", "csp.hci.ic.gov"),
-        ("eu-isoe-", "cloud.adc-e.uk"),
-    ];
-    PARTITIONS
-        .iter()
-        // The longest matching prefix, so `us-isob-east-1` is not read as `us-iso-`.
-        .filter(|(prefix, _)| region.starts_with(prefix))
-        .max_by_key(|(prefix, _)| prefix.len())
-        .map_or("amazonaws.com", |(_, suffix)| *suffix)
-}
-
-/// The endpoint `Region$Endpoint` REPORTS for `region`: the identity Amazon Web Services
-/// publishes for it, in its own partition's DNS zone.
+/// The endpoint `Region$Endpoint` REPORTS for `region`: the name this emulator ANNOUNCES the
+/// Region's endpoint at ([`announced_endpoint`]) — the endpoint a client that picked the Region
+/// then sends its requests to, so it names a host this process serves rather than one Amazon
+/// Web Services serves. The identity AWS publishes ([`published_endpoint`]) is matched by the
+/// `endpoint` filter beside it.
 fn reported_endpoint(region: &str) -> String {
-    published_endpoint(region, dns_suffix_of(region))
+    announced_endpoint(region)
 }
 
 /// The endpoint identity Amazon Web Services PUBLISHES for `region`: this service's
@@ -227,8 +210,8 @@ type FilterCase<'a> = (
 // ---------------------------------------------------------------------------
 
 /// A commercial-partition call reports exactly the Regions that are enabled by default,
-/// each `opt-in-not-required`, reported at the endpoint published for that Region and
-/// with no invented geography.
+/// each `opt-in-not-required`, reported at the endpoint this emulator announces for that
+/// Region and with no invented geography.
 #[tokio::test]
 async fn a_commercial_call_reports_the_regions_enabled_by_default() {
     let router = emulator();
@@ -249,7 +232,7 @@ async fn a_commercial_call_reports_the_regions_enabled_by_default() {
             assert_eq!(
                 region.endpoint,
                 reported_endpoint(&region.name),
-                "case {signed:?}: expected the endpoint published for the Region, got \
+                "case {signed:?}: expected the endpoint announced for the Region, got \
                  {region:?}"
             );
             assert_eq!(
@@ -283,8 +266,8 @@ async fn a_commercial_call_reports_the_regions_enabled_by_default() {
 }
 
 /// A call signed for a Region of another partition reports THAT partition's Regions, each at
-/// the endpoint identity AWS publishes for it under that partition's own DNS suffix, which is
-/// also what the `endpoint` filter matches it by.
+/// the endpoint this emulator announces for it — while the endpoint identity AWS publishes for
+/// it under that partition's own DNS suffix is what the `endpoint` filter matches it by.
 ///
 /// The rows are the non-commercial partitions this emulator's Region catalog
 /// (`emulator_telemetry::policy::KNOWN_REGIONS`) holds Regions of, each with the
@@ -332,9 +315,9 @@ async fn a_call_reports_the_regions_of_its_own_partition() {
         for region in regions(signed, &body) {
             assert_eq!(
                 region.endpoint,
-                published_endpoint(&region.name, suffix),
-                "case {signed:?}: expected the endpoint published for the Region in its own \
-                 partition's zone, got {region:?}"
+                reported_endpoint(&region.name),
+                "case {signed:?}: expected the endpoint announced for the Region, got \
+                 {region:?}"
             );
             assert_eq!(
                 region.opt_in_status, "opt-in-not-required",
@@ -409,22 +392,22 @@ async fn an_enabled_region_is_served() {
     }
 }
 
-/// A Region's `regionEndpoint` is the endpoint identity Amazon Web Services PUBLISHES for
-/// that Region: this service's endpoint prefix, the Region's own code and the DNS suffix of
-/// the Region's partition — `ec2.us-east-1.amazonaws.com`, the one form the operation's
-/// `endpoint` filter doc gives.
+/// A Region's `regionEndpoint` is the endpoint this emulator ANNOUNCES for that Region: this
+/// service's endpoint prefix and the Region's own code in the zone this process answers in
+/// (`ec2.us-east-1.localhost`), never a host Amazon Web Services serves.
 ///
-/// `Region$Endpoint` is "The Region service endpoint": a fact of the Region, the same for
-/// every caller and every call, rather than a report of the address this process is reached
-/// at. The Region's own code stays in the name, so one Region's endpoint is still
-/// distinguishable from another's.
+/// `Region$Endpoint` is "The Region service endpoint" — the address a client that picked the
+/// Region SENDS ITS NEXT REQUESTS TO — so a report of this emulator's that named the host AWS
+/// publishes for the Region would send that client out of the emulated estate. The Region's own
+/// code stays in the name, so one Region's endpoint is still distinguishable from another's,
+/// and the published identity is still what the `endpoint` filter matches beside it.
 ///
 /// The rows span what the rule generalises over: the Region a call is signed for, Regions
 /// that are enabled and Regions that are not, and the partitions whose Regions carry a
 /// different published DNS suffix — the request asks for ALL Regions, so every Region of the
 /// partition is a row of the table.
 #[tokio::test]
-async fn a_region_reports_the_endpoint_published_for_it() {
+async fn a_region_reports_the_endpoint_announced_for_it() {
     let router = emulator();
 
     for signed in [
@@ -464,6 +447,23 @@ async fn a_region_reports_the_endpoint_published_for_it() {
                  labels, got {:?}",
                 region.endpoint
             );
+            // A host of this emulator's own: the announced zone, never a zone AWS serves —
+            // every partition's published suffix included.
+            for suffix in [
+                "amazonaws.com",
+                "amazonaws.com.cn",
+                "c2s.ic.gov",
+                "sc2s.sgov.gov",
+                "csp.hci.ic.gov",
+                "cloud.adc-e.uk",
+            ] {
+                assert!(
+                    !region.endpoint.ends_with(suffix),
+                    "case {signed:?}: a reported endpoint must not name a host AWS serves, \
+                     got {:?}",
+                    region.endpoint
+                );
+            }
         }
         // Two Regions never report the same endpoint: the Region's own code is what a client
         // tells one endpoint from another by.

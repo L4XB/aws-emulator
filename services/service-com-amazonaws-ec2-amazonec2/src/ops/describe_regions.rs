@@ -189,12 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the caller signed for is the one whose partition it is asking about — and the
         // one opt-in the request itself evidences.
         let signed_region = crate::state::request_region(ctx.parts());
-        // Each Region is reported with the endpoint identity Amazon Web Services PUBLISHES for
-        // it — this service's endpoint prefix, the Region code and the DNS suffix of the
-        // Region's partition, the one form this operation's own `endpoint` filter doc gives —
-        // because `Region$Endpoint` is a fact of the Region rather than a report of where this
-        // process is reached. The name this emulator answers in its own zone is kept beside it
-        // so a request filtering on the address it reached still selects the Region
+        // Each Region is reported with the endpoint a client that picked it SENDS ITS NEXT
+        // REQUESTS TO, which for this emulator is a name in the zone it answers in — this
+        // service's endpoint prefix and the Region's own code under that zone
+        // ([`crate::state::announced_region_endpoint`]) — because a report naming the host
+        // Amazon Web Services publishes for the Region would send that client out of the
+        // emulated estate. The published identity is kept beside it so a request filtering on
+        // the name AWS publishes still selects the Region
         // ([`crate::state::RegionRecord::filter_values`]).
         let announced_zone = crate::state::announced_endpoint_zone(ctx);
         // Each Region's opt-in status is this ACCOUNT's, held by the service that owns the

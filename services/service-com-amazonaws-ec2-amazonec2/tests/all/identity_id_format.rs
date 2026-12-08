@@ -57,17 +57,22 @@ fn statuses(case: &str, body: &str) -> Vec<(String, bool)> {
     set.children()
         .filter(|node| node.is_element() && node.tag_name().name() == "item")
         .map(|status| {
-            // "If a deadline is not yet available for this resource type, this field is
-            // not returned" (`IdFormat$Deadline`), and every type this emulator mints ids
-            // for is already on longer ids, so no status may carry one.
-            assert!(
-                child(status, "deadline").is_none(),
-                "case {case:?}: no switch-over deadline is available, so none must be \
-                 reported: {body}"
-            );
             let resource = child_text(status, "resource").unwrap_or_else(|| {
                 panic!("case {case:?}: a status with no <resource> in {body}")
             });
+            // "The date in UTC at which you are permanently switched over to using longer
+            // IDs" (`IdFormat$Deadline`): a date AWS publishes per resource type, so every
+            // type of the catalog carries one, whatever the setting below reads. That it is
+            // ONE instant per type across every report, and that the two waves differ,
+            // `super::id_format_switch_over_deadlines` asserts.
+            let deadline = child_text(status, "deadline").unwrap_or_else(|| {
+                panic!("case {case:?}: no <deadline> on the status of {resource:?} in {body}")
+            });
+            assert!(
+                super::ec2_query::as_timestamp(&deadline).is_some(),
+                "case {case:?}: the deadline of {resource:?} must be a timestamp, got \
+                 {deadline:?}"
+            );
             let reported = child_text(status, "useLongIds").unwrap_or_else(|| {
                 panic!("case {case:?}: a status with no <useLongIds> in {body}")
             });

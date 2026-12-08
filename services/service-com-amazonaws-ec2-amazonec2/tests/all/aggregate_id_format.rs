@@ -58,16 +58,21 @@ fn statuses(case: &str, body: &str, node: roxmltree::Node<'_, '_>) -> Vec<(Strin
     set_items(node, "statusSet")
         .into_iter()
         .map(|status| {
-            // "If a deadline is not yet available for this resource type, this field is
-            // not returned" (`IdFormat$Deadline`), and every type this emulator mints ids
-            // for is already on longer ids, so no status may carry one.
-            assert!(
-                child(status, "deadline").is_none(),
-                "case {case:?}: no switch-over deadline is available, so none must be \
-                 reported: {body}"
-            );
             let resource = child_text(status, "resource")
                 .unwrap_or_else(|| panic!("case {case:?}: a status with no <resource> in {body}"));
+            // "The date in UTC at which you are permanently switched over to using longer
+            // IDs" (`IdFormat$Deadline`): a fact AWS publishes per resource type, so every
+            // type of the catalog carries the date published for it — the same instant the
+            // per-principal reports carry, which `super::id_format_switch_over_deadlines`
+            // asserts across every report of the shape.
+            let deadline = child_text(status, "deadline").unwrap_or_else(|| {
+                panic!("case {case:?}: no <deadline> on the status of {resource:?} in {body}")
+            });
+            assert!(
+                super::ec2_query::as_timestamp(&deadline).is_some(),
+                "case {case:?}: the deadline of {resource:?} must be a timestamp, got \
+                 {deadline:?}"
+            );
             let reported = child_text(status, "useLongIds")
                 .unwrap_or_else(|| panic!("case {case:?}: a status with no <useLongIds> in {body}"));
             let use_long_ids = reported.parse::<bool>().unwrap_or_else(|_| {

@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeIdFormat
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeIdFormat`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeIdFormat::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation reports
+//!
+//! The longer-ID (17-character ID) settings of the principal MAKING the request — "these
+//! settings apply to the IAM user who makes the request" — as one status per resource type
+//! that has such a setting ([`crate::state::LONGER_ID_RESOURCE_TYPES`], the catalog this
+//! operation's own `Resource` member publishes), or just the type that member names.
+//!
+//! Every call this emulator serves is made with the account's own credentials, so the
+//! principal whose settings are reported is the account's root user
+//! ([`crate::state::root_principal_arn`]) — the principal `ModifyIdFormat` writes, and the one
+//! "an IAM user defaults to the same settings as". The settings come from the same projection
+//! `DescribeIdentityIdFormat` and `DescribePrincipalIdFormat` report
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::identity_id_formats`]), so no two of the
+//! three can report one principal's setting two ways, and each status carries the switch-over
+//! deadline published for its resource type
+//! ([`crate::state::longer_id_switch_over_deadline`]).
+//!
+//! A REPORT: it writes nothing, so two calls with the same request answer the same thing.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +161,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeIdFormat` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeIdFormatErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeIdFormat"))
+        use crate::state;
+
+        // The ID format settings are facts of the account's principals, and this store is
+        // per account (`crate::state`'s module docs), so nothing outside the request's own
+        // members is read and `ctx` carries nothing this operation needs. This request
+        // models no `DryRun` member, so there is no dry run to answer either.
+        let _ = ctx;
+
+        // "The type of resource: bundle | conversion-task | …" (`$Resource`) narrows the
+        // report to that one type; a request that names none is answered with every type
+        // that has a longer-ID setting, in the catalog's one stable order. A word the
+        // model's own list does not hold is refused rather than ignored, so a misspelled one
+        // cannot read as "every type" — the reading the sibling `DescribeIdentityIdFormat`
+        // makes of the member of the same name.
+        let resources: Vec<&'static str> = match input.resource.as_deref() {
+            None => state::LONGER_ID_RESOURCE_TYPES.to_vec(),
+            Some(requested) => vec![
+                state::longer_id_resource_type(requested)
+                    .ok_or_else(state::invalid_resource_type_unknown)?,
+            ],
+        };
+
+        let store = state::require_service_state(&*self.engine)?;
+
+        // A REPORT: the settings are read out of the store and nothing is written back, so
+        // this call cannot change what a later caller sees. The principal is the one that
+        // MADE the request, which for this emulator is the account's root user — and one
+        // this store holds no explicit setting for is not an error, the projection answering
+        // the default for it.
+        let statuses = store
+            .lock()
+            .identity_id_formats(&state::root_principal_arn(), &resources);
+
+        Ok(DescribeIdFormatOutput {
+            statuses: Some(statuses),
+        })
     }
 }

@@ -350,8 +350,10 @@ async fn every_served_call_is_audited_with_the_outcome_its_caller_saw() {
 async fn a_call_nothing_served_is_not_in_event_history() {
     let (router, engine) = super::ec2_query::emulator();
 
-    // A stub answers 501 `NotImplemented`: the call reached no implementation.
-    let (status, body) = call(&router, REGION, "DescribeIdFormat", &[]).await;
+    // A stub answers 501 `NotImplemented`: the call reached no implementation. The row names
+    // one of the operations this crate has not written yet (the scaffold marker in
+    // `src/ops/describe_moving_addresses.rs` is the census of those).
+    let (status, body) = call(&router, REGION, "DescribeMovingAddresses", &[]).await;
     assert_eq!(
         status, 501,
         "case \"a stub\": expected HTTP 501, got {status} with body {body}"

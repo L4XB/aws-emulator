@@ -185,10 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let statuses: Vec<IdFormat> = resources
             .into_iter()
             .map(|resource| IdFormat {
-                // "If a deadline is not yet available for this resource type, this field
-                // is not returned" (`IdFormat$Deadline`): this emulator mints longer ids
-                // for every type already, so there is no switch-over date to report.
-                deadline: None,
+                // "The date in UTC at which you are permanently switched over to using
+                // longer IDs. If a deadline is not yet available for this resource type,
+                // this field is not returned" (`IdFormat$Deadline`): the date is a fact AWS
+                // publishes per resource type rather than one of this account's settings, so
+                // it is read from the catalog that holds it
+                // ([`state::longer_id_switch_over_deadline`]) — the same date the
+                // per-principal reports carry for the type.
+                deadline: state::longer_id_switch_over_deadline(resource),
                 resource: Some(resource.to_string()),
                 use_long_ids: Some(principals.iter().all(|principal| {
                     setting_of(principal, resource).unwrap_or(state::DEFAULT_USE_LONG_IDS)

@@ -37,7 +37,11 @@ const MAX_INSTANCE_IDENTIFIER_STEP: u64 = 1 << 40;
 /// A host that will not hand out randomness leaves the draw at the bottom of the range
 /// rather than failing the call that asked for an id: an identifier is unique because it is
 /// drawn ABOVE every one already issued, which holds however the draw came out.
-fn drawn_below(bound: u64) -> u64 {
+///
+/// Shared with the other mints that DRAW an identifier rather than counting one up — the
+/// application status check's ([`ComAmazonawsEc2Amazonec2State::mint_application_status_check_id`])
+/// — so there is one reading of "drawn" in this crate.
+pub(super) fn drawn_below(bound: u64) -> u64 {
     let mut bytes = [0_u8; 8];
     if ::aws_lc_rs::rand::fill(&mut bytes).is_err() {
         return 0;

@@ -1940,6 +1940,44 @@ pub const ALL_PRINCIPALS: &str = "all";
 /// describe ids this service does not hand out.
 pub const DEFAULT_USE_LONG_IDS: bool = true;
 
+/// The switch-over date published for the resource types that are PAST their opt-in period
+/// ([`PERMANENT_LONGER_ID_RESOURCE_TYPES`]): `2016-12-15T00:00:00Z` as epoch seconds, the date
+/// Amazon Web Services announced those four types would be "permanently switched over to using
+/// longer IDs" (`IdFormat$Deadline`) on — which is why `ModifyIdentityIdFormat` no longer lists
+/// them among the types a request may change, the one fact of this model that tells the two
+/// waves apart.
+pub const PERMANENT_LONGER_ID_DEADLINE_SECONDS: i64 = 1_481_760_000;
+
+/// The switch-over date published for the resource types whose setting can still be modified
+/// ([`OPT_IN_LONGER_ID_RESOURCE_TYPES`]): `2018-08-13T02:00:00Z` as epoch seconds, the date
+/// announced for the second wave of the longer-ID migration — the one `IdFormat$Deadline` names
+/// for a type whose deadline IS available, and the one the Amazon EC2 `describe-id-format`
+/// documentation's own example answers for a type of this list.
+pub const OPT_IN_LONGER_ID_DEADLINE_SECONDS: i64 = 1_534_125_600;
+
+/// The date a principal is "permanently switched over to using longer IDs" for `resource`
+/// (`IdFormat$Deadline`), or `None` for a resource type no such date is published for.
+///
+/// "The date in UTC at which you are permanently switched over to using longer IDs. If a
+/// deadline is not yet available for this resource type, this field is not returned"
+/// (`IdFormat$Deadline`): the date is a fact Amazon Web Services PUBLISHES per resource type,
+/// not a value this account's settings decide, so it is the same for every principal and every
+/// call — and every type that HAS a longer-ID setting has had its date published, in one of the
+/// two waves the model's own split records ([`PERMANENT_LONGER_ID_RESOURCE_TYPES`], the types
+/// `ModifyIdentityIdFormat` no longer accepts because they are past that date, against the
+/// types it still does). A word that names no type of the catalog carries no date, which is the
+/// case the member's "not returned" clause covers.
+pub fn longer_id_switch_over_deadline(resource: &str) -> Option<::aws_smithy_types::DateTime> {
+    let seconds = if longer_ids_are_permanent_for(resource) {
+        PERMANENT_LONGER_ID_DEADLINE_SECONDS
+    } else if opt_in_longer_id_resource_type(resource).is_some() {
+        OPT_IN_LONGER_ID_DEADLINE_SECONDS
+    } else {
+        return None;
+    };
+    Some(::aws_smithy_types::DateTime::from_secs(seconds))
+}
+
 /// The resource portion of an account's root-user ARN.
 pub const IAM_ROOT_RESOURCE: &str = "root";
 
@@ -2150,10 +2188,11 @@ impl ComAmazonawsEc2Amazonec2State {
             .map(|resource| crate::ops::types::IdFormat {
                 // "The date in UTC at which you are permanently switched over to using
                 // longer IDs. If a deadline is not yet available for this resource type,
-                // this field is not returned" (`IdFormat$Deadline`): this emulator mints
-                // longer ids for every type already, so there is no future switch-over
-                // date to report for any of them.
-                deadline: None,
+                // this field is not returned" (`IdFormat$Deadline`): the date is a fact
+                // AWS publishes per resource type rather than one of this account's
+                // settings, so it is read from the catalog that holds it
+                // ([`longer_id_switch_over_deadline`]) and is the same for every principal.
+                deadline: longer_id_switch_over_deadline(resource),
                 resource: Some((*resource).to_string()),
                 use_long_ids: Some(self.use_long_ids_against_root(arn, resource, root)),
             })

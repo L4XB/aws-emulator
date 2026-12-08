@@ -53,13 +53,67 @@ use super::{same_tags, tag_list_bytes, ComAmazonawsEc2Amazonec2State};
 ///
 /// The model publishes no `@pattern` for `ApplicationStatusCheckId` (it is a plain `String`
 /// — `smithy_query(query="shape",shape="ApplicationStatusCheckId")`), so the id takes EC2's
-/// own `<prefix>-<hex>` form through
-/// [`ComAmazonawsEc2Amazonec2State::next_id`], with a prefix naming the resource — the same
+/// own `<prefix>-<hex>` form, with a prefix naming the resource — the same
 /// arrangement `ROUTE_SERVER_ID_PREFIX` and the VPC endpoint connection id use.
 ///
 /// `CreateApplicationStatusCheck` mints every stored check's id with this prefix, through
-/// [`ComAmazonawsEc2Amazonec2State::next_id`].
+/// [`ComAmazonawsEc2Amazonec2State::mint_application_status_check_id`].
 pub const APPLICATION_STATUS_CHECK_ID_PREFIX: &str = "asc";
+
+/// The leading hexadecimal digit of the identifier the FIRST application status check of an
+/// account is issued, drawn from `1..=` this.
+///
+/// A 17-digit hexadecimal suffix holds 68 bits, and the identifier is drawn so that EVERY one
+/// of those digits carries entropy: at or above `16^16` the leading digit is above zero too,
+/// the form the endpoint service id of this crate also fills
+/// ([`super::endpoint_service_id`]). It stays low enough that the identifiers drawn ABOVE it
+/// have room for orders of magnitude more checks than [`MAX_APPLICATION_STATUS_CHECKS`], with
+/// the 64 bits under it drawn in full — so the digits of an id carry no hint of being the
+/// account's first, an id EC2 hands out being an opaque identifier rather than a position in a
+/// sequence.
+const MAX_FIRST_APPLICATION_STATUS_CHECK_LEADING_DIGIT: u64 = 2;
+
+/// How far above the highest identifier already issued the next one is drawn: the gap is what
+/// keeps one check's id from being guessable from the id of the check before it, while the
+/// climb keeps creation order and id order the same.
+const MAX_APPLICATION_STATUS_CHECK_IDENTIFIER_STEP: u64 = 1 << 40;
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// Mint the id of a fresh application status check: [`APPLICATION_STATUS_CHECK_ID_PREFIX`]
+    /// and 17 lowercase hexadecimal digits of an identifier DRAWN above every one this store
+    /// has already issued a check.
+    ///
+    /// An id EC2 issues is an opaque identifier rather than a count of the resources created:
+    /// the digits of one carry no hint of how many checks the account has made, so a value a
+    /// caller writes down for itself names no check of the account. That is why every one of
+    /// those digits carries entropy ([`super::drawn_below`], the draw the instance mint makes,
+    /// over the span [`MAX_FIRST_APPLICATION_STATUS_CHECK_LEADING_DIGIT`] opens) rather than the
+    /// store's monotonic counter, whose 17 digits print as a zero-padded sequence number.
+    ///
+    /// Every draw lands ABOVE each identifier the stored checks already carry, so no check can
+    /// be handed an id another holds — including one inside its deletion grace period, which is
+    /// still stored — and creation order is still id order, the order a describe reports and
+    /// pages over.
+    pub fn mint_application_status_check_id(&self) -> String {
+        let highest = self
+            .application_status_checks
+            .keys()
+            .filter_map(|id| super::long_form_identifier(id))
+            .max();
+        let drawn = match highest {
+            Some(highest) => highest.saturating_add(u128::from(
+                1 + super::drawn_below(MAX_APPLICATION_STATUS_CHECK_IDENTIFIER_STEP),
+            )),
+            None => {
+                let leading = u128::from(
+                    1 + super::drawn_below(MAX_FIRST_APPLICATION_STATUS_CHECK_LEADING_DIGIT),
+                );
+                (leading << 64) + u128::from(super::drawn_below(u64::MAX))
+            }
+        };
+        format!("{APPLICATION_STATUS_CHECK_ID_PREFIX}-{drawn:017x}")
+    }
+}
 
 /// The `TagSpecification$ResourceType` a create may name when it tags the check it creates:
 /// the `application-status-check` member of the modelled `ResourceType` catalog

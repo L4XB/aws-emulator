@@ -5,9 +5,15 @@
 //! README.md / OPERATIONS.md "Wire protocol").
 //!
 //! The rule under test: a request that spells one of the member's modelled values in another
-//! ASCII case names that value, so the create is SERVED and the check is stored with the
-//! spelling the model declares — while a value that is no declared one, in any case, is still
-//! refused for the value rather than created.
+//! ASCII case names that value, so the create is SERVED — and the check is stored with the
+//! spelling THE REQUEST GAVE IT, which is what the create answers and a later reader sees,
+//! while a value that is no declared one, in any case, is still refused for the value rather
+//! than created.
+//!
+//! The recorded traffic is what says the spelling is the caller's: EC2 answers a
+//! `CreateApplicationStatusCheck` whose `Protocol` reads `HTTP` against the declared
+//! `[http, https]` with a created check whose `protocol` reads `HTTP` too — the member is read
+//! without regard to case and reported as written, not re-spelled.
 //!
 //! The rows span the class: every member of the model's own catalog
 //! (`NETWORK_PROTOCOL_ENUM_VALUES`) in its declared spelling, upper case, title case and mixed
@@ -62,8 +68,8 @@ fn spellings(declared: &str) -> Vec<String> {
     vec![declared.to_string(), upper, title, alternating]
 }
 
-/// Each spelling of each declared protocol is served, and the check is stored with the declared
-/// spelling — which is what a later describe reports.
+/// Each spelling of each declared protocol is served, and the check is stored with the spelling
+/// the request gave it — which is what a later describe reports.
 #[tokio::test]
 async fn a_protocol_spelled_in_another_case_names_the_declared_value() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -79,8 +85,9 @@ async fn a_protocol_spelled_in_another_case_names_the_declared_value() {
             );
             assert_eq!(
                 element(&body, "protocol").as_deref(),
-                Some(*declared),
-                "case {case:?}: the created check must carry the declared spelling, got {body}"
+                Some(spelling.as_str()),
+                "case {case:?}: the created check must carry the spelling the request gave, \
+                 got {body}"
             );
             let id = element(&body, "applicationStatusCheckId").unwrap_or_else(|| {
                 panic!("case {case:?}: the create must mint an id: {body}")
@@ -101,8 +108,8 @@ async fn a_protocol_spelled_in_another_case_names_the_declared_value() {
             );
             assert_eq!(
                 elements(&described, "protocol"),
-                vec![(*declared).to_string()],
-                "case {case:?}: the stored protocol must be the declared spelling, got \
+                vec![spelling.clone()],
+                "case {case:?}: the stored protocol must be the spelling the request gave, got \
                  {described}"
             );
         }

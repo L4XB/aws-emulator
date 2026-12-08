@@ -34,6 +34,16 @@ use std::time::Duration;
 use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as kvs;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The cases for the documented defaults of a submitted `DeletionConfig`, which read the
+/// stored edge configuration back through this module's own harness — see the module's
+/// own header.
+///
+/// The `#[path]` is what points the declaration into `tests/all/stream_configuration/`:
+/// this file is itself declared with a `#[path]`, so a bare `mod` would look for a SIBLING
+/// of it under `tests/all/` — which is where the one test target's suites live.
+#[path = "stream_configuration/edge_configuration_defaults.rs"]
+mod edge_configuration_defaults;
+
 /// A router carrying only this service, over its own engine, with request
 /// authentication off so a case can send an unsigned-but-scoped request.
 fn harness() -> MultiServiceRouter {

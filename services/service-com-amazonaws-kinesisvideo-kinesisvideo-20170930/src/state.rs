@@ -132,6 +132,49 @@ pub fn stored_image_generation_configuration(
     configuration
 }
 
+/// The `EdgeRetentionInHours` a deletion configuration stored without one carries: "The
+/// number of hours that you want to retain the data in the stream on the Edge Agent. The
+/// default value of the retention time is 720 hours, which translates to 30 days"
+/// (`DeletionConfig$EdgeRetentionInHours` docs). A DOCUMENTED default, so the value is
+/// AWS's and not chosen here — and the top of the member's own `@range(min: 1, max: 720)`.
+pub const DEFAULT_EDGE_RETENTION_IN_HOURS: i32 = 720;
+
+/// The `DeleteAfterUpload` a deletion configuration stored without one carries: "Since the
+/// default value is set to `true`, configure the uploader schedule such that the media
+/// files are not being deleted before they are initially uploaded to the Amazon Web
+/// Services cloud" (`DeletionConfig$DeleteAfterUpload` docs). A DOCUMENTED default, under
+/// the same rule as [`DEFAULT_EDGE_RETENTION_IN_HOURS`].
+pub const DEFAULT_DELETE_AFTER_UPLOAD: bool = true;
+
+/// An edge configuration as the service STORES it: the structure the caller submitted,
+/// with the documented default of every optional member the call named no value for
+/// materialised into it, so the read reports the value the service applies rather than
+/// nothing — the same rule as [`stored_image_generation_configuration`].
+///
+/// Inside this structure's closure, the two members whose documentation names such a value
+/// are `DeletionConfig`'s [`DEFAULT_EDGE_RETENTION_IN_HOURS`] and
+/// [`DEFAULT_DELETE_AFTER_UPLOAD`]; either one the call DID carry is stored exactly as
+/// submitted. The defaults belong to the members of a `DeletionConfig` the call SUBMITTED:
+/// a submission naming no `DeletionConfig` at all configured no deletion, so the member
+/// stays absent rather than growing a structure the caller did not ask for — just as a
+/// cleared image-generation configuration stays cleared. Nothing else in the closure names
+/// a default VALUE: `LocalSizeConfig`'s two members name none, and both `ScheduleConfig`
+/// members document a BEHAVIOUR for a schedule that is absent ("the Edge Agent will always
+/// be set to recording mode", "will upload at regular intervals") rather than a value to
+/// store.
+#[must_use]
+pub fn stored_edge_config(mut config: EdgeConfig) -> EdgeConfig {
+    if let Some(deletion_config) = config.deletion_config.as_mut() {
+        if deletion_config.edge_retention_in_hours.is_none() {
+            deletion_config.edge_retention_in_hours = Some(DEFAULT_EDGE_RETENTION_IN_HOURS);
+        }
+        if deletion_config.delete_after_upload.is_none() {
+            deletion_config.delete_after_upload = Some(DEFAULT_DELETE_AFTER_UPLOAD);
+        }
+    }
+    config
+}
+
 /// `SyncStatus` values, from `smithy_query(query="shape", shape="SyncStatus")` via
 /// [`crate::ops::types::SYNC_STATUS_VALUES`]. `StartEdgeConfigurationUpdate` documents
 /// the pair this emulator moves between: "a new edge configuration will be created for
@@ -534,7 +577,10 @@ pub struct Stream {
 /// One stream's edge configuration, as this service persists it.
 #[derive(Debug, Clone)]
 pub struct EdgeConfiguration {
-    /// The configuration the caller submitted, reported back unchanged.
+    /// The configuration the caller submitted, with the documented default of every
+    /// optional member the submission named no value for materialised into it
+    /// ([`stored_edge_config`]), so the read reports the configuration the service
+    /// applies.
     pub config: EdgeConfig,
     /// When the FIRST `StartEdgeConfigurationUpdate` created it, as Unix epoch
     /// milliseconds; stable across later updates of the same configuration.

@@ -283,8 +283,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The sync is asynchronous: the configuration is stored `SYNCING` and the move
         // to the terminal status is owed by the clock, so a caller reading it straight
         // back still observes `SYNCING`.
+        //
+        // What is stored is the submitted structure with the documented default of every
+        // optional member the call named no value for materialised into it, as every
+        // other documented default on this service's configuration surface is
+        // ([`crate::state::stored_edge_config`]), so the read reports the configuration
+        // the service applies rather than nothing.
         let edge = crate::state::EdgeConfiguration {
-            config: input.edge_config,
+            config: crate::state::stored_edge_config(input.edge_config),
             creation_time_millis,
             last_updated_time_millis: now_millis,
             sync_status: crate::state::SYNC_STATUS_SYNCING.to_string(),

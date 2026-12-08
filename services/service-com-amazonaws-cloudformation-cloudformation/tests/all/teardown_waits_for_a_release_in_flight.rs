@@ -44,8 +44,16 @@ const ZONE: &str = "us-east-1a";
 const IMAGE_ID: &str = "ami-0abcdef1234567890";
 const INSTANCE_TYPE: &str = "t3.micro";
 
-/// The code Amazon EC2 answers a delete with when something else still holds the resource.
-const DEPENDENCY_VIOLATION: &str = "DependencyViolation";
+/// How Amazon EC2 words a delete it refuses because something else still holds the resource,
+/// and the opening of the diagnostic that names the service the refused call was made to.
+///
+/// What says the owning service's own refusal reached the event is its SENTENCE and its name
+/// in the relayed envelope. Not its error code: whether that envelope states one at all is the
+/// shape the PROVIDER's own SDK client words, which differs between the providers of this one
+/// service (`ec2_subnet_refused_resource_envelope.rs`,
+/// `ec2_refused_resource_sdk_diagnostic.rs`).
+const STILL_HELD: &str = "has dependencies and cannot be deleted";
+const REFUSED_BY_EC2: &str = "(Service: Ec2,";
 
 /// The `InstanceState$Name` of an instance Amazon EC2 has finished releasing.
 const TERMINATED: &str = "terminated";
@@ -251,7 +259,7 @@ async fn teardown(row: &Row) {
     assert!(
         recorded
             .iter()
-            .any(|reason| reason.contains(DEPENDENCY_VIOLATION)),
+            .any(|reason| reason.contains(STILL_HELD) && reason.contains(REFUSED_BY_EC2)),
         "case {case:?}: the refused resource's event must carry Amazon EC2's own refusal, got \
          {recorded:?}"
     );

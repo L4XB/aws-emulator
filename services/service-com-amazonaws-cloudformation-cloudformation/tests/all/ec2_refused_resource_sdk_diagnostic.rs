@@ -6,9 +6,10 @@
 //! RULE under test: **a resource provider reports a refused call as the exception its SDK
 //! raised — the owning service's own sentence followed by that SDK's diagnostic of the call —
 //! so the status and the error CODE the owning service answered are readable out of the
-//! resource's `ResourceStatusReason`. Amazon EC2's SDK words that diagnostic as
+//! resource's `ResourceStatusReason`. The SDK client a provider was built against words that
+//! diagnostic, and the one the launch template's and the VPC's providers hold words it as
 //! `(Service: Ec2; Status Code: <status>; Error Code: <code>; Request ID: <id>; Proxy: null)`,
-//! whatever type of that service failed and whichever of its calls was refused.**
+//! whichever call of those types was refused and whatever that service answered it with.**
 //!
 //! Why it matters: a client classifies a failed deployment by parsing the relayed service
 //! error — that is how an already-in-use name is told apart from a quota, a permission or a
@@ -17,15 +18,17 @@
 //! failure reads the same.
 //!
 //! The rows differ along what the rule generalises over: WHICH type of that service failed (a
-//! launch template, a subnet, a VPC), which call of it was refused, and the
-//! error CODE it answered — a name already in use, a VPC it does not hold, a value it cannot
-//! read and a block size it does not permit — together with the `HandlerErrorCode` class each
-//! of those codes falls in. The `Proxy` field is the same for every row because every one of
-//! these calls is made directly, with no proxy between.
+//! launch template, a VPC), which call of it was refused, and the error CODE it answered — a
+//! name already in use, a value it cannot read and a block size it does not permit — together
+//! with the `HandlerErrorCode` class each of those codes falls in. The `Proxy` field is the
+//! same for every row because every one of these calls is made directly, with no proxy
+//! between.
 //!
 //! The SECURITY GROUP's own provider is not among them: it words the attempt-counting shape
-//! instead, which `security_group_description_deferred_to_ec2.rs` pins — the shape belongs to
-//! the PROVIDER rather than to the service it called.
+//! instead, which `security_group_description_deferred_to_ec2.rs` pins. Neither is the
+//! SUBNET's, which words the bare comma-separated envelope and is pinned by
+//! `ec2_subnet_refused_resource_envelope.rs` — the shape belongs to the PROVIDER rather than
+//! to the service it called.
 
 use crate::harness::{failed_resource_reason, is_a_request_id, quoted_and_class, REGION};
 use crate::stack_lifecycle::{create_stack, ec2, router};
@@ -48,15 +51,9 @@ const CREATE_FAILED: &str = "CREATE_FAILED";
 /// hexadecimal characters), which is what that service reads an image id as.
 const IMAGE_ID: &str = "ami-00000000000000001";
 
-/// A VPC id of the form Amazon EC2 mints (`vpc-` plus 17 hexadecimal characters) that no VPC
-/// of the account answers to, so a declaration naming it names a VPC that service does not
-/// hold.
-const ABSENT_VPC_ID: &str = "vpc-0123456789abcdef0";
-
-/// The `HandlerErrorCode` classes the rows' codes fall in — all values of the model's own
+/// The `HandlerErrorCode` classes the rows' codes fall in — both values of the model's own
 /// `HandlerErrorCode` enum.
 const ALREADY_EXISTS: &str = "AlreadyExists";
-const NOT_FOUND: &str = "NotFound";
 const INVALID_REQUEST: &str = "InvalidRequest";
 
 /// How much of the owning service's own sentence a row holds the quoted message to.
@@ -95,12 +92,6 @@ const TAKEN_NAME_TEMPLATE: &str = r#"{"Resources":{
       "LaunchTemplateName":"ec2-diag-taken-template",
       "LaunchTemplateData":{"ImageId":"ami-00000000000000001","InstanceType":"t3.micro"}}}}}"#;
 
-/// A subnet in a VPC Amazon EC2 holds nothing for: a different type and a different call of
-/// the same service, refused because the declaration names a resource that is not there.
-const ABSENT_VPC_SUBNET_TEMPLATE: &str = r#"{"Resources":{
-    "Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
-      "VpcId":"vpc-0123456789abcdef0","CidrBlock":"10.0.1.0/24"}}}}"#;
-
 /// A VPC whose declared block is no CIDR block at all, which that service refuses on the
 /// VALUE.
 const UNREADABLE_CIDR_TEMPLATE: &str = r#"{"Resources":{
@@ -124,16 +115,6 @@ const ROWS: &[Row] = &[
         // template name, so the value the caller must change is the one it just sent and the
         // service does not repeat it back.
         sentence: Sentence::Whole("Launch template name already in use."),
-    },
-    Row {
-        case: "a subnet in a VPC the service does not hold",
-        stack: "ec2-diag-absent-vpc-subnet",
-        template: ABSENT_VPC_SUBNET_TEMPLATE,
-        logical_id: "Subnet",
-        registered_launch_template: None,
-        code: "InvalidVpcID.NotFound",
-        class: NOT_FOUND,
-        sentence: Sentence::Carrying(ABSENT_VPC_ID),
     },
     Row {
         case: "a VPC whose declared block is no CIDR block at all",

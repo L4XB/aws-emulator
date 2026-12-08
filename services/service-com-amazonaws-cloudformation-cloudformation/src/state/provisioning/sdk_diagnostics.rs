@@ -1850,6 +1850,25 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     // service's own shape until one is.
     ("ec2", "CreateSecurityGroup", SdkDiagnostic::Attempts),
     ("ec2", "DeleteSecurityGroup", SdkDiagnostic::Attempts),
+    // The SUBNET of a VPC ([`super::application_services::databases_and_networks::
+    // create_ec2_subnet`]) is provisioned by a provider that words the BARE comma-separated
+    // envelope — the service, the status and the call's own id, with no error code, no proxy and
+    // no attempt count after it — where that service's entry above carries the
+    // semicolon-separated one its launch template's provider words. Read from the recorded
+    // `ResourceStatusReason` of an `AWS::EC2::Subnet` whose declared `CidrBlock` lies outside
+    // the block of the VPC it is created in (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__ec2.deploy-cfn-ec2-later-failure-\
+    // rolls-back-eni-before-its-security-group`, whose reason reads `Resource handler returned
+    // message: "<the service's sentence> (Service: Ec2, Status Code: 400, Request ID: …)"
+    // (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The rows beside the create are the
+    // same provider's other calls — the attribute switches it writes, the read its drift
+    // detection makes and the delete — which word the shape it words; the tag calls a subnet's
+    // tags become are NOT rows here, because every other provider of that service makes the
+    // same calls and no reason of one is recorded.
+    ("ec2", "CreateSubnet", SdkDiagnostic::Envelope),
+    ("ec2", "ModifySubnetAttribute", SdkDiagnostic::Envelope),
+    ("ec2", "DescribeSubnets", SdkDiagnostic::Envelope),
+    ("ec2", "DeleteSubnet", SdkDiagnostic::Envelope),
     // The MOUNT TARGET of an Amazon EFS file system ([`provisioning::efs_resources`]) is
     // provisioned by a provider that words NO diagnostic around a refusal of any class but a
     // refused REQUEST, where that service's entry above carries the attempt-counting shape its

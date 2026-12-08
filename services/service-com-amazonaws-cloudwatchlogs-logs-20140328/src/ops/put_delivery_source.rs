@@ -222,14 +222,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A map's KEYS are the one constrained leaf the validating walk does not judge — it
         // reads a key as the path segment it reports an entry's value at — so this put holds
         // them to the constraints the key shape declares
-        // ([`crate::service::element_constraints::outside_map_key_constraints`]).
-        if let Some(message) = input.tags.as_ref().and_then(|tags| {
-            crate::service::element_constraints::outside_map_key_constraints(
-                "tags",
-                tags.keys().map(String::as_str),
-            )
-        }) {
-            return Err(crate::scaffolded::Scaffolded::validation(message));
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]) — both maps
+        // this put carries: the resource's tags and the source's own configuration, each judged
+        // at the member it arrived on and before anything else is decided about it.
+        let map_keys = [
+            ("tags", input.tags.as_ref()),
+            (
+                "deliverySourceConfiguration",
+                input.delivery_source_configuration.as_ref(),
+            ),
+        ];
+        for (member, entries) in map_keys {
+            if let Some(message) = entries.and_then(|entries| {
+                crate::service::element_constraints::outside_map_key_constraints(
+                    member,
+                    entries.keys().map(String::as_str),
+                )
+            }) {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
         }
 
         // "The ARN of the Amazon Web Services resource that is generating and sending logs":
@@ -266,6 +277,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // given.
         if let Some(message) =
             crate::state::unsupported_log_type_message(&input.resource_arn, &input.log_type)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
+        // "A map of key-value pairs to configure the delivery source": WHICH configurations a
+        // source takes is published per LOG TYPE by the configuration-template catalogue
+        // (`ConfigurationTemplate$deliverySourceConfiguration`, "the schema of the delivery
+        // source configuration that is available for this log type [...] that can be set when
+        // calling PutDeliverySource"), so a put setting one the logs this source sends have
+        // none of is refused rather than stored
+        // ([`crate::state::unsupported_delivery_source_configuration_message`]) — and a refused
+        // put creates no source at all.
+        if let Some(message) =
+            input
+                .delivery_source_configuration
+                .as_ref()
+                .and_then(|configuration| {
+                    crate::state::unsupported_delivery_source_configuration_message(
+                        &input.resource_arn,
+                        &input.log_type,
+                        configuration.keys().map(String::as_str),
+                    )
+                })
         {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }

@@ -24,11 +24,13 @@
 //!
 //! The table spans what the rule generalises over rather than one request: a sending resource
 //! of several vendors (regional, global and region-and-account-less ARNs, and a wildcard ARN),
-//! log types drawn from the `logType` member's own catalogue, a source configuration absent /
-//! one entry / several entries / entries at both published key and value bounds, tag maps of
+//! log types drawn from the `logType` member's own catalogue, tag maps of
 //! zero, one and several entries, names and log types at both published length bounds and one
 //! past each, a put that creates followed by puts that overwrite, and concurrent puts of one
-//! name.
+//! name. A `deliverySourceConfiguration` is not among them: the configurations a put may set
+//! are the ones the catalogue publishes for the log type, which it publishes for none, so one
+//! is refused rather than stored — the subject of
+//! `tests/all/request_validation_preflights.rs`.
 
 use serde_json::{json, Value};
 
@@ -97,8 +99,6 @@ struct Case {
     resource_arn: &'static str,
     /// `logType` (`LogType`, 1..255, `^[\w]*$`).
     log_type: String,
-    /// `deliverySourceConfiguration`, zero / one / several entries.
-    configuration: Vec<(String, String)>,
     /// `tags`, zero / one / several entries.
     tags: Vec<(&'static str, &'static str)>,
     /// The `service` the service must report: the vendor of `resource_arn`.
@@ -119,7 +119,6 @@ impl Case {
             name: name.to_string(),
             resource_arn,
             log_type: log_type.to_string(),
-            configuration: Vec::new(),
             tags: Vec::new(),
             expected_service,
         }
@@ -128,14 +127,6 @@ impl Case {
     /// This put, made in `region` instead of [`REGION`].
     fn in_region(mut self, region: &'static str) -> Self {
         self.region = region;
-        self
-    }
-
-    fn with_configuration(mut self, configuration: &[(&str, &str)]) -> Self {
-        self.configuration = configuration
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect();
         self
     }
 
@@ -151,15 +142,6 @@ impl Case {
             "resourceArn": self.resource_arn,
             "logType": self.log_type,
         });
-        if !self.configuration.is_empty() {
-            body["deliverySourceConfiguration"] = map_value(
-                &self
-                    .configuration
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.as_str()))
-                    .collect::<Vec<_>>(),
-            );
-        }
         if !self.tags.is_empty() {
             body["tags"] = map_value(&self.tags);
         }
@@ -171,9 +153,10 @@ impl Case {
     ///
     /// `deliverySourceConfiguration` is reported for every source — the modelled map carries no
     /// minimum length, so a source configured with nothing reports the empty map rather than no
-    /// member — while `tags` is `@length(min: 1)`, so a source holding none reports no member at
-    /// all. `status` is the one the service decides for a source it holds, reported by the write
-    /// and by the reads alike.
+    /// member, and nothing else is a value of it here because the catalogue publishes no
+    /// configuration for any log type — while `tags` is `@length(min: 1)`, so a source holding
+    /// none reports no member at all. `status` is the one the service decides for a source it
+    /// holds, reported by the write and by the reads alike.
     fn expected(&self) -> Value {
         let mut expected = json!({
             "name": self.name,
@@ -181,13 +164,7 @@ impl Case {
             "resourceArns": [self.resource_arn],
             "service": self.expected_service,
             "logType": self.log_type,
-            "deliverySourceConfiguration": map_value(
-                &self
-                    .configuration
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.as_str()))
-                    .collect::<Vec<_>>(),
-            ),
+            "deliverySourceConfiguration": {},
             "status": crate::harness::DELIVERY_SOURCE_READ_STATUS,
         });
         if !self.tags.is_empty() {
@@ -233,15 +210,12 @@ async fn get_in_region(logs: &Logs, region: &str, name: &str) -> Value {
     reported(GET, &body, &response)
 }
 
-/// The corpus the reporting cases below read: one source per vendor shape, per configuration
-/// shape, per tag-set size, and at both published name bounds.
+/// The corpus the reporting cases below read: one source per vendor shape, per tag-set size,
+/// and at both published name bounds.
 fn cases() -> Vec<Case> {
-    // The published bounds of `DeliverySourceConfigurationKey` / `Value` (`@length` 1..255).
-    let longest_key = "k".repeat(255);
-    let longest_value = "v".repeat(255);
     vec![
         Case::of(
-            "a regional resource, no configuration and no tags",
+            "a regional resource and no tags",
             "workmail-logs",
             WORKMAIL_ARN,
             "ACCESS_CONTROL_LOGS",
@@ -267,21 +241,19 @@ fn cases() -> Vec<Case> {
         )
         .with_tags(&[("env", "prod"), ("owner", "obs"), ("tier", "gold")]),
         Case::of(
-            "one configuration entry",
+            "a load balancer resource",
             "alb-access-logs",
             LOAD_BALANCER_ARN,
             "ALB_ACCESS_LOGS",
             "elasticloadbalancing",
-        )
-        .with_configuration(&[("samplingRate", "50")]),
+        ),
         Case::of(
-            "several configuration entries and tags together",
+            "an agent runtime and one tag",
             "agentcore-traces",
             AGENTCORE_ARN,
             "TRACES",
             "bedrock-agentcore",
         )
-        .with_configuration(&[("samplingRate", "100"), ("includeHeaders", "true")])
         .with_tags(&[("env", "dev")]),
         Case::of(
             "a wildcard hub resource ARN",
@@ -290,16 +262,14 @@ fn cases() -> Vec<Case> {
             "SECURITY_FINDING_LOGS",
             "securityhub",
         ),
-        // Both published bounds of `DeliverySourceName` (`@length` 1..60), and the
-        // configuration key and value bounds.
+        // Both published bounds of `DeliverySourceName` (`@length` 1..60).
         Case::of(
-            "the shortest name the model admits, configuration at both key and value bounds",
+            "the shortest name the model admits",
             "a",
             QUERY_LOG_GROUP_ARN,
             "INSIGHTS_QUERY_LOGS",
             "logs",
-        )
-        .with_configuration(&[(longest_key.as_str(), longest_value.as_str())]),
+        ),
         // One (resource, log type) pairing is represented by ONE source, so this row — which
         // is about the name's upper bound — names a pairing no row above holds.
         Case::of(
@@ -482,12 +452,11 @@ async fn a_put_under_a_held_name_overwrites_the_source_parameters() {
     let name = "overwritten-source";
 
     let created = Case::of("created", name, WORKMAIL_ARN, "ACCESS_CONTROL_LOGS", "workmail")
-        .with_configuration(&[("samplingRate", "50"), ("includeHeaders", "true")])
         .with_tags(&[("env", "prod")]);
     logs.ok(PUT, &created.body()).await;
 
-    // A second put of the same resource with another logType and NO configuration: the
-    // configuration the first put named is gone, and the tag set it assigned stays.
+    // A second put of the same resource with another logType: the logType the first put named
+    // is overwritten, and the tag set it assigned stays.
     let overwritten = Case::of("overwritten", name, WORKMAIL_ARN, "AUTHENTICATION_LOGS", "workmail")
         .with_tags(&[("env", "prod")]);
     let body = overwritten.body();
@@ -505,9 +474,8 @@ async fn a_put_under_a_held_name_overwrites_the_source_parameters() {
         "case overwritten: expected the read-back to report {read_expected}, got {read}"
     );
 
-    // A third put naming tags assigns exactly those, and a configuration again.
+    // A third put naming tags assigns exactly those.
     let retagged = Case::of("retagged", name, WORKMAIL_ARN, "AUTHENTICATION_LOGS", "workmail")
-        .with_configuration(&[("samplingRate", "10")])
         .with_tags(&[("env", "staging"), ("owner", "obs")]);
     logs.ok(PUT, &retagged.body()).await;
     let read = get(&logs, name).await;
@@ -587,8 +555,7 @@ async fn a_put_under_a_held_name_naming_another_resource_is_a_conflict() {
 async fn concurrent_puts_of_one_pairing_all_succeed_and_leave_one_source() {
     let logs = Logs::new();
     let name = "raced-source";
-    let case = Case::of("raced", name, LOAD_BALANCER_ARN, "ALB_ACCESS_LOGS", "elasticloadbalancing")
-        .with_configuration(&[("samplingRate", "50")]);
+    let case = Case::of("raced", name, LOAD_BALANCER_ARN, "ALB_ACCESS_LOGS", "elasticloadbalancing");
     let body = case.body();
 
     let (one, two, three, four, five, six) = tokio::join!(

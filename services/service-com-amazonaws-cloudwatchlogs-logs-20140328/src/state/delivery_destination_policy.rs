@@ -160,6 +160,32 @@ pub fn grants_to_an_account(statement: &::serde_json::Value) -> bool {
         })
 }
 
+/// How large a policy document CloudWatch Logs holds for one of its resources: the ceiling the
+/// service states for the policy a logical destination carries
+/// ([`MAX_ACCESS_POLICY_BYTES`], "this can be up to 5120 bytes"), which is the size of policy
+/// the service keeps whichever of its resources the document is assigned to. The model's
+/// `DeliveryDestinationPolicy` `@length` (1..51200) bounds what the PROTOCOL carries, not what
+/// the service holds, so the handler holds the document to this.
+pub const MAX_DELIVERY_DESTINATION_POLICY_BYTES: usize = MAX_ACCESS_POLICY_BYTES;
+
+/// The sentence a delivery destination policy larger than the service holds is refused with.
+///
+/// FIXED text for the class: it names neither the size submitted nor the ceiling, so every
+/// oversized document is refused identically.
+pub const DELIVERY_DESTINATION_POLICY_TOO_LONG_MESSAGE: &str =
+    "Delivery Destination Policy is too long.";
+
+/// Why a submitted delivery destination policy is refused for its SIZE, or `None` for a
+/// document the service holds.
+///
+/// The size is the document's own bytes, as the request wrote them: a policy is assigned as the
+/// text the caller submitted, so what has to fit is that text rather than the form a later read
+/// reports it in.
+pub fn oversized_delivery_destination_policy_message(document: &str) -> Option<&'static str> {
+    (document.len() > MAX_DELIVERY_DESTINATION_POLICY_BYTES)
+        .then_some(DELIVERY_DESTINATION_POLICY_TOO_LONG_MESSAGE)
+}
+
 /// What the service STORES for a delivery destination policy, and so what every later read of
 /// it reports: the document in its CANONICAL form.
 ///

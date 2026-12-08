@@ -64,6 +64,13 @@ const TRACE: &str = "XRAY";
 /// both target.
 const POLICY_MAX_LENGTH: usize = 51_200;
 
+/// How large a policy document CloudWatch Logs actually HOLDS for one of its resources, which
+/// is well inside the bound the protocol carries: the ceiling the service documents for the
+/// policy a logical destination carries (`PutDestinationPolicy$accessPolicy`, "this can be up
+/// to 5120 bytes"). A document past it is refused however well formed it is — the sentence it
+/// is refused with is the subject of `tests/all/request_validation_preflights.rs`.
+const POLICY_HELD_MAX_BYTES: usize = 5_120;
+
 /// A delivery destination to assign policies to: how it is created, and the name it is
 /// created under.
 #[derive(Debug)]
@@ -374,8 +381,8 @@ fn policies() -> Vec<PolicyCase> {
             r#"{"Version":"2012-10-17","Statement":[{"Sid":"two words","Effect":"Allow","Principal":"*","Action":"logs:GetDelivery","Resource":"*"},{"Sid":"and more","Effect":"Allow","Principal":"*","Action":"logs:CreateDelivery","Resource":"*"}]}"#,
         ),
         PolicyCase::of(
-            "a policy on the published maximum length",
-            &policy_of_length(POLICY_MAX_LENGTH),
+            "a policy on the size the service holds",
+            &policy_of_length(POLICY_HELD_MAX_BYTES),
         ),
     ]
 }
@@ -867,10 +874,15 @@ async fn a_policy_that_is_not_an_iam_policy_document_is_refused() {
         );
     }
 
-    // Both published length bounds of `DeliveryDestinationPolicy` (`@length` 1..51200), whose
-    // in-bound sibling is a passing row above: a value outside a modelled constraint is refused
-    // for the constraint it breaks, so only the CODE is the same as the rows above.
+    // A document past the size the service holds, and both published length bounds of
+    // `DeliveryDestinationPolicy` (`@length` 1..51200), whose in-bound sibling is a passing row
+    // above: a value outside a bound is refused for the bound it breaks, so only the CODE is
+    // the same as the rows above.
     for (case, document) in [
+        (
+            "one byte past the size the service holds",
+            policy_of_length(POLICY_HELD_MAX_BYTES + 1),
+        ),
         (
             "one character past the maximum length",
             policy_of_length(POLICY_MAX_LENGTH + 1),

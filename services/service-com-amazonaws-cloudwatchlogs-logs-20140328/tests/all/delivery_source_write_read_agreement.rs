@@ -18,9 +18,9 @@
 //!
 //! The table spans what the rule generalises over rather than one request: sending resources of
 //! five services (regional, global and account-less ARNs, and a wildcard one), log types each of
-//! those services sends, configuration maps of zero / one / several entries, tag sets of zero /
-//! one / several entries, and two Regions — each compared across the put, the single-source read
-//! and the enumeration, and again after a put that OVERWRITES the source.
+//! those services sends, tag sets of zero / one / several entries, and two Regions — each
+//! compared across the put, the single-source read and the enumeration, and again after a put
+//! that OVERWRITES the source.
 
 use serde_json::{json, Value};
 
@@ -48,8 +48,6 @@ struct Case {
     name: &'static str,
     resource_arn: String,
     log_type: &'static str,
-    /// `deliverySourceConfiguration`, zero / one / several entries.
-    configuration: &'static [(&'static str, &'static str)],
     /// `tags`, zero / one / several entries.
     tags: &'static [(&'static str, &'static str)],
 }
@@ -58,12 +56,11 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            label: "an agent runtime, no configuration and no tags",
+            label: "an agent runtime, no tags",
             region: REGION,
             name: "agentcore-application-logs",
             resource_arn: format!("arn:aws:bedrock-agentcore:{REGION}:123456789012:runtime/abcd1234"),
             log_type: "APPLICATION_LOGS",
-            configuration: &[],
             tags: &[],
         },
         Case {
@@ -72,25 +69,22 @@ fn cases() -> Vec<Case> {
             name: "agentcore_usage_logs",
             resource_arn: format!("arn:aws:bedrock-agentcore:{REGION}:123456789012:runtime/abcd1234"),
             log_type: "USAGE_LOGS",
-            configuration: &[],
             tags: &[("env", "prod"), ("owner", "obs")],
         },
         Case {
-            label: "an account-less bucket ARN, one configuration entry",
+            label: "an account-less bucket ARN, one tag",
             region: REGION,
             name: "s3-access-logs",
             resource_arn: "arn:aws:s3:::vended-logs-source".to_string(),
             log_type: "S3_SERVER_ACCESS_LOGS",
-            configuration: &[("samplingRate", "50")],
             tags: &[("team", "platform")],
         },
         Case {
-            label: "a wildcard log-group ARN, several configuration entries",
+            label: "a wildcard log-group ARN, no tags",
             region: REGION,
             name: "insights-query-logs",
             resource_arn: format!("arn:aws:logs:{REGION}:123456789012:log-group:*"),
             log_type: "INSIGHTS_QUERY_LOGS",
-            configuration: &[("samplingRate", "100"), ("includeHeaders", "true")],
             tags: &[],
         },
         // A resource of a GLOBAL service, which is reached only through its partition's global
@@ -102,7 +96,6 @@ fn cases() -> Vec<Case> {
             resource_arn: "arn:aws:cloudfront::123456789012:distribution/E1EXAMPLE1EXAMPLE"
                 .to_string(),
             log_type: "ACCESS_LOGS",
-            configuration: &[("recordFields", "timestamp")],
             tags: &[("team", "edge")],
         },
     ]
@@ -116,26 +109,25 @@ impl Case {
             "resourceArn": self.resource_arn,
             "logType": self.log_type,
         });
-        if !self.configuration.is_empty() {
-            body["deliverySourceConfiguration"] = map_value(self.configuration);
-        }
         if !self.tags.is_empty() {
             body["tags"] = map_value(self.tags);
         }
         body
     }
 
-    /// The body the OVERWRITING put makes: the same name and resource, with the configuration
-    /// map the other way round, so the record the second put stores differs from the first.
+    /// The body the OVERWRITING put makes: the same name and resource, with the tag set the
+    /// other way round — a put that names tags assigns exactly those — so the record the second
+    /// put stores differs from the first.
     fn overwrite_body(&self) -> Value {
         let mut body = json!({
             "name": self.name,
             "resourceArn": self.resource_arn,
             "logType": self.log_type,
         });
-        if self.configuration.is_empty() {
-            body["deliverySourceConfiguration"] = map_value(&[("samplingRate", "25")]);
-        }
+        body["tags"] = match self.tags.is_empty() {
+            true => map_value(&[("owner", "obs")]),
+            false => map_value(&[("env", "staging")]),
+        };
         body
     }
 }

@@ -204,11 +204,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "Removes one or more tags from the specified resource": the call acts on the keys it
+        // names, so a request naming NONE asks for no removal at all and is refused as the
+        // incorrectly specified parameter it is
+        // ([`crate::state::member_collections::missing_tag_keys_message`]). The keys are the
+        // ones to remove FROM the resource the ARN names, so they are judged once that resource
+        // has been resolved — a request naming neither a resolvable resource nor a key is
+        // answered about the resource.
+        if let Some(message) =
+            crate::state::member_collections::missing_tag_keys_message(&input.tag_keys)
+        {
+            return Err(invalid(message));
+        }
+
         // "Removes one or more tags from the specified resource": each key the request names
         // leaves the stored set and every key it does not name stays where it is. A key the
         // resource does not carry is nothing to remove rather than a failure, so repeating
-        // the call reaches the same set — and an empty `tagKeys`, which the member's
-        // `@length(min: 0)` admits, removes nothing.
+        // the call reaches the same set.
         for key in &input.tag_keys {
             stored.remove(key);
         }

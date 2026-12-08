@@ -610,9 +610,10 @@ mod tests {
                 "case {case:?}: expected {refused:?}, got {stated:?}"
             );
         }
-        // A map member this model bounds no key of states nothing at all.
+        // A map member this model bounds no key of states nothing at all: `logRecord` is a
+        // `LogRecord`, whose key shape (`Field`) declares no constraint.
         let long = "k".repeat(300);
-        let stated = outside_map_key_constraints("deliverySourceConfiguration", [long.as_str()]);
+        let stated = outside_map_key_constraints("logRecord", [long.as_str()]);
         assert_eq!(
             stated, None,
             "case \"a map with no bounded keys\": expected nothing stated, got {stated:?}"

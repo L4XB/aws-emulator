@@ -383,6 +383,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let store = state.lock();
 
+        // Each entry of "the list of accounts to search" names ONE account the read covers, so
+        // an account named twice is refused rather than searched twice
+        // ([`crate::state::member_collections::repeated_account_identifiers_message`]).
+        if let Some(message) = input
+            .account_identifiers
+            .as_ref()
+            .and_then(crate::state::member_collections::repeated_account_identifiers_message)
+        {
+            return Err(invalid(message.to_string()));
+        }
+
         // "When includeLinkedAccounts is set to true, use this parameter
         // [accountIdentifiers] to specify the list of accounts to search"; otherwise the
         // search is the caller's own account. This emulator serves exactly one account,

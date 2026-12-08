@@ -95,6 +95,63 @@ pub fn resource_arn_names_resource_type(resource_arn: &str, resource_type: &str)
     })
 }
 
+/// The whole message a `PutDeliverySource` naming a delivery source configuration the log type
+/// it sends has none of is refused with.
+///
+/// Fixed text for that error class: it names neither the configuration that was set, nor the
+/// log type that takes none, nor the member it arrived on — so every such put is refused
+/// identically.
+pub const NO_DELIVERY_SOURCE_CONFIGURATION_MESSAGE: &str = "No delivery source configuration allowed";
+
+/// Why a `deliverySourceConfiguration` is refused for the source it would configure, or `None`
+/// for one every entry of which that source's log type publishes.
+///
+/// `ConfigurationTemplate$deliverySourceConfiguration` is "the schema of the delivery source
+/// configuration that is AVAILABLE FOR THIS LOG TYPE. Each element describes a configuration
+/// that can be set when calling `PutDeliverySource`", and each element's `keyName` is "the name
+/// of the configuration": so the configurations a put may set are exactly the ones the
+/// catalogue publishes for the logs the source sends, and a log type the catalogue publishes
+/// none for takes no configuration at all — the put is refused rather than storing a setting
+/// nothing in the pipeline reads.
+///
+/// The log type's schema is read across every template published for the sending service and
+/// that log type, because the schema is a property of the LOG TYPE rather than of the kind of
+/// destination a later delivery pairs it with. A put that sets nothing is nothing to judge.
+pub fn unsupported_delivery_source_configuration_message<'a>(
+    resource_arn: &str,
+    log_type: &str,
+    configuration_keys: impl IntoIterator<Item = &'a str>,
+) -> Option<&'static str> {
+    let published = published_delivery_source_configuration_keys(resource_arn, log_type);
+    configuration_keys
+        .into_iter()
+        .any(|key| !published.iter().any(|name| name == key))
+        .then_some(NO_DELIVERY_SOURCE_CONFIGURATION_MESSAGE)
+}
+
+/// The names of the delivery source configurations the catalogue publishes for the logs a
+/// resource sends under `log_type`: the `keyName` of each schema element of every template for
+/// that sender and log type.
+///
+/// The sending service is read off the resource's own ARN ([`delivery_source_service`]), which
+/// is what a stored source reports as its `service`; a resource of no service the catalogue
+/// covers publishes nothing.
+fn published_delivery_source_configuration_keys(resource_arn: &str, log_type: &str) -> Vec<String> {
+    let Some(service) = delivery_source_service(resource_arn) else {
+        return Vec::new();
+    };
+    configuration_templates()
+        .into_iter()
+        .filter(|template| {
+            template.service.as_deref() == Some(service)
+                && template.log_type.as_deref() == Some(log_type)
+        })
+        .filter_map(|template| template.delivery_source_configuration)
+        .flatten()
+        .map(|schema| schema.key_name)
+        .collect()
+}
+
 /// The refusal CloudWatch Logs answers a delivery operation that states `recordFields` with
 /// when the delivery source it is made from does not support selecting them
 /// ([`record_fields_selection_unsupported`]).

@@ -359,14 +359,20 @@ async fn each_filter_selects_what_it_names_and_several_filters_narrow() {
             |_key| false,
         ),
         (
-            "one log type",
-            json!({"logTypes": ["ACCESS_LOGS"]}),
-            |key| field(key, 1) == "ACCESS_LOGS",
+            "one log type, beside the service whose log types they are",
+            json!({"service": "cloudfront", "logTypes": ["ACCESS_LOGS"]}),
+            |key| key.starts_with("cloudfront|") && field(key, 1) == "ACCESS_LOGS",
         ),
         (
-            "several log types",
-            json!({"logTypes": ["ACCESS_LOGS", "USAGE_LOGS", TRACE_LOG_TYPE]}),
-            |key| ["ACCESS_LOGS", "USAGE_LOGS", TRACE_LOG_TYPE].contains(&field(key, 1)),
+            "several log types of one service",
+            json!({
+                "service": "bedrock-agentcore",
+                "logTypes": ["APPLICATION_LOGS", "USAGE_LOGS", TRACE_LOG_TYPE],
+            }),
+            |key| {
+                key.starts_with("bedrock-agentcore|")
+                    && ["APPLICATION_LOGS", "USAGE_LOGS", TRACE_LOG_TYPE].contains(&field(key, 1))
+            },
         ),
         (
             "one resource type",
@@ -395,7 +401,11 @@ async fn each_filter_selects_what_it_names_and_several_filters_narrow() {
         ),
         (
             "a log type and a resource type nothing pairs",
-            json!({"logTypes": [TRACE_LOG_TYPE], "resourceTypes": ["organization"]}),
+            json!({
+                "service": "workmail",
+                "logTypes": [TRACE_LOG_TYPE],
+                "resourceTypes": ["organization"],
+            }),
             |_key| false,
         ),
     ];
@@ -817,8 +827,13 @@ async fn a_token_is_a_position_within_one_filtered_enumeration() {
             json!({"limit": MIN_LIMIT, "nextToken": token, "service": "workmail"}),
         ),
         (
-            "a token continued under another log type filter",
-            json!({"limit": MIN_LIMIT, "nextToken": token, "logTypes": ["ACCESS_LOGS"]}),
+            "a token continued under another log type filter and its service",
+            json!({
+                "limit": MIN_LIMIT,
+                "nextToken": token,
+                "service": "cloudfront",
+                "logTypes": ["ACCESS_LOGS"],
+            }),
         ),
         (
             "a token continued under another destination type filter",

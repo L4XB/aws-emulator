@@ -19,10 +19,11 @@
 //!
 //! The table spans what the rule generalises over rather than one request: keys and values in
 //! every character class the model's `Tags` shape admits, at both published length bounds and
-//! at the empty value; one key per call, several at once, none at all (`tagKeys`'s published
-//! minimum) and the whole set; keys the resource does not carry, alone and mixed with keys it
-//! does; a log group and a delivery as the resource; the quota boundary before and after a
-//! removal; and every ARN shape the operation refuses.
+//! at the empty value; one key per call, several at once and the whole set; keys the resource
+//! does not carry, alone and mixed with keys it does; a log group and a delivery as the
+//! resource; the quota boundary before and after a removal; and every ARN shape the operation
+//! refuses. A request naming NO key removes nothing and is refused instead — the subject of
+//! `tests/all/request_validation_preflights.rs`.
 
 use std::collections::BTreeMap;
 
@@ -173,12 +174,11 @@ async fn a_removal_is_idempotent_and_a_key_the_resource_never_carried_is_a_no_op
     logs.ok(TAG, &tag_body(&arn, &cases)).await;
     let stored: BTreeMap<String, String> = cases.iter().cloned().collect();
 
-    // Each row is a `tagKeys` list that must leave the stored set exactly as it is: no keys
-    // at all (`tagKeys`'s published minimum of 0), keys no resource here carries (one, and
-    // the longest the model admits), and a key that was already removed.
+    // Each row is a `tagKeys` list that must leave the stored set exactly as it is: keys no
+    // resource here carries (one, and the longest the model admits), and a key that was already
+    // removed.
     let absent_long_key = "a".repeat(128);
     let no_op_rows: Vec<Vec<String>> = vec![
-        vec![],
         vec!["NeverTagged".to_string()],
         vec![absent_long_key.clone()],
         vec!["NeverTagged".to_string(), absent_long_key],

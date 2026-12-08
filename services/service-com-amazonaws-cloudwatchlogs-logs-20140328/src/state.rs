@@ -357,6 +357,10 @@ pub use delivery_destination_policy::*;
 /// checks across two members.
 pub mod parameter_pairs;
 
+/// What a request's member COLLECTION has to hold beyond the size the model declares: the
+/// entries of a set that each name a separate thing, and the keys a removal acts on.
+pub mod member_collections;
+
 /// Whether the CALLER's own identity-based IAM policies allow the action an operation whose
 /// model declares `AccessDeniedException` asks to perform.
 pub mod identity_authorization;

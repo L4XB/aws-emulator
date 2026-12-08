@@ -166,6 +166,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request was signed for holds under that name.
         let region = crate::state::request_region(ctx.parts());
 
+        // "The contents of the policy": a policy document larger than CloudWatch Logs holds for
+        // one of its resources is refused rather than assigned
+        // ([`crate::state::oversized_delivery_destination_policy_message`]) — judged on the
+        // submitted text, before the document is read as a policy at all, because a document
+        // the service cannot hold is refused whatever it says.
+        if let Some(message) = crate::state::oversized_delivery_destination_policy_message(
+            &input.delivery_destination_policy,
+        ) {
+            return Err(
+                PutDeliveryDestinationPolicyErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "Creates and assigns an IAM policy": an IAM policy is a JSON document, and this one
         // is the policy that "allows delivery to that destination", whose contents "must
         // include two statements. One statement enables general logs delivery, and the other

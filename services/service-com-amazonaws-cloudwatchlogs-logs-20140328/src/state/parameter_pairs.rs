@@ -9,7 +9,7 @@
 //! clause can state it; CloudWatch Logs answers each of those with a FIXED sentence of its
 //! own, naming the two parameters and nothing from the request.
 //!
-//! Six sentence forms cover every such pair this service checks, and each is stated here
+//! Seven sentence forms cover every such pair this service checks, and each is stated here
 //! once so a handler states AWS's sentence rather than authoring a paraphrase of it:
 //!
 //! * [`mutually_exclusive`] — the two cannot be combined, as the recorded refusals for the
@@ -28,7 +28,10 @@
 //!   worded: two sentences, the first stating what the request did and the second the rule;
 //! * [`disabled_by`] — one is DISABLED because the other was provided at all, as the
 //!   recorded `StartLiveTail` refusal for its two stream selectors together is worded: the
-//!   same two sentences, over a pair where naming one takes the other away.
+//!   same two sentences, over a pair where naming one takes the other away;
+//! * [`required_with`] — one becomes REQUIRED once the other is named, as the recorded
+//!   `DescribeConfigurationTemplates` refusal for a log-type filter named without the service
+//!   whose log types they are is worded.
 //!
 //! Each form takes the parameters as the service NAMES them, which is a property of the
 //! pair: the selector pair is stated in the service's display words (`LogGroup name`), the
@@ -85,11 +88,19 @@ pub fn disabled_by(provided: &str, disabled: &str, subject: &str) -> String {
     format!("{provided} provided with {disabled}. {disabled} is disabled if {subject} is provided.")
 }
 
+/// The sentence for a parameter that is REQUIRED once another is provided: `<required> is
+/// required when <provided> is provided`, with NO trailing period — naming the two parameters
+/// and nothing from the request. `required` names the one that has to arrive as the rule states
+/// it and `provided` the one whose presence requires it, so one form words every such pair.
+pub fn required_with(required: &str, provided: &str) -> String {
+    format!("{required} is required when {provided} is provided")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         cannot_be_combined, disabled_by, disabled_past_one, either_required, must_contain_both,
-        mutually_exclusive,
+        mutually_exclusive, required_with,
     };
 
     /// Each form states the two parameters it is given, in the order it is given them, and
@@ -235,6 +246,29 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {provided}/{disabled}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        let required_once = [
+            // The recorded `DescribeConfigurationTemplates` refusal for a log-type filter
+            // named without the service whose log types they are.
+            (
+                "Service",
+                "logTypes",
+                "Service is required when logTypes is provided",
+            ),
+            // The same form over another pair, to show the words that are the form's own.
+            (
+                "logGroupName",
+                "logStreamName",
+                "logGroupName is required when logStreamName is provided",
+            ),
+        ];
+        for (required, provided, expected) in required_once {
+            let actual = required_with(required, provided);
+            assert_eq!(
+                actual, expected,
+                "case {required}/{provided}: expected {expected:?}, got {actual:?}"
             );
         }
     }

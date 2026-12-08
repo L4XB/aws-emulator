@@ -38,13 +38,21 @@ pub(super) struct MapKeyConstraints {
 /// a resource's tags carries — and the one a scheduled query's lookup-table destination nests —
 /// keys it with `TagKey` (`@length` 1..128, `@pattern ^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$`);
 /// `EntityAttributes`, the map an ingested entity's additional attributes travel in, keys it
-/// with `EntityAttributesKey` (`@length` 1..256); and `EntityKeyAttributes`, the map its
-/// identity travels in, keys it with `EntityKeyAttributesKey` (`@length` 1..32).
+/// with `EntityAttributesKey` (`@length` 1..256); `EntityKeyAttributes`, the map its
+/// identity travels in, keys it with `EntityKeyAttributesKey` (`@length` 1..32); and
+/// `DeliverySourceConfiguration`, the map a delivery source's settings arrive in, keys it with
+/// `DeliverySourceConfigurationKey` (`@length` 1..255).
 pub(super) const MAP_KEY_CONSTRAINTS: &[MapKeyConstraints] = &[
     MapKeyConstraints {
         member: "attributes",
         min_length: 1,
         max_length: 256,
+        pattern: None,
+    },
+    MapKeyConstraints {
+        member: "deliverySourceConfiguration",
+        min_length: 1,
+        max_length: 255,
         pattern: None,
     },
     MapKeyConstraints {

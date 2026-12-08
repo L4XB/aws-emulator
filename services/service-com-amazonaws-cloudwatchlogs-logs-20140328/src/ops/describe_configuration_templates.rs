@@ -270,6 +270,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // `logTypes` selects "the log types that you want to see" — and a log type is named
+        // WITHIN a service: `ConfigurationTemplate$logType` is a type "this configuration
+        // template applies to" beside the service it applies to, and the same type name is sent
+        // by several services, so a filter naming log types says which templates to report only
+        // once the request also names whose log types they are. The refusal is the service's
+        // fixed sentence for a parameter another one makes required
+        // ([`crate::state::parameter_pairs::required_with`]), naming the two parameters as this
+        // read's rule states them and nothing of the request. The other two filters name values
+        // of their own published enumerations rather than one service's, so neither requires it.
+        if input.log_types.is_some() && input.service.is_none() {
+            return Err(invalid(&crate::state::parameter_pairs::required_with(
+                "Service", "logTypes",
+            )));
+        }
+
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) = Cursor::decode(token) else {

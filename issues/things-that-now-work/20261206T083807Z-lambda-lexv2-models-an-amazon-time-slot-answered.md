@@ -30,3 +30,21 @@ Actual: "AssertionError: the morning answer left the intent 'InProgress', not Fu
 3. RecognizeText with an opening utterance, then answer the slot elicitation with "morning".
 4. Read sessionState.intent.state from the answer.
 5. Re-replay lambda__lexv2-models.time-slot-morning-reaches-hook-as-time-range-code to confirm.
+
+## Resolution
+No service code needed changing: the rule this report asks for is already implemented, and the
+recorded check replays clean. A slot of a built-in type that normalizes its values holds the
+reading that type makes of what was said, and for `AMAZON.Time` an answer naming a RANGE of the
+day resolves to the code published for that range — the catalogue and the reading live in
+`services/service-com-amazonaws-lexruntimev2-awsdeepsenseruntimeserviceapi2-0/src/state/built_in_slot_types.rs`,
+and `state::bot_model::resolve_slot_value` stores it as the slot's `Value`, so the dialog has
+nothing left to elicit, takes its fulfilment pass and invokes the function the addressed alias
+names, which is what carries the intent to `Fulfilled`.
+
+What this change adds is the pin: `core/router/tests/all/lexv2_runtime_built_in_time_slot_fulfillment.rs`
+drives the whole leg across Lex Models V2, Lambda and Lex Runtime V2 — each of the four published
+range codes, said as the bare word and as a user says it, in another case, beside a clock reading
+and words that are no value of the type — and asserts the slot value object the fulfilment hook
+was handed, the intent state it returned and the value `GetSession` reports back. The reading
+itself stays pinned by that crate's own `state::built_in_slot_types` unit tests and its
+`tests/all/built_in_time_ranges.rs` suite.

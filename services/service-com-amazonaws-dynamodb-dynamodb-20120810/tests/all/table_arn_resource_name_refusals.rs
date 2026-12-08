@@ -26,11 +26,6 @@
 //! value arrived, and they are contrasted with the refusals that must NOT change: another
 //! resource type, a bare name, and the table's own ARN, which resolves.
 //!
-//! The rows span HOW the resource name is unacceptable (a sub-resource path, below the
-//! minimum, past the maximum, an excluded character, absent) and over which operation the
-//! value arrived, and they are contrasted with the refusals that must NOT change: another
-//! resource type, a bare name, and the table's own ARN, which resolves.
-//!
 //! Every call goes over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<OperationName>`) through the same
 //! `MultiServiceRouter` the emulator's front doors use.
@@ -89,8 +84,8 @@ async fn table(router: &MultiServiceRouter) {
 }
 
 /// Every operation one row drives the value through, as the operation name and a body that
-/// is otherwise valid: a control-plane reader, a data-plane read and a settings reader, so
-/// the clause is the resolution's and not one operation's.
+/// is otherwise valid: a control-plane reader, two data-plane reads and a settings reader,
+/// so the clause is the resolution's and not one operation's.
 fn requests(value: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("DescribeTable", json!({"TableName": value})),
@@ -98,6 +93,7 @@ fn requests(value: &str) -> Vec<(&'static str, Value)> {
             "GetItem",
             json!({"TableName": value, "Key": {PARTITION_KEY: {"S": "one"}}}),
         ),
+        ("Scan", json!({"TableName": value, "Limit": 1})),
         ("DescribeTimeToLive", json!({"TableName": value})),
     ]
 }

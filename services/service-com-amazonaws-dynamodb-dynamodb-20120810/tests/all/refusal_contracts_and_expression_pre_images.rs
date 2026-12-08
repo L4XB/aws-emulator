@@ -1233,8 +1233,8 @@ async fn a_table_is_addressed_by_its_arn_wherever_a_name_does() {
     }
 
     // An ARN of this service whose resource NAME is a path addresses something deeper
-    // than a table, so the name is what is wrong with it: the ARN-format clause states
-    // the form that name must take (`tests/all/table_arn_resource_name_refusals.rs`
+    // than a table, so it is no table ARN: the ARN-format clause states the form the
+    // value should have taken (`tests/all/table_arn_resource_name_refusals.rs`
     // asserts the whole clause).
     for case in [format!(
         "arn:aws:dynamodb:{REGION}:000000000000:table/Addressed/index/idx"

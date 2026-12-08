@@ -237,7 +237,15 @@ async fn a_table_name_the_ttl_reader_cannot_address_is_refused_as_the_table_read
             "an index sub-resource ARN",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{present}/index/by-part"),
             "ValidationException",
-            "Valid ARN format is".to_string(),
+            // A sub-resource path is no table ARN, so the clause is the ARN form's, whole:
+            // one composite constraint stating the template and all three resource-name
+            // rules.
+            "Valid ARN format is \
+             'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', \
+             where Resource name must have length less than or equal to 255, Resource name \
+             must have length greater than or equal to 3, Resource name must satisfy regular \
+             expression pattern: [a-zA-Z0-9_.-]+"
+                .to_string(),
         ),
         (
             "an ARN of another region",

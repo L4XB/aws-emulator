@@ -156,11 +156,15 @@ fn resolve_table_name_framed(
     //   * any other well-formed ARN that does not name a table of this service is no way
     //     of naming a table, so it is refused as the table NAME it would have to be,
     //     by the pattern a table name must satisfy.
-    let malformed_arn = || invalid_member(member, Some(table_name), &arn_form_requirement());
+    // The echo is held to the longest value the MEMBER itself admits
+    // ([`MAX_ECHOED_TABLE_NAME`]), like every other clause about this member, so no clause
+    // is sized by the request.
+    let malformed_arn =
+        || invalid_member(member, Some(&echoed_table_name(table_name)), &arn_form_requirement());
     let not_a_table_arn = || {
         invalid_member(
             member,
-            Some(table_name),
+            Some(&echoed_table_name(table_name)),
             &pattern_requirement(TABLE_NAME_PATTERN),
         )
     };

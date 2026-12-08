@@ -50,20 +50,27 @@ const ABSENT_BUCKET: &str = "listed-import-absent-bucket";
 
 /// One declaration an import's template carries beside the stack's own: the logical id the
 /// mapping names it by, its type, and the properties the template spells for it.
-struct Declared {
-    logical_id: &'static str,
-    resource_type: &'static str,
-    properties: &'static str,
+///
+/// Shared with `refused_import_leaves_an_auditable_record.rs`, as [`import_template`] and
+/// [`mapping_members`] are, so one definition fixes how an import's template and mapping are
+/// spelled.
+pub(crate) struct Declared {
+    pub(crate) logical_id: &'static str,
+    pub(crate) resource_type: &'static str,
+    pub(crate) properties: &'static str,
 }
 
 /// One `ResourcesToImport` entry: the declaration it adopts, and the identifier it names the
 /// existing resource by.
-struct Mapped {
-    logical_id: &'static str,
-    resource_type: &'static str,
+///
+/// Shared with `refused_import_leaves_an_auditable_record.rs`, which asks for its own imports
+/// over the same wire, so one definition fixes how a mapping entry is spelled.
+pub(crate) struct Mapped {
+    pub(crate) logical_id: &'static str,
+    pub(crate) resource_type: &'static str,
     /// The type's primary identifier property, which is what a mapping file keys an entry by.
-    identifier_key: &'static str,
-    identifier: &'static str,
+    pub(crate) identifier_key: &'static str,
+    pub(crate) identifier: &'static str,
 }
 
 /// One row: an IMPORT change set of the stack, and what every read of the stack's change sets
@@ -116,14 +123,16 @@ const TABLE_AND_BUCKET_DECLARATIONS: &[Declared] = &[
     },
 ];
 
-/// The template one row submits: the stack's own declaration plus the row's, each imported
-/// one carrying the `DeletionPolicy` CloudFormation requires of an import.
-fn template(declarations: &[Declared]) -> String {
-    let mut resources = vec![format!(
-        r#""{MARKER_LOGICAL_ID}":{{"Type":"AWS::SSM::Parameter","Properties":{{
-            "Name":"{MARKER_PARAMETER}","Type":"String","Value":"held"}}}}"#
-    )];
-    for declared in declarations {
+/// The template an IMPORT submits: the `Resources` entries the stack's OWN revision declares
+/// (`own`, already rendered, since every suite's stack declares something different), plus one
+/// entry per resource the mapping adopts — each of THOSE carrying the `DeletionPolicy`
+/// CloudFormation requires of an imported resource.
+///
+/// The ONE renderer of an import's template for this crate's suites, so a suite that asks for
+/// an import does not spell the shape a second time.
+pub(crate) fn import_template(own: &str, imported: &[Declared]) -> String {
+    let mut resources = vec![own.to_string()];
+    for declared in imported {
         resources.push(format!(
             r#""{}":{{"Type":"{}","DeletionPolicy":"Retain","Properties":{{{}}}}}"#,
             declared.logical_id, declared.resource_type, declared.properties
@@ -132,8 +141,17 @@ fn template(declarations: &[Declared]) -> String {
     format!(r#"{{"Resources":{{{}}}}}"#, resources.join(","))
 }
 
+/// The template one row submits: the stack's own declaration plus the row's.
+fn template(declarations: &[Declared]) -> String {
+    let own = format!(
+        r#""{MARKER_LOGICAL_ID}":{{"Type":"AWS::SSM::Parameter","Properties":{{
+            "Name":"{MARKER_PARAMETER}","Type":"String","Value":"held"}}}}"#
+    );
+    import_template(&own, declarations)
+}
+
 /// The `ResourcesToImport` members a mapping is sent as, in the order it names its entries.
-fn mapping_members(mapping: &[Mapped]) -> Vec<(String, String)> {
+pub(crate) fn mapping_members(mapping: &[Mapped]) -> Vec<(String, String)> {
     let mut members = Vec::new();
     for (index, entry) in mapping.iter().enumerate() {
         let position = index + 1;
@@ -160,11 +178,11 @@ fn mapping_members(mapping: &[Mapped]) -> Vec<(String, String)> {
 /// What one `ChangeSetSummary` of a `ListChangeSets` answer reports about a change set's
 /// outcome: the name it was created under, the two statuses it has reached, and the reason
 /// that came with them.
-type Summarised = (String, String, String, String);
+pub(crate) type Summarised = (String, String, String, String);
 
 /// Every summary `ListChangeSets` reports for `stack`, read inside its own `<member>` block so
 /// each status stays paired with its own change set.
-async fn listed(router: &MultiServiceRouter, stack: &str) -> Vec<Summarised> {
+pub(crate) async fn listed(router: &MultiServiceRouter, stack: &str) -> Vec<Summarised> {
     let (code, body) = call(router, "ListChangeSets", &[member("StackName", stack)]).await;
     assert_eq!(
         code, 200,

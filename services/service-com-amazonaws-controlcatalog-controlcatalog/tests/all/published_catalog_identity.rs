@@ -1532,24 +1532,24 @@ const PUBLISHED_DESCRIPTIONS: &[PublishedDescription] = &[
         kind: CONTROL,
         identifier: "busl8v9ammpova2fu55ho38xr",
         description: "Checks if Amazon OpenSearch Service domains are configured to send \
-                      logs to Amazon CloudWatch Logs. This rule is NON_COMPLIANT if \
+                      logs to Amazon CloudWatch Logs. The rule is NON_COMPLIANT if \
                       logging is not configured.",
     },
     PublishedDescription {
         kind: CONTROL,
         identifier: "do409wxz0xclk1rdfnmfnvshi",
         description: "Checks if enhanced monitoring is enabled for Amazon RDS instances. \
-                      The rule is NON_COMPLIANT if 'monitoringInterval' is '0' in the \
-                      configuration item of the RDS instance or if 'monitoringInterval' \
+                      This rule is NON_COMPLIANT if 'monitoringInterval' is '0' in the \
+                      configuration item of the RDS instance, or if 'monitoringInterval' \
                       does not match the rule parameter value.",
     },
     PublishedDescription {
         kind: CONTROL,
         identifier: "7a1sn8cow33mgz8w5pp5hoyqr",
         description: "Checks if Amazon Redshift clusters are encrypted. The rule is \
-                      NON_COMPLIANT if an Amazon Redshift cluster is not encrypted or is \
-                      encrypted with a key other than the one provided in the kmsKeyArn \
-                      parameter.",
+                      COMPLIANT if encryption is enabled. The rule is NON_COMPLIANT if the \
+                      cluster is not encrypted or if the encryption key is different from \
+                      the key provided in the rule parameter.",
     },
     PublishedDescription {
         kind: CONTROL,
@@ -1570,7 +1570,7 @@ const PUBLISHED_DESCRIPTIONS: &[PublishedDescription] = &[
         kind: CONTROL,
         identifier: "733aqnvt31s52f1avti1exmx2",
         description: "Checks if the S3 buckets are encrypted with AWS Key Management \
-                      Service (AWS KMS). The rule is NON_COMPLIANT if the Amazon S3 \
+                      Service (AWS KMS). The rule is NON_COMPLIANT if the S3 \
                       bucket is not encrypted with an AWS KMS key.",
     },
     PublishedDescription {
@@ -1578,7 +1578,7 @@ const PUBLISHED_DESCRIPTIONS: &[PublishedDescription] = &[
         identifier: "3b7ib9mi87kcw90atgx2nboax",
         description: "Checks if an AWS Key Management Service (AWS KMS) key is configured \
                       for an Amazon SageMaker notebook instance. The rule is \
-                      NON_COMPLIANT if 'KmsKeyId' is not specified for the Amazon \
+                      NON_COMPLIANT if 'KmsKeyId' is not specified for the \
                       SageMaker notebook instance.",
     },
     PublishedDescription {

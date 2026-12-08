@@ -271,12 +271,15 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS: &[PublishedCatalogRe
     PublishedCatalogRecord {
         slug: "s3-bucket-level-public-access-prohibited",
         identifier: "2i4ram4ies12xq8qqfu4sj959",
-        release_time: None,
+        release_time: Some(1_594_771_200),
     },
+    // The catalog dates this control with the instant it also dates its control over the
+    // monitoring an RDS instance reports with (`rds-enhanced-monitoring-enabled`, recorded
+    // in `super::observability_config_rule_controls`): one instant for one release.
     PublishedCatalogRecord {
         slug: "vpc-sg-open-only-to-authorized-ports",
         identifier: "csnvrw7mgr6rhsxaubf2tjvor",
-        release_time: None,
+        release_time: Some(1_779_840_000),
     },
     PublishedCatalogRecord {
         slug: "dms-replication-not-public",

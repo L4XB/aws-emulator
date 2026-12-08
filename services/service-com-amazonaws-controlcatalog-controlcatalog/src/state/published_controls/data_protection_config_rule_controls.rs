@@ -168,12 +168,14 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
     ControlSeed {
         slug: "redshift-cluster-kms-enabled",
         name: "Checks if Amazon Redshift clusters are encrypted",
-        // The published name followed by the implementing rule's own compliance
-        // criterion, which names the key the rule takes as its input parameter.
+        // The published name followed by the implementing rule's own compliance criterion,
+        // which states the compliant case as well as the non-compliant one and names the
+        // key the rule compares against as "the rule parameter" rather than by parameter
+        // name.
         description: "Checks if Amazon Redshift clusters are encrypted. The rule is \
-                      NON_COMPLIANT if an Amazon Redshift cluster is not encrypted or is \
-                      encrypted with a key other than the one provided in the kmsKeyArn \
-                      parameter.",
+                      COMPLIANT if encryption is enabled. The rule is NON_COMPLIANT if the \
+                      cluster is not encrypted or if the encryption key is different from \
+                      the key provided in the rule parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -195,8 +197,8 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         name: "Checks if the S3 buckets are encrypted with AWS Key Management Service \
                (AWS KMS)",
         description: "Checks if the S3 buckets are encrypted with AWS Key Management \
-                      Service (AWS KMS). The rule is NON_COMPLIANT if the Amazon S3 \
-                      bucket is not encrypted with an AWS KMS key.",
+                      Service (AWS KMS). The rule is NON_COMPLIANT if the S3 bucket is \
+                      not encrypted with an AWS KMS key.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -219,7 +221,7 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
                Amazon SageMaker notebook instance",
         description: "Checks if an AWS Key Management Service (AWS KMS) key is configured \
                       for an Amazon SageMaker notebook instance. The rule is NON_COMPLIANT \
-                      if 'KmsKeyId' is not specified for the Amazon SageMaker notebook \
+                      if 'KmsKeyId' is not specified for the SageMaker notebook \
                       instance.",
         behavior: DETECTIVE,
         severity: MEDIUM,
@@ -368,16 +370,16 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRe
     PublishedCatalogRecord {
         slug: "redshift-cluster-kms-enabled",
         identifier: "7a1sn8cow33mgz8w5pp5hoyqr",
-        release_time: None,
+        release_time: Some(1_597_449_600),
     },
     PublishedCatalogRecord {
         slug: "s3-default-encryption-kms",
         identifier: "733aqnvt31s52f1avti1exmx2",
-        release_time: None,
+        release_time: Some(1_587_081_600),
     },
     PublishedCatalogRecord {
         slug: "sagemaker-notebook-instance-kms-key-configured",
         identifier: "3b7ib9mi87kcw90atgx2nboax",
-        release_time: None,
+        release_time: Some(1_564_012_800),
     },
 ];

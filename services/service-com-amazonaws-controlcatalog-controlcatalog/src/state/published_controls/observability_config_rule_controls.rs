@@ -108,7 +108,7 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         name: "Checks if Amazon OpenSearch Service domains are configured to send logs to \
                Amazon CloudWatch Logs",
         description: "Checks if Amazon OpenSearch Service domains are configured to send \
-                      logs to Amazon CloudWatch Logs. This rule is NON_COMPLIANT if \
+                      logs to Amazon CloudWatch Logs. The rule is NON_COMPLIANT if \
                       logging is not configured.",
         behavior: DETECTIVE,
         severity: MEDIUM,
@@ -251,8 +251,8 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         slug: "rds-enhanced-monitoring-enabled",
         name: "Checks if enhanced monitoring is enabled for Amazon RDS instances",
         description: "Checks if enhanced monitoring is enabled for Amazon RDS instances. \
-                      The rule is NON_COMPLIANT if 'monitoringInterval' is '0' in the \
-                      configuration item of the RDS instance or if 'monitoringInterval' \
+                      This rule is NON_COMPLIANT if 'monitoringInterval' is '0' in the \
+                      configuration item of the RDS instance, or if 'monitoringInterval' \
                       does not match the rule parameter value.",
         behavior: DETECTIVE,
         severity: LOW,
@@ -311,16 +311,19 @@ pub(super) const PUBLISHED_OBSERVABILITY_CATALOG_RECORDS: &[PublishedCatalogReco
     PublishedCatalogRecord {
         slug: "opensearch-logs-to-cloudwatch",
         identifier: "busl8v9ammpova2fu55ho38xr",
-        release_time: None,
+        release_time: Some(1_635_897_600),
     },
     PublishedCatalogRecord {
         slug: "wafv2-logging-enabled",
         identifier: "e2295tj5r7h3b8s220ma33bxd",
-        release_time: None,
+        release_time: Some(1_594_166_400),
     },
+    // The catalog dates this control with the instant it also dates its control over the
+    // ports a security group may open (`vpc-sg-open-only-to-authorized-ports`, recorded in
+    // `super::access_exposure_config_rule_controls`): one instant for one release.
     PublishedCatalogRecord {
         slug: "rds-enhanced-monitoring-enabled",
         identifier: "do409wxz0xclk1rdfnmfnvshi",
-        release_time: None,
+        release_time: Some(1_779_840_000),
     },
 ];

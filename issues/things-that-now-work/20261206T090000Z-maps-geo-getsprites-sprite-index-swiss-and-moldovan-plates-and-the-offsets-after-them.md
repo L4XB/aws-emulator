@@ -10,13 +10,54 @@ Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-VE:T.x
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-ch:national.width
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-ch:national.x
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-cy:national.x
-Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.height
-Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.x
-Issue-Key: maps.geo|GetSprites|2xx->2xx|$.shield-md:national.y
 Issue-Related: 20261202T081500Z-maps-geo-getsprites-sprite-index-plates-whose-published-figures-are-unread.md
 Issue-Related: 20261205T120808Z-maps-geo-serves-emulator-authored-glyph-and-sprite.md
+Issue-Resolved-By: 20261209T120000Z-maps-geo-getsprites-sprite-index-the-moldovan-plate.md
 
 # GetSprites sprites.json reports the Swiss and Moldovan plates at the family box, and the offsets of the plates after them follow the run of plates whose footprints are still unread
+
+## Resolution
+
+The published footprint of the Swiss national plate, and of the plates between the Taiwanese run
+and it, is now read into the per-icon footprint catalog in
+`services/service-com-amazonaws-geomaps-mapsservice/src/state.rs` (`ROUTE_SHIELD_BOXES`, read by
+`route_shield_box`), so the index reports each of them at its own rectangle and the offsets that
+follow from them land on their published values:
+
+  - `shield-ch:national` 36x20 (was the family's 20x20), and so `shield-ch:national.x` 791 and
+    `shield-cy:national.x` 827;
+  - `shield-US-state` 25x21, `shield-UY` 18 wide, `shield-ZM-roads` 23x25,
+    `shield-autostrade-2-3` 25x24, `shield-autostrade-4-5` 39x24, `shield-blue-pentagon-long`
+    29x30 and `shield-green-hexagon` 40x22, every one of them previously reported at the family's
+    box in at least one dimension;
+  - the two United States highway plates, which the two colour schemes of this catalog do NOT
+    publish at one rectangle: a light-scheme sheet's index reports them 20x20 and 24x20, a
+    dark-scheme sheet's 22x22 and 26x22, so a footprint is read per SHEET now, exactly as the icon
+    NAMES already were. `shield-VE:T.x` is therefore the published 589 on a dark sheet and 585 on
+    a light one.
+
+That catalog reading landed on mainline through the sibling report
+`20261207T211554Z-maps-geo-getsprites-sprites-json-reports-the-shield-family-constant.md`, whose
+fix read the same figures per colour scheme while this one was in review; the four members above
+are closed by it on both steps. This change adds what that one does not check: that EVERY sheet of
+the catalog is served the plate of its own colour scheme rather than the other sheet's or one
+figure for the service, and that two sheets which publish a plate at different widths report every
+entry after it on that row apart by exactly the accumulated difference — the packing rule the
+offsets of this report follow from (`tests/all/published_plate_catalog.rs`).
+
+The key list above is narrowed to those four members. The three members this report also carried
+could NOT be closed, because the figures they need are published nowhere available from this
+checkout: the published HEIGHT of `shield-md:national`, and `shield-md:national.x`/`.y`, which are
+the running sum of the `shield-green-*`, 37-plate `shield-hgv-*`, `shield-kite-*` and
+`shield-mashreq` run between the Cypriot plate and it — and, through that run's widths, of the row
+break that decides whether the Moldovan plate sits on the second row or the third. That run's
+footprints are the Issue-Keys of the open
+`20261208T094500Z-maps-geo-getsprites-sprite-index-the-plates-after-the-blue-pentagon-and-the-offsets-that-follow-them.md`,
+which carries no `shield-md:national` key of its own. The three members are therefore owned by
+`20261209T120000Z-maps-geo-getsprites-sprite-index-the-moldovan-plate.md`, so nothing this report
+found is left unowned.
+
+The original report follows, unchanged.
 
 ## Operation
 GetSprites

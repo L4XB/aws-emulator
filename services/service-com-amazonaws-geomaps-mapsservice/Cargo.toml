@@ -47,6 +47,9 @@ font8x8 = "0.3"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` suite, so the single test target
+# needs no hand-written module list.
+automod = { workspace = true }
 # Decoder used only by the tests, to prove the JPEG assets really decode to the
 # requested image size.
 zune-jpeg = "0.4"

@@ -2205,7 +2205,7 @@ async fn the_sheet_holds_every_icon_the_index_points_at() {
 // ---------------------------------------------------------------------------
 
 /// The index `GetSprites` serves for one sheet, as a name -> entry map.
-async fn sprite_index(
+pub(crate) async fn sprite_index(
     emulator: &Emulator,
     style: MapStyleKind,
     scheme: ColorSchemeKind,
@@ -2226,7 +2226,11 @@ async fn sprite_index(
 }
 
 /// One index entry's `x`, `y`, `width` and `height`.
-fn entry_rectangle(case: &str, name: &str, entry: &serde_json::Value) -> (u32, u32, u32, u32) {
+pub(crate) fn entry_rectangle(
+    case: &str,
+    name: &str,
+    entry: &serde_json::Value,
+) -> (u32, u32, u32, u32) {
     let read = |key: &str| {
         entry[key]
             .as_u64()

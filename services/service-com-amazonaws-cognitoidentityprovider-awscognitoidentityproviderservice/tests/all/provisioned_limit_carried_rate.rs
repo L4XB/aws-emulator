@@ -12,9 +12,10 @@
 //! rate the limit includes, "the default (free) limit value … the rate included
 //! at no additional cost" (the same shape), which is what Amazon Cognito
 //! enforces until the account provisions more. `UpdateProvisionedLimit` stores
-//! a rate in the limit's range the account has not provisioned yet, the rate the
-//! limit is merely enforced at included, and refuses a repeat of the rate the
-//! account itself provisioned. The two are one state: the rate
+//! a rate in the limit's range the limit does not already stand at, and refuses
+//! a request for the rate it DOES stand at — the value the read publishes,
+//! whether an adjustment stored it or the limit merely includes it. The two are
+//! one state: the rate
 //! a read reports as provisioned is the rate the limit stands at after a write
 //! of it, accepted or refused, so a client that reads a limit and writes the
 //! rate back reads the same rate again.
@@ -96,14 +97,22 @@ async fn a_read_reports_the_rate_the_limit_is_enforced_at_in_either_state() {
 
             if requested == category.free_rate {
                 // The floor of the range is the rate the limit is enforced at
-                // already, but the account has asked for nothing, so this write
-                // provisions it and leaves the limit reporting that same rate.
-                let (status, answered) = provision(&router, category.name, requested).await;
+                // already, so this write moves nothing: it is refused, and the
+                // limit still reports that same rate.
+                let (status, payload) = provision(&router, category.name, requested).await;
                 assert_eq!(
-                    (status, answered.get("Limit")),
-                    (200, Some(&rendered(category, requested))),
-                    "case {case:?}: the first write of the rate the read reports in force is \
-                     stored, got {status} with {answered}"
+                    (
+                        status,
+                        error_code(&payload),
+                        error_message(&payload).to_string()
+                    ),
+                    (
+                        400,
+                        "InvalidParameterException",
+                        SAME_AS_PROVISIONED_MESSAGE.to_string()
+                    ),
+                    "case {case:?}: a write of the rate the read reports in force adjusts \
+                     nothing, got {status} with {payload}"
                 );
                 let unchanged = read_back(&router, &case, category.name).await;
                 assert_eq!(
@@ -140,22 +149,15 @@ async fn a_read_reports_the_rate_the_limit_is_enforced_at_in_either_state() {
 #[tokio::test]
 async fn the_rate_the_read_reports_as_provisioned_is_the_rate_a_write_of_it_leaves_in_force() {
     // The agreement the two operations have to keep: a request for the rate a
-    // read reports as PROVISIONED leaves the limit reporting that same rate,
-    // whether it is the write that provisions the rate (accepted) or a repeat of
-    // the rate the account already provisioned (refused as no adjustment), and
-    // any other rate in the range is stored. Each
+    // read reports as PROVISIONED leaves the limit reporting that same rate — it
+    // is refused as a request that adjusts nothing, whichever state put that
+    // rate in force — while any other rate in the range is stored. Each
     // row decides which rate it writes from the read alone — the state a client
     // can observe — so the read and the write cannot drift apart.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, engine) = router_and_engine();
         let ceiling = category.free_rate + GRANTED_INCREASE;
         granted_increase(&engine, category, ceiling);
-
-        // The rate this ACCOUNT has provisioned so far, which is what decides
-        // whether a write of the reported rate provisions it or repeats it. It
-        // starts at none: a fresh limit is enforced at the rate it includes
-        // without the account having asked for it.
-        let mut account_provisioned: Option<i32> = None;
 
         // The rates each step of the row writes back: the floor of the range,
         // the midpoint and the ceiling, so the limit is read in the
@@ -170,34 +172,23 @@ async fn the_rate_the_read_reports_as_provisioned_is_the_rate_a_write_of_it_leav
             let reported = read_back(&router, &case, category.name).await;
             let in_force = rate_in_force(&case, &reported);
 
-            // Writing back exactly what the read reported: accepted where the
-            // account had provisioned nothing at that rate, refused where it
-            // had, and the limit reports the same rate either way.
+            // Writing back exactly what the read reported: refused, because the
+            // limit already stands there, and the limit reports the same rate.
             let (status, payload) = provision(&router, category.name, in_force).await;
-            if account_provisioned == Some(in_force) {
-                assert_eq!(
-                    (
-                        status,
-                        error_code(&payload),
-                        error_message(&payload).to_string()
-                    ),
-                    (
-                        400,
-                        "InvalidParameterException",
-                        SAME_AS_PROVISIONED_MESSAGE.to_string()
-                    ),
-                    "case {case:?}: the rate the account provisioned ({in_force}) adjusts \
-                     nothing, got {status} with {payload}"
-                );
-            } else {
-                assert_eq!(
-                    (status, payload.get("Limit")),
-                    (200, Some(&rendered(category, in_force))),
-                    "case {case:?}: the first write of the rate the read reports in force \
-                     ({in_force}) is stored, got {status} with {payload}"
-                );
-                account_provisioned = Some(in_force);
-            }
+            assert_eq!(
+                (
+                    status,
+                    error_code(&payload),
+                    error_message(&payload).to_string()
+                ),
+                (
+                    400,
+                    "InvalidParameterException",
+                    SAME_AS_PROVISIONED_MESSAGE.to_string()
+                ),
+                "case {case:?}: the rate the limit stands at ({in_force}) adjusts nothing, got \
+                 {status} with {payload}"
+            );
             let stored = read_back(&router, &case, category.name).await;
             assert_eq!(
                 carried_rate(&stored),
@@ -211,7 +202,7 @@ async fn the_rate_the_read_reports_as_provisioned_is_the_rate_a_write_of_it_leav
             );
 
             // Move the limit on to the next row's rate, unless it already
-            // carries it: an adjustment the account has not made is stored,
+            // carries it: an adjustment that moves the limit is stored,
             // which is what gives the next row a provisioned rate to be read.
             if carried_rate(&read_back(&router, &case, category.name).await)
                 != Some(i64::from(next))
@@ -220,10 +211,9 @@ async fn the_rate_the_read_reports_as_provisioned_is_the_rate_a_write_of_it_leav
                 assert_eq!(
                     (status, answered.get("Limit")),
                     (200, Some(&rendered(category, next))),
-                    "case {case:?}: a rate the account has not provisioned is stored, got \
+                    "case {case:?}: a rate the limit does not stand at is stored, got \
                      {status} with {answered}"
                 );
-                account_provisioned = Some(next);
             }
         }
     }

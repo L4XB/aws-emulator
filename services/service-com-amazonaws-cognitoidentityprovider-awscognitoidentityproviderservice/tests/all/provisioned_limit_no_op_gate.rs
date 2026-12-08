@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The NO-OP gate of `UpdateProvisionedLimit` — the request it refuses for
-//! asking for the rate the account has already provisioned — driven through the
+//! asking for the rate the limit is already enforced at — driven through the
 //! router exactly as an SDK drives it (`POST /` with
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category" (this service's model), so a request that asks for
-//! the rate this ACCOUNT has already provisioned for the identified limit sets
+//! the rate the identified limit is ALREADY ENFORCED at sets
 //! nothing and is refused `InvalidParameterException` with the one sentence that
 //! states that relation and carries no category, no rate and no bound; the
-//! comparison is against the rate the account itself provisioned — the value
-//! `GetProvisionedLimit` publishes once a write stored one — so a limit the
-//! account has provisioned nothing on, which is enforced at and reports the rate
-//! the category includes without the account having asked for it, accepts that
-//! rate ONCE: that write is what provisions it. Every other rate of the
+//! comparison is against the value `GetProvisionedLimit` publishes — so a limit
+//! the account has provisioned nothing on, which is enforced at and reports the
+//! rate the category includes, refuses that
+//! rate too, from the first write of it. Every other rate of the
 //! account's range is an adjustment and is stored.
 //!
 //! The suite asserts that as a MATRIX, so the whole range of the predicate is
 //! pinned in one place: the rows are every state the limit can be in before the
-//! write (nothing provisioned, and each position of the range provisioned)
-//! crossed with every rate the write can ask for (each position of the range),
-//! over every API category this account holds — whose default rates differ.
-//! A cell whose requested rate is the one the account provisioned is refused and
+//! write (nothing provisioned, and each position of the range above its floor
+//! provisioned) crossed with every rate the write can ask for (each position of
+//! the range), over every API category this account holds — whose default rates
+//! differ.
+//! A cell whose requested rate is the one the limit stands at is refused and
 //! moves nothing; every other cell is stored, answers the limit at the rate it
 //! asked for and is read back.
 //!
@@ -61,12 +61,22 @@ impl Standing {
     }
 
     /// The rate this account itself set, if any — the write a row makes to bring
-    /// the limit into this state, and the rate a request repeating it is refused
-    /// on.
+    /// the limit into this state.
     fn provisioned(self) -> Option<i32> {
         match self {
             Self::Unadjusted => None,
             Self::Provisioned(rate) => Some(rate),
+        }
+    }
+
+    /// The rate the limit is ENFORCED at in this state, which is the rate a read
+    /// of it publishes and the rate a request repeating it is refused on: the
+    /// rate the account provisioned where it set one, and the rate the category
+    /// includes where it set none.
+    fn in_force(self, category: &cognito_idp::state::ApiCategory) -> i32 {
+        match self {
+            Self::Unadjusted => category.free_rate,
+            Self::Provisioned(rate) => rate,
         }
     }
 }
@@ -84,7 +94,7 @@ fn positions(default_rate: i32, ceiling: i32) -> Vec<(&'static str, i32)> {
 }
 
 #[tokio::test]
-async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_account_provisioned() {
+async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_limit_stands_at() {
     for category in cognito_idp::state::API_CATEGORIES {
         // The account's range is opened by a granted Service Quotas increase —
         // the only thing that moves that ceiling — so that positions strictly
@@ -93,11 +103,16 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_account_provi
         let range = positions(category.free_rate, ceiling);
 
         let mut standings = vec![Standing::Unadjusted];
-        // Every position of the range is a rate this account can really
-        // provision, so every one of them is a standing a row measures the
-        // write against — the default rate included, which is the rate a fresh
-        // limit is already enforced at.
-        standings.extend(range.iter().map(|(_, rate)| Standing::Provisioned(*rate)));
+        // Every position of the range ABOVE its floor is a rate this account can
+        // really provision, so every one of them is a standing a row measures
+        // the write against. The floor is the rate a fresh limit already stands
+        // at, which no write can store — that state is `Unadjusted` itself.
+        standings.extend(
+            range
+                .iter()
+                .filter(|(_, rate)| *rate != category.free_rate)
+                .map(|(_, rate)| Standing::Provisioned(*rate)),
+        );
 
         for standing in standings {
             for (position, requested) in &range {
@@ -132,13 +147,14 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_account_provi
                 );
 
                 // The predicate itself: the write is refused when and only when
-                // the rate asked for is the rate the ACCOUNT provisioned. Where
-                // the limit merely includes that rate, this write provisions it
-                // and is stored like any other rate of the range.
-                if standing.provisioned() == Some(*requested) {
+                // the rate asked for is the rate the limit STANDS at — the value
+                // the read above published — whether an adjustment put it there
+                // or the category merely includes it. Every other rate of the
+                // range moves the limit and is stored.
+                if standing.in_force(category) == *requested {
                     assert_refused_as_no_op(
                         &router,
-                        &format!("{case} (repeats the rate the account provisioned)"),
+                        &format!("{case} (repeats the rate the limit stands at)"),
                         category,
                         *requested,
                         &standing_reports,
@@ -159,11 +175,11 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_account_provi
 }
 
 #[tokio::test]
-async fn reading_the_limit_never_provisions_the_rate_it_reports() {
-    // A read does not provision the rate it reports: reading the limit — any
-    // number of times — leaves the account having asked for nothing, so the
-    // FIRST write of the rate the read reported is still accepted and only the
-    // write after it repeats a rate the account holds.
+async fn reading_the_limit_never_moves_the_rate_it_reports() {
+    // A read does not move the limit: reading it — any number of times — leaves
+    // the rate it publishes exactly where it was, so a write of that rate is
+    // refused after the reads just as it is before them, and the rate above it
+    // is still the adjustment the operation takes.
     const READS: usize = 3;
 
     for category in cognito_idp::state::API_CATEGORIES {
@@ -182,16 +198,24 @@ async fn reading_the_limit_never_provisions_the_rate_it_reports() {
             );
         }
 
-        // The reads provisioned nothing, so the first write of the included rate
-        // is the one that provisions it.
-        assert_stored(
+        // The reads moved nothing, so a write of the included rate asks for the
+        // rate already in force and is refused.
+        assert_refused_as_no_op(
             &router,
             &format!("{case}, the rate in force"),
             category,
             category.free_rate,
+            &unadjusted,
         )
         .await;
-        // And now that the account holds it, repeating it is refused.
+        // And reading again after the refusal leaves it there too, so the next
+        // write of that rate is refused the same way.
+        let reported = read_back(&router, &format!("{case} (after the refusal)"), category.name)
+            .await;
+        assert_eq!(
+            reported, unadjusted,
+            "case {case:?}: the refused write must leave the limit where it stood, got {reported}"
+        );
         assert_refused_as_no_op(
             &router,
             &format!("{case}, the rate in force repeated"),

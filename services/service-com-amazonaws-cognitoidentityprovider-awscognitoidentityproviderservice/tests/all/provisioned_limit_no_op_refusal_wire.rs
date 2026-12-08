@@ -8,8 +8,8 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category" (this service's model,
 //! `smithy_query(query="operation",operation="UpdateProvisionedLimit")`), so a
-//! request that asks for the rate this ACCOUNT has already provisioned for the
-//! identified limit sets nothing and is refused as a bad parameter: HTTP 400,
+//! request that asks for the rate the identified limit is ALREADY ENFORCED at
+//! sets nothing and is refused as a bad parameter: HTTP 400,
 //! `InvalidParameterException` in the body's `__type` AND in the
 //! `x-amzn-errortype` response header an AWS SDK resolves the exception type from
 //! (as the shape's simple name followed by a colon), carrying the one sentence
@@ -25,9 +25,10 @@
 //! category this account holds (whose included rates differ), and every position
 //! of the account's range the re-applied rate can sit at (the floor, which is the
 //! rate the limit includes, one step above it, the midpoint and the account's
-//! ceiling). Each row provisions that rate over the wire first — so the standing
-//! the refusal is measured against is one this API really produced — and only
-//! then re-sends it.
+//! ceiling). Each row brings the limit to that rate over the wire first — so the
+//! standing the refusal is measured against is one this API really produced,
+//! except at the floor, which is the rate a fresh limit already stands at — and
+//! only then sends it.
 //!
 //! The harness is the one the sibling suites already build for these operations,
 //! reached through the test crate root rather than copied: the router that holds
@@ -139,7 +140,7 @@ fn positions(included: i32, ceiling: i32) -> Vec<(&'static str, i32)> {
 }
 
 #[tokio::test]
-async fn re_applying_the_provisioned_rate_names_invalid_parameter_in_the_body_and_the_header() {
+async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_the_header() {
     for category in cognito_idp::state::API_CATEGORIES {
         // A granted Service Quotas increase — the only thing that moves this
         // ceiling — opens the account's range, so positions strictly inside it
@@ -159,21 +160,25 @@ async fn re_applying_the_provisioned_rate_names_invalid_parameter_in_the_body_an
                 category.name
             );
 
-            // The write that provisions the rate: the standing the refusal below
-            // is measured against is one this API itself produced.
-            let answered = update(&router, category.name, requested).await;
-            assert_accepted(
-                &format!("{case} (the write that provisions it)"),
-                &answered,
-                category,
-                requested,
-            );
+            // The write that brings the limit to the rate the refusal below is
+            // measured against, so that standing is one this API itself
+            // produced. The floor of the range needs none: a fresh limit already
+            // stands there.
+            if requested != category.free_rate {
+                let answered = update(&router, category.name, requested).await;
+                assert_accepted(
+                    &format!("{case} (the write that provisions it)"),
+                    &answered,
+                    category,
+                    requested,
+                );
+            }
 
-            // The rule: re-sending that rate adjusts nothing and is refused,
-            // with the class named in the body and in the header alike.
+            // The rule: sending the rate in force adjusts nothing and is
+            // refused, with the class named in the body and in the header alike.
             let answered = update(&router, category.name, requested).await;
             assert_refusal_envelope(
-                &format!("{case} (re-applied)"),
+                &format!("{case} (asked for the rate in force)"),
                 &answered,
                 "InvalidParameterException",
                 SAME_AS_PROVISIONED_MESSAGE,
@@ -195,7 +200,7 @@ async fn re_applying_the_provisioned_rate_names_invalid_parameter_in_the_body_an
 async fn the_other_answers_of_the_operation_name_their_own_class_in_both_places() {
     // The control for the rule above: the three answers this operation gives are
     // told apart by their envelopes, so the no-op refusal is about the value
-    // repeating the account's own rate rather than about the operation refusing
+    // repeating the rate in force rather than about the operation refusing
     // or accepting everything. The rows run over every limit this account holds.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, engine) = router_and_engine();

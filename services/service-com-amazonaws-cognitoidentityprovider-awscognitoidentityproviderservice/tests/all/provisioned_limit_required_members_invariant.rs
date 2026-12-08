@@ -78,9 +78,9 @@ type Step = (usize, usize);
 /// How this operation answers one drawn adjustment, by the rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
-    /// A rate inside the account's range the account has not provisioned: stored.
+    /// A rate inside the account's range the limit does not stand at: stored.
     Stored,
-    /// The rate the account has already provisioned: no adjustment at all.
+    /// The rate the limit is already enforced at: no adjustment at all.
     NoOp,
     /// A rate under the rate the limit includes, the floor of the range.
     BelowIncluded,
@@ -265,9 +265,13 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             let held = provisioned[category.name];
 
             // What the rule says this adjustment is, decided before it is sent:
-            // a rate the account already holds adjusts nothing, and otherwise
-            // the rate is placed against the bounds of the account's range.
-            let expectation = if held == Some(requested) {
+            // a rate the limit already stands at — the value a read of it
+            // publishes, which is the rate the account provisioned or the rate
+            // the limit includes while it provisioned none — adjusts nothing,
+            // and otherwise the rate is placed against the bounds of the
+            // account's range.
+            let in_force = held.unwrap_or(category.free_rate);
+            let expectation = if requested == in_force {
                 Expected::NoOp
             } else if requested < category.free_rate {
                 Expected::BelowIncluded
@@ -278,7 +282,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             };
             let case = format!(
                 "{setup} step {step_index}: {} asked for {requested} ({position}, ceiling \
-                 {ceiling}, holding {held:?}) — expected {expectation:?}",
+                 {ceiling}, in force {in_force}) — expected {expectation:?}",
                 category.name
             );
 
@@ -287,7 +291,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
                 Expected::Stored => {
                     assert_eq!(
                         status, 200,
-                        "case {case:?}: a rate inside the range the account does not hold is \
+                        "case {case:?}: a rate inside the range the limit does not stand at is \
                          stored, got {status} with {payload}"
                     );
                     let answered = payload.get("Limit").cloned().unwrap_or_else(|| {

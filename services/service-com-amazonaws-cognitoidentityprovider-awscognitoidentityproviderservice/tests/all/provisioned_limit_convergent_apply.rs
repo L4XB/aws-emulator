@@ -7,9 +7,10 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so
-//! every rate inside the account's range for the identified limit is stored and
-//! answered as the limit's `ProvisionedLimitValue` once — a repeat of the rate
-//! the account has already provisioned adjusts nothing and is refused
+//! every rate inside the account's range for the identified limit that MOVES the
+//! limit is stored and answered as the limit's `ProvisionedLimitValue` — a
+//! request for the rate the limit already stands at, the value a read of it
+//! publishes, adjusts nothing and is refused
 //! `InvalidParameterException`, leaving the limit where it stands — and a rate
 //! above the account's Service Quotas ceiling is the quota refusal, which stores
 //! nothing.
@@ -92,15 +93,17 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                     "case {case:?}: the read must render the limit at that rate, got {baseline}"
                 );
 
-                // The apply itself, repeated: the first one stores the rate it
-                // asks for, and every apply after it repeats the rate the
-                // account now holds and is refused, so a second apply of the
-                // same configuration reports that there was nothing to do.
+                // The apply itself, repeated: an apply that MOVES the limit
+                // stores the rate it asks for, and every apply of the rate the
+                // limit already stands at is refused, so a second apply of the
+                // same configuration reports that there was nothing to do — as
+                // does the first one, when the configuration is already in
+                // force.
                 let requested = target.unwrap_or(reported);
                 for apply in 1..=APPLIES {
                     let case = format!("{case} (apply {apply} of {APPLIES}, rate {requested})");
                     let (status, answered) = provision(&router, category.name, requested).await;
-                    if apply == 1 {
+                    if apply == 1 && requested != in_force {
                         assert_eq!(
                             (status, answered.get("Limit")),
                             (200, Some(&rendered(category, requested))),
@@ -119,7 +122,7 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                                 "InvalidParameterException",
                                 SAME_AS_PROVISIONED_MESSAGE.to_string()
                             ),
-                            "case {case:?}: an apply of the rate the account provisioned adjusts \
+                            "case {case:?}: an apply of the rate the limit stands at adjusts \
                              nothing, got {status} with {answered}"
                         );
                     }

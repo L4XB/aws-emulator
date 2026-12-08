@@ -10,11 +10,11 @@
 //! limit it sets is the one the request's `LimitDefinition` identifies — "the
 //! class and attributes that identify a specific limit at the account level"
 //! (`LimitDefinitionType`). So everything this operation decides is scoped to
-//! THAT limit: the rate the account has provisioned, the Service Quotas ceiling
+//! THAT limit: the rate the limit is enforced at, the Service Quotas ceiling
 //! the rate is measured against, and the rate the limit reports in force. A rate
 //! inside the range of the limit the request identifies is stored there, whatever
 //! the account has provisioned for its other limits — and a request repeating the
-//! rate THAT limit was provisioned at is refused for that limit alone, so
+//! rate THAT limit stands at is refused for that limit alone, so
 //! provisioning one limit neither blocks nor opens a write of another; and a
 //! refusal stores nothing anywhere.
 //!
@@ -115,27 +115,26 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
              got {observed}"
         );
 
-        // The write the read's own answer asks for. The account has provisioned
-        // nothing for THIS limit, so that write provisions the rate it reported
-        // and reaches this limit alone, moving no other limit's rate, however
-        // many others already hold one.
-        assert_stored(&router, &case, category, observed).await;
+        // The write the read's own answer asks for. It asks THIS limit for the
+        // rate it already stands at, so it adjusts nothing and is refused for
+        // this limit alone, moving no other limit's rate, however many others
+        // already hold one.
+        assert_refused_as_no_op(&router, &case, category, observed, &reported).await;
         assert_account(
             &router,
-            &format!("{case} (after the write-back was accepted)"),
+            &format!("{case} (after the write-back was refused)"),
             &provisioned,
         )
         .await;
 
-        // And now that THIS limit holds the rate the account asked for,
-        // repeating it is refused for this limit, while every other limit of the
-        // account still stands where its own history left it.
+        // And repeating it is refused for this limit the same way, while every
+        // other limit of the account still stands where its own history left it.
         assert_refused_as_no_op(
             &router,
             &format!("{case} (the write-back repeated)"),
             category,
             observed,
-            &rendered(category, observed),
+            &reported,
         )
         .await;
         assert_account(
@@ -199,7 +198,7 @@ async fn a_refusal_on_one_limit_leaves_every_limit_of_the_account_where_it_stood
         let ceiling = category.free_rate + GRANTED_INCREASE;
         let below = category.free_rate - 1;
 
-        // The rate THIS limit was provisioned at adjusts nothing, so asking for
+        // The rate THIS limit stands at adjusts nothing, so asking for
         // it again is refused and every limit of the account — this one
         // included — still reports the rate its own history put in force.
         assert_refused_as_no_op(

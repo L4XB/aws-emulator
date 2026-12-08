@@ -22,7 +22,8 @@
 //!    takes its fallback path on either surface instead of seeing an unhandled
 //!    exception.
 //! 2. A `RequestedLimitValue` inside the account's range for the limit a definition
-//!    identifies is ACCEPTED and committed: HTTP 200, no error type at all, and a
+//!    identifies that MOVES that limit is ACCEPTED and committed: HTTP 200, no error
+//!    type at all, and a
 //!    complete `LimitType` — `LimitDefinition`, `ProvisionedLimitValue` and
 //!    `FreeLimitValue` are all `@required`
 //!    (`smithy_query(query="operation",operation="UpdateProvisionedLimit")`) — whose
@@ -37,8 +38,8 @@
 //! triggers only), and the app client's `ExplicitAuthFlows` form that ENABLES the flow
 //! (the current value, the legacy value documented beside it, and an app client that
 //! sets none, which supports `ALLOW_CUSTOM_AUTH` by default). Rule 2's rows are every
-//! API category this account holds, whose included rates differ, each written with the
-//! rate its own read reported rather than with any literal.
+//! API category this account holds, whose included rates differ, each written with a
+//! rate derived from its own read rather than from any literal.
 //!
 //! The controls, which is what makes each answer computed from state rather than
 //! answered to every call: on the SAME trigger-less pool the flows that need no Lambda
@@ -421,10 +422,12 @@ async fn a_pool_misconfiguration_is_still_reported_as_an_invalid_pool_configurat
 #[tokio::test]
 async fn an_in_range_provisioned_limit_write_is_accepted_and_answers_a_complete_limit() {
     // One row per API category this account holds, whose included rates differ, each
-    // written with the rate ITS OWN read reported rather than with any literal: a client
-    // reconciling a configuration reads the limit and sends the rate back, and that write
-    // is inside the account's range by construction whatever the category's rate is.
-    let router = router();
+    // written with a rate taken from ITS OWN read rather than from any literal: the
+    // step above the rate the read reported, which a granted Service Quotas increase
+    // has left inside the account's range whatever the category's rate is, and which
+    // MOVES the limit — the rate the read reported is the one already in force, and
+    // asking for that adjusts nothing.
+    let (router, engine) = super::provisioned_limit_reapply::router_and_engine();
 
     for category in cognito_idp::state::API_CATEGORIES {
         let case = format!("the {} limit", category.name);
@@ -432,6 +435,13 @@ async fn an_in_range_provisioned_limit_write_is_accepted_and_answers_a_complete_
             "LimitClass": "API_CATEGORY",
             "Attributes": { "Category": category.name },
         });
+        // The account's ceiling is the only bound this API does not move, so the room
+        // the write needs is a granted increase on the account's own quota state.
+        super::provisioned_limit_reapply::granted_increase(
+            &engine,
+            category,
+            category.free_rate + 1,
+        );
 
         let read = ok(
             &router,
@@ -439,9 +449,10 @@ async fn an_in_range_provisioned_limit_write_is_accepted_and_answers_a_complete_
             &json!({ "LimitDefinition": &definition }),
         )
         .await;
-        let requested = read["Limit"]["ProvisionedLimitValue"]
+        let in_force = read["Limit"]["ProvisionedLimitValue"]
             .as_i64()
             .unwrap_or_else(|| panic!("case {case:?}: a read must report a rate, got {read}"));
+        let requested = in_force + 1;
 
         let answered = call(
             &router,

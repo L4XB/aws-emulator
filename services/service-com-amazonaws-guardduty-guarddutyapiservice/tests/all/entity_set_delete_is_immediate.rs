@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That a DELETED entity set is gone the moment its delete answers, end to end over
-//! the wire, on both entity-set families: `DeleteThreatEntitySet` /
-//! `DeleteTrustedEntitySet` followed straight away by `GetThreatEntitySet` /
-//! `GetTrustedEntitySet`.
+//! What an entity-set delete takes away AT ONCE, end to end over the wire, on both
+//! entity-set families: `DeleteThreatEntitySet` / `DeleteTrustedEntitySet` followed
+//! straight away by the calls that ask what the detector still holds.
 //!
 //! Every request goes through [`smithy_server_runtime::MultiServiceRouter::dispatch`]
 //! (the harness lives in the `detector_lifecycle` suite), so routing, restJson1
 //! (de)serialization and the handlers are exercised together.
 //!
-//! The rule under test, asserted over a TABLE rather than over one call: a delete of
-//! a detector's entity set takes the set off the detector when the call is served, so
-//! the very NEXT read of that id — not a later one — is the missing-resource refusal
-//! both families word an absence with (HTTP 404 under the modelled
-//! `ResourceNotFoundException`, carrying the one fixed sentence
-//! [`crate::set_delete_terminality::assert_entity_set_absent`] pins), and no read ever
-//! answers 200 for it again. There is no window in which a deleted set reads back:
-//! that is what lets a client confirm a removal with a single read, and what makes a
-//! read of a live sibling mean the set really is there.
+//! The rule under test, asserted over a TABLE rather than over one call: the removal of
+//! a deleted entity set is carried out by the clock and stays observable through the
+//! read for a while (`entity_set_delete_window.rs` owns that window), but the set stops
+//! being one the detector HOLDS the instant the delete answers. From that instant —
+//! with no wait and no second call — the listing stops naming it, the slot it occupied
+//! among the detector's sets is free so a create of the same name is served, a replayed
+//! `ClientToken` mints a new set instead of handing the deleted one back, and every
+//! WRITE that carries its id (an update, a second delete) is refused exactly as an id
+//! no create ever minted is: the missing-resource refusal both families word an absence
+//! with ([`crate::set_delete_terminality::assert_entity_set_absent`]). Nothing a
+//! refused write does walks the set back into use.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -27,31 +28,32 @@
 //! modelled `len 1..300`), and whether the detector still holds a live sibling of the
 //! same family.
 //!
-//! `entity_set_delete_progression.rs` owns what a sequence of calls on the deleted id
-//! answers, `entity_set_absence_is_a_missing_resource.rs` which refusal an id that
-//! resolves to nothing earns, and `set_delete_terminality.rs` how the four
-//! detector-scoped set families differ in what a delete leaves behind.
+//! `entity_set_delete_progression.rs` owns the sequence a deleted id answers,
+//! `entity_set_absence_is_a_missing_resource.rs` which refusal an id that resolves to
+//! nothing earns, and `set_delete_terminality.rs` how the four detector-scoped set
+//! families differ in what a delete leaves behind.
 
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
+    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
 /// Generous on purpose: every wait below ends on the CONDITION it is waiting for, and
 /// this is only the deadline past which the emulator is considered broken.
-const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The gap between two reads of a poll. Only the pause between attempts; no loop below
 /// ever ends on it.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// How many reads of the deleted id are taken, so the refusal is shown to be the state
-/// the store is in and not one answer.
-const REPEATED_READS: usize = 3;
+/// How many times each refused write is repeated, so the refusal is shown to be the
+/// state the store is in and not one answer.
+const REPEATED_WRITES: usize = 3;
 
 /// One entity-set family: the collection segment under `/detector/{DetectorId}` and the
 /// member its create reports the minted id in
@@ -178,13 +180,23 @@ impl Family {
         format!("{}/{set_id}", self.collection(detector_id))
     }
 
+    /// Create one set of this family, answering the create's status and body.
+    async fn create_raw(&self, router: &Router, detector_id: &str, body: Value) -> (u16, Value) {
+        call(router, "POST", &self.collection(detector_id), Some(body)).await
+    }
+
     /// Create one set of this family, answering the id the create minted.
     async fn create(&self, router: &Router, detector_id: &str, body: Value, case: &str) -> String {
-        let (status, got) = call(router, "POST", &self.collection(detector_id), Some(body)).await;
+        let (status, got) = self.create_raw(router, detector_id, body).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected the create to answer 200, got {status} {got:?}"
         );
+        self.minted_id(&got, case)
+    }
+
+    /// The id a create reported.
+    fn minted_id(&self, got: &Value, case: &str) -> String {
         got[self.id_member]
             .as_str()
             .unwrap_or_else(|| {
@@ -208,6 +220,22 @@ impl Family {
             "case {case:?}: expected the read to answer 200, got {status} {body:?}"
         );
         body
+    }
+
+    async fn delete(&self, router: &Router, detector_id: &str, set_id: &str) -> (u16, Value) {
+        call(router, "DELETE", &self.resource(detector_id, set_id), None).await
+    }
+
+    /// An update naming only the set's `Name`, so a refusal cannot be mistaken for a
+    /// rejection of what it would have written.
+    async fn update(&self, router: &Router, detector_id: &str, set_id: &str) -> (u16, Value) {
+        call(
+            router,
+            "POST",
+            &self.resource(detector_id, set_id),
+            Some(json!({"name": "must-not-land"})),
+        )
+        .await
     }
 
     /// Read `set_id` until it reports `want`, or until [`SETTLE_DEADLINE`] has passed —
@@ -264,10 +292,10 @@ fn settled_status(create: &Value) -> &'static str {
     }
 }
 
-/// The transitional status the set is in when the delete arrives, for a row that does
-/// not wait for a settled one: the one its create opened, or the one an update's
-/// reversed activation opened.
-fn transitional_status(row: &Row) -> &'static str {
+/// The status the set is in when the delete arrives, for a row that does not wait for a
+/// settled one: the one its create opened, or the one an update's reversed activation
+/// opened.
+fn status_at_delete(row: &Row) -> &'static str {
     match row.before_delete {
         BeforeDelete::CreateTransition => ENTITY_SET_ACTIVATING,
         BeforeDelete::UpdateTransition => ENTITY_SET_DEACTIVATING,
@@ -276,11 +304,11 @@ fn transitional_status(row: &Row) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// The rule: the read of a deleted entity set is refused by the very next call.
+// The rule: the delete takes the set out of the detector's holdings at once.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_read_after_an_entity_set_delete_is_refused_at_once() {
+async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_once() {
     for family in &FAMILIES {
         for row in rows() {
             if row.with_live_sibling && family.segment == "trustedentityset" {
@@ -343,144 +371,171 @@ async fn the_read_after_an_entity_set_delete_is_refused_at_once() {
                 );
             }
 
-            // The set is really there, in the status this row drives it to, so the
-            // refusals below are about the removal and not about a create that never
+            // The set is really there, in the status this row drives it to, so what the
+            // calls below answer is about the delete and not about a create that never
             // landed.
             let before = family.read(&router, &detector_id, &set_id, case).await;
-            let want = transitional_status(&row);
+            let want = status_at_delete(&row);
             assert_eq!(
                 before["status"].as_str().unwrap_or_default(),
                 want,
                 "case {case:?}: expected the delete to arrive at {want}, got {before:?}"
             );
+            let listing = family.listed(&router, &detector_id, case).await;
+            assert!(
+                listing.contains(&set_id),
+                "case {case:?}: the listing must name the set before its delete, got {listing:?}"
+            );
 
-            let (status, body) = call(
-                &router,
-                "DELETE",
-                &family.resource(&detector_id, &set_id),
-                None,
-            )
-            .await;
+            let (status, body) = family.delete(&router, &detector_id, &set_id).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The rule: the FIRST read after the delete is already the refusal, and so
-            // is every read after it — there is no window in which the deleted set
-            // reads back, whatever status it was in.
-            for attempt in 1..=REPEATED_READS {
-                let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
-                    &format!("{case}: read {attempt} after the delete"),
-                    status,
-                    &body,
-                    &set_id,
-                );
-                for member in ["name", "format", "location", "status", "createdAt"] {
-                    assert!(
-                        body.get(member).is_none(),
-                        "case {case:?}: read {attempt} must report no entity set, got {member} \
-                         in {body:?}"
-                    );
-                }
-            }
-
-            // The listing agrees with the read: the deleted id is named no more.
+            // The listing stops naming it with the delete's own answer — no wait, no
+            // second call — while a live sibling of the same family is named as before.
             let listing = family.listed(&router, &detector_id, case).await;
             assert!(
                 !listing.contains(&set_id),
                 "case {case:?}: the listing must stop naming the deleted set, got {listing:?}"
             );
-
-            // And the refusal is this id's, not every id's: a live sibling of the same
-            // family still reads back with what its own create stored.
             if let Some(sibling) = &sibling {
-                let body = family.read(&router, &detector_id, sibling, case).await;
-                assert_eq!(
-                    body["name"].as_str().unwrap_or_default(),
-                    "immediate_removal-sibling",
-                    "case {case:?}: the live sibling must still report its stored name, got \
-                     {body:?}"
-                );
                 assert!(
                     listing.contains(sibling),
                     "case {case:?}: the listing must still name the live sibling, got {listing:?}"
                 );
             }
+
+            // Every WRITE that carries the id is the absence refusal from that same
+            // instant, repeated so it is the state the store is in rather than a phase
+            // a caller can wait out — and the record it names still reports only the
+            // statuses its deletion moves through, so no refused write revived it.
+            for attempt in 1..=REPEATED_WRITES {
+                let (status, body) = family.update(&router, &detector_id, &set_id).await;
+                assert_entity_set_absent(
+                    &format!("{case}: update {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
+                );
+                let (status, body) = family.delete(&router, &detector_id, &set_id).await;
+                assert_entity_set_absent(
+                    &format!("{case}: delete {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
+                );
+                let (status, body) = family.get(&router, &detector_id, &set_id).await;
+                if status == 200 {
+                    let reported = body["status"].as_str().unwrap_or_default();
+                    assert!(
+                        [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                        "case {case:?}: read {attempt} must report the deletion's own status, \
+                         got {body:?}"
+                    );
+                    assert_eq!(
+                        body["name"], row.create["name"],
+                        "case {case:?}: read {attempt} must still report the stored name, got \
+                         {body:?}"
+                    );
+                } else {
+                    assert_entity_set_absent(
+                        &format!("{case}: read {attempt} after the delete"),
+                        status,
+                        &body,
+                        &set_id,
+                    );
+                }
+            }
+
+            // The slot the deleted set held is free: a create carrying the very same
+            // name is served straight away and mints a different id — the one-at-a-time
+            // trusted set included, which is what makes a delete-then-recreate cycle
+            // work without a wait.
+            let (status, body) = family
+                .create_raw(&router, &detector_id, row.create.clone())
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a create after the delete must be served, got {status} {body:?}"
+            );
+            let recreated = family.minted_id(&body, case);
+            assert_ne!(
+                recreated, set_id,
+                "case {case:?}: the create after the delete must mint a new id, got {recreated}"
+            );
+            let listing = family.listed(&router, &detector_id, case).await;
+            assert!(
+                listing.contains(&recreated) && !listing.contains(&set_id),
+                "case {case:?}: the listing must name the new set and not the deleted one, got \
+                 {listing:?}"
+            );
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// The same rule from the client's side: one read confirms a removal.
+// The same rule from the idempotency side: a replayed token does not hand the
+// deleted set back.
 // ---------------------------------------------------------------------------
 
-/// A create-delete-read cycle repeated on one detector: every cycle's single read is
-/// the refusal, so a client's confirmation never needs a second call, and nothing of an
-/// earlier cycle is readable once a later one has run.
+/// `ClientToken` is `@idempotencyToken`, so a replayed create answers with the set the
+/// first call minted — while that set is one the detector holds. Once its delete has
+/// been accepted the token resolves to nothing, so the replay mints a NEW set instead
+/// of handing back one on its way out.
 #[tokio::test]
-async fn one_read_confirms_an_entity_set_removal_on_every_cycle() {
+async fn a_replayed_client_token_does_not_hand_a_deleted_entity_set_back() {
     for family in &FAMILIES {
-        let case = format!("{}: repeated create-delete-read", family.case);
-        let case = case.as_str();
-        let router = new_router();
-        let detector_id = enabled_detector(&router).await;
+        // The rows differ along the status the set was driven to before its delete.
+        for (phase, activate) in [("a set in use", true), ("a set stored unused", false)] {
+            let case = format!("{}: {phase}", family.case);
+            let case = case.as_str();
+            let router = new_router();
+            let detector_id = enabled_detector(&router).await;
+            let token = format!("token-{}-{activate}", family.segment);
+            let create = json!({
+                "name": "token_probe-1",
+                "format": "TXT",
+                "location": "s3://guardduty-lists/immediate/token.txt",
+                "activate": activate,
+                "clientToken": token,
+            });
 
-        let mut deleted: Vec<String> = Vec::new();
-        for cycle in 0..3 {
-            let set_id = family
-                .create(
-                    &router,
-                    &detector_id,
-                    json!({
-                        "name": format!("confirmation_probe-{cycle}"),
-                        "format": "TXT",
-                        "location": format!("s3://guardduty-lists/confirm-{cycle}.txt"),
-                        // Alternating, so a cycle's delete arrives at a set in use and
-                        // the next one's at a set stored unused.
-                        "activate": cycle % 2 == 0,
-                    }),
-                    case,
-                )
+            let first = family
+                .create(&router, &detector_id, create.clone(), case)
                 .await;
-            let (status, body) = call(
-                &router,
-                "DELETE",
-                &family.resource(&detector_id, &set_id),
-                None,
-            )
-            .await;
+            // Replayed while the set is live: the same id comes back and nothing is
+            // minted.
+            let replayed = family
+                .create(&router, &detector_id, create.clone(), case)
+                .await;
+            assert_eq!(
+                replayed, first,
+                "case {case:?}: a replayed token must answer with the set it minted"
+            );
+
+            let (status, body) = family.delete(&router, &detector_id, &first).await;
             assert_eq!(
                 status, 200,
-                "case {case:?}: cycle {cycle}: expected the delete to answer 200, got {status} \
-                 {body:?}"
+                "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
-            let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: cycle {cycle}'s confirming read"),
-                status,
-                &body,
-                &set_id,
-            );
-            deleted.push(set_id);
-        }
 
-        // Every cycle's id is still refused once the later cycles have run, and the
-        // collection is empty: the churn left nothing readable behind.
-        for (cycle, set_id) in deleted.iter().enumerate() {
-            let (status, body) = family.get(&router, &detector_id, set_id).await;
-            assert_entity_set_absent(
-                &format!("{case}: cycle {cycle} re-read after the churn"),
-                status,
-                &body,
-                set_id,
+            // Replayed after the delete: a new set, because the token no longer
+            // resolves to one the detector holds.
+            let after = family
+                .create(&router, &detector_id, create.clone(), case)
+                .await;
+            assert_ne!(
+                after, first,
+                "case {case:?}: a replayed token must not hand the deleted set back"
+            );
+            let listing = family.listed(&router, &detector_id, case).await;
+            assert_eq!(
+                listing,
+                vec![after.clone()],
+                "case {case:?}: only the set the replay minted is held, got {listing:?}"
             );
         }
-        let listing = family.listed(&router, &detector_id, case).await;
-        assert!(
-            listing.is_empty(),
-            "case {case:?}: every set was deleted, so the listing must name none, got {listing:?}"
-        );
     }
 }

@@ -237,11 +237,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An id the detector holds no record for is one absence, reported the
         // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner. A set a delete took away is that same absence:
-        // its record is gone, so there is nothing for an update to write.
+        // value's form or its owner. A set whose delete has been accepted is that
+        // same absence to a WRITE: it is no longer a set the detector holds, so
+        // there is nothing for an update to write — its record stays READABLE while
+        // the clock carries the removal out, which is what an update must not walk
+        // back into use.
         let Some(set) = detector
             .trusted_entity_sets
             .get(&input.trusted_entity_set_id)
+            .filter(|set| !set.is_deleting())
         else {
             return Err(
                 UpdateTrustedEntitySetErrorModeled::ResourceNotFoundException(

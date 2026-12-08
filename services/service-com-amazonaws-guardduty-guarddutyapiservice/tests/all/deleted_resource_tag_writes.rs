@@ -23,7 +23,8 @@
 //!    under the status its deletion moved it to and still reports its tags, a
 //!    class whose delete DROPS it reports neither — its own read refuses the id with
 //!    the refusal its family words an absence with — and a refused write moves no
-//!    tag map either way.//! 3. The refusal is scoped to the deleted record: every resource still live accepts
+//!    tag map either way. A family whose clock later takes the retained record away
+//!    reports it exactly as long as the store holds it.//! 3. The refusal is scoped to the deleted record: every resource still live accepts
 //!    both writes and reports the result.
 
 use serde_json::Value;
@@ -33,7 +34,7 @@ use crate::resource_tag_addition::tag_in;
 use crate::resource_tag_removal::{tag_map, tagged_resources, tags_of, untag_in, uri_label, Tagged};
 use service_com_amazonaws_guardduty_guarddutyapiservice::service::refusals::INVALID_RESOURCE_ARN_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
     THREAT_INTEL_SET_DELETED,
 };
 
@@ -68,15 +69,17 @@ enum OwnRead {
     /// The record is RETAINED and still reported: the `Status` its read answers
     /// straight after the delete, and the terminal one its removal settles on — the
     /// same member for a family whose removal is synchronous, and the transitional
-    /// one first for a family whose removal the clock settles.
+    /// one first for a family whose removal the clock settles. `removed_status` is
+    /// the status its own read answers once the clock has taken the retained record
+    /// away, for a family that lets it, and `None` for one that keeps the record.
     Reported {
         accepted: &'static str,
         terminal: &'static str,
+        removed_status: Option<u16>,
     },
     /// The record is no longer one the detector holds, so its own read refuses with
     /// this HTTP status: the 400 of this service's classified rejection for the
-    /// detector, a filter and a publishing destination, and the modelled 404 of the
-    /// missing-resource shape for an entity set.
+    /// detector, a filter and a publishing destination.
     Refused(u16),
 }
 
@@ -89,17 +92,18 @@ struct Class {
     segment: &'static str,
     /// What its OWN read answers after the delete.
     own_read: OwnRead,
-    /// Whether the tag REPORT still resolves it. The tagging seam reports the tags of
-    /// a record the store retains, which is every class whose delete does not DROP
-    /// the record — so it is reported for the uploaded lists, whose own reads report
-    /// the deleted record too, and for nothing else.
+    /// Whether the tag REPORT still resolves it while the store HOLDS the record. The
+    /// tagging seam reports the tags of a record the store retains, which is every
+    /// class whose delete does not DROP the record — so it is reported for the
+    /// uploaded lists and the entity sets, whose own reads report the deleted record
+    /// too, and for nothing else.
     tags_still_reported: bool,
 }
 
-/// Every class a tagging ARN names. A filter, a publishing destination, the two
-/// entity sets and the detector itself leave nothing behind: their delete drops the
-/// record. The uploaded lists retain a readable one, reporting the status their
-/// removal is in.
+/// Every class a tagging ARN names. A filter, a publishing destination and the
+/// detector itself leave nothing behind: their delete drops the record. The uploaded
+/// lists and the entity sets retain a readable one, reporting the status their
+/// removal is in — and an entity set's clock later takes that record away.
 const CLASSES: [Class; 7] = [
     Class {
         case: "the detector itself",
@@ -119,6 +123,7 @@ const CLASSES: [Class; 7] = [
         own_read: OwnRead::Reported {
             accepted: IP_SET_DELETED,
             terminal: IP_SET_DELETED,
+            removed_status: None,
         },
         tags_still_reported: true,
     },
@@ -128,23 +133,33 @@ const CLASSES: [Class; 7] = [
         own_read: OwnRead::Reported {
             accepted: THREAT_INTEL_SET_DELETED,
             terminal: THREAT_INTEL_SET_DELETED,
+            removed_status: None,
         },
         tags_still_reported: true,
     },
     Class {
         case: "a trusted entity set",
         segment: "trustedentityset",
-        // An entity set's delete REMOVES the record, so its own read refuses the id
-        // as the missing resource it is — the modelled 404 — and nothing of it, its
-        // tags included, is reported afterwards.
-        own_read: OwnRead::Refused(404),
-        tags_still_reported: false,
+        // An entity set's delete RETAINS the record under the status the removal is
+        // in, so its own read reports it — and once the clock has taken that record
+        // away the read refuses the id as the missing resource it is, the modelled
+        // 404.
+        own_read: OwnRead::Reported {
+            accepted: ENTITY_SET_DELETE_PENDING,
+            terminal: ENTITY_SET_DELETED,
+            removed_status: Some(404),
+        },
+        tags_still_reported: true,
     },
     Class {
         case: "a threat entity set",
         segment: "threatentityset",
-        own_read: OwnRead::Refused(404),
-        tags_still_reported: false,
+        own_read: OwnRead::Reported {
+            accepted: ENTITY_SET_DELETE_PENDING,
+            terminal: ENTITY_SET_DELETED,
+            removed_status: Some(404),
+        },
+        tags_still_reported: true,
     },
     Class {
         case: "a publishing destination",
@@ -294,31 +309,49 @@ async fn refuses_every_write_on_a_deleted_sub_resource(settled: bool) {
         assert_refused(&format!("untagging {case}"), &arn, status, &body);
 
         // Its own read: the families whose delete RETAINS a readable record report
-        // the status their removal is in, and the classes whose delete DROPS the
-        // record refuse the id with the refusal their own family words an absence
-        // with — this service's classified rejection for the detector, a filter and a
-        // publishing destination, the modelled not-found class for an entity set.
+        // the status their removal is in while the store holds it, and the classes
+        // whose delete DROPS the record refuse the id with the refusal their own
+        // family words an absence with — this service's classified rejection for the
+        // detector, a filter and a publishing destination, the modelled not-found
+        // class for an entity set whose retained record the clock has taken away.
         let (status, body) = read(&router, resource).await;
+        let mut still_held = false;
         match &class.own_read {
-            OwnRead::Reported { accepted, terminal } => {
-                assert_eq!(
-                    status, 200,
-                    "case {case:?}: a record this family retains must stay reported, got {status} \
-                     {body:?}"
-                );
-                let actual_status = body["status"].as_str().unwrap_or_default();
-                // Once every span has come due only the terminal status may be
-                // reported; straight after the delete either member of the
-                // removal is correct, because the clock settles it on its own.
-                let allowed: &[&str] = if settled {
-                    &[terminal]
+            OwnRead::Reported {
+                accepted,
+                terminal,
+                removed_status,
+            } => {
+                if let (false, Some(expected)) = (status == 200, removed_status) {
+                    // The clock has taken the retained record away, which this
+                    // family lets it do: the read is the family's absence refusal.
+                    assert_eq!(
+                        status, *expected,
+                        "case {case:?}: once its retained record is gone the read must refuse \
+                         with {expected}, got {status} {body:?}"
+                    );
                 } else {
-                    &[accepted, terminal]
-                };
-                assert!(
-                    allowed.contains(&actual_status),
-                    "case {case:?}: expected one of {allowed:?}, got {actual_status:?} {body:?}"
-                );
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a record this family retains must stay reported, got \
+                         {status} {body:?}"
+                    );
+                    still_held = true;
+                    let actual_status = body["status"].as_str().unwrap_or_default();
+                    // Once every span has come due only the terminal status may be
+                    // reported; straight after the delete either member of the
+                    // removal is correct, because the clock settles it on its own.
+                    let allowed: &[&str] = if settled {
+                        &[terminal]
+                    } else {
+                        &[accepted, terminal]
+                    };
+                    assert!(
+                        allowed.contains(&actual_status),
+                        "case {case:?}: expected one of {allowed:?}, got {actual_status:?} \
+                         {body:?}"
+                    );
+                }
             }
             OwnRead::Refused(expected_status) => assert_eq!(
                 status, *expected_status,
@@ -332,7 +365,7 @@ async fn refuses_every_write_on_a_deleted_sub_resource(settled: bool) {
         // holding reports no tags either, for the same reason its own read does not
         // report it.
         let (status, body) = list_tags(&router, &arn).await;
-        if class.tags_still_reported {
+        if class.tags_still_reported && still_held {
             assert_eq!(
                 status, 200,
                 "case {case:?}: a retained record's tags are still reported, got {status} {body:?}"

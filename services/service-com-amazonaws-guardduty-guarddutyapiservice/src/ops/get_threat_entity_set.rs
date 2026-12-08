@@ -6,12 +6,15 @@
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no set — one no create minted, one minted under another detector and one
-//! a delete has taken away — is refused as the MISSING RESOURCE it is,
+//! whose deletion has run its course — is refused as the MISSING RESOURCE it is,
 //! HTTP 404 `ResourceNotFoundException` with the family's own absence wording
-//! ([`crate::state::entity_set_not_found`]). A delete REMOVES the record, so a
-//! deleted id reads back as that absence rather than as a set. It is a
+//! ([`crate::state::entity_set_not_found`]). A delete is ASYNCHRONOUS, so a set whose
+//! delete was accepted reads back under the status that removal is in —
+//! `DELETE_PENDING`, then the terminal `DELETED` — and becomes that absence only once
+//! the clock has taken the record away. It is a
 //! REPORTING operation: the only write it makes is materialising what the CLOCK
-//! already owed — the status change a transition was due
+//! already owed — the status change a transition was due, and the removal of a record
+//! whose retention has run out
 //! ([`crate::state::settle_entity_sets`]) — which was due at that instant
 //! whether or not anybody called, so a read never changes what a later reader sees.
 //!
@@ -208,14 +211,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::detector_id_rejection(&input.detector_id),
             ));
         };
-        // The status change the CLOCK already owed each of this detector's sets,
-        // materialised before the id is resolved: it was due at its own instant
-        // whether or not anybody called, so this shows no caller a store a later
-        // reader would not have seen.
+        // What the CLOCK already owed each of this detector's sets, materialised
+        // before the id is resolved: the status change a transition was due, and the
+        // removal of a record whose deletion has run its course. Each was due at its
+        // own instant whether or not anybody called, so this shows no caller a store
+        // a later reader would not have seen.
         detector.settle_threat_entity_sets(now);
-        // A delete takes the record out of the store, so an id the detector holds no
-        // record for is one absence however it came to name no set: a value no create
-        // minted, one minted under another detector and one a delete took away.
+        // Once that removal is materialised, an id the detector holds no record for
+        // is one absence however it came to name no set: a value no create minted,
+        // one minted under another detector and one whose deletion has run its
+        // course. A set whose delete is still in flight is NOT that absence — its
+        // record is here, reporting the status the removal is in.
         let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names

@@ -5,10 +5,11 @@
 //! `DeleteThreatEntitySet` / `DeleteTrustedEntitySet` read back through
 //! `GetThreatEntitySet` / `GetTrustedEntitySet`.
 //!
-//! `entity_set_delete_confirmation.rs` owns that the confirm-delete poll ENDS and
-//! `entity_set_delete_observability.rs` what the calls beside the read answer; this
-//! suite owns that the removal is IMMEDIATE and the shape of the refusal that follows
-//! it.
+//! `entity_set_delete_confirmation.rs` owns that the confirm-delete poll ENDS,
+//! `entity_set_delete_observability.rs` what the calls beside the read answer and
+//! `entity_set_delete_window.rs` the whole table of inputs the window holds over; this
+//! suite owns the SEQUENCE one deleted id answers and the shape of the refusal that
+//! ends it.
 //!
 //! Every request goes through [`smithy_server_runtime::MultiServiceRouter::dispatch`]
 //! (the harness lives in the `detector_lifecycle` suite), so routing, restJson1
@@ -17,12 +18,14 @@
 //! The rules under test, each asserted over a TABLE of inputs rather than over one
 //! call:
 //!
-//! 1. A delete REMOVES the set: the read of the deleted id is refused from the very
-//!    first call after the delete, whatever status the set was in when the delete
-//!    arrived, and it stays refused — no read ever answers 200 again, and no later
-//!    call walks the set back into the detector's holdings.
-//! 2. The removal reaches the whole family at once: the listing stops naming the set
-//!    and the update and a repeated delete answer that same refusal.
+//! 1. A delete is carried out by the CLOCK and is observable through the read: the
+//!    read of the deleted id reports the set under `DELETE_PENDING`, then under the
+//!    terminal `DELETED`, whatever status the set was in when the delete arrived — and
+//!    the id is refused only once the clock has taken that record away, which
+//!    `entity_set_delete_window.rs` pins over the whole table of inputs.
+//! 2. The set stops being one the detector HOLDS the instant the delete answers,
+//!    whatever its record still reports: the listing stops naming it, and the update
+//!    and a repeated delete answer the absence refusal straight away.
 //! 3. An id the detector holds no set for is refused with the entity sets' one absence
 //!    refusal, whatever put it out of reach — an id no create ever minted, an id
 //!    another detector minted, and an id a delete has taken away — and on every
@@ -37,7 +40,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may run before the emulator is considered to have left the deletion
@@ -271,11 +274,12 @@ const REGION: &str = "us-east-1";
 const OTHER_REGION: &str = "eu-west-1";
 
 // ---------------------------------------------------------------------------
-// Rules 1 and 2: the delete takes the set out of reach at once.
+// Rules 1 and 2: the delete is observable through the read, and ends in the
+// absence refusal.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_delete_takes_the_set_out_of_reach_at_once_and_keeps_it_there() {
+async fn a_delete_reports_its_progress_and_then_takes_the_set_out_of_reach() {
     for family in &FAMILIES {
         for row in rows() {
             let case = format!("{}: {}", family.case, row.case);
@@ -317,31 +321,52 @@ async fn a_delete_takes_the_set_out_of_reach_at_once_and_keeps_it_there() {
                 "case {case:?}: the listing must stop naming the deleted set, got {listing:?}"
             );
 
-            // Rule 1: the record is GONE, so the first read after the delete is already
-            // the absence refusal — there is no window in which a deleted set reads
-            // back — and a handful of further reads agree, so the refusal is the state
-            // the store is in and not a phase.
+            // Rule 2: a WRITE no longer resolves it, even while its record is still
+            // readable — an update and a repeated delete are the absence refusal from
+            // the instant the delete is accepted, so nothing walks the set back into
+            // use while the clock carries the removal out.
+            let (status, body) = family.update_raw(&router, &detector_id, &set_id).await;
+            assert_entity_set_absent(
+                &format!("{case}: update while the removal is in flight"),
+                status,
+                &body,
+                &set_id,
+            );
+            let (status, body) = family.delete_raw(&router, &detector_id, &set_id).await;
+            assert_entity_set_absent(
+                &format!("{case}: second delete while the removal is in flight"),
+                status,
+                &body,
+                &set_id,
+            );
+
+            // Rule 1: the record is RETAINED while the clock carries the removal
+            // out, so the read reports the deletion's own status — the transitional
+            // one first, since the span is never zero — and still reports what the
+            // create stored. A handful of further reads agree, so what they report is
+            // the state the store is in and not one answer.
             for attempt in 1..=REPEATED_READS {
-                let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_absent(
-                    &format!("{case}: read {attempt} after the delete"),
-                    status,
-                    &body,
-                    &set_id,
+                let body = family.read(&router, &detector_id, &set_id, case).await;
+                let reported = body["status"].as_str().unwrap_or_default();
+                assert!(
+                    [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
+                    "case {case:?}: read {attempt} after the delete must report the deletion's \
+                     own status, got {body:?}"
                 );
-                for member in ["name", "format", "location", "createdAt", "status"] {
-                    assert!(
-                        body.get(member).is_none(),
-                        "case {case:?}: a refused read must report no entity set, got {member} in \
-                         {body:?}"
-                    );
-                }
+                assert_eq!(
+                    body["name"], row.create["name"],
+                    "case {case:?}: read {attempt} must still report the stored name, got {body:?}"
+                );
             }
 
-            // Rules 1 and 2: and the id stays refused on every operation that carries
-            // it.
+            // The clock settles the deletion on the terminal member of the status
+            // enum, which is what a deletion waiter polls for. What the id answers
+            // once the clock has taken that record away — the absence refusal — is
+            // `entity_set_delete_window.rs`'s, which waits that span out over the
+            // whole table of inputs; here it is enough that the progression reaches
+            // its terminal status on every one of these rows.
             family
-                .assert_absent_everywhere(&router, &detector_id, &set_id, case)
+                .read_until_status(&router, &detector_id, &set_id, ENTITY_SET_DELETED, case)
                 .await;
         }
     }

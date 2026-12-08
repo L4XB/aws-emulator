@@ -186,9 +186,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut state = state.lock();
 
-        // Reporting only: `certificate_authority_mut` materialises the CREATING ->
-        // PENDING_CERTIFICATE change the clock already owed, which came due at the same
-        // instant whether or not anybody described the CA.
+        // Reporting only: `certificate_authority_mut` materialises the status changes the
+        // clock already owed — the CREATING -> PENDING_CERTIFICATE settle, and the expiry of
+        // a CA whose own certificate's validity window has ended — each of which came due at
+        // its own instant whether or not anybody described the CA.
         let Some(record) = state.certificate_authority_mut(&arn, ::std::time::SystemTime::now())
         else {
             return Err(

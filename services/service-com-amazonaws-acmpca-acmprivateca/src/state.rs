@@ -116,6 +116,24 @@ pub const DELETABLE_STATUSES: &[&str] = &[
     STATUS_FAILED,
 ];
 
+/// The `CertificateAuthorityStatus` members a CA can EXPIRE from: the statuses in which it
+/// HOLDS the certificate it was activated with and is in service with it.
+///
+/// "`EXPIRED` - Your private CA certificate has expired."
+/// (`DescribeCertificateAuthority` docs): the status is a fact about that certificate, so
+/// the end of that certificate's validity window is what puts the CA into it — a CA that is
+/// active with the certificate ("`ACTIVE` - Your private CA is active") and one that was
+/// disabled with it ("`DISABLED` - Your private CA has been disabled", which "can no longer
+/// issue certificates, but it continues to revoke them and to publish CRLs") alike, since
+/// disabling a CA does not extend what its certificate says.
+///
+/// Every other status holds no certificate of its own to expire (`CREATING`,
+/// `PENDING_CERTIFICATE`, `FAILED`), already rests in `EXPIRED`, or is one a CA stays in
+/// until a caller moves it: a `DELETED` CA is "within the restoration period" and is put
+/// back into the status it was deleted from by `RestoreCertificateAuthority`, which is when
+/// the certificate it holds is judged again.
+pub const EXPIRABLE_STATUSES: &[&str] = &[STATUS_ACTIVE, STATUS_DISABLED];
+
 /// The statuses a deletion opens NO restoration window from: "A private CA deleted in the
 /// CREATING or FAILED state has no assigned restoration period and cannot be restored."
 /// (`DeleteCertificateAuthority` docs).
@@ -1402,16 +1420,43 @@ pub struct CertificateAuthorityRecord {
 }
 
 impl CertificateAuthorityRecord {
-    /// Materialise the status change the clock already owed at `now`.
+    /// Materialise the status changes the clock already owed at `now`.
     ///
-    /// A reporting operation may call this: the transition was due at `settles_at`
-    /// whether or not anybody called, so applying it changes nothing a later caller
-    /// could have seen differently.
+    /// A reporting operation may call this: each transition was due at an instant this
+    /// record already holds, whether or not anybody called, so applying it changes nothing
+    /// a later caller could have seen differently.
+    ///
+    /// Two of them come due on the clock. A creation completes at
+    /// [`settles_at`](Self::settles_at), and the certificate the CA was activated with stops
+    /// being valid at the end of its own validity window — "`EXPIRED` - Your private CA
+    /// certificate has expired." (`DescribeCertificateAuthority` docs) — which is the window
+    /// this record reports as `NotBefore`/`NotAfter`. Both are applied, in that order, so a
+    /// creation that settles into a status whose certificate has meanwhile run out (a replica
+    /// of an ACTIVE CA copies the certificate that CA holds) lands in `EXPIRED` in one call.
     pub fn settle(&mut self, now: SystemTime) {
         if self.status == STATUS_CREATING && now >= self.settles_at {
             self.status = self.settles_to.clone();
             self.last_state_change_at = self.settles_at;
         }
+        if let Some(expired_at) = self.due_expiry(now) {
+            self.status = STATUS_EXPIRED.to_string();
+            // The CA changed status when its certificate ran out, not when somebody looked,
+            // so the instant reported is the end of that certificate's window.
+            self.last_state_change_at = expired_at;
+        }
+    }
+
+    /// The instant the certificate this CA was activated with stopped being valid, when
+    /// that instant has passed at `now` and the CA is still in a status it expires from
+    /// ([`EXPIRABLE_STATUSES`]) — and `None` otherwise.
+    ///
+    /// The window read is the one the CA reports and the one every certificate it issues is
+    /// bounded by, so the status and the reported `NotAfter` cannot disagree: once that
+    /// `NotAfter` has passed, the CA is `EXPIRED`.
+    fn due_expiry(&self, now: SystemTime) -> Option<SystemTime> {
+        let not_after = self.not_after?;
+        (EXPIRABLE_STATUSES.contains(&self.status.as_str()) && now >= not_after)
+            .then_some(not_after)
     }
 
     /// Whether this CA's status allows `DeleteCertificateAuthority`

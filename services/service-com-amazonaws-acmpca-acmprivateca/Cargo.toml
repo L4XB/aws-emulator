@@ -61,6 +61,9 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [dev-dependencies]
+# Declares every `tests/all/<name>.rs` as a suite of this crate's one integration-test
+# target, rooted at `tests/all/main.rs`.
+automod = { workspace = true }
 # Generates the real certificates and certification requests the tests feed the
 # service, independently of the DER this crate writes itself.
 rcgen = "0.13"

@@ -234,9 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // `certificate_authority_mut` materialises what the clock already owed: the
-        // CREATING -> PENDING_CERTIFICATE settle, and the permanent deletion of a CA whose
-        // restoration window has closed — which is why a CA deleted long enough ago is
-        // not found rather than deleted a second time.
+        // CREATING -> PENDING_CERTIFICATE settle, the expiry of a CA whose own certificate's
+        // validity window has ended — an EXPIRED CA is deletable where the ACTIVE one it was
+        // has to be disabled first — and the permanent deletion of a CA whose restoration
+        // window has closed, which is why a CA deleted long enough ago is not found rather
+        // than deleted a second time.
         let Some(record) = state.certificate_authority_mut(&arn, now) else {
             return Err(
                 DeleteCertificateAuthorityErrorModeled::ResourceNotFoundException(

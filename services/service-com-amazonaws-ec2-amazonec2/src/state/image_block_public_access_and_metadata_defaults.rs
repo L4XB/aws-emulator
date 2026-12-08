@@ -294,19 +294,29 @@ impl AccountInstanceMetadataDefaults {
     }
 }
 
-/// The sentence EC2 refuses such a launch with: the account has disabled IMDSv1, so an
-/// instance that would still permit it cannot be launched.
+/// The sentence EC2 refuses such a launch with: it names the account setting that refused the
+/// launch (`httpTokensEnforced`) and BOTH remedies the caller has — relaunch asking for IMDSv2
+/// (`httpTokens=required`), or have the account's owner clear the setting through
+/// `ModifyInstanceMetadataDefaults`.
 ///
-/// The error class's own fact, stated from the account's setting: IMDSv1 is what `optional`
-/// leaves usable ("`optional` - IMDSv2 is optional, which means that you can use either IMDSv2
-/// or IMDSv1", `InstanceMetadataOptionsRequest$HttpTokens`) and what this account's enforcement
-/// has disabled ("`required` - IMDSv2 is required, which means that IMDSv1 is disabled",
-/// the same member).
+/// The refusal's own facts: IMDSv1 is what `optional` leaves usable ("`optional` - IMDSv2 is
+/// optional, which means that you can use either IMDSv2 or IMDSv1",
+/// `InstanceMetadataOptionsRequest$HttpTokens`); the setting that refuses the launch "specifies
+/// whether to enforce the requirement of IMDSv2 on an instance at the time of launch. When
+/// enforcement is enabled, the instance can't launch unless IMDSv2 (`HttpTokens`) is set to
+/// `required`" (`ModifyInstanceMetadataDefaultsRequest$HttpTokensEnforced`); and the operation
+/// that clears it again is the one that set it ("to remove a parameter's account-level default
+/// setting, specify `no-preference`", `ModifyInstanceMetadataDefaults`).
 ///
 /// FIXED text: it names nothing of the request — not the launch's own `HttpTokens`, not the
 /// image, not the instance type — so it is the whole message rather than one run's sample of a
 /// varying one.
-pub const IMDSV2_ENFORCED_LAUNCH_MESSAGE: &str = "IMDSv1 is disabled for this account.";
+pub const IMDSV2_ENFORCED_LAUNCH_MESSAGE: &str = concat!(
+    "You can't launch instances with IMDSv1 because httpTokensEnforced is enabled for this ",
+    "account. Either launch the instance with httpTokens=required or contact your account ",
+    "owner to disable httpTokensEnforced using the ModifyInstanceMetadataDefaults API or the ",
+    "account settings in the EC2 console."
+);
 
 /// Refuse a launch the account's IMDSv2 enforcement does not admit — one whose instance would
 /// still permit IMDSv1 — through this crate's one `UnsupportedOperation` refusal

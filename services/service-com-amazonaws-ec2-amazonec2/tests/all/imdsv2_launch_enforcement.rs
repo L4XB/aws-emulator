@@ -40,13 +40,19 @@ const REGION: &str = "us-east-1";
 const UNSUPPORTED_OPERATION: &str = "UnsupportedOperation";
 const UNSUPPORTED_STATUS: u16 = 400;
 
-/// The sentence EC2 refuses such a launch with. FIXED text: it names nothing of the request.
+/// The sentence EC2 refuses such a launch with. FIXED text: it names nothing of the request,
+/// and it names the account setting that refused the launch plus both remedies the caller has
+/// — relaunch with `httpTokens=required`, or have the setting cleared through
+/// `ModifyInstanceMetadataDefaults`.
 ///
-/// The error class's own fact: `optional` is what "means that you can use either IMDSv2 or
-/// IMDSv1" and `required` what "means that IMDSv1 is disabled"
-/// (`InstanceMetadataOptionsRequest$HttpTokens`), which is what the account's enforcement has
-/// done to IMDSv1 here.
-const IMDSV2_ENFORCED_LAUNCH_MESSAGE: &str = "IMDSv1 is disabled for this account.";
+/// Spelled out here as a literal rather than read from `ec2::state`: a suite that imported the
+/// service's own constant would pass by agreeing with itself.
+const IMDSV2_ENFORCED_LAUNCH_MESSAGE: &str = concat!(
+    "You can't launch instances with IMDSv1 because httpTokensEnforced is enabled for this ",
+    "account. Either launch the instance with httpTokens=required or contact your account ",
+    "owner to disable httpTokensEnforced using the ModifyInstanceMetadataDefaults API or the ",
+    "account settings in the EC2 console."
+);
 
 /// EC2's answer to a `DryRun` the service WOULD have served, and the status it carries.
 const DRY_RUN_OPERATION: &str = "DryRunOperation";

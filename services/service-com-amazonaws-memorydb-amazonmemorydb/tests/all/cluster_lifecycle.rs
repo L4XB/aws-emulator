@@ -72,6 +72,13 @@ mod string_and_hash_commands;
 #[path = "cluster_lifecycle/list_set_and_stream_commands.rs"]
 mod list_set_and_stream_commands;
 
+/// What a served cluster's RESP wire answers for the command FORMS the engine release it runs
+/// takes, and how its container commands word the two refusals a subcommand can get. A child
+/// module of this suite for the same reason [`snapshots`] is: it drives this suite's harness
+/// (the router, the served cluster, the RESP session) rather than standing up a second one.
+#[path = "cluster_lifecycle/engine_release_command_surface.rs"]
+mod engine_release_command_surface;
+
 /// The weekly maintenance window a cluster carries, over the create and the update that set
 /// one. A child module of this suite for the same reason [`snapshots`] is: it drives this
 /// suite's harness rather than standing up a second one.

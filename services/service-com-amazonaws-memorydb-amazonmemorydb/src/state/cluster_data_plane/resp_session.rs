@@ -30,6 +30,8 @@
 //! * the connection's idle timeout, its lifetime and the cap on how many may be open are
 //!   the CORE's, which owns the socket.
 
+mod container_commands;
+mod engine_version_surface;
 mod restricted_commands;
 
 use std::future::Future;
@@ -41,7 +43,9 @@ use std::time::{Instant, SystemTime};
 use ::emulator_server::{ListenerConn, NativeHandler};
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::access_control::AccessRules;
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::commands;
-use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::keyspace::MAX_REPLY_BYTES;
+use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::keyspace::{
+    self, MAX_REPLY_BYTES,
+};
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::resp_frame::{
     encoded, next_command, FrameError, Reply,
 };
@@ -266,6 +270,17 @@ impl Session {
         }
         if !commands::arity_satisfied(spec, arguments) {
             return self.refuse(commands::wrong_arity(&name));
+        }
+        // The arguments the release this cluster RUNS takes: a form a later engine release
+        // added is more arguments than the command takes here, which is the same
+        // wrong-argument-count class the arity above is and not an unknown command
+        // ([`engine_version_surface`]).
+        if let Some(refusal) = engine_version_surface::earlier_release_refusal(
+            spec.name,
+            arguments,
+            &facts.engine_version,
+        ) {
+            return self.refuse(refusal);
         }
         // `AUTH`, `HELLO` and `QUIT` are what a session that has not authenticated may
         // send: the first two are how it does, and the third is how it leaves.
@@ -515,30 +530,40 @@ impl Session {
     /// subcommand the container simply does not have, which is the unknown-subcommand
     /// class.
     fn acl_command(&self, identity: &Identity, arguments: &[Vec<u8>]) -> Reply {
-        match String::from_utf8_lossy(&arguments[1])
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let asked = match container_commands::asked(&container_commands::ACL, arguments) {
+            container_commands::Asked::Refused(refusal) => return refusal,
+            container_commands::Asked::Served(asked) => asked,
+        };
+        match asked {
             "whoami" => Reply::text(identity.user_name.clone()),
-            _unknown => unknown_subcommand(arguments, "ACL"),
+            "help" => container_commands::help(&container_commands::ACL),
+            // Every name the container's own table carries is answered above; one it does
+            // not was refused before this, so this arm only keeps the match total.
+            _unserved => {
+                container_commands::unknown_subcommand(&container_commands::ACL, arguments)
+            }
         }
     }
 
-    /// `CLIENT ID | SETNAME | GETNAME | SETINFO | INFO`: the connection's own metadata,
-    /// which every client library sets as it connects.
+    /// `CLIENT ID | SETNAME | GETNAME | SETINFO | INFO | HELP`: the connection's own
+    /// metadata, which every client library sets as it connects.
     fn client_command(&mut self, arguments: &[Vec<u8>]) -> Reply {
-        match String::from_utf8_lossy(&arguments[1])
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let asked = match container_commands::asked(&container_commands::CLIENT, arguments) {
+            container_commands::Asked::Refused(refusal) => return refusal,
+            container_commands::Asked::Served(asked) => asked,
+        };
+        match asked {
             "id" => Reply::Integer(i64::try_from(self.connection_id).unwrap_or(i64::MAX)),
-            "setname" => match arguments.get(2) {
-                Some(name) => {
-                    self.client_name = String::from_utf8_lossy(name).to_string();
-                    Reply::ok()
-                }
-                None => commands::wrong_arity("client|setname"),
-            },
+            "setname" => {
+                // The container's table records this subcommand's arity, so the argument is
+                // there; the guard is the one place its absence would be worded, rather than
+                // an index that would panic if the table and this arm ever disagreed.
+                let Some(name) = arguments.get(2) else {
+                    return container_commands::wrong_arity(&container_commands::CLIENT, asked);
+                };
+                self.client_name = String::from_utf8_lossy(name).to_string();
+                Reply::ok()
+            }
             "getname" => {
                 if self.client_name.is_empty() {
                     Reply::Nil
@@ -553,7 +578,12 @@ impl Session {
                 "id={} name={} resp={PROTOCOL_VERSION}",
                 self.connection_id, self.client_name
             )),
-            _unknown => unknown_subcommand(arguments, "CLIENT"),
+            "help" => container_commands::help(&container_commands::CLIENT),
+            // Every name the container's own table carries is answered above; one it does
+            // not was refused before this, so this arm only keeps the match total.
+            _unserved => {
+                container_commands::unknown_subcommand(&container_commands::CLIENT, arguments)
+            }
         }
     }
 
@@ -593,12 +623,13 @@ impl Session {
     /// and the address this emulator serves it at ([`super::cluster_shard_routing`]), so
     /// what a client discovers is where it really reaches the cluster.
     fn cluster_command(&self, arguments: &[Vec<u8>]) -> Reply {
+        let asked = match container_commands::asked(&container_commands::CLUSTER, arguments) {
+            container_commands::Asked::Refused(refusal) => return refusal,
+            container_commands::Asked::Served(asked) => asked,
+        };
         let map =
             &super::cluster_shard_routing(&self.socket.state.lock(), &self.socket.cluster_name);
-        match String::from_utf8_lossy(&arguments[1])
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        match asked {
             "info" => {
                 let assigned: u32 = map
                     .iter()
@@ -623,13 +654,22 @@ impl Session {
                 Some(name) => Reply::text(name),
                 None => Reply::Error("ERR This instance has no node id".to_string()),
             },
-            "keyslot" => match arguments.get(2) {
-                Some(key) => Reply::Integer(i64::from(slot_routing::key_slot(
-                    &String::from_utf8_lossy(key),
-                ))),
-                None => commands::wrong_arity("cluster|keyslot"),
-            },
-            _unknown => unknown_subcommand(arguments, "CLUSTER"),
+            "keyslot" => {
+                // As in [`Session::client_command`]: the table records the arity, and the
+                // guard is where its absence would be worded.
+                let Some(key) = arguments.get(2) else {
+                    return container_commands::wrong_arity(&container_commands::CLUSTER, asked);
+                };
+                Reply::Integer(i64::from(slot_routing::key_slot(&String::from_utf8_lossy(
+                    key,
+                ))))
+            }
+            "help" => container_commands::help(&container_commands::CLUSTER),
+            // Every name the container's own table carries is answered above; one it does
+            // not was refused before this, so this arm only keeps the match total.
+            _unserved => {
+                container_commands::unknown_subcommand(&container_commands::CLUSTER, arguments)
+            }
         }
     }
 
@@ -689,8 +729,9 @@ fn family_version_line(facts: &ClusterFacts) -> String {
 /// different class and names both the user and the command it ran.
 const NO_PERMISSION_FOR_A_KEY: &str = "NOPERM No permissions to access a key";
 
-/// `COMMAND` / `COMMAND COUNT` / `COMMAND DOCS`: how many commands this server serves,
-/// counted off the catalog itself so what it reports is what it runs.
+/// `COMMAND` / `COMMAND COUNT` / `COMMAND LIST` / `COMMAND DOCS`: how many commands this
+/// server serves and which they are, counted off the catalog itself so what it reports is
+/// what it runs.
 fn command_command(arguments: &[Vec<u8>]) -> Reply {
     // The catalog MINUS what a managed cluster does not carry, so the set this server
     // reports is the set it answers.
@@ -700,28 +741,79 @@ fn command_command(arguments: &[Vec<u8>]) -> Reply {
             .chain(OWN_COMMANDS)
             .filter(|spec| !is_removed_command(spec.name))
     };
-    let subcommand = arguments
-        .get(1)
-        .map(|argument| String::from_utf8_lossy(argument).to_ascii_lowercase());
-    match subcommand.as_deref() {
-        Some("count") => Reply::Integer(i64::try_from(served().count()).unwrap_or(i64::MAX)),
-        // The catalog as a list of its names, which is what a client asking for the whole
-        // thing can be told about a server that publishes no per-command metadata.
-        None => Reply::Array(served().map(|spec| Reply::text(spec.name)).collect()),
-        Some(_) => Reply::Array(Vec::new()),
+    // The catalog as a list of its names, which is what a client asking for the whole thing
+    // can be told about a server that publishes no per-command metadata. `COMMAND` is the one
+    // container whose subcommand is OPTIONAL, so this form is answered before the subcommand
+    // surface below.
+    if arguments.len() == 1 {
+        return Reply::Array(served().map(|spec| Reply::text(spec.name)).collect());
+    }
+    let asked = match container_commands::asked(&container_commands::COMMAND, arguments) {
+        container_commands::Asked::Refused(refusal) => return refusal,
+        container_commands::Asked::Served(asked) => asked,
+    };
+    match asked {
+        "count" => Reply::Integer(i64::try_from(served().count()).unwrap_or(i64::MAX)),
+        "list" => match listed(arguments) {
+            Ok(selected) => Reply::Array(selected.into_iter().map(Reply::text).collect()),
+            Err(refusal) => refusal,
+        },
+        // The per-command metadata this server publishes none of: no record rather than one
+        // it would have to invent.
+        "docs" | "info" => Reply::Array(Vec::new()),
+        "help" => container_commands::help(&container_commands::COMMAND),
+        // Every name the container's own table carries is answered above; one it does not
+        // was refused before this, so this arm only keeps the match total.
+        _unserved => container_commands::unknown_subcommand(&container_commands::COMMAND, arguments),
     }
 }
 
-/// The engine's own answer to a subcommand a container command does not serve, quoting back
-/// what the client sent.
-fn unknown_subcommand(arguments: &[Vec<u8>], container: &str) -> Reply {
-    let sent: Vec<String> = arguments
-        .iter()
-        .skip(1)
-        .map(|argument| String::from_utf8_lossy(argument).to_string())
-        .collect();
-    Reply::Error(format!(
-        "ERR Unknown {container} subcommand or wrong number of arguments for '{}'",
-        sent.join(" ")
-    ))
+/// The names `COMMAND LIST [FILTERBY MODULE <module> | ACLCAT <category> | PATTERN <glob>]`
+/// reports, or the refusal a request states no filter this server knows with.
+///
+/// Every selection is made off the catalog this server DISPATCHES from, each command's own
+/// record deciding it — the ACL categories the record carries and the glob the engine reads a
+/// pattern by ([`commands`], `keyspace::glob_matches`) — so what the reply lists is what the
+/// filter really selects rather than the whole catalog under a filter nothing applied. A
+/// filter naming a MODULE selects nothing, because this server loads no module at all (its
+/// handshake announces none).
+fn listed(arguments: &[Vec<u8>]) -> Result<Vec<&'static str>, Reply> {
+    let served = || {
+        commands::CATALOG
+            .iter()
+            .chain(OWN_COMMANDS)
+            .filter(|spec| !is_removed_command(spec.name))
+    };
+    let Some(filter) = arguments.get(2) else {
+        return Ok(served().map(|spec| spec.name).collect());
+    };
+    // "FILTERBY" and exactly one filter of one argument: anything else is a form of the
+    // subcommand this server does not have, which is the engine's own syntax error rather
+    // than a list answered as if the filter had been read.
+    if !filter.eq_ignore_ascii_case(b"filterby") || arguments.len() != 5 {
+        return Err(Reply::Error(SYNTAX_ERROR.to_string()));
+    }
+    let selected = String::from_utf8_lossy(&arguments[4]).to_string();
+    match String::from_utf8_lossy(&arguments[3])
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "module" => Ok(Vec::new()),
+        "aclcat" => {
+            let category = selected.to_ascii_lowercase();
+            Ok(served()
+                .filter(|spec| spec.categories.contains(&category.as_str()))
+                .map(|spec| spec.name)
+                .collect())
+        }
+        "pattern" => Ok(served()
+            .filter(|spec| keyspace::glob_matches(&selected, spec.name))
+            .map(|spec| spec.name)
+            .collect()),
+        _unknown => Err(Reply::Error(SYNTAX_ERROR.to_string())),
+    }
 }
+
+/// The engine's own refusal of a command whose arguments it cannot read as a form of that
+/// command: fixed text, naming nothing of the request.
+const SYNTAX_ERROR: &str = "ERR syntax error";

@@ -187,6 +187,34 @@ pub struct Request {
     pub endpoint: Endpoint,
 }
 
+/// What serving one git transport request produced: the answer the client is given, and
+/// what an accepted write RECORDED and still owes its consumers.
+///
+/// The two are handed back together because the write happens under this service's store
+/// guard and the handover must be made once that guard is gone: the answer goes to the
+/// client, and the recorded changes are published over the channel the store remembers
+/// ([`crate::state::push_publication`]). A request that wrote nothing — every read, every
+/// refusal — records nothing.
+#[derive(Debug)]
+#[must_use = "a push that moved a reference publishes the event and the changes it recorded"]
+pub struct Served {
+    /// The answer to the request.
+    pub response: Response,
+    /// What each accepted ref update of this request recorded, in the order the updates
+    /// were applied.
+    pub recorded: Vec<crate::state::reference_changes::ReferenceChange>,
+}
+
+impl From<Response> for Served {
+    /// An answer that wrote nothing: every read and every refusal.
+    fn from(response: Response) -> Self {
+        Self {
+            response,
+            recorded: Vec::new(),
+        }
+    }
+}
+
 /// A response to one git transport request, before it is rendered onto the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
@@ -383,10 +411,10 @@ pub fn serve(
     request: &Request,
     body: &[u8],
     caller: PresentedCaller<'_>,
-) -> Response {
+) -> Served {
     let principal = match caller {
-        PresentedCaller::Nothing => return Response::challenge(),
-        PresentedCaller::Unrecognized => return Response::unrecognized_credential(),
+        PresentedCaller::Nothing => return Response::challenge().into(),
+        PresentedCaller::Unrecognized => return Response::unrecognized_credential().into(),
         PresentedCaller::Principal(principal) => principal,
     };
     let Some(repository) = store.repositories.get_mut(&request.repository) else {
@@ -395,7 +423,8 @@ pub fn serve(
         return Response::text(
             404,
             &format!("repository {} not found", request.repository),
-        );
+        )
+        .into();
     };
     // The ARN of the repository the request addressed, which is the resource an IAM
     // statement's `Resource` element names for a git action on it.
@@ -405,14 +434,15 @@ pub fn serve(
             403,
             "this server speaks only the git smart HTTP protocol; \
              request info/refs with service=git-upload-pack or service=git-receive-pack",
-        ),
+        )
+        .into(),
         Endpoint::Advertisement(Some(service)) => {
             // The KEYLESS authorization step: the advertisement a fetch or a push
             // begins with names no reference, so the decision carries no value for
             // `codecommit:References`.
             match refusal_of(principal, *service, &resource, None) {
-                Some(refusal) => refusal,
-                None => advertise(repository, *service),
+                Some(refusal) => refusal.into(),
+                None => advertise(repository, *service).into(),
             }
         }
         Endpoint::UploadPack => match refusal_of(
@@ -421,8 +451,8 @@ pub fn serve(
             &resource,
             None,
         ) {
-            Some(refusal) => refusal,
-            None => upload_pack(repository, body),
+            Some(refusal) => refusal.into(),
+            None => upload_pack(repository, body).into(),
         },
         Endpoint::ReceivePack => receive_pack(repository, body, principal),
     }
@@ -729,12 +759,12 @@ struct Command {
 /// Serve a push: read the ref commands and the packfile, store what the pack
 /// carries, apply the updates the caller is authorized for and the repository's
 /// state allows, and report a verdict per ref.
-fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincipal) -> Response {
+fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincipal) -> Served {
     let content_type = format!("application/x-{}-result", GitService::Receive.name());
     let resource = repository.arn.clone();
     let (lines, pack) = match read_pkt_lines(body, true) {
         Ok(parsed) => parsed,
-        Err(message) => return Response::text(400, &message),
+        Err(message) => return Response::text(400, &message).into(),
     };
 
     let mut commands: Vec<Command> = Vec::new();
@@ -758,7 +788,7 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
             // there is nothing to report a verdict for: the whole request is
             // refused rather than answered with a status report that silently
             // omits it.
-            return Response::text(400, "a ref update command is malformed");
+            return Response::text(400, "a ref update command is malformed").into();
         };
         commands.push(Command {
             old: old.to_string(),
@@ -768,7 +798,7 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
     }
     if commands.is_empty() {
         // Nothing was asked for: a client probing the endpoint.
-        return Response::git(200, content_type, Vec::new());
+        return Response::git(200, content_type, Vec::new()).into();
     }
     if commands.len() > MAX_REF_COMMANDS_PER_REQUEST {
         // A push updates a handful of refs; this bounds the FACTOR a request
@@ -779,7 +809,8 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
             &format!(
                 "a push may update at most the {MAX_REF_COMMANDS_PER_REQUEST} refs this emulator accepts at once"
             ),
-        );
+        )
+        .into();
     }
 
     // Store what the pack carries. The objects are content-addressed, so storing
@@ -814,6 +845,9 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
     // same time, so the events a multi-ref push records are stamped together
     // rather than a few microseconds apart.
     let pushed_at = SystemTime::now();
+    // What the accepted ref updates of this push recorded, collected in the order they
+    // were applied and handed to the caller to deliver once the store guard is gone.
+    let mut recorded: Vec<crate::state::reference_changes::ReferenceChange> = Vec::new();
     for command in commands {
         let verdict = match &unpacked {
             // git's own wording: the detail is on the `unpack` line above.
@@ -839,7 +873,7 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
                 .and_then(|()| project(repository, &command, &mut projection)),
         };
         if verdict.is_ok() {
-            apply(repository, &command, pushed_at);
+            recorded.push(apply(repository, &command, pushed_at));
             accepted += 1;
         }
         report.push((command.name, verdict));
@@ -854,7 +888,10 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
     repository.prune_history();
 
     if !report_status {
-        return Response::git(200, content_type, Vec::new());
+        return Served {
+            response: Response::git(200, content_type, Vec::new()),
+            recorded,
+        };
     }
     let mut out: Vec<u8> = Vec::new();
     match &unpacked {
@@ -868,7 +905,10 @@ fn receive_pack(repository: &mut Repository, body: &[u8], principal: &GitPrincip
         }
     }
     out.extend_from_slice(FLUSH);
-    Response::git(200, content_type, out)
+    Served {
+        response: Response::git(200, content_type, out),
+        recorded,
+    }
 }
 
 /// Read a pushed packfile into the repository's object store, refusing one that
@@ -1039,41 +1079,44 @@ fn project(
         .map_err(|message| format!("the commit could not be read back: {message}"))
 }
 
-/// Apply an accepted ref update.
+/// Apply an accepted ref update, answering what it recorded.
 ///
 /// A branch moves through [`Repository::set_branch_tip`] and is removed through
 /// [`Repository::remove_branch_tip`], the one place each, so a push updates every
 /// OPEN pull request reading from that branch — and runs the triggers the stored
-/// configuration is in scope for — exactly as a commit written through the control
-/// plane does. A push carries no caller identity for the update to be attributed to —
-/// a git client authenticates with git credentials, which this emulator does not mint
-/// — so the event it records names no actor.
-fn apply(repository: &mut Repository, command: &Command, at: SystemTime) {
+/// configuration is in scope for, and publishes the event the move is published as
+/// ([`crate::state::repository_state_events`]) — exactly as a commit written through
+/// the control plane does. A push carries no caller identity for the update to be
+/// attributed to — a git client authenticates with git credentials, which this
+/// emulator does not mint — so the event it records names no actor.
+///
+/// What comes back is handed up to the caller ([`Served::recorded`]) rather than
+/// delivered here, because delivery reaches another service's handler and this runs
+/// under this service's store guard. A tag update moves no reference of the kind the
+/// control plane reads and records nothing.
+fn apply(
+    repository: &mut Repository,
+    command: &Command,
+    at: SystemTime,
+) -> crate::state::reference_changes::ReferenceChange {
     let Some((namespace, short)) = ref_namespace(&command.name) else {
-        return;
+        return crate::state::reference_changes::ReferenceChange::default();
     };
     let name = short.to_string();
     let deleting = git_object::is_null_object_id(&command.new);
     match namespace {
-        Namespace::Branch if deleting => {
-            // Nothing this records is delivered, for the reason the branch arm below
-            // gives.
-            let _undelivered = repository.remove_branch_tip(&name, at, None);
-        }
-        Namespace::Branch => {
-            // What this records — the pull requests reading from the branch, and the
-            // records the repository's triggers owe their destinations — is not
-            // delivered: this path is served through the framework's synchronous
-            // routing hook, which is handed no callback to deliver over, so a push
-            // records what happened and delivers nothing rather than reaching for a
-            // channel this crate does not have here.
-            let _undelivered = repository.set_branch_tip(&name, &command.new, at, None);
-        }
+        Namespace::Branch if deleting => repository
+            .remove_branch_tip(&name, at, None)
+            .map(|(_removed, recorded)| recorded)
+            .unwrap_or_default(),
+        Namespace::Branch => repository.set_branch_tip(&name, &command.new, at, None),
         Namespace::Tag if deleting => {
             repository.git_tags.remove(&name);
+            crate::state::reference_changes::ReferenceChange::default()
         }
         Namespace::Tag => {
             repository.git_tags.insert(name, command.new.clone());
+            crate::state::reference_changes::ReferenceChange::default()
         }
     }
 }

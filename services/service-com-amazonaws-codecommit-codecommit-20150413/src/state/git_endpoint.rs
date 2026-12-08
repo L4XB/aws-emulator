@@ -148,7 +148,13 @@ pub async fn ensure_git_endpoint<Eng: Send + Sync + 'static>(
     callback: &EmbeddedEmulator,
 ) -> Option<String> {
     let existing = {
-        let store = state.lock();
+        let mut store = state.lock();
+        // The channel the git transport's own writes publish over, remembered on every
+        // such call rather than only on the one that binds the address: a push is served
+        // through a hook that is handed no callback, and this is the one place a call
+        // that HAS one is already asked for the git transport's sake
+        // ([`crate::state::push_publication`]).
+        store.served_over = Some(crate::state::push_publication::ServedOver::new(callback));
         store.git_endpoint.as_ref().map(GitEndpoint::origin)
     };
     if existing.is_some() {

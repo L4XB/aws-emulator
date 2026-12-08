@@ -35,9 +35,10 @@
 //! it. A write that asks a reference to stay exactly where it already is moves nothing
 //! and publishes nothing.
 //!
-//! The git transport's push ([`crate::service::git_http`]) is the one write path that
-//! publishes nothing, for the reason [`super::reference_changes`] gives: the framework
-//! hook it is served through is synchronous and is handed no callback to publish over.
+//! The git transport's push ([`crate::service::git_http`]) publishes the same envelope for
+//! the same move: it is served through a synchronous framework hook that is handed no
+//! callback, so what a push records is handed up to that hook's caller and published over
+//! the channel a served call left on the store ([`super::push_publication`]).
 
 use super::*;
 

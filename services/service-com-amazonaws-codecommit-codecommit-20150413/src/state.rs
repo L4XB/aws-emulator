@@ -37,6 +37,8 @@ pub mod merge;
 mod merge_record;
 /// The EventBridge envelope a recorded change to a pull request is published as.
 pub mod pull_request_events;
+/// The channel a write arriving on the git transport publishes what it recorded over.
+pub mod push_publication;
 /// What a write of a REFERENCE runs: which of the repository's stored triggers are in
 /// scope for it, and the one handover a write makes once the store guard is gone.
 pub mod reference_changes;
@@ -1622,6 +1624,16 @@ pub struct ComAmazonawsCodecommitCodecommit20150413State {
     /// listener, where a clone URL names the endpoint the asking request arrived at
     /// instead.
     pub git_endpoint: Option<git_endpoint::GitEndpoint>,
+    /// The emulator a served call of this service left behind, for the one write path
+    /// that arrives without a callback of its own: the git transport's push, served
+    /// through the framework's synchronous routing hook. Remembered by the call that
+    /// creates a repository — the call that also opens the git address a push arrives on
+    /// ([`git_endpoint::ensure_git_endpoint`]) — so an accepted push publishes the event
+    /// it owes, runs the repository's triggers and delivers the pull-request changes it
+    /// recorded, exactly as a commit written through the control plane does. `None` on a
+    /// store no call has left one on, where a push records what happened and delivers
+    /// nothing. See [`push_publication`].
+    pub served_over: Option<push_publication::ServedOver>,
 }
 
 impl ComAmazonawsCodecommitCodecommit20150413State {

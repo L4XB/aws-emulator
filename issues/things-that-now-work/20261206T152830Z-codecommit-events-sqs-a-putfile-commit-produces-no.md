@@ -46,3 +46,42 @@ Actual (emulator): the check is terminated at the 60 s harness cap with none of 
 3. events.PutRule(Name=<rule>, EventPattern={"source":["aws.codecommit"],"detail-type":["CodeCommit Repository State Change"],"resources":[<repo arn>]}, State="ENABLED"); events.PutTargets(Rule=<rule>, Targets=[{"Id":"q","Arn":<queue arn>}]) and assert FailedEntryCount == 0.
 4. codecommit.PutFile(repositoryName=<repo>, branchName="main", fileContent=b"seed\n", filePath="seed.txt", commitMessage="seed"). Poll the queue with ReceiveMessage for up to 240 s. Observe that no message with detail-type "CodeCommit Repository State Change" and <repo arn> in `resources` ever arrives — expected exactly one, with detail.event "referenceCreated", detail.referenceName "main", detail.referenceFullName "refs/heads/main", detail.commitId == the returned commitId. This is where the check hangs.
 5. Independently of step 4, PutFile again with parentCommitId == the FIRST commitId after a second commit has moved the tip: expect HTTP 400 ParentCommitIdOutdatedException with the fixed message quoted in the evidence, GetBranch unchanged, and GetFile on the refused path answering FileDoesNotExistException "Could not find path <filePath>".
+
+## Resolution
+
+Cause 1 is DECLINED as stated, and the one place its rule did NOT yet hold is implemented.
+
+MEASURED, not assumed. Driven over the BINARY a client starts, in the order the steps above
+give, every observable of the check is already served and served at once: the
+branch-creating `PutFile` answered in 4.7 ms and the very first `ReceiveMessage` asking for
+a 5-second wait answered 17 ms later with one envelope — `source` `aws.codecommit`,
+`detail-type` `CodeCommit Repository State Change`, `resources` the one repository ARN,
+`detail` naming `referenceCreated`, `referenceType` `branch`, `referenceName` `main`,
+`referenceFullName` `refs/heads/main` and the `commitId` that same call returned; the
+fast-forward's envelope arrived the same way (`referenceUpdated`, with `oldCommitId`); the
+stale-parent `PutFile` answered 400 `ParentCommitIdOutdatedException` with its documented
+sentence group; `GetBranch` still reported the tip; `GetFile` on the refused path answered
+400 `FileDoesNotExistException` `Could not find path refused.txt`; the queue then held
+nothing and `GetQueueAttributes` reported `ApproximateNumberOfMessages` `0`; and the same
+write against the current tip was accepted and delivered exactly one `referenceUpdated`
+envelope. The whole sequence took 20.2 s, 20.0 s of which was four empty 5-second long
+polls the client itself asked for — every other call answered in 4–6 ms.
+
+Why the replay still reports `Check timed out after 60.0s` at the check's `_drain` is
+therefore not a missing event: the check makes 14 `ReceiveMessage` calls of which 11 are on
+an empty queue, each asking `WaitTimeSeconds=5` and each honoured, which is 55 s of the
+harness's 60 s budget spent waiting client-side. Honouring the wait is the modelled
+behaviour ("The duration (in seconds) for which the call waits for a message to arrive in
+the queue before returning. If a message is available, the call returns sooner"), so
+shortening it would be a fidelity regression rather than a fix.
+
+What this change adds is the one face of the rule that was genuinely missing. The rule is
+that an ACCEPTED write which leaves a branch reference pointing somewhere new publishes one
+such event, whatever face of the service made it — and the git transport's push, the
+`push` this issue's "Why" is about, moved references and published nothing, because it is
+served through a synchronous framework hook that is handed no callback. A push now
+publishes the same envelope for the same move, with the same
+`referenceCreated`/`referenceUpdated`/`referenceDeleted` discrimination and the same bare
+`referenceName` / full `referenceFullName` split, and runs the triggers and delivers the
+pull-request changes it records; a push the service refuses, and a push that writes a tag,
+publish nothing.

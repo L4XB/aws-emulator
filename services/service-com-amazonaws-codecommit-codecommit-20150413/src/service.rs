@@ -781,8 +781,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // not be served as an EMPTY one, which a push would answer as a no-op
         // success. The router buffers every request body, so this is the
         // can't-happen arm, refused the same way an unreachable store is.
-        let unreadable = || git_http::Response::text(500, "the request body could not be read");
-        let response = match (
+        let unreadable = || git_http::Served::from(git_http::Response::text(500, "the request body could not be read"));
+        let served = match (
             crate::state::service_state(&*self.engine),
             req.body().bytes(),
         ) {
@@ -793,13 +793,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // ([`git_http::MAX_REQUEST_BODY_BYTES`]) before it is decoded, before
                 // the store guard is taken and before a single byte is expanded.
                 if body.len() > git_http::MAX_REQUEST_BODY_BYTES {
-                    git_http::Response::text(
+                    git_http::Served::from(git_http::Response::text(
                         413,
                         &format!(
                             "the request body is larger than the {} bytes this emulator accepts",
                             git_http::MAX_REQUEST_BODY_BYTES
                         ),
-                    )
+                    ))
                 } else {
                     let content_encoding = req.headers().get("content-encoding");
                     // OFF THE ASYNC WORKER, and OUTSIDE the store guard. Undoing the
@@ -834,13 +834,34 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                         Ok(decoded) => off_the_async_worker(|| {
                             git_http::serve(&mut state.lock(), &request, &decoded, caller)
                         }),
-                        Err(message) => git_http::Response::text(400, &message),
+                        Err(message) => git_http::Served::from(git_http::Response::text(400, &message)),
                     }
                 }
             }
-            (None, _) => git_http::Response::text(500, "the repository store is unavailable"),
+            (None, _) => git_http::Served::from(git_http::Response::text(
+                500,
+                "the repository store is unavailable",
+            )),
             (_, None) => unreadable(),
         };
+        // What an accepted push RECORDED is delivered once this service's store guard is
+        // gone, over the channel a served call of this service left on the store
+        // ([`crate::state::push_publication`]): the event the reference's move is
+        // published as, the records the repository's triggers owe their destinations, and
+        // the pull-request changes the move recorded. This hook is handed no callback of
+        // its own, so a store that was never left one delivers nothing rather than
+        // reaching for a channel that is not there; so does a host driving this service
+        // with no async runtime at all, which is what the handover's tasks are started on.
+        if !served.recorded.is_empty() && ::tokio::runtime::Handle::try_current().is_ok() {
+            if let Some(channel) = crate::state::service_state(&*self.engine)
+                .and_then(|state| state.lock().served_over.clone())
+            {
+                for recorded in served.recorded {
+                    recorded.publish_detached(channel.callback());
+                }
+            }
+        }
+        let response = served.response;
         let mut rendered = aws_smithy_runtime_api::http::Response::new(
             aws_smithy_runtime_api::http::StatusCode::try_from(response.status)
                 .unwrap_or_else(|_| aws_smithy_runtime_api::http::StatusCode::try_from(500u16).expect("500 is a status")),

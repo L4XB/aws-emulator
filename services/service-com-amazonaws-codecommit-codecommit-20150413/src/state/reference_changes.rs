@@ -33,18 +33,18 @@
 //! service that writes a reference — `PutFile`, `CreateCommit`, `CreateBranch`,
 //! `DeleteFile`, `DeleteBranch`, the branch and pull-request merges, and the git
 //! transport's push — runs the triggers that configuration says, and no new write path
-//! can move a reference without running them.
+//! can run them without the records being delivered.
 //!
 //! A write is handed back as a [`ReferenceChange`]: the records the triggers owe their
 //! destinations, the EventBridge event the write itself publishes
 //! ([`super::repository_state_events`]), and the pull-request changes the write recorded
 //! ([`super::pull_request_events`]). All three are DELIVERED by the handler once the
 //! store guard is gone ([`ReferenceChange::publish_detached`]), because each reaches
-//! another service's handler, which takes that service's own lock. The git transport is
-//! the one write path that delivers none of them: the framework hook it is served
-//! through is synchronous and is handed no callback to deliver over, so a push records
-//! what happened and leaves it undelivered rather than reaching for a channel this crate
-//! does not have there.
+//! another service's handler, which takes that service's own lock. The git transport's
+//! push is served through a synchronous framework hook that is handed no callback of its
+//! own, so what it records is handed up to that hook's caller
+//! ([`crate::service::git_http::Served`]) and delivered over the channel a served call
+//! left on the store ([`super::push_publication`]).
 
 use super::*;
 

@@ -3,17 +3,20 @@
 //! @op GetLatestConfiguration
 //!
 //! Implemented: resolves the configuration token to its persisted session,
-//! then reads the AppConfig control plane for the configuration version deployed into
+//! then reads the AppConfig control plane for the configuration deployed into
 //! the session's (application, environment, configuration profile) triple and returns
-//! the content only when that version differs from the one the session was last
-//! served. Re-reading that store is how a poll picks up a NEWER version, not how the
+//! the content only when that configuration differs from the one the session was last
+//! served — compared as a whole, content included, since the version naming a
+//! configuration identifies its bytes only while the store holding that version keeps them
+//! ([`crate::state::Session::already_holds`]). Re-reading that store is how a poll picks up
+//! a NEWER configuration, not how the
 //! session is re-authorised — resolving the triple is what STARTING a session does — so a
 //! triple that store no longer resolves (a level of the hierarchy that has been deleted,
 //! or a profile with nothing in force in that environment) does not refuse the poll that
 //! follows the edit, however long the client waited between polls: that poll is served from
 //! the resolution the session carries
-//! ([`crate::state::Session::binding_in_force`]), which is the version the client already
-//! has, so the answer is the modelled no-change one. That first withdrawn poll is what makes
+//! ([`crate::state::Session::binding_in_force`]), which is the configuration the client
+//! already has, so the answer is the modelled no-change one. That first withdrawn poll is what makes
 //! the refusal due, one [`crate::state::WITHDRAWAL_SPAN`] later — a transition the CLOCK
 //! makes, so it falls due whether or not anybody polls again — and from then on the poll is
 //! refused with the modelled
@@ -475,19 +478,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(control_plane_unavailable());
         };
         let resolution: Resolution = match deployed {
-                // The control plane answered, so the session is re-bound to what it reports.
-                // A configuration is identified by the VERSION it is, and a version is
-                // immutable once written — neither AppConfig nor the source a profile points
-                // at rewrites one version's bytes, its content type or its label — so a live
-                // answer naming the version this session is already bound to IS that
-                // configuration, and the existing binding is kept rather than a second copy of
-                // the same bytes held for every token in the poll chain. What the deployment
-                // recorded is a SELECTOR of that version, which a source may let a caller move
-                // (a Parameter Store label), so it is the version the selector resolved to
-                // that is compared here (`crate::state::ServedConfiguration::version`) — a
-                // poll of a moved selector is served the content it now resolves to.
+                // The control plane answered, so the session is re-bound to what it reports:
+                // what a poll serves is the configuration in force at the instant of the
+                // poll, read out of the store that holds it. A live answer that is the same
+                // configuration in every part — its version, its content, its media type and
+                // its label — as the one this session is already bound to IS that
+                // configuration, so the existing copy is kept rather than a second copy of
+                // the same bytes held for every token in the poll chain. An answer that
+                // differs in ANY part replaces it, the live read never being discarded in
+                // favour of what the session was bound to before: the version a deployment's
+                // selector resolved to says WHICH version is in force and not what is in it,
+                // since a store may replace the bytes behind one of its own version
+                // identities in place.
                 Ok(live) => Resolution::Live(match &session.bound_configuration {
-                    Some(bound) if bound.version == live.version => std::sync::Arc::clone(bound),
+                    Some(bound) if **bound == live => std::sync::Arc::clone(bound),
                     _ => std::sync::Arc::new(live),
                 }),
                 // The triple no longer resolves. Until the withdrawal that owes falls due,
@@ -522,13 +526,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let deployed = resolution.configuration();
 
-        // STEP 3 — content is returned ONLY when the deployed version differs from
-        // the one this session was last served. Both values are read out of state,
-        // so "unchanged" is a comparison, never an assumption — and the value compared
-        // identifies the configuration's CONTENT (the hosted version number, or the version
-        // of the external source the deployment's selector resolves to), so a selector that
-        // has been moved to another version of its source is a change like any other.
-        let already_has_latest = session.last_served_version.as_deref() == Some(&deployed.version);
+        // STEP 3 — content is returned ONLY when the configuration in force is not the one
+        // this session has already been served. Both are read out of state, so "unchanged" is
+        // a comparison, never an assumption — and the configuration is compared as a WHOLE,
+        // its content included (`crate::state::Session::already_holds`), because the version
+        // naming it identifies its content only while the store holding that version keeps
+        // its bytes: a selector moved to another version of its source, and a source version
+        // whose bytes are replaced in place, are each a change the client has not been served.
+        let already_has_latest = session.already_holds(&deployed);
 
         // STEP 4 — rotate the token. The model's own doc for this operation says "the
         // GetLatestConfiguration response includes a NextPollConfigurationToken that
@@ -557,10 +562,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             state.record_token_use(&token, now);
             let mut next_session = session.clone();
-            next_session.last_served_version = Some(deployed.version.clone());
+            next_session.last_served = Some(std::sync::Arc::clone(&deployed));
             // The successor carries the configuration this poll served, so the next poll
-            // of the chain shares this one copy of it for as long as the version in
-            // force is the same one.
+            // of the chain shares this one copy of it for as long as the configuration in
+            // force is equal to it in every part (`crate::state::Session::already_holds`).
             next_session.bound_configuration = Some(std::sync::Arc::clone(&deployed));
             // When the refusal this session owes falls due. A resolution that HELD clears
             // it: the control plane answers for the triple again, so nothing is withdrawn.

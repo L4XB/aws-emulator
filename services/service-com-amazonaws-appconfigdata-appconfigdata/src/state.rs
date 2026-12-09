@@ -19,10 +19,12 @@
 //! therefore the one a poll serves.
 //!
 //! What a session keeps of its own about that hierarchy is its own resolution of it: the
-//! configuration it was last served ([`Session::bound_configuration`]) and, once a poll has
+//! configuration its triple last resolved to ([`Session::bound_configuration`]), the one its
+//! client has already been served ([`Session::last_served`]) and, once a poll has
 //! found the triple withdrawn, when the refusal that withdrawal owes falls due
 //! ([`Session::withdrawal_due_at`]). Every token of one poll chain shares that copy while
-//! the version in force stays the same, and a poll that can no longer re-resolve the triple
+//! the configuration in force stays the same, and a poll that can no longer re-resolve the
+//! triple
 //! is answered FROM it — the first such poll is what makes the refusal due, one
 //! [`WITHDRAWAL_SPAN`] later. Past that instant the poll is refused with the modelled
 //! `ResourceNotFoundException` naming the resource that is gone, as is a session that was
@@ -172,10 +174,16 @@ pub struct Session {
     pub resolved: ResolvedTriple,
     /// `RequiredMinimumPollIntervalInSeconds`, when the session set one.
     pub required_minimum_poll_interval_in_seconds: Option<i32>,
-    /// The configuration version this client has already received, as
-    /// [`ServedConfiguration::version`] names it; `None` before its first poll, so the
-    /// first poll always returns content.
-    pub last_served_version: Option<String>,
+    /// The configuration this client has already received: the whole answer its last poll
+    /// was given, so what the next poll compares against is what the client HOLDS. `None`
+    /// before its first poll, so the first poll always returns content.
+    ///
+    /// The VERSION in force is not on its own what the client has: a version names which
+    /// configuration a deployment put in service, and the store a configuration profile
+    /// points at may replace the bytes behind one of its own version identities in place, so
+    /// a poll that resolves the same version with different content has a change to deliver
+    /// ([`Session::already_holds`]).
+    pub last_served: Option<Arc<ServedConfiguration>>,
     /// The configuration this session is BOUND to: the one the last resolution of its
     /// triple against the AppConfig control plane produced — recorded when the session
     /// was started and carried forward by every poll that resolves. `None` for a session
@@ -186,11 +194,11 @@ pub struct Session {
     /// until the withdrawal that poll made due has fallen due
     /// ([`Session::binding_in_force`]).
     /// Shared behind an `Arc` because rotating a
-    /// token clones the session: a configuration VERSION is immutable once written, so
-    /// every token of one poll chain shares this one copy of it instead of holding a new
-    /// one per poll, and polling in a loop holds no more of them than the chain's current
-    /// version. What the store holds at once is bounded by the same two limits as the
-    /// sessions themselves — each entry's expiry and [`MAX_SESSIONS`].
+    /// token clones the session: every token of one poll chain shares this one copy of the
+    /// configuration for as long as the resolution keeps answering with the same one,
+    /// instead of holding a new copy per poll, so polling in a loop holds no more of them
+    /// than the chain is being served. What the store holds at once is bounded by the same
+    /// two limits as the sessions themselves — each entry's expiry and [`MAX_SESSIONS`].
     pub bound_configuration: Option<Arc<ServedConfiguration>>,
     /// When the refusal the control plane's edit owes this session falls due: the instant
     /// recorded by the FIRST poll that could not re-resolve the session's triple, one
@@ -274,6 +282,20 @@ impl Session {
         self.bound_configuration
             .as_ref()
             .filter(|_| self.withdrawal_due_at.is_none_or(|due| now < due))
+    }
+
+    /// Whether `configuration` is the one this client has already been served — what makes a
+    /// poll's answer the modelled "the client already has the latest version" one, with an
+    /// empty payload and no version label.
+    ///
+    /// The whole configuration is compared, its CONTENT included, and not merely the version
+    /// naming it: a version identifies content only for as long as the store holding it keeps
+    /// that version's bytes, and the store a configuration profile points at may replace the
+    /// bytes behind one of its version identities in place. So a poll whose version is
+    /// unchanged while its content is not has found a change, and a session that has been
+    /// served nothing yet ([`Session::last_served`]) holds nothing.
+    pub fn already_holds(&self, configuration: &ServedConfiguration) -> bool {
+        self.last_served.as_deref() == Some(configuration)
     }
 
     /// Whether the token this entry is keyed by has already served a poll — so the
@@ -491,7 +513,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
             configuration_profile_identifier: configuration_profile_identifier.to_string(),
             resolved,
             required_minimum_poll_interval_in_seconds,
-            last_served_version: None,
+            last_served: None,
             bound_configuration,
             withdrawal_due_at: None,
             chain,
@@ -918,7 +940,11 @@ impl UnresolvedResource {
 
 /// The configuration AppConfig currently serves for one (application, environment,
 /// configuration profile) triple.
-#[derive(Debug, Clone)]
+///
+/// Compared as a WHOLE against the one a session has already been served
+/// ([`Session::already_holds`]), so every part of the answer a client is given takes part in
+/// deciding whether that client already holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServedConfiguration {
     /// The configuration content a consumer of this profile receives for the in-force
     /// version, which is what the profile's `Type` makes of the stored bytes
@@ -930,14 +956,16 @@ pub struct ServedConfiguration {
     pub content_type: String,
     /// The hosted version's label, when it carries one.
     pub version_label: Option<String>,
-    /// Which configuration version this is, as [`Session::last_served_version`]
-    /// records it: the hosted version number the in-force deployment names, and for a
-    /// profile whose configuration lives at an external source the version of THAT source
-    /// the deployment's selector resolved to. Either is immutable once written, so the
-    /// value changes exactly when the content served changes — which is what makes "the
-    /// client already has the latest version" a comparison of two stored values, and why
-    /// the selector a deployment recorded is not what this carries: a source may let a
-    /// caller move one (a Parameter Store label) from one version to another.
+    /// Which configuration version this is: the hosted version number the in-force
+    /// deployment names, and for a profile whose configuration lives at an external source
+    /// the version of THAT source the deployment's selector resolved to — which is why the
+    /// selector a deployment recorded is not what this carries: a source may let a caller
+    /// move one (a Parameter Store label) from one version to another.
+    ///
+    /// It names WHICH version is in force, and nothing more: it does not by itself identify
+    /// the content, because a store may replace the bytes one of its own version identities
+    /// names in place. So "the client already has the latest version" is decided by comparing
+    /// the whole configuration ([`Session::already_holds`]) rather than this value alone.
     pub version: String,
 }
 
@@ -1207,12 +1235,14 @@ enum PendingConfiguration {
 /// source that holds no such version has nothing for this read to serve, which is the same
 /// `Configuration` refusal a hosted version the store does not hold answers with.
 ///
-/// WHICH version answered is what identifies the served configuration
+/// WHICH version answered is what the served configuration NAMES itself by
 /// ([`ServedConfiguration::version`]), so it is the source's own identity of that version
 /// ([`configuration_sources::SourceConfiguration::version`]) rather than the selector the
 /// deployment recorded: a movable selector stays the same while the content behind it
 /// changes, and a reader comparing it would report content it never served as the content
-/// the client already has.
+/// the client already has. What a client already has is compared as the whole configuration
+/// ([`Session::already_holds`]), since a source's own version identity is not a promise
+/// about its bytes either.
 ///
 /// What those bytes MEAN is still the configuration profile's `Type`, which is a property of
 /// the PROFILE and not of the store its bytes live in, so the source's content is served
@@ -1255,10 +1285,10 @@ fn source_content<Eng: Send + Sync + 'static>(
             // Which configuration version this is: the version of the SOURCE that answered
             // this read, as that source identifies it — the version a deployment naming
             // another selector resolves to, and the version a MOVED selector resolves to
-            // once it has been moved. A version of a source is immutable, so this value
-            // changes exactly when the content served changes, which is what makes "the
-            // client already has the latest version" a comparison of two stored values for
-            // an external source too.
+            // once it has been moved. A source's identity of a version says which version
+            // answered and not what is in it — a store may replace the bytes behind one of
+            // its version identities in place — so the content read here takes part in
+            // deciding what a client already has (`Session::already_holds`).
             version: source.version,
         }),
         Err(unavailable) => Err(UnresolvedResource::configuration(
@@ -1562,3 +1592,6 @@ fn resolve_identifier(
     });
     Some(id)
 }
+
+#[cfg(test)]
+mod tests;

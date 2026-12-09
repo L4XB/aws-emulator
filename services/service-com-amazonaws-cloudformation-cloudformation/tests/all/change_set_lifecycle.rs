@@ -89,6 +89,23 @@ pub async fn execute_change_set(
     call(router, "ExecuteChangeSet", &members).await
 }
 
+/// `DeleteChangeSet`, addressed either way `ChangeSetName` admits: a change set's own ARN names
+/// it on its own, and a bare name is resolved within the stack beside it.
+///
+/// Shared with [`create_change_set`], [`describe_change_set`] and [`execute_change_set`], so a
+/// suite that drives the plan-execute-discard cycle spells none of those calls itself.
+pub(crate) async fn delete_change_set(
+    router: &MultiServiceRouter,
+    change_set: &str,
+    stack_name: Option<&str>,
+) -> (u16, String) {
+    let mut members = vec![member("ChangeSetName", change_set)];
+    if let Some(stack_name) = stack_name {
+        members.push(member("StackName", stack_name));
+    }
+    call(router, "DeleteChangeSet", &members).await
+}
+
 /// A change set's id is the ARN form CloudFormation mints:
 /// `arn:aws:cloudformation:<region>:<account>:changeSet/<name>/<uuid>`, which is also what
 /// the modelled `ChangeSetId` pattern `^arn:[-a-zA-Z0-9:/]*$` admits.
@@ -159,6 +176,105 @@ pub async fn settled_change_set(
         "a created change set must be describable, got {code} {body}"
     );
     body
+}
+
+/// Look again until the change set at `change_set` reports `execution`, settling whatever the
+/// store owes between reads, or fail once `deadline` has passed.
+///
+/// A change set's execution IS the stack operation it started, so what a caller waits for is the
+/// status that operation owes it appearing — the CONDITION, never a span of time. Shared with
+/// [`settled_change_set`] so the suites that drive a plan to its execution's conclusion agree on
+/// what that wait is.
+pub(crate) async fn awaiting_execution_status(
+    case: &str,
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    change_set: &str,
+    execution: &str,
+    deadline: Duration,
+) {
+    let giving_up = std::time::Instant::now() + deadline;
+    loop {
+        settle_the_store(router, engine).await;
+        let (code, body) = describe_change_set(router, change_set, None).await;
+        let reported = xml_text(&body, "ExecutionStatus").unwrap_or_default();
+        if code == 200 && reported == execution {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < giving_up,
+            "case {case:?}: expected the change set to reach {execution}, last read {code} \
+             {reported:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Look again until the stack reports no operation in flight, settling whatever the store owes
+/// between reads, and answer the body of the read that found it settled.
+///
+/// The settle-interleaved companion of `harness::settled_stack`: a suite driving change sets pulls
+/// the store's due instants into the past rather than sleeping past each of them, so the waiter
+/// that reads a stack between those settles belongs here, once, beside
+/// [`awaiting_execution_status`].
+pub(crate) async fn stack_once_settled(
+    case: &str,
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    stack: &str,
+    deadline: Duration,
+) -> String {
+    let giving_up = std::time::Instant::now() + deadline;
+    loop {
+        settle_the_store(router, engine).await;
+        let (code, body) = describe_stack(router, stack).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: the stack must be readable, got {code} {body}"
+        );
+        let reported = xml_text(&body, "StackStatus").unwrap_or_default();
+        if !reported.ends_with("_IN_PROGRESS") {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < giving_up,
+            "case {case:?}: expected the stack operation to conclude, last read {reported:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Assert one answer is a `DeleteChangeSet`'s own EMPTY result: its envelope, a request id in it,
+/// no error element, and none of the members a change-set read would carry — the modelled
+/// `DeleteChangeSetOutput` declares no member at all
+/// (`smithy_query(query="operation",operation="DeleteChangeSet")` reports `output: {}`).
+///
+/// Shared with [`delete_change_set`]: every suite that reads what the delete ANSWERS asks the
+/// same four things of it, so none of them can disagree about what the empty result is.
+pub(crate) fn assert_empty_delete_result(case: &str, http_status: u16, body: &str) {
+    assert_eq!(
+        http_status, 200,
+        "case {case:?}: expected the delete to be answered, got {http_status} {body}"
+    );
+    assert!(
+        body.contains("<DeleteChangeSetResponse"),
+        "case {case:?}: expected the DeleteChangeSetResponse envelope, got {body:?}"
+    );
+    assert!(
+        !xml_text(body, "RequestId").unwrap_or_default().is_empty(),
+        "case {case:?}: expected the envelope to carry a RequestId, got {body:?}"
+    );
+    assert!(
+        !body.contains("<Error>"),
+        "case {case:?}: an answered call carries no error element, got {body:?}"
+    );
+    for absent in ["ChangeSetId", "ChangeSetName", "ExecutionStatus", "StackId"] {
+        assert_eq!(
+            xml_text(body, absent),
+            None,
+            "case {case:?}: the empty result carries no {absent}, got {body:?}"
+        );
+    }
 }
 
 /// The `Scope` entries a response carries, across every `ResourceChange` in it.

@@ -26,25 +26,27 @@
 //!   ([`super::FORBIDDEN_REQUEST_MESSAGE`]).
 //! * Nothing this service holds ever carried the ARN, which is a request naming an ABSENT
 //!   resource. The absence is reported through the most specific absence shape the SERVING
-//!   operation's own model declares — the modelled `NotFoundException` (HTTP 404) where that
-//!   operation declares it, otherwise the modelled `BadRequestException` (HTTP 400) — and
-//!   either way it is identified by the `NotFound` code, with the sentence the classifier's
-//!   one parameter: the one part of the refusal that differs between callers, naming the
-//!   resource the ARN was addressed AS ([`AddressedResource`]) where the caller is addressed
-//!   by that ARN.
+//!   operation's own model declares — the modelled `BadRequestException` (HTTP 400) for the
+//!   operations that report one — identified by the `NotFound` code, with the sentence the
+//!   classifier's one parameter: the one part of the refusal that differs between callers,
+//!   naming the resource the ARN was addressed AS ([`AddressedResource`]) where the caller is
+//!   addressed by that ARN.
 //!
 //! Which SHAPE carries each class is therefore the reporting handler's to pick, out of the
 //! shapes its own model declares, which is why [`classify_unresolved_arn`] answers in a
 //! vocabulary of CAUSES ([`UnresolvedClass`]) and not in any one operation's error enum: the
-//! many operations declaring no 404 shape read the two-shape [`UnresolvedRefusal`], while one
-//! whose model declares `NotFoundException` reads the decision itself
-//! ([`unresolved_arn_decision`]) and reports the absence through that 404.
+//! operations that REPORT an absence read the two-shape [`UnresolvedRefusal`], whose absence
+//! arm is the modelled `BadRequestException` every one of them declares, and a handler whose
+//! model declares a more specific absence shape may read the decision itself
+//! ([`unresolved_arn_decision`]) and report that class through its own shape.
 //!
 //! Not every operation reports absence at all, so not every operation resolves an ARN
-//! through this rule: `DescribeAppInstanceAdmin` is addressed by a PAIR of ARNs naming a
-//! promotion rather than by the ARN of a resource of this store, and holding no promotion for
-//! that pair means the caller administers nothing here, so that read answers the permanent
-//! refusal and has no absence arm to decide.
+//! through this rule: `DescribeAppInstanceBot` discloses nothing about a bot the caller is
+//! not holding, so every `AppInstanceBotArn` it resolves no live bot under earns the
+//! permanent refusal whatever left it unresolvable, and `DescribeAppInstanceAdmin` is
+//! addressed by a PAIR of ARNs naming a promotion rather than by the ARN of a resource of
+//! this store, and holding no promotion for that pair means the caller administers nothing
+//! here, so that read answers the permanent refusal and has no absence arm to decide.
 //!
 //! Reads only: whichever way it answers, nothing is written.
 
@@ -55,8 +57,7 @@ use super::{
 
 /// The `Code` a report of an ARN this service holds no resource under carries, whichever
 /// absence shape the serving operation's model declares it through — the modelled
-/// `NotFoundException` (HTTP 404) where it declares one, else the modelled
-/// `BadRequestException` (HTTP 400).
+/// `BadRequestException` (HTTP 400) for the operations that report one.
 pub const NOT_FOUND_CODE: &str = "NotFound";
 
 /// The `Code` of the modelled permanent refusal (`ForbiddenException`).
@@ -241,11 +242,10 @@ pub fn unresolved_arn_refusal(
 /// The rule's whole verdict for `arn`, which `store` holds no live resource under: the CAUSE
 /// class, the `Code` and the sentence, with no shape chosen yet.
 ///
-/// This is the entry point for an operation whose OWN model declares a more specific absence
-/// shape than the `BadRequestException` the two-shape [`UnresolvedRefusal`] names — a
-/// `NotFoundException` (HTTP 404) — so that it reports an absence through that shape while
-/// reading the class, the code and the sentence from the same one rule as every other caller,
-/// and answers an ARN at or under a deleted `AppInstance` with the same permanent refusal.
+/// This is the entry point for a handler whose OWN model declares a more specific shape for
+/// one of the two classes than the two-shape [`UnresolvedRefusal`] names, so that it reports
+/// that class through its own shape while reading the class, the code and the sentence from
+/// the same one rule as every other caller.
 ///
 /// `store` is this service's own state, already locked by the caller; the verdict is read
 /// under that guard, so it belongs to the same snapshot as the lookup that found nothing.

@@ -619,9 +619,9 @@ struct BoundaryCase {
 }
 
 /// RULE: a supplied permissions boundary caps the decision — it can take permission away
-/// and never grant it, and a request it withheld that the identity-based policies allowed
-/// is denied the way an explicit deny is, no Allow being able to lift it — and what it
-/// decided is reported as `AllowedByPermissionsBoundary`.
+/// and never grant it, and a request it never admits is denied however broadly the
+/// identity-based policies allow it, as the implicit deny the missing Allow inside the
+/// ceiling reads as — and what it decided is reported as `AllowedByPermissionsBoundary`.
 #[tokio::test]
 async fn a_simulated_permissions_boundary_caps_the_decision() {
     let boundary_lists_users =
@@ -647,7 +647,7 @@ async fn a_simulated_permissions_boundary_caps_the_decision() {
             case: "a boundary that does not cover the action",
             boundary: Some(boundary_lists_users),
             action: "iam:ListRoles",
-            expected: EXPLICIT_DENY,
+            expected: IMPLICIT_DENY,
             allowed_by_boundary: Some("false"),
         },
         BoundaryCase {

@@ -908,29 +908,31 @@ fn decide(
     let from_boundary = iam::identity_outcome_prepared(simulated.boundary, &granting);
     let allowed_by_boundary =
         no_boundary || iam::is_allowed(from_boundary.decision, iam::Decision::NotStated);
-    // What the boundary WITHHELD it withheld for good: "a value of false means that either
-    // the requested action is not allowed (implicitly denied) or that the action is
-    // explicitly denied by the permissions boundary. In both of these cases, the action is
-    // not allowed, regardless of the identity-based policy"
-    // (`PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`). So a request the
-    // documents in force would otherwise have allowed, and the ceiling does not, is denied
-    // the way an explicit deny is — no Allow added to the identity-based policies can lift
-    // it — and `explicitDeny` is the value that says so ([`decision_alone`] names the three
-    // a side's own outcome takes); a boundary that states `Deny` for the request denies it
-    // explicitly for the same reason, wherever the identity-based policies stood. Only a
-    // request nothing allowed in the first place, that the boundary merely does not state
-    // either, stays the implicit deny: what is missing there is an Allow, which is what a
-    // caller granting the permission would add.
+    // WHICH deny the ceiling withholding a request reads as is decided by what the ceiling
+    // STATES about it, exactly as the decision of any other document is: "a value of false
+    // means that either the requested action is not allowed (implicitly denied) or that the
+    // action is explicitly denied by the permissions boundary. In both of these cases, the
+    // action is not allowed, regardless of the identity-based policy"
+    // (`PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`) — the detail names
+    // the two ways a boundary withholds a request, and the decision beside it is the label
+    // for the one that happened. A boundary that states `Deny` about the request denies it
+    // explicitly, wherever the identity-based policies stood; a boundary that merely never
+    // admits the request states nothing about it, so what is missing is an Allow and the
+    // effective permission — the intersection of the identity-based grant with the ceiling —
+    // is the implicit deny, which is what a caller would fix by widening the boundary.
     //
-    // So the decision STANDS where the boundary admitted the request, and where nothing allowed
-    // it and the boundary does not state it either; everything else is the ceiling withholding a
-    // request that was otherwise allowed, or denying it outright.
-    let stands = allowed_by_boundary
-        || (decision == DECISION_IMPLICIT_DENY && from_boundary.decision != iam::Decision::Denied);
-    let decision = if stands {
+    // So the decision STANDS where the boundary admitted the request, becomes the explicit
+    // deny where the boundary denied it, and is otherwise the implicit deny — except where
+    // the identity-based documents themselves already denied it explicitly, which no ceiling
+    // can soften. This is how the SCPs below cap an account's permissions too.
+    let decision = if no_boundary {
+        decision
+    } else if from_boundary.decision == iam::Decision::Denied {
+        DECISION_EXPLICIT_DENY
+    } else if allowed_by_boundary || decision == DECISION_EXPLICIT_DENY {
         decision
     } else {
-        DECISION_EXPLICIT_DENY
+        DECISION_IMPLICIT_DENY
     };
 
     // The SCPs of the hierarchy the request named, which cap the account's permissions

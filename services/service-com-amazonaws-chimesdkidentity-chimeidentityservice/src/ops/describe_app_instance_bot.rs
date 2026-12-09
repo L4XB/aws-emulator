@@ -153,45 +153,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A reporting operation: it reads the stored bot and writes nothing.
         //
-        // Which class an `AppInstanceBotArn` this service holds no bot under earns, and the
-        // `Code` and sentence it carries, is the crate's ONE unresolved-ARN rule
-        // ([`crate::state::unresolved_arn_decision`]); all this handler adds is the variant
-        // of its OWN error enum for each class. That enum is where this operation differs
-        // from every other one addressed by an ARN of this service: its model declares
-        // `NotFoundException` (HTTP 404), the most specific absence shape of the two it could
-        // report an absence through, so an ARN nothing here ever carried — a bot id the live
-        // parent never minted, a bot deleted from it, another account's or region's ARN, or
-        // an ARN naming another kind of resource altogether — is reported as that absence,
-        // while the operations declaring no 404 shape report the identical absence as the
-        // modelled `BadRequestException`, both carrying the `NotFound` code and the same
-        // sentence naming the bot the ARN was addressed as.
+        // An `AppInstanceBotArn` this service holds no live bot under is REFUSED rather
+        // than reported as an absence: this read discloses nothing about a bot the caller
+        // is not holding, so whatever left the ARN unresolvable — a bot id the live parent
+        // never minted, a bot deleted from it, a bot its parent's deletion cascaded away,
+        // another account's or region's ARN, or an ARN naming another kind of resource
+        // altogether — earns the one modelled permanent refusal, the 403
+        // `ForbiddenException` carrying the service's one forbidden sentence and the
+        // `Forbidden` code, naming no ARN ([`crate::state::FORBIDDEN_REQUEST_MESSAGE`]).
+        // A caller that may not read the bot therefore cannot learn from this read whether
+        // a bot exists under an `AppInstance`, which is what it would learn from an
+        // absence reported for one ARN and a success for another.
         //
-        // An ARN at or under an `AppInstance` this service has DELETED is the rule's other
-        // class: the instance that would have served the read is gone, so the read is one
-        // this caller may no longer make and earns the modelled permanent 403 refusal
-        // carrying the service's one forbidden sentence, naming no ARN.
+        // The crate's unresolved-ARN rule ([`crate::state::unresolved_arn_decision`]) is
+        // what the operations that do REPORT an absence read; this read reports none, so
+        // the `NotFoundException` its model declares beside the refusal is never the answer
+        // to an unresolvable ARN.
         let Some(record) = state.bot(&input.app_instance_bot_arn) else {
-            let decision = crate::state::unresolved_arn_decision(
-                &state,
-                crate::state::AddressedResource::AppInstanceBot,
-                &input.app_instance_bot_arn,
-            );
-            let code = Some(decision.code.to_string());
-            let message = Some(decision.message);
-            return Err(match decision.class {
-                crate::state::UnresolvedClass::Absence => {
-                    DescribeAppInstanceBotErrorModeled::NotFoundException(NotFoundException {
-                        code,
-                        message,
-                    })
-                }
-                crate::state::UnresolvedClass::Forbidden => {
-                    DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-                        code,
-                        message,
-                    })
-                }
-            }
+            return Err(DescribeAppInstanceBotErrorModeled::ForbiddenException(
+                ForbiddenException {
+                    code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+                    message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
+                },
+            )
             .into());
         };
 

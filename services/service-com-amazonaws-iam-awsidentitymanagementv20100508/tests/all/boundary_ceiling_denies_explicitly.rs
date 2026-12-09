@@ -8,10 +8,11 @@
 //! action is explicitly denied by the permissions boundary. In both of these cases, the action
 //! is not allowed, regardless of the identity-based policy"
 //! (`smithy_query(query="shape",shape="PermissionsBoundaryDecisionDetail")`) — so a request the
-//! identity-based policies allow and the boundary does not is reported as `explicitDeny`,
-//! whether the boundary states a `Deny` about it or simply never admits it. `implicitDeny` is
-//! what a MISSING Allow reads as, which is the one case left: a request nothing granted that the
-//! boundary does not state either. Either way the boundary withheld the request, which is what
+//! identity-based policies allow and the ceiling never admits is denied, and because the ceiling
+//! states nothing about it the deny it reads as is `implicitDeny`, what a MISSING Allow reads as:
+//! the permission in effect is the intersection of the grant with the ceiling. `explicitDeny` is
+//! reserved for a ceiling that states a `Deny` about the request, which is the sibling suite's
+//! table. Either way the boundary withheld the request, which is what
 //! `PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary` reports as `false`, and a
 //! ceiling is no grant: a request only it admits is still no better than what the
 //! identity-based policies say.
@@ -38,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::boundary_deny_is_an_explicit_deny::{
     assert_decision, resources, Case, ALLOWS_EVERYTHING, GRANTS_SOMETHING_ELSE,
 };
-use crate::policy_simulation::{reported, simulate, ALLOWED, EXPLICIT_DENY, IMPLICIT_DENY};
+use crate::policy_simulation::{reported, simulate, ALLOWED, IMPLICIT_DENY};
 use crate::role_permissions_boundary::{create_role, put_boundary, reported_boundary};
 use crate::user_lifecycle::{call, element, elements, router};
 
@@ -77,7 +78,7 @@ const CASES: &[Case] = &[
         boundary: ADMITS_ONE_SERVICE,
         action: "sns:CreateTopic",
         resource: None,
-        expected: EXPLICIT_DENY,
+        expected: IMPLICIT_DENY,
         allowed_by_boundary: "false",
     },
     Case {
@@ -86,7 +87,7 @@ const CASES: &[Case] = &[
         boundary: ADMITS_TWO_ACTIONS,
         action: "iam:ListUsers",
         resource: None,
-        expected: EXPLICIT_DENY,
+        expected: IMPLICIT_DENY,
         allowed_by_boundary: "false",
     },
     Case {
@@ -104,7 +105,7 @@ const CASES: &[Case] = &[
         boundary: ADMITS_ONE_BUCKET,
         action: "s3:GetObject",
         resource: Some(WITHHELD_OBJECT),
-        expected: EXPLICIT_DENY,
+        expected: IMPLICIT_DENY,
         allowed_by_boundary: "false",
     },
     Case {
@@ -122,7 +123,7 @@ const CASES: &[Case] = &[
         boundary: ADMITS_ONE_SERVICE,
         action: "iam:ListRoles",
         resource: None,
-        expected: EXPLICIT_DENY,
+        expected: IMPLICIT_DENY,
         allowed_by_boundary: "false",
     },
     Case {
@@ -214,10 +215,10 @@ async fn attach_ceiling(
 }
 
 /// RULE: the boundary ATTACHED to the role is the ceiling its permissions have, so a simulation
-/// that supplies none decides against it — and a request it withheld from what the
-/// identity-based policies allow is reported as the explicit deny.
+/// that supplies none decides against it — and a request it never admits is denied however
+/// broadly the identity-based policies allow it.
 #[tokio::test]
-async fn the_attached_ceiling_denies_a_withheld_request_explicitly() {
+async fn the_attached_ceiling_caps_the_decision() {
     let router = router();
 
     for (index, row) in CASES.iter().enumerate() {
@@ -242,7 +243,7 @@ async fn the_attached_ceiling_denies_a_withheld_request_explicitly() {
 /// using this parameter, then the new permissions boundary policy is used for the simulation"
 /// (`SimulatePrincipalPolicy$PermissionsBoundaryPolicyInputList`).
 #[tokio::test]
-async fn a_supplied_ceiling_denies_a_withheld_request_explicitly() {
+async fn a_supplied_ceiling_caps_the_decision_the_same_way() {
     let router = router();
 
     for (index, row) in CASES.iter().enumerate() {
@@ -261,8 +262,9 @@ async fn a_supplied_ceiling_denies_a_withheld_request_explicitly() {
 
 /// RULE over ONE request: the actions a request names are each decided on their own, so a
 /// request naming an action the ceiling admits beside ones it withholds is answered with the
-/// allow for the first and the explicit deny for the others — the shape a review tool asks in,
-/// where the two deny labels are what tells a ceiling apart from a missing grant.
+/// allow for the first and a deny for the others — the shape a review tool asks in, where
+/// `AllowedByPermissionsBoundary` beside each decision is what tells a ceiling that withheld an
+/// action apart from one that admitted it.
 #[tokio::test]
 async fn one_request_tells_an_admitted_action_from_the_withheld_ones() {
     let router = router();
@@ -279,8 +281,8 @@ async fn one_request_tells_an_admitted_action_from_the_withheld_ones() {
     );
     let expected = vec![
         ("s3:ListAllMyBuckets".to_string(), ALLOWED.to_string()),
-        ("sns:CreateTopic".to_string(), EXPLICIT_DENY.to_string()),
-        ("iam:ListRoles".to_string(), EXPLICIT_DENY.to_string()),
+        ("sns:CreateTopic".to_string(), IMPLICIT_DENY.to_string()),
+        ("iam:ListRoles".to_string(), IMPLICIT_DENY.to_string()),
     ];
     assert_eq!(
         reported(&body),

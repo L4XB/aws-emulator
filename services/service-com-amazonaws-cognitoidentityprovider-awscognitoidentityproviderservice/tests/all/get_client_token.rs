@@ -520,9 +520,8 @@ async fn a_client_credentials_grant_issues_one_scoped_access_token_of_the_app_cl
         // "A valid access token that Amazon Cognito issued to the currently signed-in
         // user" (`GetUser.AccessToken`), which "must include a scope claim for
         // aws.cognito.signin.user.admin", is not what this grant issued: its scopes
-        // authorize resource servers, so the self-service surface refuses it as a token
-        // that does not authorize the call — the sentence it words every refusal of the
-        // presented token with, naming no scope.
+        // authorize resource servers, so the self-service surface refuses it as an
+        // access token whose scopes do not cover the call, naming no scope.
         let refusal = refused(
             &router,
             case,
@@ -534,7 +533,7 @@ async fn a_client_credentials_grant_issues_one_scoped_access_token_of_the_app_cl
         .await;
         assert_eq!(
             error_message(&refusal),
-            "Invalid Access Token",
+            "Access Token does not have required scopes",
             "case {case:?}: a machine-to-machine token does not authorize a user \
              self-service operation, got {refusal}"
         );
@@ -702,14 +701,15 @@ async fn a_client_credentials_grant_is_refused_against_stored_configuration() {
     }
 }
 
-/// The self-service surface refuses a LIVE access token that does not authorize it with
-/// the sentence it words every refusal of the presented token with: each of those
-/// operations "must include the scope `aws.cognito.signin.user.admin`" (this service's
-/// model), which the access token of a sign-in carries and a machine-to-machine token
-/// does not, while an id or refresh token is not an access token in the first place —
-/// and the caller is told only that the token does not authorize the call.
+/// The self-service surface refuses a LIVE access token that does not authorize it, with
+/// the sentence its CLASS earns: each of those operations "must include the scope
+/// `aws.cognito.signin.user.admin`" (this service's model), which the access token of a
+/// sign-in carries and a machine-to-machine token does not — so that token, being an
+/// access token all the same, is refused for the scopes it does not have, while an id or
+/// refresh token is not an access token in the first place and is refused as one the
+/// service cannot resolve.
 #[tokio::test]
-async fn a_token_without_the_self_service_scope_is_refused_as_an_invalid_access_token() {
+async fn a_token_without_the_self_service_scope_is_refused() {
     let (router, _engine) = router_and_engine();
     let m2m = GrantCase {
         case: "the machine-to-machine app client",
@@ -807,7 +807,7 @@ async fn a_token_without_the_self_service_scope_is_refused_as_an_invalid_access_
         (
             "the machine-to-machine token of an app client of the same pool",
             client_token,
-            "Invalid Access Token",
+            "Access Token does not have required scopes",
         ),
     ];
 

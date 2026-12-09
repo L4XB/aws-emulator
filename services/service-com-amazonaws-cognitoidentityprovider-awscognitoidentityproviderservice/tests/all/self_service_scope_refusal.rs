@@ -6,11 +6,14 @@
 //! The rule under test: each of these operations is authorized "with a signed-in user's
 //! access token. It must include the scope aws.cognito.signin.user.admin" (`GetUser` in
 //! this service's model), and a live access token that does not carry that scope is
-//! refused as a token that does not authorize the call — 400 `NotAuthorizedException`
-//! with the sentence every refusal of the presented token carries, `Invalid Access
-//! Token`, which names neither the scope the token lacks nor the scopes it holds. The
-//! refusal is the token's, so the operation writes nothing: the user it was issued to is
-//! still there, with the attributes it had, after a refused write.
+//! refused — 400 `NotAuthorizedException`, worded by WHAT the presented token is: a
+//! client-credentials token, issued to an app client and to no user, is an access token
+//! whose scopes do not cover the call (`Access Token does not have required scopes`),
+//! while a user's own token that lost the scope is refused as a token that does not
+//! authorize the call at all (`Invalid Access Token`); neither sentence names the scope
+//! the token lacks or the ones it holds. The refusal is the token's, so the operation
+//! writes nothing: the user it was issued to is still there, with the attributes it had,
+//! after a refused write.
 //!
 //! The rows span what the rule generalises over — HOW a live access token came to lack
 //! the scope, and WHICH self-service operation is presented with it:
@@ -49,6 +52,11 @@ const REFUSAL_STATUS: u16 = 400;
 /// The one sentence a refusal of the presented token is worded with, which says nothing
 /// about the scopes the token carries or lacks.
 const INVALID_ACCESS_TOKEN: &str = "Invalid Access Token";
+
+/// The sentence a CLIENT-CREDENTIALS access token is refused with instead: it is an access
+/// token of this service all the same, so the refusal reports the scopes the call requires
+/// and it does not have, naming none of them.
+const SCOPES_NOT_GRANTED: &str = "Access Token does not have required scopes";
 
 /// The claim an access token states its granted scopes in, space-delimited ("a list of
 /// space-delimited, case-sensitive strings", RFC 6749 §3.3).
@@ -118,20 +126,21 @@ fn error_message(payload: &Value) -> &str {
 }
 
 /// Present `body` to `operation` and require the refusal the rule owes a token that does
-/// not authorize the call.
-async fn refused_as_an_invalid_token(
+/// not authorize the call, worded with `expected_message`.
+async fn refused_for_the_token(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
     body: &Value,
+    expected_message: &str,
 ) {
     let (status, payload) = cognito(router, operation, body).await;
     assert_eq!(
         (status, error_code(&payload), error_message(&payload)),
-        (REFUSAL_STATUS, NOT_AUTHORIZED, INVALID_ACCESS_TOKEN),
+        (REFUSAL_STATUS, NOT_AUTHORIZED, expected_message),
         "case {case:?}: {operation} must refuse a live access token without the \
          self-service scope with ({REFUSAL_STATUS}, {NOT_AUTHORIZED:?}, \
-         {INVALID_ACCESS_TOKEN:?}), got ({status}, {:?}, {:?}) with {payload}",
+         {expected_message:?}), got ({status}, {:?}, {:?}) with {payload}",
         error_code(&payload),
         error_message(&payload)
     );
@@ -197,10 +206,10 @@ fn attribute(user: &Value, name: &str) -> Option<String> {
 }
 
 /// RULE: the machine-to-machine token of an app client carries the scopes of a resource
-/// server and not the self-service one, so every self-service operation refuses it as a
-/// token that does not authorize the call.
+/// server and not the self-service one, so every self-service operation refuses it — as an
+/// access token whose scopes do not cover the call, since that is what it is.
 #[tokio::test]
-async fn a_machine_to_machine_token_is_refused_as_an_invalid_access_token() {
+async fn a_machine_to_machine_token_is_refused_for_the_scopes_it_lacks() {
     let router = router();
     let case = "the machine-to-machine token of an app client";
 
@@ -271,7 +280,7 @@ async fn a_machine_to_machine_token_is_refused_as_an_invalid_access_token() {
     );
 
     for (operation, body) in self_service_calls(&token) {
-        refused_as_an_invalid_token(&router, case, operation, &body).await;
+        refused_for_the_token(&router, case, operation, &body, SCOPES_NOT_GRANTED).await;
     }
 }
 
@@ -381,7 +390,7 @@ async fn a_token_whose_admin_scope_a_reply_suppressed_authorizes_no_self_service
 
         let before = stored_user(&router, &user_pool_id, username).await;
         for (operation, body) in self_service_calls(&token) {
-            refused_as_an_invalid_token(&router, case, operation, &body).await;
+            refused_for_the_token(&router, case, operation, &body, INVALID_ACCESS_TOKEN).await;
         }
         // A refusal of the token writes nothing: the user the token was issued to is
         // still there, still holding the email the refused update asked to replace.

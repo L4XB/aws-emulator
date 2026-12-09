@@ -1282,11 +1282,17 @@ pub enum TokenRejection {
     Revoked,
     /// An access token whose lifetime the clock is past.
     Expired,
-    /// A live access token whose scopes do not authorize the user self-service
-    /// operations ([`TokenRecord::authorizes_user_self_service`]), which is
-    /// refused as the token not authorizing the call at all and says nothing
-    /// about the scopes it carries ([`INVALID_ACCESS_TOKEN_MESSAGE`]).
+    /// A live access token of a USER's sign-in whose scopes do not authorize the
+    /// user self-service operations ([`TokenRecord::authorizes_user_self_service`]),
+    /// which is refused as the token not authorizing the call at all and says
+    /// nothing about the scopes it carries ([`INVALID_ACCESS_TOKEN_MESSAGE`]).
     MissingRequiredScopes,
+    /// A live access token a CLIENT-CREDENTIALS grant issued, which identifies an
+    /// app client and no signed-in user: it is an access token whose granted
+    /// scopes are a resource server's, so the refusal reports exactly that — the
+    /// scopes the call requires are the ones this token does not have
+    /// ([`ACCESS_TOKEN_SCOPES_INSUFFICIENT_MESSAGE`]).
+    ClientCredentialsScopes,
     /// The token names a user pool this emulator no longer holds, by the id of
     /// that pool: the resource the refusal reports is the pool itself.
     PoolGone(String),
@@ -1319,8 +1325,8 @@ pub enum TokenRejection {
 /// The message a self-service operation owes a presented `AccessToken` that
 /// authorizes it with nothing it can state about the token: a value it resolves
 /// to no access token of this service at all
-/// ([`TokenRejection::NotAnAccessToken`]), and a live access token whose scopes
-/// do not authorize this half of the API
+/// ([`TokenRejection::NotAnAccessToken`]), and a user's live access token whose
+/// scopes do not authorize this half of the API
 /// ([`TokenRejection::MissingRequiredScopes`]).
 ///
 /// Amazon Cognito words a refusal of the TOKEN with this one sentence and
@@ -1336,6 +1342,19 @@ pub enum TokenRejection {
 /// ([`ACCESS_TOKEN_EXPIRED_MESSAGE`]) and a token issued to a user that is no
 /// longer there ([`ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE`]).
 pub const INVALID_ACCESS_TOKEN_MESSAGE: &str = "Invalid Access Token";
+
+/// The message a self-service operation owes a live access token that a
+/// CLIENT-CREDENTIALS grant issued ([`TokenRejection::ClientCredentialsScopes`]).
+///
+/// Such a token IS an access token of this service — it states `token_use`
+/// `access` — and what it does not carry is a user and the scope these
+/// operations require, so the refusal reports the scopes rather than denying the
+/// value is an access token at all ([`INVALID_ACCESS_TOKEN_MESSAGE`], which is
+/// what every other refusal of the presented token carries). Fixed text: it
+/// names neither the scope the token lacks nor the ones it holds, so it carries
+/// no value from the request or from stored state.
+pub const ACCESS_TOKEN_SCOPES_INSUFFICIENT_MESSAGE: &str =
+    "Access Token does not have required scopes";
 
 /// The message a self-service operation owes an access token whose lifetime the
 /// clock is past ([`TokenRejection::Expired`]). Fixed text that names no value
@@ -1370,6 +1389,9 @@ impl TokenRejection {
             Self::Revoked => ACCESS_TOKEN_REVOKED_MESSAGE.to_string(),
             Self::Expired => ACCESS_TOKEN_EXPIRED_MESSAGE.to_string(),
             Self::MissingRequiredScopes => INVALID_ACCESS_TOKEN_MESSAGE.to_string(),
+            Self::ClientCredentialsScopes => {
+                ACCESS_TOKEN_SCOPES_INSUFFICIENT_MESSAGE.to_string()
+            }
             Self::PoolGone(user_pool_id) => user_pool_not_found_message(user_pool_id),
             Self::ClientGone(client_id) => app_client_not_found_message(client_id),
             Self::UserGone => USER_NOT_FOUND_MESSAGE.to_string(),

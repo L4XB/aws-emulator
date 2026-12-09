@@ -31,13 +31,16 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// An access token the pool issued is then checked against what it
     /// AUTHORIZES: each of these operations "must include the scope
     /// `aws.cognito.signin.user.admin`" (this service's model), so a live access
-    /// token whose scopes do not carry it — the machine-to-machine token of an
-    /// app client, whose scopes authorize resource servers, or a token a pre
-    /// token generation trigger suppressed the scope out of — authorizes none of
-    /// them ([`TokenRecord::authorizes_user_self_service`]). The caller is told
-    /// that the token does not authorize the call and nothing about the scopes it
-    /// carries ([`TokenRejection::MissingRequiredScopes`], which carries the
-    /// sentence every refusal of the token itself does).
+    /// token that does not carry it authorizes none of them
+    /// ([`TokenRecord::authorizes_user_self_service`]). WHICH refusal that earns
+    /// follows from what the token IS: a client-credentials token identifies an
+    /// app client and no user, and its scopes are a resource server's, so it is
+    /// refused as an access token whose scopes do not cover the call
+    /// ([`TokenRejection::ClientCredentialsScopes`]), while a user's own token
+    /// that a pre token generation trigger suppressed the scope out of is refused
+    /// as a token that does not authorize the call at all, with nothing said about
+    /// the scopes it carries ([`TokenRejection::MissingRequiredScopes`], which
+    /// carries the sentence every refusal of the token itself does).
     ///
     /// A PURE read: a token the clock has already expired is refused where it
     /// stands rather than swept, so asking changes nothing a later caller sees.
@@ -67,9 +70,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
         // A live access token still has to AUTHORIZE this half of the API: one
         // whose scopes do not include the self-service scope identifies no
-        // signed-in user here, whoever it was issued to.
+        // signed-in user here, whoever it was issued to — and a token a
+        // client-credentials grant issued was never issued to a user at all,
+        // which is the refusal that names its scopes.
         if !record.authorizes_user_self_service() {
-            return Err(TokenRejection::MissingRequiredScopes);
+            return Err(if record.kind == TokenKind::ClientCredentials {
+                TokenRejection::ClientCredentialsScopes
+            } else {
+                TokenRejection::MissingRequiredScopes
+            });
         }
         // The pool the token NAMES is resolved before the user it names: a token
         // is a self-contained credential whose issuer is one pool of this service

@@ -3,17 +3,20 @@
 //! What a permissions boundary's own `Deny` makes a simulated decision, end to end over the
 //! awsQuery wire — `SimulatePrincipalPolicy` and `SimulateCustomPolicy`.
 //!
-//! RULE: a request the permissions boundary in force WITHHELD — one its documents deny, and one
-//! they merely do not allow — is reported as `explicitDeny`, because "in both of these cases,
-//! the action is not allowed, regardless of the identity-based policy"
-//! (`PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`), so no Allow added to the
-//! identity-based policies can lift it; `implicitDeny` is what a MISSING Allow reads as. The
-//! boundary "sets the maximum permissions that the entity can have"
+//! RULE: the permissions boundary in force caps what the identity-based policies grant, and
+//! WHICH deny a request it withholds reads as follows what the boundary itself STATES about that
+//! request: one a statement of the boundary denies is reported as `explicitDeny`, and one the
+//! boundary merely never admits is reported as `implicitDeny` — what a MISSING Allow reads as,
+//! since the permission in effect is the intersection of the grant with the ceiling. Either way
+//! the boundary withheld the request, which is what
+//! `PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary` reports as `false`: "a value
+//! of false means that either the requested action is not allowed (implicitly denied) or that
+//! the action is explicitly denied by the permissions boundary. In both of these cases, the
+//! action is not allowed, regardless of the identity-based policy"
+//! (`PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary`). The boundary "sets the
+//! maximum permissions that the entity can have"
 //! (`SimulatePrincipalPolicy$PermissionsBoundaryPolicyInputList`) and is no grant itself, so a
-//! request only it allows is still no better than what the identity-based policies say — and
-//! one nothing allowed, that the boundary does not state either, is still the implicit deny.
-//! Either way the boundary withheld the request, which is what
-//! `PermissionsBoundaryDecisionDetail$AllowedByPermissionsBoundary` reports as `false`.
+//! request only it allows is still no better than what the identity-based policies say.
 //!
 //! The rows differ along what the rule generalises over: what the boundary says about the
 //! request (allows it, says nothing, denies it literally, denies a wildcard run of actions,
@@ -102,7 +105,7 @@ const CASES: &[Case] = &[
         boundary: ADMITS_ONE_ACTION,
         action: "iam:ListGroups",
         resource: None,
-        expected: EXPLICIT_DENY,
+        expected: IMPLICIT_DENY,
         allowed_by_boundary: "false",
     },
     Case {

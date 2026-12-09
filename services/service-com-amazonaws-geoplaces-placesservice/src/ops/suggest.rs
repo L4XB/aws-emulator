@@ -308,8 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         state.order_by_relevance(&mut candidates);
 
-        let features = input.additional_features.as_deref().unwrap_or_default();
-        let wants = |feature: &str| features.iter().any(|asked| asked == feature);
+        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
         // The query is tokenized ONCE for the whole response, not once per item,
         // and the language a suggestion's text is rendered in is resolved against
         // it: "a list of BCP 47 compliant language codes for the results to be
@@ -388,14 +387,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         categories: place.categories_modeled(),
                         food_types: place.food_types_modeled(),
                         business_chains: place.business_chains_modeled(),
-                        // An additional feature is reported only when the request
-                        // asks for it.
-                        access_points: wants(crate::state::FEATURE_ACCESS)
-                            .then(|| place.access_points_modeled())
-                            .flatten(),
-                        time_zone: wants(crate::state::FEATURE_TIME_ZONE)
-                            .then(|| place.time_zone_modeled())
-                            .flatten(),
+                        // An additional feature is reported only when the
+                        // request asks for it, which `RequestedFeatures` decides
+                        // for the whole service.
+                        access_points: features.access_points(place),
+                        time_zone: features.time_zone(place),
                         political_view: political_view.clone(),
                         address: Some(address),
                         ..SuggestPlaceResult::default()

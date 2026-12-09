@@ -253,8 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clamp(1, crate::state::MAX_RESULTS_CEILING) as usize;
         candidates.truncate(limit);
 
-        let features = input.additional_features.as_deref().unwrap_or_default();
-        let wants = |feature: &str| features.iter().any(|asked| asked == feature);
+        let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
         // "A list of BCP 47 compliant language codes for the results to be rendered
         // in. If there is no data for the result in the requested language, data
         // will be returned in the default language for the entry." A position names
@@ -292,14 +291,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     map_view: Some(place.map_view_modeled()),
                     categories: place.categories_modeled(),
                     food_types: place.food_types_modeled(),
-                    // An additional feature is reported only when the request asks
-                    // for it.
-                    access_points: wants(crate::state::FEATURE_ACCESS)
-                        .then(|| place.access_points_modeled())
-                        .flatten(),
-                    time_zone: wants(crate::state::FEATURE_TIME_ZONE)
-                        .then(|| place.time_zone_modeled())
-                        .flatten(),
+                    // An additional feature is reported only when the request
+                    // asks for it, which `RequestedFeatures` decides for the
+                    // whole service.
+                    access_points: features.access_points(place),
+                    time_zone: features.time_zone(place),
                     political_view: political_view.clone(),
                     ..ReverseGeocodeResultItem::default()
                 }

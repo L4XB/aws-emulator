@@ -226,6 +226,66 @@ pub const FEATURE_CONTACT: &str = "Contact";
 /// See [`FEATURE_ACCESS`].
 pub const FEATURE_TIME_ZONE: &str = "TimeZone";
 
+/// The `AdditionalFeatures` ONE request asked for.
+///
+/// `AdditionalFeatures` is modeled the same way wherever it appears, so every
+/// operation that declares it reports its gated members through here: which
+/// feature gates which member, and the rule that a gated member is reported only
+/// when the request asked for its feature, are decided once for the whole
+/// service rather than per handler.
+///
+/// The per-operation `*AdditionalFeature` enums differ only in which values they
+/// declare (`GetPlaceAdditionalFeature` carries `Contact`, say, while
+/// `GeocodeAdditionalFeature` does not), and a value an operation's own enum
+/// does not declare is already refused before a handler runs, so asking here
+/// about a feature an operation cannot be sent simply answers `false`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestedFeatures<'a> {
+    asked: &'a [String],
+}
+
+impl<'a> RequestedFeatures<'a> {
+    /// The features a request asked for; a request that named none asked for
+    /// none, so every gated member is left unreported.
+    pub fn new(asked: Option<&'a [String]>) -> Self {
+        Self {
+            asked: asked.unwrap_or_default(),
+        }
+    }
+
+    /// Did the request ask for `feature`? Private: the gated projections below
+    /// are the whole of this type's surface, so the gating decision cannot be
+    /// taken anywhere but here.
+    fn wants(&self, feature: &str) -> bool {
+        self.asked.iter().any(|asked| asked == feature)
+    }
+
+    /// `Contacts` of `place`, reported only when the request asked for
+    /// [`FEATURE_CONTACT`].
+    pub fn contacts(&self, place: &PlaceRecord) -> Option<Contacts> {
+        self.gate(FEATURE_CONTACT, || place.contacts_modeled())
+    }
+
+    /// `AccessPoints` of `place`, reported only when the request asked for
+    /// [`FEATURE_ACCESS`].
+    pub fn access_points(&self, place: &PlaceRecord) -> Option<Vec<AccessPoint>> {
+        self.gate(FEATURE_ACCESS, || place.access_points_modeled())
+    }
+
+    /// `TimeZone` of `place`, reported only when the request asked for
+    /// [`FEATURE_TIME_ZONE`].
+    pub fn time_zone(&self, place: &PlaceRecord) -> Option<TimeZone> {
+        self.gate(FEATURE_TIME_ZONE, || place.time_zone_modeled())
+    }
+
+    /// The gating itself: a member the request did not ask the feature for is
+    /// not reported, and one it did ask for is reported only where the place has
+    /// it, since a place that records none of it reports none.
+    fn gate<T>(&self, feature: &str, project: impl FnOnce() -> Option<T>) -> Option<T> {
+        self.wants(feature).then(project).flatten()
+    }
+}
+
 /// `SuggestResultItemType` values, from the model's enum of the same name: what
 /// one suggestion IS — a place the query names, or a query term to search with.
 pub const SUGGEST_ITEM_PLACE: &str = "Place";

@@ -8,14 +8,15 @@
 //! A reporting operation: the only writes it makes are the ones the CLOCK had already made
 //! due — the status transition a running job's move to its terminal status is, or a stopping
 //! job's move to `Stopped`, owed at its due instant even if nobody had called, so two reads
-//! inside one span answer alike. The job's own RUN belongs to the create that accepted it
-//! and is performed in a task of its own
-//! ([`crate::state::evaluation_run::run_when_accepted`]): the records of every dataset the
+//! inside one span answer alike. The job's own RUN belongs to the create that accepted it,
+//! which performs it BEFORE it answers ([`crate::state::evaluation_run::run_evaluation`]):
+//! the records of every dataset the
 //! job names, evaluated on the model its `inferenceConfig` names under the guardrail this
 //! account enforces, and saved under `outputDataConfig.s3Uri`. So this read answers the
-//! stored record at once, a client that reads a job in a terminal status finds the results
-//! under that prefix, and a job whose configuration could not be run reports the modelled
-//! `Failed` with its `failureMessages` rather than `Completed` with nothing saved. A run
+//! stored record at once — the FIRST read taken after the create reports the terminal status
+//! that run ended in and finds the results under that prefix, and a job whose configuration
+//! could not be run reports the modelled `Failed` with its `failureMessages` rather than
+//! `Completed` with nothing saved. A run
 //! that established nothing and gave itself back is taken here once the instant the job's
 //! completion was owed has passed ([`crate::state::EvaluationJobRecord::overdue_run`]), so
 //! no job is left owing its results for ever.
@@ -215,8 +216,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // due and answers the stored record, so it answers at once. The run an accepted job
         // owes — evaluating its configured datasets on the model its `inferenceConfig` names
         // and saving the results under its output prefix — belongs to the create that
-        // accepted the job and is performed in a task of its own
-        // (`crate::state::evaluation_run::run_when_accepted`). What is left for this read to
+        // accepted the job and is performed before that call answers
+        // (`crate::state::evaluation_run::run_evaluation`). What is left for this read to
         // take is a run that established nothing and gave itself back, and only once the
         // instant the job's completion was owed has passed
         // (`crate::state::EvaluationJobRecord::overdue_run`); it is collected while the store
@@ -234,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
                     .await;
             if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
-                job.record_run(outcome);
+                job.record_run(outcome, now);
             }
         }
 

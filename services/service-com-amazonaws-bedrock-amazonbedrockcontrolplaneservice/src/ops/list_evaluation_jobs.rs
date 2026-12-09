@@ -12,8 +12,8 @@
 //! ([`crate::state::EvaluationJobRecord::overdue_run`]) — so the status this listing reports
 //! for a job is the status a read of that one job reports at the same instant, and a job it
 //! reports in a terminal status has its results under its output prefix. The run of an
-//! accepted job itself belongs to the create that accepted it
-//! ([`crate::state::evaluation_run::run_when_accepted`]).
+//! accepted job itself belongs to the create that accepted it, which performs it before it
+//! answers ([`crate::state::evaluation_run::run_evaluation`]).
 //!
 //! ## Shape of an operation
 //!
@@ -239,7 +239,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The status each job holds NOW is what this listing reports and what `statusEquals`
         // filters on, so the transitions the clock has already made due are materialised
         // before either happens. The RUN of an accepted job belongs to the create that
-        // accepted it (`crate::state::evaluation_run::run_when_accepted`), so what a listing
+        // accepted it, which performs it before it answers
+        // (`crate::state::evaluation_run::run_evaluation`), so what a listing
         // takes is only a run that established nothing and gave itself back, and only once
         // the instant the job's completion was owed has passed
         // (`crate::state::EvaluationJobRecord::overdue_run`) — a listing reports what such a
@@ -256,7 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
                     .await;
             if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
-                job.record_run(outcome);
+                job.record_run(outcome, now);
             }
         }
 

@@ -323,8 +323,8 @@ impl EvaluationJobRecord {
     /// The run this job still owes, taken ONCE — or `None` when it owes none.
     ///
     /// The work was made due by the create that accepted the job: an accepted job RUNS,
-    /// whether or not anybody calls, so the create takes the run and performs it in a task
-    /// of its own ([`evaluation_run::run_when_accepted`]) and no later call takes it again —
+    /// whether or not anybody calls, so the create takes the run and performs it before it
+    /// answers ([`evaluation_run::run_evaluation`]) and no later call takes it again —
     /// which is what leaves what a client fetched out of the output location as it fetched
     /// it.
     ///
@@ -388,9 +388,8 @@ impl EvaluationJobRecord {
         self.due_run(now)
     }
 
-    /// Give a claimed run back, so a later call takes it again: what a run that could not be
-    /// STARTED leaves behind ([`evaluation_run::run_when_accepted`]), exactly as
-    /// [`evaluation_run::RunOutcome::Deferred`] is what one that established nothing leaves.
+    /// Give a claimed run back, so a later call takes it again: exactly what
+    /// [`evaluation_run::RunOutcome::Deferred`] is for a run that established nothing.
     pub fn defer_run(&mut self) {
         self.run_owed = true;
         self.run_claimed_at = None;
@@ -416,7 +415,18 @@ impl EvaluationJobRecord {
     /// decided, so no job reports `Completed` for a run that could not be performed. A run
     /// that established nothing at all leaves the job still owing it, so a later call takes
     /// it again rather than reporting a job that did nothing as having run.
-    pub fn record_run(&mut self, outcome: evaluation_run::RunOutcome) {
+    ///
+    /// WHEN the move happens is decided here too, and by the RUN rather than by a span: a
+    /// job's status reports its run, so once that run has been performed — `ended_at` is the
+    /// instant it ended — the terminal status it decided is the job's status from that
+    /// instant, because there is nothing left for the clock to wait for. That is what lets
+    /// the FIRST read taken after the call that performed the run report the job's terminal
+    /// status, with its results already saved, instead of a client paying one whole polling
+    /// interval for a span it cannot see. A job whose run has NOT been performed yet keeps
+    /// the span the clock owes it ([`EVALUATION_JOB_COMPLETE_AFTER`]), so a run that
+    /// established nothing leaves the lifecycle it had; and a job a caller has stopped in
+    /// the meantime is owed no completion at all, so this moves nothing for it.
+    pub fn record_run(&mut self, outcome: evaluation_run::RunOutcome, ended_at: SystemTime) {
         // The claim this writes back is settled, however it ended: what the record holds from
         // here on is an outcome, or a run owed again, rather than a claim being waited for.
         self.run_claimed_at = None;
@@ -435,14 +445,23 @@ impl EvaluationJobRecord {
             }
             evaluation_run::RunOutcome::Deferred => {
                 // Nothing was established, so the run is owed again and this record still
-                // holds no outcome for it: a later call takes it through the same claim.
+                // holds no outcome for it: a later call takes it through the same claim, and
+                // the completion the clock owes the job stays owed where it was.
                 self.run_owed = true;
                 self.run_recorded = false;
                 return;
             }
         }
-        if self.has_begun() && self.completed_due_at.is_none() {
+        // The run is OVER, so the status it decided is the job's from the instant it ended:
+        // a completion the clock was still owing is materialised here rather than waited
+        // for, which is what a read taken straight after the call that performed the run
+        // reports. A job whose completion is no longer owed — one a caller stopped — is left
+        // as it stands.
+        if self.has_begun() {
             self.status = self.terminal_status;
+            if self.completed_due_at.take().is_some() {
+                self.last_modified_at = ended_at;
+            }
         }
     }
 

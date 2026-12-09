@@ -18,17 +18,18 @@
 //! evaluation-job family is decided against it.
 //!
 //! Where that decision admits the pass, this mints one evaluation job in the store and
-//! answers its `jobArn`. The job is accepted and
-//! runs asynchronously, so it is stored `InProgress`, which is the only status this
-//! operation mints: the clock owes that non-terminal status its move to a terminal one after
-//! [`crate::state::EVALUATION_JOB_COMPLETE_AFTER`], materialised by the next call that
-//! reads the record. The accepted job also OWES ITS RUN from here — the records of every
+//! answers its `jobArn`. The accepted job OWES ITS RUN from here — the records of every
 //! dataset its `evaluationConfig` names, evaluated on the model its `inferenceConfig` names
-//! and saved under `outputDataConfig.s3Uri` ([`crate::state::evaluation_run`]) — which this
-//! call starts in a task of its own ([`crate::state::evaluation_run::run_when_accepted`]),
-//! not a later read of the job, so the terminal status the job reaches is the one its run
-//! ended in and the results are saved while it is still running. `GetEvaluationJob` reads
-//! the job back.
+//! and saved under `outputDataConfig.s3Uri` ([`crate::state::evaluation_run`]) — and this
+//! call PERFORMS that run before it answers, so by the time the 202 goes out the results are
+//! saved and the job carries the terminal status its run ended in
+//! ([`crate::state::EvaluationJobRecord::record_run`]): a job's status REPORTS its run, and
+//! once that run is over there is nothing left for the clock to wait for, so the FIRST
+//! `GetEvaluationJob` a client takes after this answer reports it instead of the client
+//! paying one whole polling interval for a span it cannot see. The non-terminal `InProgress`
+//! is still the only status this operation MINTS, and it is what a job whose run established
+//! nothing keeps until the clock settles it
+//! ([`crate::state::EVALUATION_JOB_COMPLETE_AFTER`]). `GetEvaluationJob` reads the job back.
 //!
 //! ## Shape of an operation
 //!
@@ -327,118 +328,156 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
+        // Everything this create WRITES is written under ONE guard, and that guard is given
+        // up again before the run below: the run makes in-process calls into the object
+        // store and the inference surface, and this service's store is never held across
+        // one. What the guard hands back is the RUN the accepted job owes.
+        let due = {
+            let mut store = state.lock();
 
-        // Every job a batch delete accepted and whose removal the clock has since made due
-        // is gone before this create reads the name index and the account's bound below:
-        // a removed job holds neither its name nor its place under that bound.
-        store.expire_deleted_evaluation_jobs(now);
+            // Every job a batch delete accepted and whose removal the clock has since made
+            // due is gone before this create reads the name index and the account's bound
+            // below: a removed job holds neither its name nor its place under that bound.
+            store.expire_deleted_evaluation_jobs(now);
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
-        let replayed = input
-            .client_request_token
-            .as_ref()
-            .and_then(|token| {
-                store
-                    .evaluation_job_create_tokens
-                    .get(&(region.clone(), token.clone()))
-            })
-            .cloned();
-        if let Some(minted) = replayed {
-            if let Some(job) = store.evaluation_job(&minted, now) {
-                return Ok(CreateEvaluationJobOutput {
-                    job_arn: job.arn.clone(),
-                });
+            // `@idempotencyToken`: a replay answers with what the first request minted.
+            let replayed = input
+                .client_request_token
+                .as_ref()
+                .and_then(|token| {
+                    store
+                        .evaluation_job_create_tokens
+                        .get(&(region.clone(), token.clone()))
+                })
+                .cloned();
+            if let Some(minted) = replayed {
+                if let Some(job) = store.evaluation_job(&minted, now) {
+                    return Ok(CreateEvaluationJobOutput {
+                        job_arn: job.arn.clone(),
+                    });
+                }
             }
-        }
 
-        // "Names must unique with your Amazon Web Services account, and your account's
-        // Amazon Web Services region"
-        // (`smithy_query(query="doc",shape="CreateEvaluationJobRequest",member="jobName")`),
-        // so a create reusing a stored job's name in the same region conflicts.
-        let name_key = (region.clone(), input.job_name.clone());
-        if store.evaluation_job_names.contains_key(&name_key) {
-            return Err(CreateEvaluationJobErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(format!(
-                        "an evaluation job named {} already exists in this account in {region}",
-                        input.job_name
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The account's evaluation job bound. Enforcing it here is also what bounds this
-        // part of the store: without a server-side cap a caller could grow it with nothing
-        // but fresh job names.
-        if store.evaluation_jobs.len() >= crate::state::MAX_EVALUATION_JOBS_PER_ACCOUNT {
-            return Err(
-                CreateEvaluationJobErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
+            // "Names must unique with your Amazon Web Services account, and your account's
+            // Amazon Web Services region"
+            // (`smithy_query(query="doc",shape="CreateEvaluationJobRequest",member="jobName")`),
+            // so a create reusing a stored job's name in the same region conflicts.
+            let name_key = (region.clone(), input.job_name.clone());
+            if store.evaluation_job_names.contains_key(&name_key) {
+                return Err(CreateEvaluationJobErrorModeled::ConflictException(
+                    ConflictException {
                         message: Some(format!(
-                            "this account already holds the maximum of {} evaluation jobs; \
-                             request a quota increase",
-                            crate::state::MAX_EVALUATION_JOBS_PER_ACCOUNT
+                            "an evaluation job named {} already exists in this account in \
+                             {region}",
+                            input.job_name
                         )),
                     },
                 )
-                .into(),
-            );
-        }
+                .into());
+            }
 
-        let job = crate::state::EvaluationJobRecord {
-            arn: arn.clone(),
-            name: input.job_name,
-            region: region.clone(),
-            description: input.job_description,
-            role_arn: input.role_arn,
-            customer_encryption_key_id: input.customer_encryption_key_id,
-            application_type: input.application_type,
-            job_type: crate::state::evaluation_job_type_of(&input.evaluation_config),
-            evaluation_config: input.evaluation_config,
-            inference_config: input.inference_config,
-            output_data_config: input.output_data_config,
-            tags: input.job_tags.unwrap_or_default(),
-            // The evaluation runs after this call returns, so the job is reported running
-            // from here onwards, and the clock owes it its move to the terminal status the
-            // run ends in.
-            status: crate::state::EVALUATION_JOB_STATUS_IN_PROGRESS,
-            // The RUN itself is owed from here too: an accepted job evaluates its configured
-            // datasets on the model its `inferenceConfig` names and saves the results under
-            // `outputDataConfig.s3Uri`, which this create starts in a task of its own
-            // (`crate::state::evaluation_run::run_when_accepted`). Until it has been
-            // performed the job ends in the status a run that was performed leads to; a run
-            // that cannot be performed replaces that with the modelled failure.
-            run_owed: true,
-            // Nothing has written back what that run established yet, and until something
-            // has, the work stays owed however the claim this create takes is lost.
-            run_recorded: false,
-            // No call has claimed that run yet; this create claims it below.
-            run_claimed_at: None,
-            terminal_status: crate::state::EVALUATION_JOB_STATUS_COMPLETED,
-            failure_messages: Vec::new(),
-            completed_due_at: Some(now + crate::state::EVALUATION_JOB_COMPLETE_AFTER),
-            // Nothing has asked for a stop yet, so the clock owes this job no transition.
-            stopped_due_at: None,
-            // And nothing has asked for its deletion, so it is owed no removal either.
-            deleted_due_at: None,
-            created_at: now,
-            last_modified_at: now,
+            // The account's evaluation job bound. Enforcing it here is also what bounds this
+            // part of the store: without a server-side cap a caller could grow it with
+            // nothing but fresh job names.
+            if store.evaluation_jobs.len() >= crate::state::MAX_EVALUATION_JOBS_PER_ACCOUNT {
+                return Err(
+                    CreateEvaluationJobErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(format!(
+                                "this account already holds the maximum of {} evaluation \
+                                 jobs; request a quota increase",
+                                crate::state::MAX_EVALUATION_JOBS_PER_ACCOUNT
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            let job = crate::state::EvaluationJobRecord {
+                arn: arn.clone(),
+                name: input.job_name,
+                region: region.clone(),
+                description: input.job_description,
+                role_arn: input.role_arn,
+                customer_encryption_key_id: input.customer_encryption_key_id,
+                application_type: input.application_type,
+                job_type: crate::state::evaluation_job_type_of(&input.evaluation_config),
+                evaluation_config: input.evaluation_config,
+                inference_config: input.inference_config,
+                output_data_config: input.output_data_config,
+                tags: input.job_tags.unwrap_or_default(),
+                // The job is STORED running, which is the only status this operation mints:
+                // the run below is what decides the terminal status it ends in, and the
+                // clock owes it that move only for as long as that run has not been
+                // performed.
+                status: crate::state::EVALUATION_JOB_STATUS_IN_PROGRESS,
+                // The RUN itself is owed from here: an accepted job evaluates its configured
+                // datasets on the model its `inferenceConfig` names and saves the results
+                // under `outputDataConfig.s3Uri`, which this create performs below
+                // (`crate::state::evaluation_run::run_evaluation`). Until it has been
+                // performed the job ends in the status a run that was performed leads to; a
+                // run that cannot be performed replaces that with the modelled failure.
+                run_owed: true,
+                // Nothing has written back what that run established yet, and until
+                // something has, the work stays owed however the claim this create takes is
+                // lost.
+                run_recorded: false,
+                // No call has claimed that run yet; this create claims it below.
+                run_claimed_at: None,
+                terminal_status: crate::state::EVALUATION_JOB_STATUS_COMPLETED,
+                failure_messages: Vec::new(),
+                completed_due_at: Some(now + crate::state::EVALUATION_JOB_COMPLETE_AFTER),
+                // Nothing has asked for a stop yet, so the clock owes this job no
+                // transition.
+                stopped_due_at: None,
+                // And nothing has asked for its deletion, so it is owed no removal either.
+                deleted_due_at: None,
+                created_at: now,
+                last_modified_at: now,
+            };
+
+            store.evaluation_job_names.insert(name_key, arn.clone());
+            if let Some(token) = input.client_request_token {
+                store
+                    .evaluation_job_create_tokens
+                    .insert((region, token), arn.clone());
+            }
+            store.evaluation_jobs.insert(arn.clone(), job);
+
+            // The RUN this create accepted, taken ONCE off the record so no other call
+            // performs the same run; a run that establishes nothing gives itself back for a
+            // later call to take.
+            store
+                .evaluation_jobs
+                .get_mut(&arn)
+                .and_then(|job| job.due_run(now))
         };
 
-        store.evaluation_job_names.insert(name_key, arn.clone());
-        if let Some(token) = input.client_request_token {
-            store
-                .evaluation_job_create_tokens
-                .insert((region, token), arn.clone());
+        // The run is performed HERE, before this call answers: the records of every dataset
+        // the job names, evaluated on the model its `inferenceConfig` names and saved under
+        // `outputDataConfig.s3Uri`. So the results are saved and the job carries the terminal
+        // status its run ended in by the time the 202 goes out
+        // (`crate::state::EvaluationJobRecord::record_run`) — nothing is left for the clock
+        // to wait for, which is what the FIRST `GetEvaluationJob` a client takes after this
+        // answer reports.
+        if let Some(due) = due {
+            let outcome =
+                crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
+                    .await;
+            // The instant the run ENDED, which is the instant the status it decided is the
+            // job's from.
+            let ended_at = ::std::time::SystemTime::now();
+            if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
+                job.record_run(outcome, ended_at);
+            }
         }
-        store.evaluation_jobs.insert(arn.clone(), job);
 
         // Read the response back out of the STORED record, so what the caller is told is
         // exactly what a later GetEvaluationJob will find. A store that does not hold it is
         // reported as a server error rather than panicked on, so no request can take the
         // process down.
+        let mut store = state.lock();
         let Some(stored) = store.evaluation_job(&arn, now) else {
             return Err(CreateEvaluationJobErrorModeled::InternalServerException(
                 InternalServerException {
@@ -448,28 +487,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let job_arn = stored.arn.clone();
-        // The RUN this create accepted, taken off the record here and performed in a task of
-        // its own: an accepted job evaluates the records of every dataset its configuration
-        // names on the model its `inferenceConfig` names and saves the results under
-        // `outputDataConfig.s3Uri`, which happens after this call answers its 202 rather
-        // than inside a later read of the job
-        // (`crate::state::evaluation_run::run_when_accepted`). Taken ONCE, so no other call
-        // performs the same run; a run that establishes nothing gives itself back for a
-        // later call to take.
-        let due = store
-            .evaluation_jobs
-            .get_mut(&arn)
-            .and_then(|job| job.due_run(now));
-        // Given up before the run is started: the task takes the same lock to write back
-        // what it established.
-        drop(store);
-        if let Some(due) = due {
-            crate::state::evaluation_run::run_when_accepted(
-                ::std::sync::Arc::clone(&self.engine),
-                ctx.callback().clone(),
-                due,
-            );
-        }
 
         Ok(CreateEvaluationJobOutput { job_arn })
     }

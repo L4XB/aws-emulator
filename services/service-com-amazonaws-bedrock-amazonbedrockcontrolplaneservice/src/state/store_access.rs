@@ -596,7 +596,7 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// status the job's RUN ended in — so a listing takes the runs its jobs are still owed
     /// exactly as a read of one job takes that job's, and the two cannot report different
     /// statuses for one job. The run of an accepted job belongs to the create that accepted
-    /// it ([`evaluation_run::run_when_accepted`]), so what is taken here is only a run that
+    /// it, which performs it before it answers, so what is taken here is only a run that
     /// established nothing and gave itself back. Jobs of another region are another
     /// account-region's resources and are not listed, so their runs are not taken here
     /// either.

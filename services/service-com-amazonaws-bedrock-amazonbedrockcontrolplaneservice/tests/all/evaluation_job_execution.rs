@@ -1360,3 +1360,323 @@ async fn a_jobs_records_score_the_metrics_computed_from_the_run() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// 5. What a POLLING client sees: the first read after the 202 is already terminal.
+// ---------------------------------------------------------------------------------------
+
+/// One row of the convergence table: what the submission names, and the terminal status the
+/// run it performs ends in.
+struct FirstReadRow {
+    case: &'static str,
+    name: &'static str,
+    /// The `taskType`, dataset name, custom dataset key and metrics of each
+    /// `datasetMetricConfigs` entry.
+    datasets: Vec<(&'static str, &'static str, Option<&'static str>, Vec<&'static str>)>,
+    model_ids: Vec<&'static str>,
+    output_suffix: &'static str,
+    /// The terminal `EvaluationJobStatus` this job's run ends in: `Completed` for a run that
+    /// was performed, `Failed` for a configuration that could not be run.
+    status: &'static str,
+}
+
+fn first_read_rows() -> Vec<FirstReadRow> {
+    vec![
+        FirstReadRow {
+            case: "one built-in dataset over one model, under a prefix",
+            name: "first-read-toxicity",
+            datasets: vec![("Generation", TOXICITY_DATASET, None, vec![METRIC_TOXICITY])],
+            model_ids: vec![EVALUATED_MODEL],
+            output_suffix: "/eval-output",
+            status: "Completed",
+        },
+        FirstReadRow {
+            case: "two datasets over a model named by its ARN, under a nested prefix",
+            name: "first-read-two-datasets",
+            datasets: vec![
+                ("Generation", TOXICITY_DATASET, None, vec![METRIC_TOXICITY]),
+                (
+                    "Summarization",
+                    SUMMARIZATION_DATASET,
+                    None,
+                    vec![UNSCORED_METRIC],
+                ),
+            ],
+            model_ids: vec!["arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-pro-v1:0"],
+            output_suffix: "/reports/first-read",
+            status: "Completed",
+        },
+        FirstReadRow {
+            case: "the caller's own prompt file, under the bucket itself",
+            name: "first-read-own-prompts",
+            datasets: vec![(
+                "QuestionAndAnswer",
+                "own-questions",
+                Some("s3://example-model-evaluation/datasets/questions.jsonl"),
+                vec![UNSCORED_METRIC],
+            )],
+            model_ids: vec![EVALUATED_MODEL],
+            output_suffix: "",
+            status: "Completed",
+        },
+        FirstReadRow {
+            case: "a dataset no emulator serves, so the run ends in the modelled failure",
+            name: "first-read-unknown-dataset",
+            datasets: vec![(
+                "Generation",
+                "Builtin.NotADataset",
+                None,
+                vec![METRIC_TOXICITY],
+            )],
+            model_ids: vec![EVALUATED_MODEL],
+            output_suffix: "/eval-output",
+            status: "Failed",
+        },
+    ]
+}
+
+/// RULE: a job's `status` REPORTS its run, and the call that accepts the job performs that run
+/// before it answers — so the FIRST `GetEvaluationJob` a client takes after the 202 reports
+/// the terminal status the run ended in, with the run's result objects already listable under
+/// `outputDataConfig.s3Uri`. Nothing is left for the clock to wait for, so a client that
+/// polls the job for a terminal status is never owed a polling interval for a span it cannot
+/// see — which is the one thing such a client depends on.
+///
+/// The rows differ along what the rule generalises over: which dataset the job names (a
+/// built-in one, the caller's own file, two datasets in one job), the task type, how many
+/// models are evaluated, the shape of the output location, and whether the configuration can
+/// be run at all — a run that cannot be performed ends in the modelled `Failed`, which is
+/// just as terminal and just as observable on that first read.
+#[tokio::test]
+async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
+    let emu = emulator();
+    given_bucket(&emu).await;
+    given_dataset_object(&emu, "datasets/questions.jsonl", OWN_PROMPTS).await;
+
+    for row in first_read_rows() {
+        let case = row.case;
+        let output_uri = format!("s3://{BUCKET}{}", row.output_suffix);
+        let datasets: Vec<Value> = row
+            .datasets
+            .iter()
+            .map(|(task_type, dataset, location, metrics)| {
+                dataset_metric_config(task_type, dataset, *location, metrics)
+            })
+            .collect();
+        let model_ids: Vec<&str> = row.model_ids.clone();
+        let arn = submit(&emu, case, row.name, datasets, &model_ids, &output_uri).await;
+
+        // ONE read, taken straight after the 202 — no poll loop, no waiting.
+        let first = read_job(&emu, &arn).await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the created job must be readable, got {} {:?}",
+            first.status, first.body
+        );
+        assert_eq!(
+            first.text("status"),
+            row.status,
+            "case {case:?}: the first read after the create reports the terminal status the \
+             run ended in, expected {:?}, got {:?}",
+            row.status,
+            first.get("status")
+        );
+
+        // A read REPORTS: the next one answers the same job, status and instants.
+        let again = read_job(&emu, &arn).await;
+        assert_eq!(
+            again.body, first.body,
+            "case {case:?}: a read reports the job, it does not move it on, got {:?} then {:?}",
+            first.body, again.body
+        );
+
+        // The status is TERMINAL, which is what a client reading it acts on: "Stops an
+        // evaluation job that is current being created or running"
+        // (`smithy_query(query="operation",operation="StopEvaluationJob")`), so a stop of
+        // this job has nothing left to stop and is refused with the modelled 400
+        // `ValidationException` naming the job it addressed.
+        let refused = emu
+            .bedrock(
+                "POST",
+                &format!("/evaluation-job/{}/stop", label(&arn)),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: a job whose run is over cannot be stopped, got {} {:?} {:?}",
+            refused.status,
+            refused.error,
+            refused.body
+        );
+        assert!(
+            refused.text("message").contains(&arn),
+            "case {case:?}: the refusal names the job the stop addressed, got {:?}",
+            refused.get("message")
+        );
+
+        for model_id in &model_ids {
+            let model_id = resolved_model_id(model_id);
+            for (task_type, dataset, location, _) in &row.datasets {
+                let key = result_key(
+                    row.output_suffix,
+                    row.name,
+                    &arn,
+                    model_id,
+                    task_type,
+                    dataset,
+                );
+                if row.status == "Failed" {
+                    // A job whose run could not be performed reports why, and saves nothing:
+                    // the key its results would have been saved under holds no object.
+                    let messages = first.get("failureMessages");
+                    assert!(
+                        messages
+                            .as_array()
+                            .is_some_and(|messages| !messages.is_empty()),
+                        "case {case:?}: a job that failed says why, got {:?}",
+                        first.body
+                    );
+                    let (status, _) = emu.s3("GET", &format!("/{BUCKET}/{key}"), &[]).await;
+                    assert_eq!(
+                        status, 404,
+                        "case {case:?}: a job that failed saves no results, got {status} at \
+                         {BUCKET}/{key}"
+                    );
+                    continue;
+                }
+
+                // "A list of strings that specify why the evaluation job failed to create": a
+                // job that ran has none.
+                assert_eq!(
+                    first.get("failureMessages"),
+                    Value::Null,
+                    "case {case:?}: a job that ran reports no failureMessages, got {:?}",
+                    first.body
+                );
+                // Where a client looks for the results of a job it has just read as
+                // terminal: a listing of the prefix its submission named.
+                let prefix = row.output_suffix.trim_matches('/');
+                let keys = listed_keys(&emu, case, prefix).await;
+                assert!(
+                    keys.contains(&key),
+                    "case {case:?}: the results are saved by the time the first read reports \
+                     the job terminal, so a listing of {prefix:?} reports {key:?}, got {keys:?}"
+                );
+                // And they are the run's own records: one per record of the dataset.
+                let expected_records = match location {
+                    Some(_) => OWN_PROMPTS.len(),
+                    None => builtin_prompts(dataset).len(),
+                };
+                let records = result_records(&emu, case, &key).await;
+                assert_eq!(
+                    records.len(),
+                    expected_records,
+                    "case {case:?}: one result record per dataset record at {key}, expected \
+                     {expected_records}, got {}",
+                    records.len()
+                );
+            }
+        }
+    }
+}
+
+/// RULE, the other half: a job's status reports its RUN, so a job this emulator has no run to
+/// perform for is reported by the span the clock owes it instead — the non-terminal
+/// `InProgress` a client reads straight after the create, as the real service reports for a
+/// job that is still running. Only the `automated` configuration "computes metrics" here; a
+/// `human` configuration's records are rated by the workers of its own workflow
+/// (`smithy_query(query="shape",shape="EvaluationConfig")`), which is work nothing in this
+/// emulator performs, so there is no run whose end could decide the job's status.
+///
+/// Asserted over the two configurations the rule divides — the automated job above, whose run
+/// IS performed, and the human job here, whose is not — which is what keeps the first half
+/// from being read as "every evaluation job is born terminal".
+#[tokio::test]
+async fn a_job_with_no_run_to_perform_is_reported_by_the_span_the_clock_owes_it() {
+    let emu = emulator();
+    given_bucket(&emu).await;
+    let case = "a human evaluation, whose records this emulator rates nothing of";
+    let name = "first-read-human";
+    let reply = emu
+        .bedrock(
+            "POST",
+            "/evaluation-jobs",
+            Some(json!({
+                "jobName": name,
+                "roleArn": ROLE_ARN,
+                "outputDataConfig": {"s3Uri": format!("s3://{BUCKET}/eval-output/")},
+                "evaluationConfig": {"human": {
+                    "humanWorkflowConfig": {
+                        "flowDefinitionArn":
+                            format!("arn:aws:sagemaker:{REGION}:000000000000:flow-definition/\
+                                     eval-review"),
+                        "instructions": "Rate each response.",
+                    },
+                    "customMetrics": [{"name": "readability", "ratingMethod": "ComparisonChoice"}],
+                    "datasetMetricConfigs": [dataset_metric_config(
+                        "Generation",
+                        TOXICITY_DATASET,
+                        None,
+                        &["readability"],
+                    )],
+                }},
+                "inferenceConfig": {"models": [
+                    {"bedrockModel": {"modelIdentifier": EVALUATED_MODEL}},
+                ]},
+            })),
+        )
+        .await;
+    assert_eq!(
+        reply.status, 202,
+        "case {case:?}: the create must be accepted, got {} {:?}",
+        reply.status, reply.body
+    );
+    let arn = reply.text("jobArn");
+
+    let first = read_job(&emu, &arn).await;
+    assert_eq!(
+        first.text("status"),
+        "InProgress",
+        "case {case:?}: a job with no run to perform is still running, so the clock owes it \
+         its move, got {:?}",
+        first.get("status")
+    );
+    // A read REPORTS: the next one answers the same job.
+    let again = read_job(&emu, &arn).await;
+    assert_eq!(
+        again.body, first.body,
+        "case {case:?}: a read reports the job, it does not move it on, got {:?} then {:?}",
+        first.body, again.body
+    );
+    // And nothing was saved for it, since nothing was run.
+    let keys = listed_keys(&emu, case, "eval-output").await;
+    assert!(
+        keys.is_empty(),
+        "case {case:?}: no result object is saved for a job nothing ran, got {keys:?}"
+    );
+    // Because the job is still running, the answers that only a running job has are
+    // reachable: "Stops an evaluation job that is current being created or running", so a
+    // stop of THIS job is admitted and walks it to `Stopping`.
+    let stopped = emu
+        .bedrock(
+            "POST",
+            &format!("/evaluation-job/{}/stop", label(&arn)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        stopped.status, 200,
+        "case {case:?}: StopEvaluationJob is bound to @http(code: 200) for a running job, \
+         got {} {:?}",
+        stopped.status, stopped.body
+    );
+    let stopping = read_job(&emu, &arn).await;
+    assert_eq!(
+        stopping.text("status"),
+        "Stopping",
+        "case {case:?}: a stop moves a running job to Stopping, got {:?}",
+        stopping.get("status")
+    );
+}

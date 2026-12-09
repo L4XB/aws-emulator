@@ -11,23 +11,23 @@
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown" —
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean the
-//! model gives no `@default` and no value of its own, so CloudFront reads it off the section the
-//! request states and answers the submitting call with it — the create's 201 body and the
-//! update's 200 body. The
-//! RECORD those calls leave behind is held with that same boolean, whatever its
-//! `QueryArgProfiles` map: a configuration whose section maps three query arguments, one, or
-//! none at all (an empty wrapper, no wrapper at all) is held with the boolean it submitted, so
-//! every reader of the record reports it — `GetFieldLevelEncryption`,
-//! `GetFieldLevelEncryptionConfig` and the `FieldLevelEncryptionSummary` a listing carries —
-//! which is what leaves a
-//! configuration able to hold back a request naming a profile at all.
+//! model gives no `@default`, and it states the configuration's ONE posture towards a request
+//! CloudFront has no profile to encrypt the fields of — the posture its
+//! `ContentTypeProfileConfig` states, and not forwarding where the configuration states no
+//! content type section at all. The submitting call answers that posture (the create's 201 body
+//! and the update's 200 body) and the RECORD those calls leave behind is HELD with it, whatever
+//! the query argument section's own flag submitted and whatever its `QueryArgProfiles` map: a
+//! configuration whose section maps three query arguments, one, or none at all (an empty
+//! wrapper, no wrapper at all) is held with the same posture, so every reader of the record
+//! reports it — `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and the
+//! `FieldLevelEncryptionSummary` a listing carries — which is what leaves a configuration able
+//! to hold back a request naming a profile at all.
 //!
-//! WHAT the rows span is what the rule must ignore: how many query
+//! WHAT the rows span is what the rule generalises over and what it must ignore: whether a
+//! `ContentTypeProfileConfig` is stated beside the query argument section and how its own flag
+//! is set — the posture, read back as submitted under every row — crossed with how many query
 //! arguments the stated section maps (none, one, two, three), whether it states its
-//! `QueryArgProfiles` wrapper at all, both settings of the submitted flag, and \u2014 the dimension
-//! that shows the posture is a property of the query argument section ALONE \u2014 whether a
-//! `ContentTypeProfileConfig` is stated beside it and how its own flag is set, which is read
-//! back as submitted under every row.
+//! `QueryArgProfiles` wrapper at all, and both settings of the flag submitted for it.
 //!
 //! Each row is asserted on the create's answer, on both readers, on the listing's summary, on
 //! the answer of an update that submits the same document again and on the reader after it; the
@@ -165,11 +165,14 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// `ForwardWhenContentTypeIsUnknown` every projection reports for `row`: the one a stated
-/// section submitted, or the documented default of that member — "If false (the default), an
-/// error is returned if the content type is unknown"
+/// `ForwardWhenContentTypeIsUnknown` every projection reports for `row` — which is also the
+/// POSTURE the row's configuration is held under: the one a stated section submitted, or the
+/// documented default of that member — "If false (the default), an error is returned when the
+/// content type is unknown"
 /// (`smithy_query(query="doc",shape="ContentTypeProfileConfig",member="ForwardWhenContentTypeIsUnknown")`)
 /// — which is what the section the service supplies for a row that states none carries.
+///
+/// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn content_type_forwarding(row: &Row) -> bool {
     row.content_type.unwrap_or(false)
 }
@@ -294,8 +297,8 @@ fn assert_posture(node: &Node, row: &Row, context: &str, expected: bool, raw: &s
     );
 }
 
-/// Create `document` for `row`, assert the create answers with the posture it SUBMITTED, and
-/// report the minted id beside the version token the create handed back.
+/// Create `document` for `row`, assert the create answers the posture its configuration states,
+/// and report the minted id beside the version token the create handed back.
 async fn created(
     router: &MultiServiceRouter,
     row: &Row,
@@ -333,9 +336,9 @@ async fn created(
 }
 
 /// Assert that every READER of the configuration `id` reports the posture the record is held
-/// with — the one the request `declared`, whatever its section maps — at the version token
-/// `etag`: the resource read, the configuration-document read and the summary the listing
-/// carries.
+/// with — the one its content type section states, whatever its query argument section submitted
+/// or maps — at the version token `etag`: the resource read, the configuration-document read and
+/// the summary the listing carries.
 async fn assert_every_reader(
     router: &MultiServiceRouter,
     id: &str,
@@ -402,9 +405,9 @@ async fn assert_every_reader(
     );
 }
 
-/// RULE: the create answers with the posture its request declared, and every reader of the
-/// record reports the posture that record is held with — the declared one, whatever the section
-/// maps.
+/// RULE: the create answers the posture its configuration states, and every reader of the
+/// record reports the posture that record is held with — whatever the query argument section
+/// submitted or maps.
 #[tokio::test]
 async fn every_reader_reports_the_posture_the_record_is_held_with() {
     let router: MultiServiceRouter = emulator();
@@ -412,8 +415,9 @@ async fn every_reader_reports_the_posture_the_record_is_held_with() {
 
     for (index, row) in ROWS.iter().enumerate() {
         let document = config(row, &format!("fle-held-{index}"), &profile, row.declared);
-        let (id, etag) = created(&router, row, &document, row.declared).await;
-        assert_every_reader(&router, &id, row, row.declared, &etag).await;
+        let posture = content_type_forwarding(row);
+        let (id, etag) = created(&router, row, &document, posture).await;
+        assert_every_reader(&router, &id, row, posture, &etag).await;
     }
 }
 
@@ -428,7 +432,8 @@ async fn an_update_answers_its_own_posture_and_the_round_trip_converges() {
     for (index, row) in ROWS.iter().enumerate() {
         let reference = format!("fle-held-update-{index}");
         let document = config(row, &reference, &profile, row.declared);
-        let (id, etag) = created(&router, row, &document, row.declared).await;
+        let posture = content_type_forwarding(row);
+        let (id, etag) = created(&router, row, &document, posture).await;
 
         // The same document again: the update answers the posture it submitted, and the record
         // is held under the one rule the create's write follows.
@@ -442,7 +447,7 @@ async fn an_update_answers_its_own_posture_and_the_round_trip_converges() {
             configuration(&updated, row.case, "UpdateFieldLevelEncryptionConfig"),
             row,
             "UpdateFieldLevelEncryptionConfig",
-            row.declared,
+            posture,
             &updated.raw,
         );
         let version = updated.header("etag").to_string();
@@ -451,11 +456,11 @@ async fn an_update_answers_its_own_posture_and_the_round_trip_converges() {
             "case {:?}: the update must mint a fresh version token, got {version:?} in {}",
             row.case, updated.raw
         );
-        assert_every_reader(&router, &id, row, row.declared, &version).await;
+        assert_every_reader(&router, &id, row, posture, &version).await;
 
         // The document the READER reported, submitted straight back: it carries the posture the
         // record holds, so the record keeps it and the readers report it unchanged.
-        let reported = row.declared;
+        let reported = posture;
         let back = config(row, &reference, &profile, reported);
         let again = update_config(&router, &id, &back.xml(), Some(&version)).await;
         assert_eq!(
@@ -490,8 +495,8 @@ async fn the_held_posture_is_gone_once_the_configuration_is_deleted() {
             &profile,
             row.declared,
         );
-        let (id, etag) = created(&router, row, &document, row.declared).await;
-        assert_every_reader(&router, &id, row, row.declared, &etag).await;
+        let (id, etag) = created(&router, row, &document, content_type_forwarding(row)).await;
+        assert_every_reader(&router, &id, row, content_type_forwarding(row), &etag).await;
 
         let deleted = delete_config(&router, &id, Some(&etag)).await;
         assert_eq!(

@@ -6,21 +6,20 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is "Flag to set if you
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean read off
-//! the section the request states: the submitted boolean is answered verbatim by the call that
-//! submitted it, whatever spelling the document used, and the RECORD behind it carries that
-//! same boolean — so every reader reads back what was submitted. A
-//! configuration that states no section at all
-//! carries the mapping the service supplies, which maps nothing and so forwards every request
-//! whose named profile it cannot resolve — the sibling mapping the service supplies is not
-//! empty (it covers the one content type field-level encryption reads fields out of), so
-//! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is `false` on it.
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` boolean that
+//! states the configuration's ONE posture towards a request CloudFront cannot resolve a profile
+//! for: the posture the configuration's content type section states is answered by the call that
+//! submitted the document, whatever spelling the document used, and the RECORD behind it carries
+//! that same posture — so every reader reads it back. The section's MAPPINGS are read off the
+//! document as submitted, and a configuration that states no query argument section at all
+//! carries the mapping the service supplies, which maps nothing.
 //!
-//! WHAT the rows span is the SPELLING of the request document, which is no part of the value:
-//! the payload element with and without this API's XML namespace, with and without an XML
-//! prolog in front of it, with the optional `Comment` left out and stated, and with the
-//! section's own `QueryArgProfiles` wrapper stated and left out — each under BOTH settings of
-//! the flag, and once with no section at all. A deserializer that loses a section for one of
+//! WHAT the rows span is the SPELLING of the request document, which is no part of the values
+//! it submits: the payload element with and without this API's XML namespace, with and without
+//! an XML prolog in front of it, with the optional `Comment` left out and stated, and with the
+//! section's own `QueryArgProfiles` wrapper stated and left out — each under both settings of
+//! the submitted flag, both settings of the content type section's flag (the posture), and once
+//! with no query argument section at all. A deserializer that loses a section for one of
 //! those spellings answers the supplied mapping instead of the submitted one, which is exactly
 //! what this suite catches: the mapping it reports is asserted beside the flag, so a lost
 //! section shows up in both.
@@ -85,15 +84,19 @@ const PLAIN: Spelling = Spelling {
     indented: false,
 };
 
-/// One row: how the document is spelled, and the flag it submits — `None` for a document that
-/// states no `QueryArgProfileConfig` at all, which the service supplies the mapping for.
+/// One row: how the document is spelled, the flag its query argument section submits — `None`
+/// for a document that states no `QueryArgProfileConfig` at all, which the service supplies the
+/// mapping for — and the posture its content type section states.
 struct Row {
     case: &'static str,
     spelling: Spelling,
     submitted: Option<bool>,
-    /// The flag the CREATE has to answer: the submitted one, or the supplied section's for a
-    /// document that states no section. Spelled out row by row rather than derived from
-    /// `submitted`, so a changed rule fails this suite.
+    /// `ForwardWhenContentTypeIsUnknown` of the content type section every row states: the
+    /// configuration's posture.
+    forwards: bool,
+    /// The flag the CREATE has to answer: the posture, whatever the query argument section
+    /// submitted. Spelled out row by row rather than derived from `forwards`, so a changed rule
+    /// fails this suite.
     expected: bool,
     /// The flag the configuration READER has to answer: the one the record carries, which is
     /// the one the create answered. Spelled out row by row
@@ -103,43 +106,50 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "the namespaced payload element, the flag OFF, the wrapper stated",
+        case: "the namespaced payload element, the flag OFF under a fail-open content type \
+               section, the wrapper stated",
         spelling: PLAIN,
         submitted: Some(false),
-        expected: false,
-        read_back: false,
+        forwards: true,
+        expected: true,
+        read_back: true,
     },
     Row {
-        case: "the same document under an XML prolog, the flag OFF",
+        case: "the same document under an XML prolog, the flag OFF under a fail-closed content \
+               type section",
         spelling: Spelling {
             prolog: true,
             ..PLAIN
         },
         submitted: Some(false),
+        forwards: false,
         expected: false,
         read_back: false,
     },
     Row {
-        case: "an XML prolog and a comment, the flag ON",
+        case: "an XML prolog and a comment, the flag ON under a fail-closed content type section",
         spelling: Spelling {
             prolog: true,
             comment: true,
             ..PLAIN
         },
         submitted: Some(true),
-        expected: true,
-        read_back: true,
+        forwards: false,
+        expected: false,
+        read_back: false,
     },
     Row {
-        case: "the payload element with NO namespace, the flag OFF",
+        case: "the payload element with NO namespace, the flag OFF under a fail-open content \
+               type section",
         spelling: Spelling {
             namespaced: false,
             comment: true,
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
-        read_back: false,
+        forwards: true,
+        expected: true,
+        read_back: true,
     },
     Row {
         case: "the section stating its wrapper BEFORE its flag, the flag OFF",
@@ -148,11 +158,13 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
+        forwards: false,
         expected: false,
         read_back: false,
     },
     Row {
-        case: "the whole document written with newlines and indentation, the flag OFF",
+        case: "the whole document written with newlines and indentation, the flag OFF under a \
+               fail-open content type section",
         spelling: Spelling {
             prolog: true,
             indented: true,
@@ -160,8 +172,9 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
-        read_back: false,
+        forwards: true,
+        expected: true,
+        read_back: true,
     },
     Row {
         case: "indented, with the wrapper before the flag, the flag ON",
@@ -171,19 +184,22 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(true),
-        expected: true,
-        read_back: true,
+        forwards: false,
+        expected: false,
+        read_back: false,
     },
     Row {
-        case: "no QueryArgProfiles wrapper at all, the flag OFF",
+        case: "no QueryArgProfiles wrapper at all, the flag OFF under a fail-open content type \
+               section",
         spelling: Spelling {
             prolog: true,
             wrapper: false,
             ..PLAIN
         },
         submitted: Some(false),
-        expected: false,
-        read_back: false,
+        forwards: true,
+        expected: true,
+        read_back: true,
     },
     Row {
         case: "no QueryArgProfiles wrapper at all, the flag ON",
@@ -193,18 +209,20 @@ const ROWS: &[Row] = &[
             ..PLAIN
         },
         submitted: Some(true),
-        expected: true,
-        read_back: true,
+        forwards: false,
+        expected: false,
+        read_back: false,
     },
     Row {
-        case: "no query argument section at all: the supplied mapping, which forwards what it \
-               cannot resolve",
+        case: "no query argument section at all, beside a fail-open content type section: the \
+               supplied mapping under the configuration's own posture",
         spelling: Spelling {
             prolog: true,
             comment: true,
             ..PLAIN
         },
         submitted: None,
+        forwards: true,
         expected: true,
         read_back: true,
     },
@@ -274,16 +292,18 @@ fn document(row: &Row, reference: &str, profile: &str) -> String {
         indent(&mut out, 1);
         out.push_str("</QueryArgProfileConfig>");
     }
-    // The content type section, which is what names the profile for every row.
+    // The content type section, which is what names the profile for every row and states the
+    // configuration's posture.
     indent(&mut out, 1);
     out.push_str(&format!(
-        "<ContentTypeProfileConfig><ForwardWhenContentTypeIsUnknown>false\
+        "<ContentTypeProfileConfig><ForwardWhenContentTypeIsUnknown>{}\
          </ForwardWhenContentTypeIsUnknown><ContentTypeProfiles><Quantity>1</Quantity>\
          <Items><ContentTypeProfile><Format>URLEncoded</Format>\
          <ProfileId>{profile}</ProfileId>\
          <ContentType>application/x-www-form-urlencoded</ContentType>\
          </ContentTypeProfile></Items></ContentTypeProfiles>\
-         </ContentTypeProfileConfig>"
+         </ContentTypeProfileConfig>",
+        row.forwards
     ));
     if row.spelling.indented {
         out.push('\n');
@@ -307,8 +327,7 @@ fn reported(answer: &Answer, under: &str) -> Option<String> {
 /// without its wrapper or states no section at all.
 ///
 /// Asserted beside the flag, because the flag alone does not separate a section this service
-/// read from one it LOST: a lost section is supplied as a mapping that maps nothing, whose own
-/// flag forwards what it cannot resolve.
+/// read from one it LOST: a lost section is supplied as a mapping that maps nothing.
 fn mapped_query_args(row: &Row) -> usize {
     usize::from(row.submitted.is_some() && row.spelling.wrapper)
 }
@@ -320,7 +339,7 @@ fn reported_mappings(node: &Node) -> usize {
         .unwrap_or_default()
 }
 
-/// RULE: the flag the create answers is the one the request submitted — whatever spelling the
+/// RULE: the flag the create answers is the configuration's posture — whatever spelling the
 /// request used — beside the mapping that request submitted, and the configuration reader
 /// answers the same flag off the stored record.
 #[tokio::test]
@@ -360,8 +379,8 @@ async fn the_submitted_query_arg_forwarding_flag_survives_every_spelling() {
             created.raw
         );
 
-        // ROUND TRIP: the value is read back off the stored record, which carries the boolean
-        // the request submitted.
+        // ROUND TRIP: the value is read back off the stored record, which carries the posture
+        // the configuration states.
         let id = created
             .root()
             .text_at("Id")

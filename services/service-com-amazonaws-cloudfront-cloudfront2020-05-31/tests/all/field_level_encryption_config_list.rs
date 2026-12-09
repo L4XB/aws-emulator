@@ -299,14 +299,20 @@ impl Row {
     }
 
     /// The `QueryArgProfileConfig` the stored RECORD carries: the section this row submits,
-    /// forwarding flag included, whatever that section maps — or, for a row that states
-    /// no section, the mapping that maps nothing and so forwards every request whose named
-    /// profile it cannot resolve.
+    /// mapping whatever it maps, under the configuration's ONE posture towards a request whose
+    /// profile cannot be resolved — the flag its content type section states, and not forwarding
+    /// where the row states no content type section — or, for a row that states no query
+    /// argument section, the mapping that maps nothing under that same posture.
     fn effective_query_arg(&self) -> Section {
-        match &self.query_arg {
+        let mut section = match &self.query_arg {
             Some(section) => section.clone(),
-            None => Section::new(true, &[], false),
-        }
+            None => Section::new(false, &[], false),
+        };
+        section.forward_when_unknown = self
+            .content_type
+            .as_ref()
+            .is_some_and(|content_type| content_type.forward_when_unknown);
+        section
     }
 
     /// The `ContentTypeProfileConfig` the stored configuration carries: the section this row

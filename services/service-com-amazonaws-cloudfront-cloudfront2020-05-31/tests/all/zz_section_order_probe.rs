@@ -7,13 +7,18 @@
 //! states `FieldLevelEncryptionConfig`'s members in is no part of the values it submits
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig")` declares
 //! `CallerReference`, `Comment`, `QueryArgProfileConfig` and `ContentTypeProfileConfig`, none of
-//! them order-sensitive): the create's answer reports each section's own `@required`
-//! forwarding flag and its own mappings, whichever section the document happens to state first.
+//! them order-sensitive): the create's answer reports each section's own mappings and the
+//! content type section's own `@required` forwarding flag, whichever section the document
+//! happens to state first.
 //!
 //! This is what separates a configuration READ from one whose sections were matched by
-//! position: the rows below state the two sections in both orders and submit the two flags at
-//! OPPOSITE settings, so a positional match would report each section carrying the other's
-//! flag and fail here.
+//! position: the rows below state the two sections in both orders, submit the two flags at
+//! OPPOSITE settings and map a differently named thing in each, so a positional match would
+//! report the content type section carrying the query argument section's flag — and each
+//! section carrying the other's wrapper — and fail here. The query argument section's own flag
+//! is not a positional read either way: it is the configuration's one posture towards a request
+//! whose profile cannot be resolved, which is the content type section's setting
+//! (`crate::field_level_encryption_config_lifecycle::Config::forwards_unresolvable`).
 //!
 //! The harness (the router, the request helper and the profile the mappings point at) is the
 //! configuration suites', reused rather than copied.
@@ -58,7 +63,8 @@ fn document(reference: &str, sections: &str) -> String {
     )
 }
 
-/// Assert that the configuration `answer` reports carries each section's own submitted flag.
+/// Assert that the configuration `answer` carries the content type section's own submitted flag
+/// and the posture that section decides, beside each section's own mappings.
 fn assert_flags(answer: &Answer, case: &str) {
     assert_eq!(
         answer.status, 201,
@@ -70,7 +76,9 @@ fn assert_flags(answer: &Answer, case: &str) {
         .descendant("FieldLevelEncryptionConfig")
         .unwrap_or_else(|| panic!("case {case:?}: expected a configuration in {}", answer.raw));
     for (member, expected) in [
-        ("QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown", "false"),
+        // The posture the content type section states (`true`), not the `false` the query
+        // argument section submitted.
+        ("QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown", "true"),
         ("ContentTypeProfileConfig/ForwardWhenContentTypeIsUnknown", "true"),
     ] {
         let actual = config.text_at(member);
@@ -100,8 +108,8 @@ fn assert_flags(answer: &Answer, case: &str) {
     }
 }
 
-/// RULE: whichever order the two sections arrive in, each is read with its own submitted
-/// flag and its own mappings.
+/// RULE: whichever order the two sections arrive in, each is read with its own mappings and the
+/// content type section with its own submitted flag.
 #[tokio::test]
 async fn mapping_sections_are_read_by_name_whatever_order_the_document_states_them_in() {
     let router = emulator();

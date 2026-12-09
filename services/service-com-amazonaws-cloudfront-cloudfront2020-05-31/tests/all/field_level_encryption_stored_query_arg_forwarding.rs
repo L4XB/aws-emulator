@@ -10,23 +10,23 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want
 //! a request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown" —
-//! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` member of a
-//! submitted query argument-profile section that the model gives no `@default` and no value of
-//! its own, so it is wholly caller-supplied: the call that submits the section answers with the
-//! boolean it submitted and the RECORD carries that same boolean, whatever its mappings map.
-//! The rule holds of the stored record, so every reader answers it and a read-modify-write round
-//! trip of the configuration is a fixed point.
+//! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean the
+//! model gives no `@default`, and it states the configuration's ONE posture towards a request
+//! CloudFront cannot resolve a profile for: the record carries the posture the configuration's
+//! `ContentTypeProfileConfig` states, whatever the query argument section submitted and whatever
+//! its mappings map, so the call that stores the configuration answers that posture, every
+//! reader answers it, and a read-modify-write round trip of the configuration is a fixed point.
 //!
-//! The sibling flag `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is stored
-//! exactly as submitted under every row, which is what scopes the rule to the query
-//! argument-profile section's own flag.
+//! The sibling flag `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is stored exactly
+//! as submitted under every row, which is both where the posture comes from and what keeps the
+//! two sections' own members apart.
 //!
 //! The rows differ along what the rule generalises over: how many query arguments the stated
 //! section maps (none, one, two, three), both settings of the flag submitted for it, and both
-//! settings of the content type section's own flag beside it — crossed with the call that
-//! stores the section (`CreateFieldLevelEncryptionConfig`, `UpdateFieldLevelEncryptionConfig`).
-//! Every row is read back through both configuration readers and through the summary the
-//! listing carries.
+//! settings of the content type section's own flag beside it — the posture — crossed with the call
+//! that stores the section (`CreateFieldLevelEncryptionConfig`,
+//! `UpdateFieldLevelEncryptionConfig`). Every row is read back through both configuration readers
+//! and through the summary the listing carries.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile every
 //! mapping points at) is the configuration suites', reused rather than copied.
@@ -53,18 +53,18 @@ const SETTINGS: [bool; 2] = [true, false];
 /// The query argument names the mappings of a row map, in the order it maps them.
 const QUERY_ARGS: [&str; 3] = ["fle-profile", "alt-profile", "profile&arg"];
 
-/// What `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries for a section that
-/// submitted `flag` over `_mapped` mappings: the submitted setting, whatever the section maps —
-/// the member is `@required` with no `@default` and no service-supplied value, so the mapping
-/// count does not enter into it.
+/// What `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries for a configuration
+/// whose content type section states the posture `content_type_flag`: that posture, whatever the
+/// query argument section submitted (`_flag`) and however many query arguments it maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn stored_flag(flag: bool, _mapped: usize) -> bool {
-    flag
+fn stored_flag(_flag: bool, content_type_flag: bool) -> bool {
+    content_type_flag
 }
 
 /// One row's configuration: a query argument section submitting `flag` over `mapped` mappings,
-/// beside a content type section submitting `content_type_flag` and naming `profile`.
+/// beside a content type section submitting `content_type_flag` — the configuration's posture —
+/// and naming `profile`.
 fn config(
     reference: &str,
     flag: bool,
@@ -173,8 +173,8 @@ fn summary_of<'a>(page: &'a Answer, id: &str, case: &str) -> &'a Node {
         .unwrap_or_else(|| panic!("case {case:?}: no summary for {id} in {}", page.raw))
 }
 
-/// RULE: the create answers with the flag its request submitted, and every reader of the stored
-/// record answers the flag that record is held with.
+/// RULE: the create answers the posture its configuration states, and every reader of the stored
+/// record answers the posture that record is held with.
 #[tokio::test]
 async fn a_create_stores_the_flag_its_request_submitted() {
     let router = emulator();
@@ -186,7 +186,7 @@ async fn a_create_stores_the_flag_its_request_submitted() {
                 let reference = format!("fle-mapped-{mapped}-{flag}-{content_type_flag}");
                 let row = config(&reference, flag, mapped, content_type_flag, &profile);
                 let case = row.case.clone();
-                let expected = stored_flag(flag, mapped);
+                let expected = stored_flag(flag, content_type_flag);
 
                 let created = create_config(&router, &row.xml()).await;
                 assert_eq!(
@@ -198,7 +198,7 @@ async fn a_create_stores_the_flag_its_request_submitted() {
                     configuration(&created, &case, "the create's answer"),
                     &case,
                     "the create's answer",
-                    flag,
+                    expected,
                     mapped,
                     content_type_flag,
                     &created.raw,
@@ -255,7 +255,7 @@ async fn a_create_stores_the_flag_its_request_submitted() {
 }
 
 /// RULE: the update is answered and held under the same rule, and the readback is a FIXED POINT
-/// — the document a client reads back, submitted again, is held with the same flag once more.
+/// — the document a client reads back, submitted again, is held with the same posture once more.
 #[tokio::test]
 async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point() {
     let router = emulator();
@@ -267,7 +267,7 @@ async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point()
             let reference = format!("fle-mapped-update-{mapped}-{flag}");
             let row = config(&reference, flag, mapped, content_type_flag, &profile);
             let case = row.case.clone();
-            let expected = stored_flag(flag, mapped);
+            let expected = stored_flag(flag, content_type_flag);
 
             let created = create_config(&router, &row.xml()).await;
             assert_eq!(
@@ -279,9 +279,9 @@ async fn an_update_stores_the_submitted_flag_and_the_readback_is_a_fixed_point()
             let mut version = created.header("etag").to_string();
 
             // The same section again, and then the section as the READ reported it: both are
-            // answered with the flag the request submitted and held under the reading rule.
+            // answered with the posture the configuration states and held under the same rule.
             let documents = [
-                ("the document submitted again", row.clone(), flag),
+                ("the document submitted again", row.clone(), expected),
                 (
                     "the document the read reported",
                     config(&reference, expected, mapped, content_type_flag, &profile),

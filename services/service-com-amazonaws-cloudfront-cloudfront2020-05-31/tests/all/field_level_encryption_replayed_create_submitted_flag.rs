@@ -1,31 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The query argument-profile forwarding flag a field-level encryption configuration was created
-//! with is part of the STORED record, so the answer a REPEATED create gives under the same caller
-//! reference reports it too — and a repeat that flips it asks for a different configuration.
+//! The query argument-profile forwarding posture a field-level encryption configuration is
+//! stored under is part of the STORED record, so the answer a REPEATED create gives under the
+//! same caller reference reports it too — and a repeat that asks for a different record is
+//! refused.
 //!
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want a
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown",
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean with no
-//! `@default`, so the boolean a request submits for a section it states is the boolean the create
-//! answers with — a repeat of a request the service already stored included — and the boolean the
-//! RECORD behind it carries. Which configuration a
-//! request DESCRIBES is therefore the record it would leave behind: two requests that differ in
-//! that flag describe two different configurations, and two that the record
-//! holds identically are the same request again.
+//! `@default` that states the configuration's ONE posture towards a request CloudFront cannot
+//! resolve a profile for: the posture its content type section states — not forwarding for a
+//! configuration that states no content type section — which the create answers, a repeat of a
+//! request the service already stored included, and which the RECORD behind them carries. Which
+//! configuration a request DESCRIBES is therefore the record it would leave behind: two requests
+//! the record holds identically are the same request again, and two that would leave behind
+//! different records describe two different configurations.
 //!
 //! What this adds to the flag suites beside it is the projection NO other suite reaches: the
 //! answer `CreateFieldLevelEncryptionConfig` gives a repeat of a request it has already stored.
-//! The second test is the other half of the same rule: a
-//! repeat carrying the OTHER setting of the flag describes a different configuration under a
-//! reference already taken and is refused (`FieldLevelEncryptionConfigAlreadyExists`, 409),
-//! whatever its section maps — and the stored record survives unchanged.
+//! The second test is the other half of the same rule: a repeat whose content type section
+//! states the OTHER posture describes a different configuration under a reference already taken
+//! and is refused (`FieldLevelEncryptionConfigAlreadyExists`, 409), whatever its query argument
+//! section maps — and the stored record survives unchanged.
 //!
-//! The rows differ along what the rule generalises over: both settings of the flag, how many query
-//! arguments the stated section maps (none, one, three), whether that section states its
-//! `QueryArgProfiles` wrapper at all, whether a content type section is stated beside it, and
-//! whether a comment is carried.
+//! The rows differ along what the rule generalises over: both settings of the query argument
+//! section's own flag, how many query arguments the stated section maps (none, one, three),
+//! whether that section states its `QueryArgProfiles` wrapper at all, whether a content type
+//! section is stated beside it and under which setting of its own flag, and whether a comment is
+//! carried.
 //!
 //! Every assertion goes through the router, so each case exercises routing, restXml
 //! (de)serialization, the handler, the persisted state and serialization — the same path a client
@@ -203,9 +206,9 @@ async fn a_replayed_create_reports_the_flag_the_first_request_submitted() {
 }
 
 /// RULE: which configuration a request describes is the RECORD it would leave behind, so a second
-/// create under the same caller reference that differs in nothing but the flag is a different
-/// configuration — refused (409) — whatever its section maps. The stored record is left exactly
-/// as it was.
+/// create under the same caller reference whose content type section states the other posture is
+/// a different configuration — refused (409) — whatever its query argument section maps. The
+/// stored record is left exactly as it was.
 #[tokio::test]
 async fn a_repeat_that_flips_the_flag_is_a_different_configuration() {
     let router = emulator();
@@ -214,20 +217,32 @@ async fn a_repeat_that_flips_the_flag_is_a_different_configuration() {
     for row in rows(&profile) {
         let (id, etag) = created(&router, &row).await;
 
+        // The content type section at the other posture: a row that states none states one that
+        // forwards, over a mapping naming the profile, since a configuration stating no content
+        // type section is held not forwarding.
         let flipped = Config {
-            query_arg: row.query_arg.clone().map(|mut section| {
-                section.forward_when_unknown = !section.forward_when_unknown;
-                section
+            content_type: Some(match row.content_type.clone() {
+                Some(mut section) => {
+                    section.forward_when_unknown = !section.forward_when_unknown;
+                    section
+                }
+                None => Section::new(
+                    true,
+                    Some(vec![ContentTypeMapping::new(
+                        FORM_CONTENT_TYPE,
+                        Some(profile.as_str()),
+                    )]),
+                ),
             }),
             ..row.clone()
         };
         let answer = create_config(&router, &flipped.xml()).await;
-        // The record carries the flag its request submitted, so flipping it describes a different
-        // configuration under a reference already taken.
+        // The record carries the posture its configuration states, so moving that posture
+        // describes a different configuration under a reference already taken.
         assert_eq!(
             answer.status, 409,
-            "case {:?}: expected HTTP 409 for a repeat carrying the other setting of the \
-             flag, got {} with {}",
+            "case {:?}: expected HTTP 409 for a repeat carrying the other posture, got {} with \
+             {}",
             row.case, answer.status, answer.raw
         );
         assert_eq!(

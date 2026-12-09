@@ -23,16 +23,16 @@ use super::*;
 ///   the member's presence into its absence;
 /// * `QueryArgProfileConfig` is the mapping every stored configuration carries — an update
 ///   of one cannot leave it out ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]) — so a
-///   configuration created without one carries the mapping that maps nothing and forwards
-///   what it cannot resolve ([`default_query_arg_profile_config`]);
+///   configuration created without one carries the mapping that maps nothing
+///   ([`default_query_arg_profile_config`]);
 /// * `QueryArgProfileConfig$QueryArgProfiles$Items` is the list that wrapper's `Quantity`
 ///   counts, carried by every mapping this service stores — empty where the wrapper maps
 ///   nothing ([`resolve_query_arg_profiles`]), so a read reports the empty list beside the
 ///   quantity rather than leaving the member out;
-///   `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of
-///   the section the request states, so nothing is supplied for it here
-///   ([`resolve_query_arg_profile_config`]): the record carries the boolean that request
-///   submitted and every projection of the record reports it;
+///   `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the configuration's ONE
+///   posture for a request it cannot resolve a profile for, so it is supplied from the
+///   content type section's own flag ([`unresolvable_request_is_forwarded`]) rather than
+///   taken from the query argument section the request submitted;
 /// * `ContentTypeProfileConfig` is the content type-profile mapping every stored
 ///   configuration carries, so a configuration created without one carries the mapping
 ///   CloudFront supplies for it ([`default_content_type_profile_config`]).
@@ -44,18 +44,43 @@ pub fn resolve_field_level_encryption_config(
     mut config: FieldLevelEncryptionConfig,
 ) -> FieldLevelEncryptionConfig {
     config.comment = Some(config.comment.unwrap_or_default());
-    config.query_arg_profile_config = Some(
-        config
-            .query_arg_profile_config
-            .map(resolve_query_arg_profile_config)
-            .unwrap_or_else(default_query_arg_profile_config),
-    );
+    // The posture is read from the content type section as the REQUEST states it — before
+    // that section is itself resolved — so a configuration that states none takes the
+    // posture of the section this service supplies for it.
+    let forwards_unresolvable = unresolvable_request_is_forwarded(&config);
+    let mut query_arg_profile_config = config
+        .query_arg_profile_config
+        .map(resolve_query_arg_profile_config)
+        .unwrap_or_else(default_query_arg_profile_config);
+    query_arg_profile_config.forward_when_query_arg_profile_is_unknown = forwards_unresolvable;
+    config.query_arg_profile_config = Some(query_arg_profile_config);
     config.content_type_profile_config = Some(
         config
             .content_type_profile_config
             .unwrap_or_else(default_content_type_profile_config),
     );
     config
+}
+
+/// Whether a submitted field-level encryption configuration FORWARDS a request CloudFront
+/// cannot resolve a profile for.
+///
+/// A configuration carries one such posture, not two: a request whose fields CloudFront has no
+/// profile to encrypt is either forwarded to the origin with them in the clear or answered
+/// with an error, and the member that states it is
+/// `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` — "If true, content is forwarded
+/// without being encrypted when the content type is unknown. If false (the default), an error
+/// is returned when the content type is unknown."
+/// ([`resolve_query_arg_profile_config`] states what that makes of the query argument
+/// section's own flag, which words the same decision for a request whose named profile cannot
+/// be resolved). A configuration that states no content type section states no posture, and
+/// the section this service supplies for it takes the setting the model calls the default
+/// ([`default_content_type_profile_config`]), so such a configuration does not forward.
+pub(super) fn unresolvable_request_is_forwarded(config: &FieldLevelEncryptionConfig) -> bool {
+    config
+        .content_type_profile_config
+        .as_ref()
+        .is_some_and(|content_type| content_type.forward_when_content_type_is_unknown)
 }
 
 /// The content type-profile mapping a field-level encryption configuration that states none
@@ -92,15 +117,18 @@ pub const URL_ENCODED_FORMAT: &str = "URLEncoded";
 /// CloudFront supplies covers.
 pub const FORM_URLENCODED_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
-/// Resolve the one member of a submitted `QueryArgProfileConfig` the SERVICE supplies: the
-/// `Items` list of the wrapper the section states ([`resolve_query_arg_profiles`]).
+/// Resolve the one member of a submitted `QueryArgProfileConfig` the SERVICE supplies from the
+/// section itself: the `Items` list of the wrapper the section states
+/// ([`resolve_query_arg_profiles`]).
 ///
-/// `ForwardWhenQueryArgProfileIsUnknown` is NOT among them. It is a `@required` boolean the
-/// model gives no `@default` and no value of its own — "Flag to set if you want a request to be
-/// forwarded to the origin even if the profile specified by the field-level encryption query
-/// argument, fle-profile, is unknown" — so it is wholly caller-supplied: the document this
-/// resolution produces carries the boolean that request submitted, that document IS the record
-/// the write stores, and every projection of the record reports the same boolean back.
+/// `ForwardWhenQueryArgProfileIsUnknown` is not one of them, and is not the caller's either.
+/// The member is a `@required` boolean the model gives no `@default` — "Flag to set if you want
+/// a request to be forwarded to the origin even if the profile specified by the field-level
+/// encryption query argument, fle-profile, is unknown" — and it states the configuration's
+/// posture towards a request CloudFront cannot resolve a profile for, which a configuration
+/// carries ONCE ([`unresolvable_request_is_forwarded`]): the document this resolution produces
+/// carries that posture, that document IS the record the write stores, and every projection of
+/// the record reports the same boolean back.
 pub(super) fn resolve_query_arg_profile_config(
     mut config: QueryArgProfileConfig,
 ) -> QueryArgProfileConfig {
@@ -134,35 +162,24 @@ pub(super) fn empty_query_arg_profiles() -> QueryArgProfiles {
 }
 
 /// The query argument-profile mapping a field-level encryption configuration that states
-/// none carries: a mapping of no query argument to any profile, which forwards every request
-/// whose query-argument profile it cannot resolve.
+/// none carries: a mapping of no query argument to any profile, under the configuration's own
+/// posture towards a request it cannot resolve a profile for.
 ///
 /// A mapping the SERVICE supplies maps NOTHING, so every profile a viewer could name in the
-/// `fle-profile` query argument is unknown to it. The flag that decides what happens to such
-/// a request — "Flag to set if you want a request to be forwarded to the origin even if the
-/// profile specified by the field-level encryption query argument, fle-profile, is unknown"
-/// — is therefore the only setting of the supplied mapping that leaves the configuration
-/// usable: set, every request the mapping cannot resolve reaches the origin and the content
-/// type-profile mapping beside it decides whether its fields are encrypted
-/// ([`default_content_type_profile_config`]); unset, a mapping that resolves nothing would
-/// have CloudFront hold back every request naming a profile, which is not a posture a
-/// configuration that stated no mapping at all asked for.
-///
-/// The sibling mapping this service supplies differs because it is not empty: it COVERS the
-/// one content type field-level encryption reads fields from, so a content type it cannot
-/// resolve is a genuine exception rather than every request, and its own flag stays unset
-/// ([`default_content_type_profile_config`]).
+/// `fle-profile` query argument is unknown to it, and what happens to such a request is the
+/// configuration's one posture rather than a second decision this mapping carries: the flag
+/// here is the posture ([`unresolvable_request_is_forwarded`]) that
+/// [`resolve_field_level_encryption_config`] writes over it, whether or not the request stated
+/// this section at all.
 ///
 /// `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is REQUIRED by the model and
 /// carries no `@default`, so the mapping cannot be half-present: a configuration that leaves
 /// the whole block out still carries the flag, and an update of one cannot leave the block
 /// out either ([`QUERY_ARG_PROFILE_CONFIG_REQUIRED_MESSAGE`]), so every reader reports this
-/// mapping and a read-modify-write round trip of the configuration stores it again
-/// unchanged. A section the request DID state is stored carrying the flag it submitted,
-/// whatever its `QueryArgProfiles` map.
+/// mapping and a read-modify-write round trip of the configuration stores it again unchanged.
 pub fn default_query_arg_profile_config() -> QueryArgProfileConfig {
     QueryArgProfileConfig {
-        forward_when_query_arg_profile_is_unknown: true,
+        forward_when_query_arg_profile_is_unknown: false,
         query_arg_profiles: Some(empty_query_arg_profiles()),
     }
 }

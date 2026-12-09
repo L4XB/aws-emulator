@@ -12,12 +12,20 @@
 //! encryption query argument, fle-profile, is unknown")
 //! (`smithy_query(query="shape",shape="QueryArgProfileConfig,ContentTypeProfileConfig")`) are
 //! REQUIRED members of the section that carries them, so a request that states a section states
-//! its flag and the call that submitted it answers with exactly what was submitted. Both flags
-//! are READ BACK as submitted too: each is wholly caller-supplied, so the record carries the
-//! boolean its section stated and every reader reports it ([`stored_query_arg_flag`]).
+//! its flag. The content type section's flag is READ BACK as submitted, and it IS the
+//! configuration's one posture towards a request CloudFront cannot resolve a profile for, so the
+//! query argument section's flag is stored and reported as that same posture
+//! ([`stored_query_arg_flag`]) — and the submitting call answers the record it wrote.
 //! The service supplies
 //! a whole section only where the request states none at all
 //! (`server_supplied_config_members.rs` states that rule).
+//!
+//! The rows are PAIRS that differ in nothing but the flags: the same mapping is submitted
+//! twice, once under each setting, and the two configurations must report different
+//! flags wherever the rule keeps them apart. A service that derived the content type flag from
+//! its own mapping — or either flag from anything the request did not state — would report one
+//! value for both rows of a pair and fail here, however the single-row suites happened to be
+//! written.
 //!
 //! The rows are PAIRS that differ in nothing but the flags: the same mapping is submitted
 //! twice, once under each setting, and the two configurations must report different
@@ -85,13 +93,13 @@ const CASES: &[Mappings] = &[
 /// Both settings of a required boolean, which every pair below is asserted over.
 const SETTINGS: [bool; 2] = [true, false];
 
-/// What `ForwardWhenQueryArgProfileIsUnknown` every READER reports for a section that submitted
-/// `submitted` over `_mappings`: the submitted boolean, whatever the section maps — the member is
-/// `@required` with no `@default` and no service-supplied value.
+/// What `ForwardWhenQueryArgProfileIsUnknown` every READER reports for a configuration whose
+/// content type section submitted `content_type_flag`: that posture, whatever the query argument
+/// section submitted (`_submitted`) and whatever either section maps.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
-fn stored_query_arg_flag(submitted: bool, _mappings: &Mappings) -> bool {
-    submitted
+fn stored_query_arg_flag(_submitted: bool, content_type_flag: bool) -> bool {
+    content_type_flag
 }
 
 /// The configuration one row submits: `mappings`, with the two flags set to `query_arg_flag`
@@ -220,9 +228,8 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
                 // What the call that submitted the document answers with, and what every reader
                 // of the record reports: spelled out here rather than taken from the crate, so
                 // a changed rule fails this suite.
-                let submitted = (query_arg_flag, content_type_flag);
                 let stored = (
-                    stored_query_arg_flag(query_arg_flag, mappings),
+                    stored_query_arg_flag(query_arg_flag, content_type_flag),
                     content_type_flag,
                 );
                 let row = config(
@@ -234,7 +241,7 @@ async fn every_reader_reports_the_submitted_forwarding_flags() {
                 );
                 let case = row.case.clone();
                 let (id, _etag, create) = created(&router, &row).await;
-                assert_flags(&create, &case, "the create's answer", submitted);
+                assert_flags(&create, &case, "the create's answer", stored);
 
                 let read = get_config(&router, &id).await;
                 assert_eq!(
@@ -312,7 +319,7 @@ async fn flipping_a_flag_over_the_same_mapping_changes_what_is_stored() {
             assert_flags(&updated, &case, "the update's answer", expected);
 
             let stored = (
-                stored_query_arg_flag(!submitted, mappings),
+                stored_query_arg_flag(!submitted, !submitted),
                 !submitted,
             );
             let read = get_config(&router, &id).await;

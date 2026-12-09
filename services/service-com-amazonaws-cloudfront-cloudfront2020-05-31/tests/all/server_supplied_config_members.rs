@@ -22,12 +22,10 @@
 //!   `FieldLevelEncryptionProfileConfig$Comment`, `PublicKeyConfig$Comment`), and
 //!   `FieldLevelEncryptionConfig$QueryArgProfileConfig`, the mapping every stored
 //!   configuration carries (an update of one cannot leave it out), is the mapping that maps
-//!   nothing: a `QueryArgProfiles` wrapper stating `Quantity` 0 beside the flag that forwards
-//!   a request naming a profile it cannot resolve, since such a mapping designates none. A
-//!   member the request DOES state is never resolved: the call that submitted a stated
-//!   `QueryArgProfileConfig` answers with its own required
-//!   `ForwardWhenQueryArgProfileIsUnknown` whatever its mapping maps, and the record behind
-//!   it carries that same boolean
+//!   nothing: a `QueryArgProfiles` wrapper stating `Quantity` 0, beside the configuration's one
+//!   posture towards a request naming a profile it cannot resolve — the posture its content type
+//!   section states, which is what a stated `QueryArgProfileConfig`'s own required
+//!   `ForwardWhenQueryArgProfileIsUnknown` is answered and stored as too
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule over its own table).
 //!
 //! Each table spans what the rule generalises over: which members the request states at all,
@@ -409,6 +407,11 @@ async fn a_cache_policy_reports_the_ttls_and_the_brotli_flag_the_service_supplie
 // The field-level encryption configuration's comment and query argument mapping
 // ---------------------------------------------------------------------------
 
+/// `ForwardWhenContentTypeIsUnknown` of the content type section every row states, which is the
+/// configuration's one posture towards a request whose profile cannot be resolved. Spelled out
+/// here rather than taken from the crate, so a changed rule fails this suite.
+const FLE_CONTENT_TYPE_FORWARDING: bool = true;
+
 /// What one field-level encryption configuration row states, and what the mapping the
 /// service supplies for it looks like.
 struct FleRow {
@@ -445,7 +448,7 @@ impl FleRow {
             self.comment,
             query_arg,
             Some(Section::new(
-                true,
+                FLE_CONTENT_TYPE_FORWARDING,
                 Some(vec![ContentTypeMapping::new(
                     "application/x-www-form-urlencoded",
                     Some(profile),
@@ -460,12 +463,12 @@ impl FleRow {
     }
 
     /// The `ForwardWhenQueryArgProfileIsUnknown` the call that SUBMITTED this configuration
-    /// answers with: the one this request submitted where it stated the section at all — or,
-    /// for a configuration that states no section, the flag of the mapping the service
-    /// supplies, which maps nothing and so forwards every request whose named profile it
-    /// cannot resolve.
+    /// answers with: the configuration's ONE posture towards a request whose profile cannot be
+    /// resolved, which is the flag its content type section states
+    /// ([`FLE_CONTENT_TYPE_FORWARDING`]) — for a configuration that states the query argument
+    /// section and for one that leaves it to the service alike.
     fn expected_flag(&self) -> bool {
-        self.query_arg_flag.unwrap_or(true)
+        FLE_CONTENT_TYPE_FORWARDING
     }
 
     /// The `ForwardWhenQueryArgProfileIsUnknown` the stored RECORD carries, which every reader

@@ -271,9 +271,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whose configuration is the one that reference already names is answered with that
         // configuration, its version and its location (creating nothing), and a repeat that
         // changes the configuration is refused. The comparison is record against record, and
-        // the record is the resolved document itself, so every member a caller can submit —
-        // the query argument-profile section's forwarding flag included — keeps two different
-        // configurations apart.
+        // the record is the resolved document itself, so two requests that would leave behind
+        // the same stored configuration are the same request again — and one that would leave
+        // behind a different one is refused.
         if let Some(existing) =
             store.field_level_encryption_config_by_caller_reference(&config.caller_reference)
         {

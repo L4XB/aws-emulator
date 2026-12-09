@@ -10,33 +10,29 @@
 //! so a configuration created WITHOUT the section is still reported with one and the service
 //! has to supply that flag. The section it supplies maps NOTHING — `Quantity` 0 beside no
 //! entries — so every profile a viewer can name in the `fle-profile` query argument is
-//! unknown to it, and the flag that decides what happens to such a request ("Flag to set if
-//! you want a request to be forwarded to the origin even if the profile specified by the
-//! field-level encryption query argument, fle-profile, is unknown") is SET: the request
-//! reaches the origin and the content type-profile mapping beside it decides whether its
-//! fields are encrypted. The sibling section the service supplies is not empty — it covers
-//! the one content type field-level encryption reads fields out of — so its own
-//! `ForwardWhenContentTypeIsUnknown` stays unset, and the two supplied flags differ for that
-//! reason.
+//! unknown to it, and what happens to such a request is the configuration's ONE posture rather
+//! than a second decision this section carries: the flag it is supplied with is the posture the
+//! configuration's `ContentTypeProfileConfig` states ("If true, content is forwarded without
+//! being encrypted when the content type is unknown. If false (the default), an error is
+//! returned when the content type is unknown").
 //!
-//! A section the request DOES state is answered by the submitting call as the request stated
-//! it, under either setting of its flag, and the RECORD behind it carries that same boolean.
-//! The supplied value is what fills
-//! an ABSENT section, never an answer computed over a stated one — which is why a section
-//! stated with the flag off is answered off by the create that stated it, and read back off,
-//! over a configuration the supplied section had it set on for.
+//! A section the request DOES state is answered by the submitting call mapping exactly what that
+//! request mapped, under that same posture, and the RECORD behind it carries it. So the supplied
+//! section is not a value of its own: a configuration created without the section and one that
+//! states it under either setting of its own flag are reported with the same posture, and only
+//! the mapping tells them apart.
 //!
 //! The rows differ along what the rule generalises over: the comment carried (absent, empty,
 //! text), how many content types the section beside it maps (one, two), whether each of those
-//! mappings names a profile at all, and the setting of that section's own flag — crossed with
-//! the query argument section being absent (the supplied value) and stated under both
-//! settings (the submitted value). Every reader that reports a configuration is asserted for
+//! mappings names a profile at all, and the setting of that section's own flag — the posture —
+//! crossed with the query argument section being absent (the supplied section) and stated under
+//! both settings of its own flag. Every reader that reports a configuration is asserted for
 //! each row: the create's own 201 body, `GetFieldLevelEncryption`,
 //! `GetFieldLevelEncryptionConfig` and the `FieldLevelEncryptionSummary` a listing carries.
 //!
-//! The second test closes it as an invariant: an update that STATES the section over a
-//! configuration created without one is answered with the setting it submitted and moves the
-//! record with it, so the value is read off a record rather than fixed by the service.
+//! The second test closes it as an invariant: the flag is read off a RECORD rather than fixed by
+//! the service — an update over a configuration created without the section states the section
+//! and the other posture beside it, and every reader follows.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile
 //! every mapping points at) is the configuration suites', reused rather than copied.
@@ -51,10 +47,6 @@ use crate::field_level_encryption_config_lifecycle::{
 use crate::field_level_encryption_config_list::list_configs;
 use crate::field_level_encryption_config_update::update_config;
 use crate::field_level_encryption_profile_lifecycle::store_profile;
-
-/// `ForwardWhenQueryArgProfileIsUnknown` on the section the SERVICE supplies, spelled out
-/// here rather than taken from the crate so a changed supplied section fails this suite.
-const SUPPLIED_FORWARDING: bool = true;
 
 /// Both settings of a required boolean, which the update rows span.
 const SETTINGS: [bool; 2] = [true, false];
@@ -81,12 +73,14 @@ struct Row {
 }
 
 impl Row {
-    /// What `ForwardWhenQueryArgProfileIsUnknown` the CREATE answers with: the flag the row
-    /// submitted for a row that states the section — which maps [`STATED_MAPPINGS`] query
-    /// argument below — and the supplied section's own flag for a row that states no section
-    /// at all.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` the CREATE answers with: the configuration's
+    /// posture, which is the flag its content type section states — for a row that states the
+    /// query argument section (mapping [`STATED_MAPPINGS`] query argument below) and for one
+    /// that states no such section alike.
+    ///
+    /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
     fn expected(&self) -> bool {
-        self.submitted.unwrap_or(SUPPLIED_FORWARDING)
+        self.content_type_forwarding
     }
 
     /// What every READER of the stored record answers: the same flag, since the record carries
@@ -264,8 +258,8 @@ fn summary_of<'a>(page: &'a Answer, id: &str, case: &str) -> &'a Node {
 }
 
 /// RULE: every reader of a configuration reports the query argument section the stored
-/// configuration carries — the one the request stated, or the section the service supplies
-/// for a request that stated none, which maps nothing and forwards what it cannot resolve.
+/// configuration carries — the mapping the request stated, or the one the service supplies for a
+/// request that stated none, which maps nothing — under the configuration's own posture.
 #[tokio::test]
 async fn every_reader_reports_the_supplied_query_argument_section() {
     let router = emulator();
@@ -338,23 +332,23 @@ async fn every_reader_reports_the_supplied_query_argument_section() {
     }
 }
 
-/// RULE (the invariant): the flag is STORED, not fixed by the service — an update that states
-/// the section over a configuration created without one moves the stored flag to the setting it
-/// submitted, and every reader follows.
+/// RULE (the invariant): the flag is STORED, not fixed by the service — an update over a
+/// configuration created without the query argument section states the section and the OTHER
+/// posture beside it, and every reader follows.
 #[tokio::test]
 async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
     let router = emulator();
     let profile = store_profile(&router, "fle-supplied-query-arg-update-profile").await;
 
-    for submitted in SETTINGS {
-        let case = if submitted {
-            "an update stating the section with the flag on, over a supplied section"
+    for posture in SETTINGS {
+        let case = if posture {
+            "an update moving a supplied section's posture to forwarding"
         } else {
-            "an update stating the section with the flag off, over a supplied section"
+            "an update moving a supplied section's posture to not forwarding"
         };
-        let content_type = || {
+        let content_type = |forwards: bool| {
             Section::new(
-                false,
+                forwards,
                 Some(vec![ContentTypeMapping::new(
                     FORM_CONTENT_TYPE,
                     Some(&profile),
@@ -363,32 +357,32 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         };
         let base = Config::new(
             case,
-            &format!("fle-supplied-query-arg-update-{submitted}"),
+            &format!("fle-supplied-query-arg-update-{posture}"),
             Some("created without a query argument section"),
             None,
-            Some(content_type()),
+            Some(content_type(!posture)),
         );
         let (id, etag, create) = created(&router, &base).await;
         assert_query_arg_section(
             configuration(&create, case, "the create's answer"),
-            SUPPLIED_FORWARDING,
+            !posture,
             0,
             case,
             "the create's answer",
             &create.raw,
         );
 
-        // The same configuration, now STATING the section — one mapping, the flag this row
-        // submits — which the update answers as submitted and stores as submitted.
+        // The same configuration, now STATING the query argument section — one mapping — beside a
+        // content type section stating the OTHER posture, which the update answers and stores.
         let stated = Config::new(
             case,
             &base.caller_reference,
             base.comment.as_deref(),
             Some(Section::new(
-                submitted,
+                !posture,
                 Some(vec![QueryArgMapping::new("fle-profile", &profile)]),
             )),
-            Some(content_type()),
+            Some(content_type(posture)),
         );
         let updated = update_config(&router, &id, &stated.xml(), Some(&etag)).await;
         assert_eq!(
@@ -398,15 +392,15 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         );
         assert_query_arg_section(
             configuration(&updated, case, "the update's answer"),
-            submitted,
+            posture,
             STATED_MAPPINGS,
             case,
             "the update's answer",
             &updated.raw,
         );
 
-        // The record behind it carries the flag the update stated, so every reader reports it.
-        let held = submitted;
+        // The record behind it carries the posture the update stated, so every reader reports it.
+        let held = posture;
         let read = get_config(&router, &id).await;
         assert_query_arg_section(
             configuration(&read, case, "the read after the update"),
@@ -427,14 +421,14 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
             &document.raw,
         );
 
-        // And the section stated with an EMPTY mapping keeps the flag the request submitted too:
-        // the supplied section had it set, and this update leaves it at `submitted`.
+        // And the section stated with an EMPTY mapping keeps the posture: emptying the mapping
+        // moves the mapping, not the flag.
         let empty = Config::new(
             case,
             &base.caller_reference,
             base.comment.as_deref(),
-            Some(Section::new(submitted, Some(Vec::new()))),
-            Some(content_type()),
+            Some(Section::new(!posture, Some(Vec::new()))),
+            Some(content_type(posture)),
         );
         let version = document.header("etag").to_string();
         let emptied = update_config(&router, &id, &empty.xml(), Some(&version)).await;
@@ -446,7 +440,7 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         );
         assert_query_arg_section(
             configuration(&emptied, case, "the update that empties the mapping"),
-            submitted,
+            posture,
             0,
             case,
             "the update that empties the mapping",
@@ -455,7 +449,7 @@ async fn an_update_that_states_the_section_replaces_the_supplied_flag() {
         let read = get_config(&router, &id).await;
         assert_query_arg_section(
             configuration(&read, case, "the read after the mapping was emptied"),
-            submitted,
+            posture,
             0,
             case,
             "the read after the mapping was emptied",

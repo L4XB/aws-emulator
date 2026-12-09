@@ -8,11 +8,10 @@
 //!
 //! RULE: a slot of a built-in type that NORMALIZES its values holds the reading
 //! that type makes of what was said — `Value$interpretedValue` is "the value that
-//! Amazon Lex V2 determines for the slot", carried where the words name ONE reading
-//! and absent where they name several, with the candidate readings in
-//! `Value$resolvedValues` ("a list of values that Amazon Lex V2 determines are
-//! possible resolutions for the user input. The first value matches the
-//! interpretedValue") and the words themselves in `originalValue` — and for
+//! Amazon Lex V2 determines for the slot", which is the first of the candidate
+//! readings in `Value$resolvedValues` ("a list of values that Amazon Lex V2
+//! determines are possible resolutions for the user input. The first value matches
+//! the interpretedValue"), with the words themselves in `originalValue` — and for
 //! `AMAZON.Time` an answer naming a RANGE of the day rather than one time in it is
 //! normalized to the code the type publishes for that range. An answer the type
 //! can read FILLS the slot, so a dialog with nothing left to elicit goes on to its

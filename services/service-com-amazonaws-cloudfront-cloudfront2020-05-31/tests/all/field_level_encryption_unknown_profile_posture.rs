@@ -1,34 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! A field-level encryption configuration's posture towards a request naming a query-argument
-//! profile it cannot resolve is the one its request SUBMITTED, and an inventory sweep over the
-//! listing can tell the two postures apart — end to end over HTTP.
+//! profile it cannot resolve is the one its configuration states ONCE, and an inventory sweep
+//! over the listing can tell the two postures apart — end to end over HTTP.
 //!
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want a
 //! request to be forwarded to the origin even if the profile specified by the field-level
 //! encryption query argument, fle-profile, is unknown",
-//! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean the
-//! model gives no `@default` and no service-supplied value, so it is wholly caller-supplied: the
-//! boolean a request states for the section is the boolean the record carries, and every call
-//! that reports the configuration reports it — the create's own 201 body,
-//! `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the `FieldLevelEncryptionSummary`
+//! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is the configuration's ONE
+//! posture towards a request CloudFront has no profile to encrypt the fields of: the record
+//! carries the posture its `ContentTypeProfileConfig` states ("If true, content is forwarded
+//! without being encrypted when the content type is unknown. If false (the default), an error is
+//! returned when the content type is unknown"), not forwarding for a configuration that states
+//! no content type section at all, and every call that reports the configuration reports that
+//! stored boolean — the create's own 201 body, `GetFieldLevelEncryption`,
+//! `GetFieldLevelEncryptionConfig`, the `FieldLevelEncryptionSummary`
 //! `ListFieldLevelEncryptionConfigs` carries and the answer of an
-//! `UpdateFieldLevelEncryptionConfig`. Nothing about the section's own `QueryArgProfiles`
-//! normalises it, so two configurations that differ in nothing but that boolean are told apart by
-//! every one of those projections.
+//! `UpdateFieldLevelEncryptionConfig`.
 //!
 //! WHAT THIS ADDS to the flag suites beside it is the INVENTORY projection and the round trip
 //! taken together: a store holding fail-open and fail-closed configurations side by side is
 //! listed ONCE, and each summary has to report its own posture — the sweep that looks for
-//! fail-open configurations has to be able to find exactly the ones that asked for it — and the
-//! document each configuration reads back is then submitted again VERBATIM, which is what a
-//! read-modify-write client does, so a posture that survives the round trip is one such a client
-//! cannot be made to re-write.
+//! fail-open configurations has to be able to find exactly those — and the document each
+//! configuration reads back is then submitted again VERBATIM, which is what a read-modify-write
+//! client does, so a posture that survives the round trip is one such a client cannot be made to
+//! re-write.
 //!
-//! The rows differ along what the rule generalises over: both settings of the flag, crossed with
-//! how many query arguments the section maps (none, one, three) — the dimension a service-side
-//! normalisation of the flag would be keyed to — whether the section states its `QueryArgProfiles`
-//! wrapper at all, and whether a content type section is stated beside it.
+//! The rows differ along what the rule generalises over: whether a content type section is
+//! stated and under which setting of its own flag (the posture), crossed with how many query
+//! arguments the query argument section maps (none, one, three) and whether it states its
+//! `QueryArgProfiles` wrapper at all — and each row is submitted under BOTH settings of the
+//! query argument section's own flag, the dimension the posture does not come from.
 //!
 //! Every assertion goes through the router, so each case exercises routing, restXml
 //! (de)serialization, the handler, the persisted state and serialization — the same path a client
@@ -52,16 +54,20 @@ use crate::field_level_encryption_profile_lifecycle::store_profile;
 /// The query arguments a row maps, in the order it maps them.
 const QUERY_ARGS: [&str; 3] = ["fle-profile", "alt-profile", "profile&arg"];
 
-/// One row: how the query argument-profile section is written, and whether a content type
-/// section is stated beside it.
+/// Both settings of a boolean a request submits.
+const SETTINGS: [bool; 2] = [true, false];
+
+/// One row: how the query argument-profile section is written, and the content type section
+/// stated beside it — which is where the configuration states its posture.
 struct Row {
     case: &'static str,
     reference: &'static str,
     /// How many query arguments the section maps, or `None` to state the section without its
     /// `QueryArgProfiles` wrapper at all.
     mapped: Option<usize>,
-    /// Whether a `ContentTypeProfileConfig` is stated beside the section.
-    content_type: bool,
+    /// `ForwardWhenContentTypeIsUnknown` of the `ContentTypeProfileConfig` stated beside the
+    /// section, or `None` to state no content type section at all.
+    content_type: Option<bool>,
 }
 
 /// The rows the rule is asserted over. A row that maps no query argument states a content type
@@ -72,32 +78,44 @@ const ROWS: &[Row] = &[
         case: "one mapped query argument, no content type section",
         reference: "fle-posture-one",
         mapped: Some(1),
-        content_type: false,
+        content_type: None,
     },
     Row {
-        case: "three mapped query arguments beside a content type section",
+        case: "one mapped query argument beside a fail-open content type section",
+        reference: "fle-posture-one-open",
+        mapped: Some(1),
+        content_type: Some(true),
+    },
+    Row {
+        case: "three mapped query arguments beside a fail-closed content type section",
         reference: "fle-posture-three",
         mapped: Some(3),
-        content_type: true,
+        content_type: Some(false),
     },
     Row {
-        case: "a wrapper that maps nothing, beside a content type section",
+        case: "a wrapper that maps nothing, beside a fail-open content type section",
         reference: "fle-posture-empty",
         mapped: Some(0),
-        content_type: true,
+        content_type: Some(true),
     },
     Row {
-        case: "a section stating no wrapper at all, beside a content type section",
+        case: "a section stating no wrapper at all, beside a fail-closed content type section",
         reference: "fle-posture-no-wrapper",
         mapped: None,
-        content_type: true,
+        content_type: Some(false),
     },
 ];
 
 impl Row {
-    /// This row's configuration under the posture `forwards`, with every mapping naming
-    /// `profile`.
-    fn config(&self, forwards: bool, profile: &str) -> Config {
+    /// The posture this row's configuration is STORED under: the content type section's own
+    /// setting, and not forwarding for a row that states no content type section.
+    fn posture(&self) -> bool {
+        self.content_type.unwrap_or(false)
+    }
+
+    /// This row's configuration, with the query argument section submitting `submitted` and the
+    /// content type section `content_type` states, every mapping naming `profile`.
+    fn config(&self, submitted: bool, content_type: Option<bool>, profile: &str) -> Config {
         let mappings = self.mapped.map(|mapped| {
             QUERY_ARGS
                 .iter()
@@ -106,13 +124,16 @@ impl Row {
                 .collect()
         });
         Config::new(
-            &format!("{} under a posture submitted {forwards}", self.case),
-            &format!("{}-{forwards}", self.reference),
+            &format!(
+                "{} under a query argument flag submitted {submitted}",
+                self.case
+            ),
+            &format!("{}-{submitted}", self.reference),
             Some("a configuration an emulator test submits"),
-            Some(Section::new(forwards, mappings)),
-            self.content_type.then(|| {
+            Some(Section::new(submitted, mappings)),
+            content_type.map(|forwards| {
                 Section::new(
-                    false,
+                    forwards,
                     Some(vec![ContentTypeMapping::new(
                         FORM_CONTENT_TYPE,
                         Some(profile),
@@ -158,7 +179,8 @@ fn assert_posture(answer: &Answer, case: &str, context: &str, expected: bool) {
     );
 }
 
-/// Create `row`'s configuration under the posture `forwards` and report its id and version.
+/// Create `config` and report its id and version, asserting the create answers the posture
+/// `forwards`.
 async fn created(
     router: &MultiServiceRouter,
     config: &Config,
@@ -192,17 +214,18 @@ async fn created(
 /// readers of each configuration and in the ONE listing that covers them all, which is what lets
 /// an inventory sweep find the fail-open configurations and only those.
 #[tokio::test]
-async fn every_projection_reports_the_posture_each_configuration_submitted() {
+async fn every_projection_reports_the_posture_each_configuration_holds() {
     let router = emulator();
     let profile = store_profile(&router, "fle-posture-profile").await;
 
-    // Every row under both postures, created side by side so one listing covers both.
+    // Every row under both settings of the submitted flag, created side by side so one listing
+    // covers them all.
     let mut created_rows: Vec<(String, String, bool)> = Vec::new();
     for row in ROWS {
-        for forwards in [true, false] {
-            let config = row.config(forwards, &profile);
-            let (id, _) = created(&router, &config, forwards).await;
-            created_rows.push((config.case.clone(), id, forwards));
+        for submitted in SETTINGS {
+            let config = row.config(submitted, row.content_type, &profile);
+            let (id, _) = created(&router, &config, row.posture()).await;
+            created_rows.push((config.case.clone(), id, row.posture()));
         }
     }
 
@@ -261,35 +284,41 @@ async fn every_projection_reports_the_posture_each_configuration_submitted() {
         );
     }
 
-    // The sweep's own question: exactly the configurations that asked to forward report it.
+    // The sweep's own question: exactly the configurations whose posture forwards report it.
     let fail_open = summaries
         .iter()
         .filter(|summary| reported(summary).as_deref() == Some("true"))
         .count();
-    let asked_for_it = created_rows
+    let forwarding = created_rows
         .iter()
         .filter(|(_, _, forwards)| *forwards)
         .count();
+    assert!(
+        forwarding > 0 && forwarding < created_rows.len(),
+        "the rows must hold configurations of BOTH postures, got {forwarding} forwarding of {}",
+        created_rows.len()
+    );
     assert_eq!(
-        fail_open, asked_for_it,
-        "expected the listing to report {asked_for_it} fail-open configurations, got {fail_open} \
+        fail_open, forwarding,
+        "expected the listing to report {forwarding} fail-open configurations, got {fail_open} \
          in {}",
         listing.raw
     );
 }
 
 /// RULE, as an invariant: the document a client reads back and submits again VERBATIM is a FIXED
-/// POINT — the posture does not move — while an update that states the OTHER posture moves it,
-/// and every reader follows.
+/// POINT — the posture does not move — while an update whose content type section states the
+/// OTHER posture moves it, and every reader follows.
 #[tokio::test]
 async fn a_read_modify_write_round_trip_keeps_the_posture_and_an_update_moves_it() {
     let router = emulator();
     let profile = store_profile(&router, "fle-posture-round-trip-profile").await;
 
     for row in ROWS {
-        for forwards in [true, false] {
-            let config = row.config(forwards, &profile);
+        for submitted in SETTINGS {
+            let config = row.config(submitted, row.content_type, &profile);
             let case = config.case.as_str();
+            let forwards = row.posture();
             let (id, etag) = created(&router, &config, forwards).await;
 
             // READ-MODIFY-WRITE: the document the reader reported, submitted again unchanged.
@@ -306,9 +335,9 @@ async fn a_read_modify_write_round_trip_keeps_the_posture_and_an_update_moves_it
             let settled = get_config_document(&router, &id).await;
             assert_posture(&settled, case, "the read after that update", forwards);
 
-            // The OTHER posture, over the same configuration: the update answers it and every
-            // reader of the record follows.
-            let flipped = row.config(!forwards, &profile);
+            // The OTHER posture, over the same configuration: the content type section states it
+            // at the other setting, the update answers it and every reader of the record follows.
+            let flipped = row.config(submitted, Some(!forwards), &profile);
             let moved = update_config(
                 &router,
                 &id,

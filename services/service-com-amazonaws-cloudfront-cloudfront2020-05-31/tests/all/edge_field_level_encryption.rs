@@ -29,8 +29,9 @@
 //!   resolve: `ForwardWhenContentTypeIsUnknown` / `ForwardWhenQueryArgProfileIsUnknown` true
 //!   forwards the body as the viewer sent it, and false means "an error is returned" — `400`
 //!   from CloudFront itself, with `X-Cache: Error from cloudfront` and no origin request, so the
-//!   origin never sees the fields at all. Each flag is read as the control plane STORED it,
-//!   which is as its own request submitted it
+//!   origin never sees the fields at all. Each flag is read as the control plane STORED it: the
+//!   content type section's as its own request submitted it, and the query argument section's as
+//!   the configuration's one posture, which is that same submitted content type flag
 //!   (`field_level_encryption_query_arg_forwarding.rs` states that rule).
 //!
 //! The rows differ along what those rules generalise over: the form of the pattern that
@@ -882,7 +883,7 @@ const STRICT_PATTERN: &str = "/strict/*";
 const NAMED_STRICT_PATTERN: &str = "/named-strict/*";
 
 /// The path pattern of the behaviour whose configuration maps NO query argument to a profile
-/// and submits the flag's off position, which is the one the service leaves off — so a request
+/// and whose content type section states the posture that does not forward — so a request
 /// naming a profile is refused there.
 const NAMED_REFUSING_PATTERN: &str = "/named-refusing/*";
 
@@ -926,9 +927,9 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     )
     .await;
     // The default behaviour's configuration: the content type selects one profile by default,
-    // the query argument the other, and an unknown content type is forwarded. Its query
-    // argument section states the flag's ON position, so a request naming a profile that
-    // section cannot resolve is forwarded to the origin, and the rows below read that flag as
+    // the query argument the other, and an unknown content type is forwarded. Its content type
+    // section states the posture that FORWARDS, so a request naming a profile the query argument
+    // section cannot resolve is forwarded to the origin, and the rows below read that posture as
     // stored.
     let forwarding = created_config(
         &topology,
@@ -954,9 +955,9 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     )
     .await;
     // And a third: it states a query argument section that maps NO query argument to a
-    // profile, under the flag's on position, so a request naming a profile is forwarded to
-    // the origin — which is what separates a request refused for the profile it named from
-    // one refused for its content type.
+    // profile, beside a content type section whose posture FORWARDS, so a request naming a
+    // profile is forwarded to the origin — which is what separates a request refused for the
+    // profile it named from one refused for its content type.
     let named_strict = created_config(
         &topology,
         case,
@@ -968,16 +969,17 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
         },
     )
     .await;
-    // And a fourth: the same section that maps NO query argument, under the flag's OFF position
-    // — the section is stored as submitted — so a request naming a profile asks for encryption
-    // this configuration cannot give and is refused.
+    // And a fourth: the same section that maps NO query argument, beside a content type section
+    // whose posture does NOT forward — the posture the configuration is stored under — so a
+    // request naming a profile asks for encryption this configuration cannot give and is
+    // refused, even though the body's own content type IS covered by that section.
     let named_refusing = created_config(
         &topology,
         case,
         &FleConfig {
             reference: "fle-selection-named-refusing",
             content_types: &[(FORM_MEDIA_TYPE, &content_type_profile)],
-            forward_unknown_content_type: true,
+            forward_unknown_content_type: false,
             query_args: Some((&[], false)),
         },
     )
@@ -1057,9 +1059,10 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     assert_verbatim(&received, case, "secret_field", "4111111111111111");
 
     // A profile the mapping does not carry, on the behaviour whose query argument section maps
-    // NOTHING and submitted the flag's off position: such a request asks for encryption the
-    // configuration cannot give, so the flag the configuration is STORED with does not forward
-    // it — CloudFront's own refusal, and the origin never sees the body.
+    // NOTHING and whose content type section states the posture that does not forward: such a
+    // request asks for encryption the configuration cannot give, so the posture the
+    // configuration is STORED under does not forward it — CloudFront's own refusal, and the
+    // origin never sees the body.
     let case = "a query argument naming a profile on a mapping that maps none, not forwarded";
     let answered = post_form(
         &topology,
@@ -1071,10 +1074,10 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     .await;
     assert_refused(&answered, case, "4111111111111111");
 
-    // The same request on the DEFAULT behaviour, whose section states the flag on: the flag it
-    // is stored with forwards what it cannot resolve, so the body reaches the origin as the
-    // viewer sent it — and the content type's default profile does not step in for a request
-    // that named one.
+    // The same request on the DEFAULT behaviour, whose content type section states the posture
+    // that forwards: the posture it is stored under forwards what it cannot resolve, so the body
+    // reaches the origin as the viewer sent it — and the content type's default profile does not
+    // step in for a request that named one.
     let case = "a query argument naming a profile the mapping does not carry";
     let answered = post_form(
         &topology,
@@ -1094,7 +1097,7 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
     assert_verbatim(&received, case, "secret_field", "4111111111111111");
     assert_verbatim(&received, case, "card_number", "5500005555555559");
 
-    // The same request on the behaviour whose section submitted the flag's on position: a
+    // The same request on the behaviour whose posture forwards: a
     // request naming a profile that section does not carry travels on, so the body reaches the
     // origin as the viewer sent it — the content type's default profile does not step in for a
     // request that named one either.

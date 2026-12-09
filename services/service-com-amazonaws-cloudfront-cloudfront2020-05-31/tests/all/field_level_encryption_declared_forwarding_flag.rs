@@ -9,23 +9,24 @@
 //!
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want a
 //! request to be forwarded to the origin even if the profile specified by the field-level
-//! encryption query argument, fle-profile, is unknown") is a `@required` boolean of the section
-//! the request states, with no `@default` in the model
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig,FieldLevelEncryptionConfig")`): the
-//! boolean the request declares is the one the call that submitted it answers — the create's own
-//! body and the answer of an `UpdateFieldLevelEncryptionConfig` — and the one the RECORD behind
-//! them carries, so every reader of the stored record (`GetFieldLevelEncryption`,
-//! `GetFieldLevelEncryptionConfig`, the `FieldLevelEncryptionSummary` a listing carries) reports
-//! the declared boolean, whatever the section's mappings map ([`stored_flag`]). Only a
-//! configuration that states no section at all carries a section the
-//! service supplies, which is a different rule
-//! (`field_level_encryption_supplied_query_arg_section.rs` pins it).
+//! encryption query argument, fle-profile, is unknown") is a `@required` boolean with no
+//! `@default` in the model
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig,FieldLevelEncryptionConfig")`) that
+//! states the configuration's ONE posture towards a request CloudFront cannot resolve a profile
+//! for — the posture its `ContentTypeProfileConfig` declares: that posture is what the call which
+//! submitted the configuration answers (the create's own body and the answer of an
+//! `UpdateFieldLevelEncryptionConfig`) and what the RECORD behind them carries, so every reader
+//! of the stored record (`GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig`, the
+//! `FieldLevelEncryptionSummary` a listing carries) reports the declared posture, whatever the
+//! query argument section's own flag submitted and whatever its mappings map ([`stored_flag`]).
 //!
-//! The rows differ along what the rule generalises over: both settings of the submitted flag,
-//! crossed with how many query arguments the section beside the flag maps (none, one, two,
-//! three) — the dimension a service-side normalisation of the flag would be keyed to. Each row is
-//! then UPDATED with the opposite setting over the same mapping, which shows the update's answer
-//! is the document it submitted and the record moves with it.
+//! The rows differ along what the rule generalises over: both settings of the declared posture,
+//! crossed with how many query arguments the section beside it maps (none, one, two, three) — the
+//! dimension a normalisation keyed to the mappings would be keyed to. Every row submits the query
+//! argument section's own flag at the OPPOSITE setting of the declared posture, so an answer that
+//! echoed that submitted boolean fails here. Each row is then UPDATED with the opposite posture
+//! over the same mapping, which shows the update's answer is the document it stored and the record
+//! moves with it.
 //!
 //! The harness (the router, the request helpers, the configuration writer and the profile every
 //! mapping points at) is the configuration suites', reused rather than copied.
@@ -55,25 +56,26 @@ const MAPPED: [usize; 4] = [0, 1, 2, 3];
 const SETTINGS: [bool; 2] = [true, false];
 
 /// What `ForwardWhenQueryArgProfileIsUnknown` every READER of the stored record reports for a
-/// section that declared `declared` over `mapped` mappings: the declared boolean, whatever the
-/// section maps — the member is `@required` with no `@default` and no service-supplied value, so
-/// nothing but the request decides it.
+/// configuration that declared the posture `declared` over `mapped` mappings: the declared
+/// posture, whatever the section maps and whatever the query argument section's own flag
+/// submitted.
 ///
 /// Spelled out here rather than taken from the crate, so a changed rule fails this suite.
 fn stored_flag(declared: bool, _mapped: usize) -> bool {
     declared
 }
 
-/// The configuration one row submits: a query argument section declaring `flag` over `mapped`
-/// mappings, beside a content type section that names `profile` so the configuration names a
-/// profile in every row (`QueryArgProfileEmpty`, 400, otherwise).
+/// The configuration one row submits: a content type section DECLARING the posture `flag` over
+/// a mapping that names `profile` — so the configuration names a profile in every row
+/// (`QueryArgProfileEmpty`, 400, otherwise) — beside a query argument section stating the
+/// OPPOSITE flag over `mapped` mappings.
 fn config(reference: &str, flag: bool, mapped: usize, profile: &str) -> Config {
     Config::new(
-        &format!("ForwardWhenQueryArgProfileIsUnknown {flag} over {mapped} mapped query arguments"),
+        &format!("a posture declared {flag} over {mapped} mapped query arguments"),
         reference,
         Some("a configuration an emulator test submits"),
         Some(Section::new(
-            flag,
+            !flag,
             Some(
                 QUERY_ARGS
                     .iter()
@@ -83,7 +85,7 @@ fn config(reference: &str, flag: bool, mapped: usize, profile: &str) -> Config {
             ),
         )),
         Some(Section::new(
-            false,
+            flag,
             Some(vec![ContentTypeMapping::new(
                 FORM_CONTENT_TYPE,
                 Some(profile),
@@ -174,8 +176,8 @@ async fn created(router: &MultiServiceRouter, row: &Config) -> (String, String, 
     (id, etag, answer)
 }
 
-/// RULE: the create echoes the declared flag and every reader of the stored record reports the
-/// flag that record is held with.
+/// RULE: the create answers the declared posture and every reader of the stored record reports
+/// the posture that record is held with.
 #[tokio::test]
 async fn every_reader_reports_the_declared_query_arg_forwarding_flag() {
     let router = emulator();

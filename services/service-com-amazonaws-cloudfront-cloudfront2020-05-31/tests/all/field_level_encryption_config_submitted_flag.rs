@@ -14,9 +14,11 @@
 //! REQUIRED boolean the model gives no default and no server-side override
 //! (`smithy_query(query="shape",shape="FieldLevelEncryptionConfig,QueryArgProfileConfig,ContentTypeProfileConfig")`),
 //! so it is created, stored and read back exactly as submitted. Its sibling
-//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is answered as submitted by the
-//! create and the update too, and the RECORD behind them carries that same boolean — so a stated
-//! section READS BACK as submitted, whatever its mappings map.
+//! `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the configuration's ONE posture
+//! towards a request CloudFront cannot resolve a profile for, so the create, the update and every
+//! reader report the posture that content type section states — not forwarding for a configuration
+//! that states no content type section at all — whatever the query argument section submitted and
+//! whatever its mappings map.
 //!
 //! The rows differ along what the rule generalises over: the setting each required flag is
 //! submitted with (both), how many query arguments the stated section maps (none, one, two,
@@ -35,7 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::distribution_lifecycle::{emulator, Answer, Node};
 use crate::field_level_encryption_config_lifecycle::{
     create_config, get_config, get_config_document, Config, ContentTypeMapping, QueryArgMapping,
-    Section,
+    Section, FORM_CONTENT_TYPE,
 };
 use crate::field_level_encryption_config_update::update_config;
 use crate::field_level_encryption_profile_lifecycle::store_profile;
@@ -139,9 +141,9 @@ fn flag_of(config: &Node, section: &str, member: &str) -> Option<String> {
     config.text_at(&format!("{section}/{member}")).map(str::to_string)
 }
 
-/// Assert that the configuration document inside `answer` reports the required flags the
-/// request submitted for `row`, and that the stated query argument mappings come back
-/// as they were submitted.
+/// Assert that the configuration document inside `answer` reports `expected_query_arg` for the
+/// configuration's posture and the content type flag the request submitted for `row`, and that
+/// the stated query argument mappings come back as they were submitted.
 fn assert_submitted_flags(answer: &Answer, row: &Config, expected_query_arg: bool, context: &str) {
     let case = row.case.as_str();
     let config = answer
@@ -278,7 +280,7 @@ async fn created(router: &MultiServiceRouter, row: &Config) -> (String, String, 
     (id, etag, answer)
 }
 
-/// The create reports the configuration as it was SUBMITTED, and every reader of the stored
+/// The create reports the configuration as it is STORED, and every reader of the stored
 /// record reports the record's own settings at the same version.
 #[tokio::test]
 async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
@@ -286,11 +288,8 @@ async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
     let profile = store_profile(&router, "fle-flag-suite-profile").await;
 
     for row in rows(&profile) {
-        let section = row
-            .query_arg
-            .as_ref()
-            .expect("every row of this table states a query argument section");
-        let submitted = section.forward_when_unknown;
+        // The configuration's posture: what its content type section states.
+        let submitted = row.forwards_unresolvable();
         let (id, etag, create) = created(&router, &row).await;
         assert_submitted_flags(&create, &row, submitted, "CreateFieldLevelEncryptionConfig");
         assert_comment(&create, &row, "CreateFieldLevelEncryptionConfig");
@@ -334,29 +333,30 @@ async fn a_create_echoes_the_submitted_forwarding_flags_and_both_reads_agree() {
     }
 }
 
-/// The flag TRACKS the request under the same rule: an update that submits the other setting of
-/// the same section stores that other setting, and the reads report it.
+/// The posture TRACKS the configuration under the same rule: an update whose content type
+/// section states the other posture stores that posture, and the reads report it.
 #[tokio::test]
 async fn an_update_that_submits_the_other_setting_stores_that_setting() {
     let router = emulator();
     let profile = store_profile(&router, "fle-flag-update-profile").await;
 
     for row in rows(&profile) {
-        let submitted = row
-            .query_arg
-            .as_ref()
-            .map(|section| section.forward_when_unknown)
-            .expect("every row of this table states a query argument section");
+        let posture = row.forwards_unresolvable();
         let (id, etag, _) = created(&router, &row).await;
 
+        // The same configuration with its content type section stating the OTHER posture, over a
+        // mapping naming the stored profile.
         let toggled = Config {
-            query_arg: row.query_arg.clone().map(|mut section| {
-                section.forward_when_unknown = !submitted;
-                section
-            }),
+            content_type: Some(Section::new(
+                !posture,
+                Some(vec![ContentTypeMapping::new(
+                    FORM_CONTENT_TYPE,
+                    Some(profile.as_str()),
+                )]),
+            )),
             ..row.clone()
         };
-        let stored = !submitted;
+        let stored = !posture;
         let updated = update_config(&router, &id, &toggled.xml(), Some(&etag)).await;
         assert_eq!(
             updated.status, 200,
@@ -366,7 +366,7 @@ async fn an_update_that_submits_the_other_setting_stores_that_setting() {
         assert_submitted_flags(
             &updated,
             &toggled,
-            !submitted,
+            stored,
             "UpdateFieldLevelEncryptionConfig",
         );
 
@@ -423,7 +423,8 @@ async fn a_mapping_naming_no_stored_profile_is_refused_and_stores_nothing() {
     );
 
     // Nothing was stored under that reference: the same reference now creates a configuration
-    // whose mapping names the stored profile, and its flag comes back as submitted.
+    // whose mapping names the stored profile, and its posture comes back as the one the
+    // configuration states — not forwarding, since it states no content type section.
     let allowed = Config::new(
         "the same reference, naming the stored profile",
         reference,
@@ -435,7 +436,7 @@ async fn a_mapping_naming_no_stored_profile_is_refused_and_stores_nothing() {
         None,
     );
     let (_id, _etag, create) = created(&router, &allowed).await;
-    // The section states its flag off over one mapping, and that is what the create answers
-    // with — and what the record behind it carries.
+    // The configuration states no content type section, so its posture is not forwarding, and
+    // that is what the create answers with — and what the record behind it carries.
     assert_submitted_flags(&create, &allowed, false, "CreateFieldLevelEncryptionConfig");
 }

@@ -8,21 +8,21 @@
 //! client takes.
 //!
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` boolean
-//! the model gives no `@default` and no service-supplied value
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), so it is wholly
-//! caller-supplied: the value a request states for a section it states is the value that
-//! configuration is stored with, and `GetFieldLevelEncryptionConfig` reports it unchanged at the
-//! version the create handed back — with no defaulting and no inversion on either path, whatever
-//! else the configuration carries. Only a configuration that states no section at all is
-//! reported with the section the service supplies
-//! (`field_level_encryption_supplied_query_arg_section.rs` pins that one).
+//! the model gives no `@default` (`smithy_query(query="shape",shape="QueryArgProfileConfig")`),
+//! and it states the configuration's ONE posture towards a request CloudFront cannot resolve a
+//! profile for: the configuration is stored under the posture its `ContentTypeProfileConfig`
+//! states — not forwarding for one that states no content type section, the setting the model
+//! calls that flag's default — and `GetFieldLevelEncryptionConfig` reports the stored boolean
+//! unchanged at the version the create handed back, whatever the query argument section
+//! submitted and whatever else the configuration carries.
 //!
 //! WHAT the rows span is what the rule generalises over and what it must IGNORE: both settings
-//! of the flag, crossed with how many query arguments the stated section maps (none, one, two,
-//! three) and whether it states its `QueryArgProfiles` wrapper at all, and crossed again with
-//! the sibling `ContentTypeProfileConfig` (left out, stated under either setting of its own
-//! flag). The create's echo, the resource read and the configuration read are asserted on each
-//! row, so a projection that agrees with the request on one path and not the other fails here.
+//! of the submitted flag, crossed with how many query arguments the stated section maps (none,
+//! one, two, three) and whether it states its `QueryArgProfiles` wrapper at all, and crossed
+//! again with the sibling `ContentTypeProfileConfig` (left out, stated under either setting of
+//! its own flag) — which is what decides the posture. The create's echo, the resource read and
+//! the configuration read are asserted on each row, so a projection that agrees with the record
+//! on one path and not the other fails here.
 //!
 //! The negative controls keep the same reader honest: an id no configuration is held under is
 //! `NoSuchFieldLevelEncryptionConfig` (404) carrying the sentence CloudFront sends for it, and a
@@ -193,16 +193,17 @@ fn configuration<'a>(answer: &'a Answer, case: &str, context: &str) -> &'a Node 
         })
 }
 
-/// Assert that `node` reports the flag `row` submitted, beside the mapping it submitted and the
-/// sibling section's own flag.
+/// Assert that `node` reports the posture `row`'s configuration is stored under, beside the
+/// mapping it submitted and the sibling section's own flag.
 ///
-/// The flag is asserted BESIDE the mapping, because the flag alone does not separate a section
-/// this service READ from one it lost: a lost section is supplied as a mapping that maps nothing
-/// with the flag set, so an answer reporting a plausible flag over a mapping it dropped fails
-/// here.
+/// The posture is asserted BESIDE the mapping, because the flag alone does not separate a
+/// section this service READ from one it lost: a lost section is supplied as a mapping that maps
+/// nothing, so an answer reporting a plausible flag over a mapping it dropped fails here.
 fn assert_posture(node: &Node, row: &Row, context: &str, raw: &str) {
     let case = row.case;
-    let expected = row.submitted;
+    // The configuration's one posture: the content type section's own setting, and not
+    // forwarding where the request states no content type section at all.
+    let expected = row.content_type.unwrap_or(false);
     let flag = node.text_at("QueryArgProfileConfig/ForwardWhenQueryArgProfileIsUnknown");
     assert_eq!(
         flag,
@@ -249,9 +250,9 @@ fn assert_posture(node: &Node, row: &Row, context: &str, raw: &str) {
         );
     }
 
-    // The sibling section's own flag is reported as submitted too, which is what scopes the rule
-    // to the query argument section: "If false (the default), an error is returned if the
-    // content type is unknown"
+    // The sibling section's own flag is reported as submitted, which is what the posture above
+    // is read from: "If false (the default), an error is returned when the content type is
+    // unknown"
     // (`smithy_query(query="doc",shape="ContentTypeProfileConfig",member="ForwardWhenContentTypeIsUnknown")`),
     // and that documented default is what the section the service supplies carries.
     let sibling = node.text_at("ContentTypeProfileConfig/ForwardWhenContentTypeIsUnknown");
@@ -264,10 +265,10 @@ fn assert_posture(node: &Node, row: &Row, context: &str, raw: &str) {
     );
 }
 
-/// RULE: the configuration read reports the forwarding flag the create was given, at the version
+/// RULE: the configuration read reports the posture the create was given, at the version
 /// the create handed back — and the create's own echo and the resource read report the same one.
 #[tokio::test]
-async fn the_configuration_read_reports_the_flag_the_create_was_given() {
+async fn the_configuration_read_reports_the_posture_the_create_was_given() {
     let router: MultiServiceRouter = emulator();
     let profile = store_profile(&router, "fle-created-flag-profile").await;
 
@@ -421,7 +422,7 @@ async fn the_reader_refuses_an_id_no_configuration_is_held_under() {
     );
 
     // The refusal stored nothing, so the same reference now creates a configuration naming the
-    // stored profile — and its flag reads back as submitted.
+    // stored profile — and its posture reads back as the one that configuration carries.
     let row = Row {
         case: "the same reference, naming the stored profile, the flag OFF",
         submitted: false,

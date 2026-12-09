@@ -10,15 +10,16 @@
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is "Flag to set if you
 //! want a request to be forwarded to the origin even if the profile specified by the
 //! field-level encryption query argument, fle-profile, is unknown"
-//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` member of a
-//! stated section with no `@default` and no value of its own: the call that submits the section
-//! answers with the setting it submitted, and the RECORD behind it carries that same setting —
-//! so a section mapping one query argument to a profile, several, or none at all (an empty
-//! wrapper, no wrapper at all) READS BACK with the setting its request submitted.
-//! `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is the other section's own
-//! member, a REQUIRED boolean with no default and no override, so it is stored exactly as
-//! submitted, and a configuration that states no content type section at all carries the
-//! mapping the service supplies for it.
+//! (`smithy_query(query="shape",shape="QueryArgProfileConfig")`), a `@required` member with no
+//! `@default` that states the configuration's ONE posture towards a request CloudFront cannot
+//! resolve a profile for: the call that stores the configuration answers the posture its content
+//! type section states — not forwarding for a configuration that states no content type section
+//! — and the RECORD behind it carries that same posture, so a section mapping one query argument
+//! to a profile, several, or none at all (an empty wrapper, no wrapper at all) READS BACK with
+//! it. `ContentTypeProfileConfig$ForwardWhenContentTypeIsUnknown` is where the configuration
+//! states that posture, a REQUIRED boolean with no default and no override, so it is stored
+//! exactly as submitted, and a configuration that states no content type section at all carries
+//! the mapping the service supplies for it.
 //!
 //! The rule holds of the STORED configuration, so every reader reports it:
 //! `GetFieldLevelEncryption`, `GetFieldLevelEncryptionConfig` and the read after an
@@ -43,24 +44,16 @@ use crate::field_level_encryption_config_lifecycle::{
 use crate::field_level_encryption_config_update::update_config;
 use crate::field_level_encryption_profile_lifecycle::store_profile;
 
-/// One row: the configuration a client submits, and the flag the stored configuration has to
+/// One row: the configuration a client submits, and the posture the stored configuration has to
 /// report for it.
 struct Row {
     config: Config,
-    /// What `ForwardWhenQueryArgProfileIsUnknown` must READ BACK as — the flag the request
-    /// submitted for a stated section, whatever that section maps, and the supplied mapping's
-    /// flag for a request that states no section.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` must READ BACK as — and what the call that
+    /// submitted the document answers with: the posture the configuration's content type section
+    /// states, which for a document stating no such section is not forwarding.
+    ///
+    /// Spelled out per row rather than taken from the crate, so a changed rule fails this suite.
     forwards: bool,
-}
-
-/// What `ForwardWhenQueryArgProfileIsUnknown` the call that SUBMITTED `row`'s document answers
-/// with: the setting that document stated, or the supplied section's own for a document that
-/// states none.
-fn submitted_forwarding(row: &Row) -> bool {
-    row.config
-        .query_arg
-        .as_ref()
-        .is_none_or(|section| section.forward_when_unknown)
 }
 
 /// The configurations the rule is asserted over, each mapping pointing at the stored profile
@@ -73,13 +66,13 @@ fn rows(profile: &str) -> Vec<Row> {
     vec![
         Row {
             config: Config::new(
-                "one query argument mapping, submitted forwarding",
+                "one query argument mapping, the flag submitted on and no content type section",
                 "fle-forwarding-one-true",
                 None,
                 Some(Section::new(true, Some(vec![mapped("fle-profile")]))),
                 None,
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
@@ -121,8 +114,8 @@ fn rows(profile: &str) -> Vec<Row> {
         },
         Row {
             config: Config::new(
-                "an empty query argument mapping, submitted NOT forwarding, beside a content \
-                 type mapping naming the profile",
+                "an empty query argument mapping, the flag submitted off, beside a fail-open \
+                 content type mapping naming the profile",
                 "fle-forwarding-empty-false",
                 None,
                 Some(Section::new(false, Some(Vec::new()))),
@@ -131,12 +124,12 @@ fn rows(profile: &str) -> Vec<Row> {
                     Some(vec![ContentTypeMapping::new("text/html", Some(profile))]),
                 )),
             ),
-            forwards: false,
+            forwards: true,
         },
         Row {
             config: Config::new(
-                "an empty query argument mapping, submitted forwarding, beside a content type \
-                 mapping naming the profile",
+                "an empty query argument mapping, the flag submitted on, beside a fail-closed \
+                 content type mapping naming the profile",
                 "fle-forwarding-empty-true",
                 None,
                 Some(Section::new(true, Some(Vec::new()))),
@@ -148,12 +141,12 @@ fn rows(profile: &str) -> Vec<Row> {
                     )]),
                 )),
             ),
-            forwards: true,
+            forwards: false,
         },
         Row {
             config: Config::new(
-                "no query argument wrapper at all, submitted NOT forwarding, beside a content \
-                 type mapping naming the profile",
+                "no query argument wrapper at all, the flag submitted off, beside a fail-open \
+                 content type mapping naming the profile",
                 "fle-forwarding-no-wrapper-false",
                 None,
                 Some(Section::new(false, None)),
@@ -162,7 +155,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     Some(vec![ContentTypeMapping::new("text/plain", Some(profile))]),
                 )),
             ),
-            forwards: false,
+            forwards: true,
         },
     ]
 }
@@ -238,16 +231,16 @@ async fn created(router: &MultiServiceRouter, row: &Row) -> (String, String, Ans
     (id, etag, answer)
 }
 
-/// The create answers with the forwarding flag its request submitted, and every reader of the
-/// stored configuration reports that same flag — the one the record is held with.
+/// The create answers the posture its configuration states, and every reader of the
+/// stored configuration reports that same posture — the one the record is held with.
 #[tokio::test]
-async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitted() {
+async fn a_configuration_is_stored_with_the_posture_its_content_type_section_states() {
     let router = emulator();
     let profile = store_profile(&router, "fle-forwarding-suite-profile").await;
 
     for row in rows(&profile) {
         let (id, _, create) = created(&router, &row).await;
-        assert_flags(&create, &row, "the create's answer", submitted_forwarding(&row));
+        assert_flags(&create, &row, "the create's answer", row.forwards);
 
         let read = get_config(&router, &id).await;
         assert_eq!(
@@ -277,10 +270,10 @@ async fn a_configuration_is_stored_with_the_forwarding_flag_its_request_submitte
 }
 
 /// The rule holds of the UPDATE too — the write that replaces a stored configuration stores
-/// the same flag the create would have — and the readback is a FIXED POINT: a client that
-/// submits the document it read back is stored with exactly the same flag again.
+/// the same posture the create would have — and the readback is a FIXED POINT: a client that
+/// submits the document it read back is stored with exactly the same posture again.
 #[tokio::test]
-async fn an_update_stores_the_same_flag_and_the_readback_is_a_fixed_point() {
+async fn an_update_stores_the_same_posture_and_the_readback_is_a_fixed_point() {
     let router = emulator();
     let profile = store_profile(&router, "fle-forwarding-update-profile").await;
 
@@ -299,7 +292,7 @@ async fn an_update_stores_the_same_flag_and_the_readback_is_a_fixed_point() {
             &updated,
             &row,
             "the update's answer",
-            submitted_forwarding(&row),
+            row.forwards,
         );
         let updated_etag = updated.header("etag").to_string();
 

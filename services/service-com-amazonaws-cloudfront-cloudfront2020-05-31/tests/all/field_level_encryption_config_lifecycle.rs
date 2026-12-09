@@ -24,10 +24,10 @@
 //!   (`FieldLevelEncryptionConfigAlreadyExists`, 409);
 //! * `FieldLevelEncryptionConfig$Comment`: "The comment cannot be longer than 128
 //!   characters", so a longer comment is refused before anything is stored;
-//! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` member of a
-//!   STATED section with no `@default`, so it is wholly caller-supplied: the call that submits
-//!   a configuration answers with the boolean it submitted and the RECORD carries that same
-//!   boolean ([`Config::effective_query_arg`]);
+//! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is the configuration's ONE
+//!   posture towards a request CloudFront cannot resolve a profile for, so the record carries
+//!   the posture the content type section states and the call that submits a configuration
+//!   answers with that same boolean ([`Config::effective_query_arg`]);
 //! * a mapping list is bounded, and a configuration past the bound is refused
 //!   (`TooManyFieldLevelEncryptionQueryArgProfiles` /
 //!   `TooManyFieldLevelEncryptionContentTypeProfiles`, 400);
@@ -354,15 +354,15 @@ impl Config {
     /// Assert that `config` — a `FieldLevelEncryptionConfig` element the emulator serialised
     /// for a READ of the stored configuration — reports the configuration the stored record
     /// runs under: every member this request carried, for a member it left out the value
-    /// CloudFront supplies for it, and the query argument-profile forwarding flag the request
-    /// stated ([`Config::effective_query_arg`]).
+    /// CloudFront supplies for it, and the query argument-profile forwarding flag the
+    /// configuration's posture decides ([`Config::effective_query_arg`]).
     pub(crate) fn assert_matches(&self, config: &Node, context: &str, raw: &str) {
         self.assert_members(config, context, raw, self.effective_query_arg());
     }
 
     /// Assert that `config` — the `FieldLevelEncryptionConfig` the MUTATION that submitted this
-    /// document answered with — reports it as submitted: the same members, with the query
-    /// argument-profile section's forwarding flag the one the request stated.
+    /// document answered with — reports it as stored: the same members, with the query
+    /// argument-profile section's forwarding flag the configuration's own posture.
     pub(crate) fn assert_submitted(&self, config: &Node, context: &str, raw: &str) {
         self.assert_members(config, context, raw, self.submitted_query_arg());
     }
@@ -454,25 +454,39 @@ impl Config {
         self.comment.clone().unwrap_or_default()
     }
 
-    /// The `QueryArgProfileConfig` the stored RECORD carries: the section this request
-    /// submits, forwarding flag included, since that member is wholly caller-supplied — or, for
-    /// a request that states no section at all, the mapping that maps nothing and so forwards
-    /// every request whose named profile it cannot resolve.
+    /// The `QueryArgProfileConfig` the stored RECORD carries: the section this request submits,
+    /// its mappings as stated, under the configuration's one posture towards a request whose
+    /// profile cannot be resolved ([`Self::forwards_unresolvable`]) — or, for a request that
+    /// states no section at all, the mapping that maps nothing under that same posture.
     ///
     /// The same section the SUBMITTING call answers with ([`Self::submitted_query_arg`]): the
     /// record and the mutation's own answer cannot disagree.
     pub(crate) fn effective_query_arg(&self) -> Section<QueryArgMapping> {
-        self.submitted_query_arg()
+        let mut section = match &self.query_arg {
+            Some(section) => section.clone(),
+            None => Section::new(false, Some(Vec::new())),
+        };
+        section.forward_when_unknown = self.forwards_unresolvable();
+        section
     }
 
-    /// The `QueryArgProfileConfig` the call that SUBMITTED this configuration answers with: the
-    /// section as the request stated it, flag included — or, for a request that states no
-    /// section at all, the mapping the service supplies for it, which the answer reports too.
+    /// The `QueryArgProfileConfig` the call that SUBMITTED this configuration answers with:
+    /// the stored section, since that call answers from the record it just wrote.
     pub(crate) fn submitted_query_arg(&self) -> Section<QueryArgMapping> {
-        match &self.query_arg {
-            Some(section) => section.clone(),
-            None => Section::new(true, Some(Vec::new())),
-        }
+        self.effective_query_arg()
+    }
+
+    /// Whether this configuration FORWARDS a request CloudFront cannot resolve a profile for:
+    /// the posture its content type section states, which for a configuration that states no
+    /// content type section is the setting the model calls that flag's default ("If false (the
+    /// default), an error is returned when the content type is unknown",
+    /// `smithy_query(query="doc",shape="ContentTypeProfileConfig",member="ForwardWhenContentTypeIsUnknown")`).
+    ///
+    /// Spelled out here rather than taken from the crate, so a changed rule fails these suites.
+    pub(crate) fn forwards_unresolvable(&self) -> bool {
+        self.content_type
+            .as_ref()
+            .is_some_and(|section| section.forward_when_unknown)
     }
 
     /// The `ContentTypeProfileConfig` the stored configuration carries: the section this

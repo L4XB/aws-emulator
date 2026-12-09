@@ -21,10 +21,12 @@
 //!   the empty text) and does not forward a body whose content type it does not cover.
 //! * `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` — "Flag to set if you want a
 //!   request to be forwarded to the origin even if the profile specified by the field-level
-//!   encryption query argument, fle-profile, is unknown" — is a `@required` member of a STATED
-//!   section with no `@default` and no service-supplied value: the call that SUBMITS the
-//!   document answers with the setting it submitted, and the RECORD carries that same setting,
-//!   so a section mapping three query arguments, one, or none at all is READ BACK as submitted.
+//!   encryption query argument, fle-profile, is unknown" — is a `@required` member with no
+//!   `@default` that states the configuration's ONE posture towards a request CloudFront cannot
+//!   resolve a profile for: the posture its content type section states, and not forwarding for
+//!   a configuration that states no content type section at all. The call that SUBMITS the
+//!   document answers that posture and the RECORD carries it, so a section mapping three query
+//!   arguments, one, or none at all is READ BACK with it.
 //!
 //! Neither rule is a property of one request document's form, so the table below spans what
 //! they generalise over: whether the configuration states a content type section at all,
@@ -104,22 +106,15 @@ fn supplied() -> ExpectedContentType {
 /// configuration has to report for it.
 struct Row {
     config: Config,
-    /// What `ForwardWhenQueryArgProfileIsUnknown` has to READ BACK as: the flag the request
-    /// stated for a stated section, whatever that section maps, and the supplied mapping's own
-    /// — which maps nothing, so it forwards every request whose named profile it cannot resolve
-    /// — for a request that states no section.
+    /// What `ForwardWhenQueryArgProfileIsUnknown` has to READ BACK as — and what the call that
+    /// submitted the document answers with: the posture the configuration's content type section
+    /// states, which for a configuration stating none is the supplied mapping's own — it does
+    /// not forward a body whose content type it does not cover.
+    ///
+    /// Spelled out per row rather than derived from the request, so a changed rule fails this
+    /// suite.
     forwards_unknown_profile: bool,
     content_type: ExpectedContentType,
-}
-
-/// What `ForwardWhenQueryArgProfileIsUnknown` the call that SUBMITTED `row`'s document answers
-/// with: the setting that document stated, or the supplied section's own for a document that
-/// states no section at all.
-fn submitted_forwarding(row: &Row) -> bool {
-    row.config
-        .query_arg
-        .as_ref()
-        .is_none_or(|section| section.forward_when_unknown)
 }
 
 /// The rows, each mapping pointing at the stored profile `profile`.
@@ -127,16 +122,16 @@ fn rows(profile: &str) -> Vec<Row> {
     let mapped = |query_arg: &str| QueryArgMapping::new(query_arg, profile);
     vec![
         // A configuration that states no content type section at all, under either setting of
-        // the flag it does state: the supplied mapping, and the flag it submitted.
+        // the flag it does state: the supplied mapping, and that mapping's own posture.
         Row {
             config: Config::new(
-                "no content type section, one query argument mapping, submitted forwarding",
+                "no content type section, one query argument mapping, the flag submitted on",
                 "fle-sections-supplied-one-true",
                 None,
                 Some(Section::new(true, Some(vec![mapped("fle-profile")]))),
                 None,
             ),
-            forwards_unknown_profile: true,
+            forwards_unknown_profile: false,
             content_type: supplied(),
         },
         Row {
@@ -215,7 +210,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     ]),
                 )),
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![
@@ -235,7 +230,7 @@ fn rows(profile: &str) -> Vec<Row> {
                 Some(Section::new(true, Some(vec![mapped("fle-profile")]))),
                 Some(Section::new(false, None)),
             ),
-            forwards_unknown_profile: true,
+            forwards_unknown_profile: false,
             content_type: ExpectedContentType {
                 forward_when_unknown: false,
                 mappings: None,
@@ -253,7 +248,7 @@ fn rows(profile: &str) -> Vec<Row> {
                     Some(vec![ContentTypeMapping::new("text/plain", Some(profile))]),
                 )),
             ),
-            forwards_unknown_profile: false,
+            forwards_unknown_profile: true,
             content_type: ExpectedContentType {
                 forward_when_unknown: true,
                 mappings: Some(vec![ExpectedMapping::new("text/plain", Some(profile))]),
@@ -264,8 +259,8 @@ fn rows(profile: &str) -> Vec<Row> {
 
 /// Assert that one serialised `FieldLevelEncryptionConfig` — or a `FieldLevelEncryptionSummary`,
 /// which repeats the same two sections — reports the sections `row` has to report, with
-/// `forwards_unknown_profile` for the query argument-profile section's own flag: the setting the
-/// submitting call answers with, or the one the record is read back with.
+/// `forwards_unknown_profile` for the query argument-profile section's own flag: the posture the
+/// submitting call answers with, and the one the record is read back with.
 fn assert_sections(
     row: &Row,
     document: &Node,
@@ -391,7 +386,7 @@ async fn every_representation_reports_the_sections_the_configuration_is_stored_w
             config,
             "CreateFieldLevelEncryptionConfig",
             &create.raw,
-            submitted_forwarding(&row),
+            row.forwards_unknown_profile,
         );
 
         let read = get_config(&router, &id).await;
@@ -485,7 +480,7 @@ async fn an_update_stores_the_same_sections_and_the_readback_is_a_fixed_point() 
             documents.push((
                 "the original document again",
                 row.config.xml(),
-                submitted_forwarding(&row),
+                row.forwards_unknown_profile,
             ));
         }
 

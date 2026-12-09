@@ -4172,9 +4172,10 @@ pub struct StoredFieldLevelEncryptionConfig {
     pub last_modified_time: SystemTime,
     /// The configuration the resource runs under — stored RESOLVED, so a read reports what
     /// was stored rather than re-deriving anything from a request: a member the create left
-    /// out carries the value CloudFront supplies for it
-    /// ([`resolve_field_level_encryption_config`]), and a member it stated is stored as
-    /// stated.
+    /// out carries the value CloudFront supplies for it, as does the query argument section's
+    /// forwarding flag whether the create stated it or not
+    /// ([`resolve_field_level_encryption_config`]), and every other member it stated is stored
+    /// as stated.
     pub config: FieldLevelEncryptionConfig,
     /// The version token the last mutation handed back, and the single source of truth for
     /// every `If-Match` check against this configuration.

@@ -23,6 +23,14 @@
 //!   token's own `iss` claim leads a verifier to — whose signature is therefore checked
 //!   here exactly as any third party holding that key set would check it.
 //!
+//! An issuer this emulator HOSTS answers for more than one SPELLING of itself: the host AWS
+//! documents for it, which its tokens stamp into `iss`, and the address of this emulator a
+//! client reached the resource through, which is what a client configured with this
+//! emulator's endpoint builds an issuer from. Both name the ONE issuer, so a provider the
+//! account registered under either spelling resolves that issuer's tokens, and the
+//! principals and condition keys a trust-policy decision about one is taken under are
+//! spelled from every identifier the provider is known by ([`resolved_providers`]).
+//!
 //! Every OTHER issuer publishes its key set at a URL outside the emulator, and the emulator
 //! makes no outbound connection to fetch one, so for such a token there is no verification
 //! key to be had — the one class AWS answers with the key-retrieval message, whether or not
@@ -227,6 +235,19 @@ pub struct WebIdentity {
     /// The claims the token carried, for a token whose issuer signed it; empty for an
     /// issuance this emulator made itself.
     pub claims: ::serde_json::Map<String, ::serde_json::Value>,
+    /// Every identifier the identity provider that issued this token is KNOWN BY to this
+    /// account ([`resolved_providers`]): the token's own issuer with its URL scheme
+    /// dropped, and the identifier each OpenID Connect provider the account registered for
+    /// that issuer is keyed under.
+    ///
+    /// There is more than one when the issuer is one this emulator SERVES, because such an
+    /// issuer answers for more than one spelling of itself — the host AWS documents for it,
+    /// which its tokens carry, and the address of this emulator a client reached the
+    /// resource through — and the account may have registered its provider under either. A
+    /// trust policy names the provider by whichever of them the client holds, so the
+    /// principals a decision about this token is made for and the condition keys it is
+    /// decided under are spelled from all of them.
+    pub providers: Vec<String>,
 }
 
 /// Every spelling of a web identity's ISSUER that a role's trust policy may name in its
@@ -238,18 +259,30 @@ pub struct WebIdentity {
 /// ARN of the IAM OpenID Connect provider the account registered for it
 /// (`arn:aws:iam::<account>:oidc-provider/<host>`). The `iss` claim itself carries the
 /// issuer as a URL, so the scheme is dropped to get the name the other two are built from —
-/// the form a policy and a condition key both spell it in.
+/// the form a policy and a condition key both spell it in. The issuer URL as the token
+/// carries it is named too, for a policy that spells the issuer that way.
+///
+/// One issuer may be known by more than one identifier ([`WebIdentity::providers`]), and
+/// each of them names the same provider: a policy written with the identifier its client
+/// registered the provider under admits the token, whichever spelling the token's own `iss`
+/// carries.
 #[must_use]
-pub fn principals(issuer: &str) -> Vec<String> {
-    let provider = super::web_identity_provider_name(issuer);
-    vec![
-        provider.to_string(),
-        issuer.to_string(),
-        format!(
+pub fn principals(web_identity: &WebIdentity) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    let mut name = |value: String| {
+        if !value.is_empty() && !named.contains(&value) {
+            named.push(value);
+        }
+    };
+    name(web_identity.identity.issuer.clone());
+    for provider in &web_identity.providers {
+        name(provider.clone());
+        name(format!(
             "arn:aws:iam::{}:oidc-provider/{provider}",
             ::engine::emulator_account_id()
-        ),
-    ]
+        ));
+    }
+    named
 }
 
 /// The condition keys an identity provider publishes about ONE of its tokens, for a trust
@@ -267,9 +300,24 @@ pub fn principals(issuer: &str) -> Vec<String> {
 ///
 /// A claim whose value is an object is published under no key: there is no scalar for a
 /// clause to compare against, so a clause over it stays undecided and withholds the grant.
+///
+/// A provider KNOWN BY more than one identifier ([`WebIdentity::providers`]) publishes its
+/// keys under each of them, since they are spellings of the one issuer and a policy is
+/// written with whichever of them its client holds.
 #[must_use]
 pub fn condition_context(web_identity: &WebIdentity) -> Vec<(String, String)> {
-    let provider = super::web_identity_provider_name(&web_identity.identity.issuer);
+    let mut context: Vec<(String, String)> = Vec::new();
+    for provider in &web_identity.providers {
+        context.extend(provider_condition_context(web_identity, provider));
+    }
+    context
+}
+
+/// [`condition_context`] under ONE of the identifiers the provider is known by.
+fn provider_condition_context(
+    web_identity: &WebIdentity,
+    provider: &str,
+) -> Vec<(String, String)> {
     let mut context: Vec<(String, String)> = Vec::new();
     for (claim, value) in &web_identity.claims {
         for text in scalar_values(value) {
@@ -424,9 +472,11 @@ fn scalar_values(value: &::serde_json::Value) -> Vec<String> {
 ///    [`TokenDefect::NotValidated`]; and
 /// 7. a token of an issuer this emulator hosts is verified against the key set that issuer
 ///    publishes and accepted when the signature checks out AND the account resolves a
-///    provider for the issuer; a signature that does not check out and an issuer the account
-///    resolves no provider for are both [`TokenDefect::NotValidated`], the class of a token
-///    verification material was available for that did not establish a trusted issuance.
+///    provider for the issuer ([`resolved_providers`], which answers WHICH identifiers it
+///    resolves that issuer by, and which the accepted identity carries forward); a signature
+///    that does not check out and an issuer the account resolves no provider for are both
+///    [`TokenDefect::NotValidated`], the class of a token verification material was available
+///    for that did not establish a trusted issuance.
 pub fn resolve<Eng: Send + Sync + 'static>(
     engine: &Eng,
     presented: &str,
@@ -444,12 +494,14 @@ pub fn resolve<Eng: Send + Sync + 'static>(
         // cluster's issuer, and refused as a token this exchange could not validate until it
         // was — an issuance no registered provider vouches for is not a validated one, and
         // the refusal says that rather than reporting the account's provider inventory.
-        if !registered_issuer(engine, &issued.issuer) {
+        let providers = resolved_providers(engine, &issued.issuer);
+        if providers.is_empty() {
             return Err(TokenDefect::NotValidated);
         }
         return Ok(WebIdentity {
             identity: issued,
             claims: ::serde_json::Map::new(),
+            providers,
         });
     }
 
@@ -510,10 +562,11 @@ pub fn resolve<Eng: Send + Sync + 'static>(
             // for nothing here, so the token stands for no web identity — the same answer a
             // signature that did not check out earns, because in both cases the material was
             // read and did not establish a trusted issuance.
-            if !registered_issuer(engine, issuer) {
+            let providers = resolved_providers(engine, issuer);
+            if providers.is_empty() {
                 return Err(TokenDefect::NotValidated);
             }
-            Ok(identity_of(&verified, expiry))
+            Ok(identity_of(&verified, expiry, providers))
         }
         // Both say the same thing to a caller: no key this issuer publishes signed this
         // token.
@@ -541,7 +594,13 @@ pub fn resolve<Eng: Send + Sync + 'static>(
 /// signed exactly these claims, and what a trust policy makes of a missing `aud` or `sub` is
 /// that policy's decision — a clause written over the condition key it would publish stays
 /// undecided and withholds the grant.
-fn identity_of(token: &jwt::CompactJws, expiry: i64) -> WebIdentity {
+/// `providers` is what the account resolves the token's issuer as ([`resolved_providers`]),
+/// which the decision about this identity is taken under.
+fn identity_of(
+    token: &jwt::CompactJws,
+    expiry: i64,
+    providers: Vec<String>,
+) -> WebIdentity {
     WebIdentity {
         identity: IssuedWebIdentity {
             issuer: token.claim_str(ISSUER_CLAIM).unwrap_or_default().to_string(),
@@ -562,6 +621,7 @@ fn identity_of(token: &jwt::CompactJws, expiry: i64) -> WebIdentity {
                 .unwrap_or(UNIX_EPOCH),
         },
         claims: token.claims.clone(),
+        providers,
     }
 }
 
@@ -737,29 +797,104 @@ fn partition_issued<Eng: Send + Sync + 'static>(engine: &Eng, issuer: &str) -> b
     super::iam_state(engine).is_some_and(|iam| iam.lock().holds_web_identity_issuer(issuer))
 }
 
-/// Whether the ACCOUNT can resolve `issuer` as an identity provider at all.
+/// Every identifier the ACCOUNT resolves `issuer` as an identity provider by, and an EMPTY
+/// list when it resolves none — which is what makes the token stand for no web identity.
 ///
-/// Two ways it can: the account registered an IAM OpenID Connect provider for that issuer —
-/// `iam:CreateOpenIDConnectProvider` keys one by the ARN its URL derives
+/// Two ways it resolves one: the account registered an IAM OpenID Connect provider for that
+/// issuer — `iam:CreateOpenIDConnectProvider` keys one by the ARN its URL derives
 /// ([`super::web_identity_provider_name`] drops the scheme the same way) — or the issuer is
 /// Amazon Cognito Identity's own, which every account's identity pools are issued by and
 /// which is registered nowhere. Read from IAM's own provider records in the same engine, so
 /// registering a provider is what makes its tokens resolvable.
-pub fn registered_issuer<Eng: Send + Sync + 'static>(engine: &Eng, issuer: &str) -> bool {
-    let provider = super::web_identity_provider_name(issuer);
-    if provider.is_empty() {
-        return false;
+///
+/// An issuer this emulator SERVES answers for more than one spelling of ITSELF — the host
+/// AWS documents for it, which its tokens stamp into `iss`, and the address of this emulator
+/// a client reached the resource through, which is what a client configured with this
+/// emulator's endpoint builds an issuer from — and all of them name the one issuer
+/// ([`same_hosted_issuer`]). So a provider registered under either spelling resolves the
+/// token, and the list carries the identifier each registration is keyed under beside the
+/// token's own: a trust policy names the provider by whichever spelling its client holds,
+/// and the keys and principals the decision is taken under are spelled from all of them.
+///
+/// LOCK ORDER: IAM's records are copied out under its lock, which is given up before the
+/// user-pool service's is taken, so no two service locks are ever held at once here.
+#[must_use]
+pub fn resolved_providers<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer: &str,
+) -> Vec<String> {
+    let named = super::web_identity_provider_name(issuer);
+    if named.is_empty() {
+        return Vec::new();
     }
-    if provider == super::COGNITO_IDENTITY_PROVIDER_NAME {
-        return true;
+    if named == super::COGNITO_IDENTITY_PROVIDER_NAME {
+        return vec![named.to_string()];
     }
-    super::iam_state(engine).is_some_and(|iam| {
-        iam.lock()
-            .open_id_connect_providers
-            .values()
-            .any(|record| super::web_identity_provider_name(&record.url) == provider)
-    })
+    let registered: Vec<String> = super::iam_state(engine)
+        .map(|iam| {
+            iam.lock()
+                .open_id_connect_providers
+                .values()
+                .map(|record| record.url.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut providers: Vec<String> = Vec::new();
+    for url in &registered {
+        let registered_name = super::web_identity_provider_name(url);
+        if registered_name.is_empty() {
+            continue;
+        }
+        if registered_name != named && !same_hosted_issuer(engine, issuer, url) {
+            continue;
+        }
+        // The token's own issuer is named FIRST, so the spelling the token carries is the
+        // one a reader of this list takes as the provider's own; a registration under
+        // another spelling of it is named beside it.
+        for identifier in [named, registered_name] {
+            if !providers.iter().any(|held| held == identifier) {
+                providers.push(identifier.to_string());
+            }
+        }
+    }
+    providers
 }
+
+/// Whether `issuer` and `registered` are two spellings of ONE issuer this emulator SERVES.
+///
+/// The emulator's own issuers are its Amazon Cognito user pools, and each answers for the
+/// spellings of its issuer its own record states
+/// (`::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::same_pool_issuer`,
+/// the reading every verifier of a user-pool token shares) — so this asks THAT service
+/// rather than holding a second reading of which addresses a pool answers at.
+///
+/// `registered` is a value an IAM provider record carries, which is stored WITHOUT the URL
+/// scheme ("The provider is stored and reported without the scheme",
+/// `iam:CreateOpenIDConnectProvider`), so the scheme an issuer URL must begin with is put
+/// back before the two are compared as the URLs they are.
+fn same_hosted_issuer<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer: &str,
+    registered: &str,
+) -> bool {
+    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::
+        same_pool_issuer(engine, issuer, &issuer_url(registered))
+}
+
+/// `value` as the URL an issuer is spelled as: the value itself when it already carries a
+/// scheme, and under [`ISSUER_URL_SCHEME`] otherwise, which is the scheme every OpenID
+/// Connect issuer URL begins with.
+fn issuer_url(value: &str) -> String {
+    let value = value.trim();
+    if value.contains("://") {
+        return value.to_string();
+    }
+    format!("{ISSUER_URL_SCHEME}{value}")
+}
+
+/// The scheme an OpenID Connect issuer URL carries: "The URL must begin with `https://`"
+/// (`iam:CreateOpenIDConnectProvider$Url`).
+const ISSUER_URL_SCHEME: &str = "https://";
 
 /// The key set `issuer` publishes, read from the service that OWNS that issuer in this same
 /// shared engine.

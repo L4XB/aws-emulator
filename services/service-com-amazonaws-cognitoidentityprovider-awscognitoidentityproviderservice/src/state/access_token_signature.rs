@@ -107,7 +107,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// answers only for an issuer IT publishes ([`UserPool::publishes_issuer`]) — so a
     /// value naming another issuer that happens to end in a pool's id names no pool of
     /// this service.
-    fn pool_publishing_issuer(&self, issuer: &str) -> Option<&UserPool> {
+    pub(crate) fn pool_publishing_issuer(&self, issuer: &str) -> Option<&UserPool> {
         let user_pool_id = issuer.trim_end_matches('/').rsplit('/').next()?;
         let pool = self.pool(user_pool_id)?;
         pool.publishes_issuer(issuer).then_some(pool)

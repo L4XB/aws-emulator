@@ -505,7 +505,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The principals a trust policy names for a web identity are the issuer's own
         // spellings, and the condition keys are the ones that issuer publishes about the
         // token — its claims, named after the provider (`crate::state::web_identity`).
-        let principals = crate::state::web_identity::principals(&web_identity.identity.issuer);
+        let principals = crate::state::web_identity::principals(&web_identity);
         let context = crate::state::web_identity::condition_context(&web_identity);
         // The session tags this exchange attaches: the principal tags the PRESENTED TOKEN
         // carries, which is the only place they can come from here (see the module docs).

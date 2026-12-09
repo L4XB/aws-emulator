@@ -585,6 +585,37 @@ pub fn published_pool_issuer<Eng: Send + Sync + 'static>(
     Some(pools.pool(user_pool_id)?.issuer())
 }
 
+/// Whether `issuer` and `other` are token issuers of the SAME user pool this emulator
+/// serves — the reading that joins two spellings of one pool's issuer.
+///
+/// A pool of this emulator answers for more than one spelling of its own issuer
+/// ([`UserPool::publishes_issuer`]): the issuer it ANNOUNCES, which carries the host AWS
+/// documents for a pool of its Region and is what its tokens stamp into `iss`, and the
+/// address of this emulator a client reached that pool through, which is what a client
+/// configured with this emulator's endpoint builds an issuer from. Both name the one
+/// provider, so a verifier holding a token's issuer and a value some OTHER record spells
+/// that issuer in asks here whether the two are the same issuer rather than comparing the
+/// strings — which would read two spellings of one pool as two providers.
+///
+/// `false` when this emulator holds no pool publishing `issuer`, so two values naming an
+/// issuer outside the emulator are never joined by this reading.
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as
+/// [`published_pool_issuer`] does.
+pub fn same_pool_issuer<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer: &str,
+    other: &str,
+) -> bool {
+    let Some(pools) = service_state(engine) else {
+        return false;
+    };
+    let pools = pools.lock();
+    pools
+        .pool_publishing_issuer(issuer)
+        .is_some_and(|pool| pool.publishes_issuer(other))
+}
+
 /// Whether `issuer` is a token issuer of the user pool `pool_id` of `region` —
 /// the reading every verifier of a user-pool token shares, here and in the
 /// services that resolve one (an API Gateway `COGNITO_USER_POOLS` authorizer, a

@@ -94,7 +94,7 @@ pub fn web_identity_context<Eng: Send + Sync + 'static>(
         subject: stated(&web_identity.identity.subject),
         subject_type: None,
         issuer: stated(issuer),
-        federated_provider_arn: open_id_connect_provider_arn(engine, &web_identity.identity.issuer),
+        federated_provider_arn: open_id_connect_provider_arn(engine, &web_identity.providers),
     })
 }
 
@@ -115,22 +115,29 @@ pub fn saml_context(
     })
 }
 
-/// The ARN the account holds its OpenID Connect provider for `issuer` under, read from IAM's
-/// own records in the same engine; `None` when it holds none.
+/// The ARN the account holds its OpenID Connect provider for a web identity under, read from
+/// IAM's own records in the same engine; `None` when it holds none.
+///
+/// `providers` is every identifier the account resolves that identity's issuer by
+/// (`super::web_identity::resolved_providers`), so the record found is the one the exchange
+/// was decided under — including a provider registered under another spelling of an issuer
+/// this emulator serves than the one the token itself carries.
 #[must_use]
 fn open_id_connect_provider_arn<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    issuer: &str,
+    providers: &[String],
 ) -> Option<String> {
-    let named = super::web_identity_provider_name(issuer);
-    if named.is_empty() {
+    if providers.is_empty() {
         return None;
     }
     let iam = super::iam_state(engine)?;
     let iam = iam.lock();
     iam.open_id_connect_providers
         .iter()
-        .find(|(_, record)| super::web_identity_provider_name(&record.url) == named)
+        .find(|(_, record)| {
+            let named = super::web_identity_provider_name(&record.url);
+            !named.is_empty() && providers.iter().any(|provider| provider == named)
+        })
         .map(|(arn, _)| arn.clone())
 }
 

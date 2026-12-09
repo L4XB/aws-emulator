@@ -227,9 +227,9 @@ const ROWS: [Row; 9] = [
         network_performance: "Up to 10 Gigabit",
         processor: ("AMD", 3.3),
         hibernation: false,
-        // The AMD sizes from this one up take their cores ALL at once, so the one count
-        // published for the size is its default.
-        valid_cores: &[8],
+        // The AMD EPYC processor this ladder is built on enables a core at a time inside one
+        // compute complex of four and a whole complex beyond it.
+        valid_cores: &[1, 2, 3, 4, 8],
         efa_interfaces: None,
         boot_modes: &["legacy-bios", "uefi"],
         recovery: (true, "supported"),

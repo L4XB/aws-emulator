@@ -110,12 +110,12 @@ async fn valid_cores_are_the_set_the_types_processor_offers() {
         // The size that holds the whole processor.
         ("c5ad.24xlarge", by_complex(4, 48)),
         // The same hardware generation's sizes whose published sets have the other shapes, so
-        // the complex rule reaches no type it is not a fact of: the ladder that takes its
-        // cores all at once from the `4xlarge` up, and the Intel ladder of the same
-        // generation, whose counts go up in twos, start above that step on one size, and are
-        // every count on the size that IS the host.
-        ("c5a.4xlarge", vec![8]),
-        ("c5a.24xlarge", vec![48]),
+        // the complex rule reaches no type it is not a fact of: the AMD ladder with no local
+        // store, built on the SAME processor and so publishing the same complex-wide sets, and
+        // the Intel ladder of the same generation, whose counts go up in twos, start above that
+        // step on one size, and are every count on the size that IS the host.
+        ("c5a.4xlarge", by_complex(4, 8)),
+        ("c5a.24xlarge", by_complex(4, 48)),
         ("c5.2xlarge", step_two_from(2, 4)),
         ("c5.18xlarge", step_two_from(4, 36)),
         ("c5.metal", every_count_to(48)),

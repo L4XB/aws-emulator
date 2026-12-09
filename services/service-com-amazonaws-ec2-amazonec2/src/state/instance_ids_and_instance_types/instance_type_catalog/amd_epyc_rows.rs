@@ -852,7 +852,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     //
     // Hibernation is the published prerequisites' own answer at every size: the family is one
     // they name, so each virtualized size whose memory is under their ceiling is offered it and
-    // each size above that ceiling is not, which is what the derivation already counts. The bare
+    // each size above that ceiling is not, which is what the derivation already counts — EXCEPT
+    // the `12xlarge`, the one width of the family the prerequisites leave out, which is offered
+    // no hibernation although its memory is well under that ceiling. The bare
     // metal size is offered reboot migration, the move being the HOST's to make, and boots the
     // legacy BIOS alone: UEFI reaches every x86 size built on the Nitro System EXCEPT a bare
     // metal one, which has no hypervisor to present it.
@@ -899,6 +901,9 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.12xlarge")
         .cores_all_at_once()
+        // The one width of the family the hibernation prerequisites leave out, although its
+        // memory is well under the ceiling they set.
+        .hibernation(false)
         .ebs(15_000, 60_000, 15_000, 60_000)
         .network("18.75 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),

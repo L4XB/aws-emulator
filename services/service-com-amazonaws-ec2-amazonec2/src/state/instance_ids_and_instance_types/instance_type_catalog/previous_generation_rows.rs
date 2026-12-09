@@ -41,7 +41,7 @@ pub(super) static PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS: &[PublishedInstanceTy
     // takes two interfaces where its step of the size ladder publishes three. Dedicated Hosts
     // and CloudWatch action based recovery are offered on the family, and an instance is
     // migrated on a user-initiated reboot. IPv6 reaches the C3, R3 and I2 previous generation
-    // families alone (`IPV6_PREVIOUS_GENERATION_FAMILIES` holds that list), so no size of this
+    // families alone (`IPV6_XEN_FAMILIES` holds that list), so no size of this
     // one is offered an IPv6 address, while Amazon EBS
     // encryption — which that same page offers M3 beside those three — is supported on every
     // size.
@@ -197,8 +197,8 @@ pub(super) static PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS: &[PublishedInstanceTy
     // with six private addresses each where that step of the generic ladder publishes three
     // interfaces and ten addresses. The packets of a session are copied by Nitro hardware
     // these hosts do not have, so Traffic Mirroring is not offered; IPv6 reaches none of this
-    // family's sizes, which is already what a previous generation family outside
-    // `IPV6_PREVIOUS_GENERATION_FAMILIES` is answered.
+    // family's sizes, which is already what a pre-Nitro family outside
+    // `IPV6_XEN_FAMILIES` is answered.
     PublishedInstanceTypeFacts::of("c1.medium")
         .vcpus(2)
         .threads_per_core(1)

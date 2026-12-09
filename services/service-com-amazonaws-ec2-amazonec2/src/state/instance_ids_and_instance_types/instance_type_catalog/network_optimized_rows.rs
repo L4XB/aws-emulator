@@ -24,13 +24,13 @@ use super::*;
 /// The ENA queues each interface of a size of the eighth generation Intel host is given by
 /// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`) once its vCPUs pass the count
 /// the per-vCPU default stops at: the queues that host's adapter hands an interface, which
-/// every size of it from the `12xlarge` up publishes — the same figure its compute optimized
+/// every size of it from the `8xlarge` up publishes — the same figure its compute optimized
 /// sibling on the same host publishes ([`super::eighth_generation_intel_compute_rows`]), the
 /// adapter being the host's rather than the family's.
 const EIGHTH_GENERATION_INTEL_ENA_QUEUES: i32 = 16;
 
-/// And the count a size that holds HALF that host or more publishes, its guest driving more of
-/// the same adapter: twice the figure above.
+/// And the count a size that holds a THIRD of that host or more publishes, its guest driving
+/// more of the same adapter: twice the figure above.
 const EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES: i32 = 32;
 
 /// The most ENA queues ONE interface of a size of that host may be given
@@ -67,10 +67,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // from the `8xlarge` up to the host's own [`WHOLE_HOST_NETWORK_INTERFACES`], the addresses
     // one interface takes from 20 at the narrowest size to the host's
     // [`WHOLE_HOST_IPV4_PER_INTERFACE`] from the `16xlarge` up, and that host's adapter is what
-    // hands each interface its ENA queues — the per-vCPU count at the narrow sizes, then
-    // [`EIGHTH_GENERATION_INTEL_ENA_QUEUES`] and, on the sizes that hold half the host or more,
-    // [`EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES`] — a card holding exactly the queues its
-    // published interfaces are given together and taking no interface beyond them.
+    // hands each interface its ENA queues — the per-vCPU count at the two narrowest sizes, then
+    // [`EIGHTH_GENERATION_INTEL_ENA_QUEUES`] from the `8xlarge` up and, on the sizes that hold a
+    // third of the host or more, [`EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES`] — while the
+    // card of a size narrow enough to be given fewer queues than its interfaces could take holds
+    // the four per vCPU of the size that its guest can drive, and the card of a wider one holds
+    // exactly the queues its published interfaces are given together.
     // Its connection tracking applies the shorter established-TCP
     // idle timeout the newest hardware publishes, ENA Express is offered from the size that
     // carries the family's whole dedicated network share up, the sizes under it carrying less
@@ -94,9 +96,9 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .interfaces(4)
         .ipv4_per_interface(20)
         .network_bandwidth(3.125, 25.0)
-        // Three interfaces of the two queues this size's adapter hands each of them, and the
-        // two vCPUs of the size as the most one interface may be given.
-        .ena_queue_limits(6, 2)
+        // Four queues per vCPU on the card, the count every size of this host publishes for it,
+        // and the two vCPUs of the size as the most one interface may be given.
+        .ena_queue_limits(8, 2)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .ena_srd(false)
@@ -158,6 +160,7 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .interfaces(10)
         .ipv4_per_interface(50)
         .network_bandwidth(50.0, 50.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
         .ena_queue_limits(128, 32)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
@@ -208,7 +211,9 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(150.0, 150.0)
         .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
-        .ena_queue_limits(384, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        // The queues its card holds are the ones its sixteen published interfaces are given
+        // together, the size's guest driving no more of the adapter than they take.
+        .ena_queue_limits(256, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)
         .processor("Intel", 3.9)
@@ -225,10 +230,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         // 128 the size above does, as the family's compute optimized sibling on the same host
         // publishes it.
         .dedicated_ebs_attachments(88)
-        .interfaces(20)
+        .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network_bandwidth(200.0, 200.0)
-        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        // The 512 queues its card holds are the 32 each of its sixteen published interfaces is
+        // given.
         .ena_queue_limits(512, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(0)

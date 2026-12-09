@@ -1921,9 +1921,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // rather than the four IOPS per Mbps the three smaller sizes carry. Its EBS
     // volumes come out of the shared Nitro attachment pool, which the derivation above already
     // counts, so these rows leave that limit unset. The family is offered on NO Dedicated Host
-    // and supports no On-Demand hibernation. Its three narrowest sizes publish every core count
-    // up to their own, while each size from the `4xlarge` up takes its cores ALL at once — so
-    // the one count such a size publishes is its default.
+    // and supports no On-Demand hibernation. Its cores sit on the ONE socket of an EPYC 7R32,
+    // the same processor its sibling with local NVMe devices carries, and that processor enables
+    // them a core at a time within one compute complex and a whole complex beyond it, so the
+    // counts published for a size are every one up to a complex's four and then the multiples of
+    // four up to its own.
     //
     // Its network figures are the host's published ones: the four narrowest sizes sustain the
     // share of it their vCPUs carry and burst to the host's 10 Gigabit, and from the `8xlarge`
@@ -1931,6 +1933,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // given the [`EPYC_ROME_ENA_QUEUES_PER_INTERFACE`] queues its adapter carries, whatever the
     // size.
     PublishedInstanceTypeFacts::of("c5a.large")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(200, 800, 3_170, 13_300)
         .network("Up to 10 Gigabit")
         .network_bandwidth(EPYC_ROME_LARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
@@ -1939,6 +1942,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(400, 1_600, 3_170, 13_300)
         .network("Up to 10 Gigabit")
         .network_bandwidth(EPYC_ROME_XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
@@ -1947,6 +1951,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.2xlarge")
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(800, 3_200, 3_170, 13_300)
         .network("Up to 10 Gigabit")
         .network_bandwidth(EPYC_ROME_2XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
@@ -1955,7 +1960,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.4xlarge")
-        .cores_all_at_once()
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(1_580, 6_600, 3_170, 13_300)
         .network("Up to 10 Gigabit")
         .network_bandwidth(EPYC_ROME_4XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
@@ -1964,7 +1969,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.8xlarge")
-        .cores_all_at_once()
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(3_170, 13_300, 3_170, 13_300)
         .network("10 Gigabit")
         .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
@@ -1972,7 +1977,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.12xlarge")
-        .cores_all_at_once()
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .network("12 Gigabit")
         .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
@@ -1980,7 +1985,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.16xlarge")
-        .cores_all_at_once()
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(6_300, 26_700, 6_300, 26_700)
         .network("20 Gigabit")
         .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
@@ -1988,7 +1993,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.24xlarge")
-        .cores_all_at_once()
+        .cores_in_complexes_of(EPYC_ROME_CORES_PER_COMPLEX)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .network("20 Gigabit")
         .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)

@@ -2173,24 +2173,22 @@ pub(super) const PREVIOUS_GENERATION_FAMILIES: [&str; 16] = [
     "r3", "t1",
 ];
 
-/// The PREVIOUS generation families AWS offers IPv6 addresses on: "IPv6 is supported on all
-/// current generation instance types" and on these alone, which is a shorter list than the
-/// previous generation families offered Amazon EBS encryption ([`FIRST_EBS_ENCRYPTION_GENERATION`]
-/// reads that one) — so a previous generation family of the same age as one of these, M3
-/// among them, has no IPv6 address to report while its volumes can still be encrypted.
+/// The families that run on the Xen hypervisor and still offer IPv6 addresses: "IPv6 is
+/// supported on all current generation instance types" and, among the older ones, on the
+/// pre-Nitro families AWS names on that page alone — which is a shorter list than the
+/// previous generation families offered Amazon EBS encryption
+/// ([`FIRST_EBS_ENCRYPTION_GENERATION`] reads that one), so a pre-Nitro family of the same age
+/// as one of these, M3 among them, has no IPv6 address to report while its volumes can still
+/// be encrypted.
 ///
-/// The dense HDD storage family `d2` is on it beside the three the page names, as are the
-/// families the recorded catalog reports as previous generation while still reporting IPv6
-/// addresses per interface for them — the FIRST generation AWS Graviton family, the fourth
-/// generation general purpose and memory optimized families, the fifth generation general
-/// purpose one, the fifth generation graphics one, the sixth generation Intel general
-/// purpose one, the sixth generation AWS Graviton network optimized one, the fourth
-/// generation compute optimized one and the seventh generation AWS Graviton memory optimized
-/// one: those two facts are read apart here the way the doc
-/// comment above says.
-pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 13] = [
-    "a1", "c3", "c4", "c6gn", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4", "r7g",
-];
+/// Every type built on the AWS Nitro System offers IPv6 whether or not it is the current
+/// generation of its family ([`InstanceTypeName::nitro`] answers that, and
+/// [`instance_type_info`] reads the two together), so a Nitro family belongs on no list here;
+/// what is left is the pre-Nitro ones — the three the page names, the dense HDD storage family
+/// `d2` beside them, and the fourth generation general purpose, compute optimized and memory
+/// optimized families the recorded catalog reports as previous generation while still
+/// reporting IPv6 addresses per interface for them.
+pub(super) const IPV6_XEN_FAMILIES: [&str; 7] = ["c3", "c4", "d2", "i2", "m4", "r3", "r4"];
 
 /// The families that run on the Nitro System from BEFORE their fifth generation, as the
 /// EC2 User Guide's list of "instances built on the Nitro System" names them. The
@@ -2221,7 +2219,8 @@ pub(super) const FIRST_HIBERNATION_BURSTABLE_GENERATION: u32 = 2;
 /// prerequisites name is published rather than derivable, so the families they leave out are
 /// read from that list rather than from a rule about the capability letters. A family whose
 /// every size this catalog publishes a row for states the fact on those rows instead
-/// (`PublishedInstanceTypeFacts::hibernation`); these are families the catalog derives.
+/// (`PublishedInstanceTypeFacts::hibernation`), and so does a SIZE the prerequisites leave out
+/// of a family they otherwise name; these are families the catalog derives.
 pub(super) const HIBERNATION_UNSUPPORTED_FAMILIES: [&str; 2] = ["c5a", "c5ad"];
 
 /// The family of the first AWS Graviton instance type.
@@ -3793,15 +3792,16 @@ pub fn instance_type_info(instance_type: &str) -> Option<InstanceTypeInfo> {
 
     // Amazon EBS encryption reaches every current generation instance type and the previous
     // generation ones from the generation that introduced it on; the oldest families predate
-    // it. IPv6 reaches FEWER of them — AWS names the previous generation families offered each,
-    // and the two lists differ ([`IPV6_PREVIOUS_GENERATION_FAMILIES`]) — so the two are read
-    // apart rather than from one flag.
+    // it. IPv6 is a fact of the type's HARDWARE rather than of its place in its family's
+    // ladder: every type built on the AWS Nitro System offers it, current generation or not,
+    // and among the pre-Nitro families only the ones AWS names ([`IPV6_XEN_FAMILIES`]) do — so
+    // the two are read apart rather than from one flag.
     let modern = record.current_generation
         || name
             .generation
             .is_some_and(|generation| generation >= FIRST_EBS_ENCRYPTION_GENERATION);
-    let ipv6_supported = record.current_generation
-        || IPV6_PREVIOUS_GENERATION_FAMILIES.contains(&name.family);
+    let ipv6_supported =
+        record.current_generation || record.nitro || IPV6_XEN_FAMILIES.contains(&name.family);
     let efa_interfaces = facts
         .and_then(|facts| facts.efa_interfaces)
         .unwrap_or_else(|| efa_interfaces(&name, sixteenths));

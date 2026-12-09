@@ -197,12 +197,18 @@ async fn a_card_lists_both_adapter_forms_exactly_where_one_is_offered() {
 }
 
 /// Rule 4, over two families of one generation: a two-socket size whose published list starts
-/// above its step, the size that IS the host and publishes every count, the sizes of the AMD
-/// ladder that take their cores all at once, and the sizes below them that do not.
+/// above its step, the size that IS the host and publishes every count, and the sizes of the AMD
+/// ladder, whose processor enables a core at a time inside one compute complex and a whole
+/// complex beyond it.
 #[tokio::test]
 async fn valid_cores_are_the_published_set_of_the_type() {
     let router = emulator();
     let every_count_to = |cores: i64| (1..=cores).collect::<Vec<i64>>();
+    let complexes_of_four_to = |cores: i64| {
+        (1..=cores)
+            .filter(|count| *count <= 4 || count % 4 == 0)
+            .collect::<Vec<i64>>()
+    };
     let step_two_from = |first: i64, last: i64| {
         (first..=last)
             .filter(|count| count % 2 == 0)
@@ -216,14 +222,15 @@ async fn valid_cores_are_the_published_set_of_the_type() {
         ("c5.24xlarge", step_two_from(2, 48)),
         // The size that holds the whole host publishes every count.
         ("c5.metal", every_count_to(48)),
-        // The AMD ladder: every count up to its own on the three narrowest sizes, and the one
-        // count that is its default from the `4xlarge` up, which takes its cores all at once.
+        // The AMD ladder: its processor enables a core at a time within one compute complex of
+        // four and a whole complex beyond it, so every size publishes the counts up to four and
+        // then the multiples of four up to its own.
         ("c5a.xlarge", every_count_to(2)),
         ("c5a.2xlarge", every_count_to(4)),
-        ("c5a.4xlarge", vec![8]),
-        ("c5a.8xlarge", vec![16]),
-        ("c5a.16xlarge", vec![32]),
-        ("c5a.24xlarge", vec![48]),
+        ("c5a.4xlarge", complexes_of_four_to(8)),
+        ("c5a.8xlarge", complexes_of_four_to(16)),
+        ("c5a.16xlarge", complexes_of_four_to(32)),
+        ("c5a.24xlarge", complexes_of_four_to(48)),
     ];
 
     for (instance_type, valid_cores) in cases {

@@ -355,7 +355,8 @@ async fn valid_cores_are_the_published_counts_of_the_type() {
 
 /// Rule: hibernation is offered on a size of a family the published prerequisites name whose
 /// memory is under the bound they set, and on no size above it — a fact of the type's RAM
-/// rather than of its position on the size ladder.
+/// rather than of its position on the size ladder — unless the prerequisites leave that one
+/// SIZE out, which the catalog holds as the type's own published fact.
 #[tokio::test]
 async fn hibernation_follows_the_published_memory_bound() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -363,7 +364,9 @@ async fn hibernation_follows_the_published_memory_bound() {
     for (case, offered) in [
         ("c6a.large", true),
         ("c6a.8xlarge", true),
-        ("c6a.12xlarge", true),
+        // The one width of this family the prerequisites leave out, although its memory is well
+        // under the bound the sizes around it are offered hibernation under.
+        ("c6a.12xlarge", false),
         ("c6a.16xlarge", true),
         ("c6a.24xlarge", false),
         ("c6a.48xlarge", false),

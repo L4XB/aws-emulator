@@ -78,7 +78,7 @@ const INTERFACE_ROWS: [InterfaceRow; 10] = [
     },
     InterfaceRow {
         instance_type: "c8in.32xlarge",
-        interfaces: 20,
+        interfaces: 16,
         addresses: 64,
         cards: 1,
     },
@@ -205,7 +205,7 @@ const QUEUE_ROWS: [QueueRow; 6] = [
     QueueRow {
         instance_type: "c8in.24xlarge",
         default_per_interface: 16,
-        per_card: Some(384),
+        per_card: Some(256),
         ceiling_per_interface: Some(128),
         additional_interfaces: Some(0),
     },

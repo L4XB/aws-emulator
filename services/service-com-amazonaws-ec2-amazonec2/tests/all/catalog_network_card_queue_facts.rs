@@ -315,14 +315,17 @@ async fn published_core_counts_are_the_ones_the_type_is_offered() {
             &["4"],
         ),
         (
-            "an AMD EPYC size that takes its cores all at once",
+            "an AMD EPYC size one compute complex beyond the first",
             "c5a.4xlarge",
-            &["8"],
+            &["1", "2", "3", "4", "8"],
         ),
         (
             "the EPYC size that holds the whole host",
             "c5a.24xlarge",
-            &["48"],
+            &[
+                "1", "2", "3", "4", "8", "12", "16", "20", "24", "28", "32", "36", "40", "44",
+                "48",
+            ],
         ),
         (
             "a narrower EPYC size, whose cores are enabled one at a time",

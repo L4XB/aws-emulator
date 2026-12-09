@@ -189,6 +189,7 @@ pub struct ServiceAchievabilityUpdatedMetadata {
     pub availability_slo: Option<String>,
     pub multi_az_rto_rpo: Option<String>,
     pub multi_region_rto_rpo: Option<String>,
+    pub data_recovery_time_between_backups: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#AssertionCreatedMetadata")]

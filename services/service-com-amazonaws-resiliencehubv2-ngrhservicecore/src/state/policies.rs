@@ -220,7 +220,13 @@ impl PolicyRecord {
 /// compare equal, which is what decides whether a repeated token replays the first call or
 /// is refused — the same reading the `System` side of this store takes of its own token
 /// index ([`super::SystemCreateRequest`]).
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Compared through [`PolicyCreateRequest::comparable`] rather than by a derived
+/// `PartialEq`, because the four target blocks are MODEL-rendered shapes: they are
+/// re-rendered from the model on every update and carry only the derives the generator
+/// writes, so this side of the store states the comparison itself over the scalars those
+/// blocks consist of.
+#[derive(Debug, Clone)]
 pub struct PolicyCreateRequest {
     pub name: String,
     pub description: Option<String>,
@@ -263,6 +269,62 @@ impl PolicyCreateRequest {
             kms_key_id,
             tags: tags.unwrap_or_default().into_iter().collect(),
         }
+    }
+
+    /// These creation parameters as the scalars they consist of — what decides whether two
+    /// requests are the SAME create.
+    ///
+    /// A target block is flattened to `Some(..)` of its own members, so a request that
+    /// SUPPLIED an empty block stays distinguishable from one that supplied no block at
+    /// all: the first states the block and leaves its targets unset, the second states
+    /// nothing, and those are two different requests.
+    #[allow(clippy::type_complexity)]
+    fn comparable(
+        &self,
+    ) -> (
+        &str,
+        Option<&str>,
+        Option<Option<f64>>,
+        Option<(Option<i32>, Option<i32>, Option<&str>)>,
+        Option<(Option<i32>, Option<i32>, Option<&str>)>,
+        Option<Option<i32>>,
+        Option<bool>,
+        Option<&str>,
+        &BTreeMap<String, String>,
+    ) {
+        (
+            self.name.as_str(),
+            self.description.as_deref(),
+            self.availability_slo.as_ref().map(|slo| slo.target),
+            self.multi_az.as_ref().map(|targets| {
+                (
+                    targets.rto_in_minutes,
+                    targets.rpo_in_minutes,
+                    targets.disaster_recovery_approach.as_deref(),
+                )
+            }),
+            self.multi_region.as_ref().map(|targets| {
+                (
+                    targets.rto_in_minutes,
+                    targets.rpo_in_minutes,
+                    targets.disaster_recovery_approach.as_deref(),
+                )
+            }),
+            self.data_recovery
+                .as_ref()
+                .map(|targets| targets.time_between_backups_in_minutes),
+            self.sharing_enabled,
+            self.kms_key_id.as_deref(),
+            &self.tags,
+        )
+    }
+}
+
+/// Two `CreatePolicy` requests are the same create when every creation parameter they
+/// carry compares equal — see [`PolicyCreateRequest::comparable`].
+impl PartialEq for PolicyCreateRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.comparable() == other.comparable()
     }
 }
 

@@ -37,6 +37,7 @@ pub struct TestRunSummary {
     pub test_template_arn: String,
     pub service_arn: Option<String>,
     pub error_message: Option<String>,
+    pub reason_code: Option<String>,
     pub account_targeting: Option<String>,
 }
 

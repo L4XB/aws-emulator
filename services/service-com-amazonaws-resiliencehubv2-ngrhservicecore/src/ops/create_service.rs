@@ -314,6 +314,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // entry goes in through `record_service_event` below, the one path every event
             // this crate records is appended through.
             events: Vec::new(),
+            // Nor any change to the basis of its resilience score.
+            score_events: Vec::new(),
         };
         if let Some(requested) = input.dependency_discovery.as_deref() {
             record.set_dependency_discovery(requested, now);
@@ -334,7 +336,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // copied into the record, so a later read reflects those policies as they stand
         // then.
         let effective = store.effective_policy_values(&record);
-        let service = record.to_service(effective);
+        // `resilienceScore` is derived the same way: the score the service's own state earns
+        // under the account's scoring configuration, resolved here against the store rather
+        // than stored on the record, so a later read reflects that configuration as it
+        // stands then.
+        let score = store.resilience_score_of(&record);
+        let service = record.to_service(effective, score);
         // What this create did, as the service's event log records it: the create itself,
         // and the references it established. Read off the record before it is stored.
         let name = record.name.clone();

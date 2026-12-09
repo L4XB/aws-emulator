@@ -100,16 +100,13 @@ pub struct EksLabelSelectorRequirement {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#AvailabilitySlo")]
-// `PartialEq` because a `clientToken` remembers the creation parameters it was accepted
-// with, and a policy's target blocks are part of them: comparing them is what tells a true
-// retry from a token offered for a second, different create.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct AvailabilitySlo {
     pub target: Option<f64>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#MultiAzTargets")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct MultiAzTargets {
     pub rto_in_minutes: Option<i32>,
     pub rpo_in_minutes: Option<i32>,
@@ -117,7 +114,7 @@ pub struct MultiAzTargets {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#MultiRegionTargets")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct MultiRegionTargets {
     pub rto_in_minutes: Option<i32>,
     pub rpo_in_minutes: Option<i32>,
@@ -125,7 +122,7 @@ pub struct MultiRegionTargets {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#DataRecoveryTargets")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct DataRecoveryTargets {
     pub time_between_backups_in_minutes: Option<i32>,
 }
@@ -264,6 +261,7 @@ pub struct Service {
     pub ou_id: Option<String>,
     pub account_id: Option<String>,
     pub dev_ops_agent_configuration: Option<DevOpsAgentConfigurationView>,
+    pub resilience_score: Option<ResilienceScore>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
@@ -349,6 +347,57 @@ pub struct DevOpsAgentConfigurationView {
     pub operator_app_url: Option<String>,
     pub connected_at: Option<::aws_smithy_types::DateTime>,
     pub status_reason: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ResilienceScore")]
+#[derive(Debug, Clone, Default)]
+pub struct ResilienceScore {
+    pub score: Option<f64>,
+    pub band: Option<String>,
+    pub signals: Option<Vec<ScoreSignal>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ScoreSignal")]
+#[derive(Debug, Clone, Default)]
+pub struct ScoreSignal {
+    pub name: String,
+    pub weight: i32,
+    pub status: String,
+    pub sub_score: Option<f64>,
+    pub details: Option<ScoreSignalDetails>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.resiliencehubv2#ScoreSignalDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ScoreSignalDetails {
+    failureModeFindingSeverity(FailureModeFindingSeverityDetails),
+    failureModeFindingResolutionRate(FailureModeFindingResolutionRateDetails),
+    testRunSuccessRate(TestRunSuccessRateDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#FailureModeFindingSeverityDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct FailureModeFindingSeverityDetails {
+    pub open_high_finding_count: Option<i32>,
+    pub open_medium_finding_count: Option<i32>,
+    pub open_low_finding_count: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#FailureModeFindingResolutionRateDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct FailureModeFindingResolutionRateDetails {
+    pub resolved_finding_count: Option<i32>,
+    pub total_resolution_days: Option<i32>,
+    pub open_finding_count: Option<i32>,
+    pub total_open_days: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestRunSuccessRateDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct TestRunSuccessRateDetails {
+    pub total_test_run_count: Option<i32>,
+    pub passed_test_run_count: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ServiceFunction")]
@@ -490,6 +539,83 @@ pub struct TestingRecommendation {
     pub suggested_changes: Option<Vec<String>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ScoringSignals")]
+#[derive(Debug, Clone, Default)]
+pub struct ScoringSignals {
+    pub failure_mode_assessment: Option<FailureModeAssessmentSignals>,
+    pub resilience_testing: Option<ResilienceTestingSignals>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#FailureModeAssessmentSignals")]
+#[derive(Debug, Clone, Default)]
+pub struct FailureModeAssessmentSignals {
+    pub failure_mode_finding_severity: Option<FailureModeFindingSeveritySignal>,
+    pub failure_mode_finding_resolution_rate: Option<FailureModeFindingResolutionRateSignal>,
+    pub policy_achievability: Option<PolicyAchievabilitySignal>,
+    pub failure_mode_assessment_recency: Option<FailureModeAssessmentRecencySignal>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#FailureModeFindingSeveritySignal")]
+#[derive(Debug, Clone, Default)]
+pub struct FailureModeFindingSeveritySignal {
+    pub status: Option<String>,
+    pub weight: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#FailureModeFindingResolutionRateSignal")]
+#[derive(Debug, Clone, Default)]
+pub struct FailureModeFindingResolutionRateSignal {
+    pub status: Option<String>,
+    pub weight: Option<i32>,
+    pub resolution_target_days: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#PolicyAchievabilitySignal")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyAchievabilitySignal {
+    pub status: Option<String>,
+    pub weight: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#FailureModeAssessmentRecencySignal")]
+#[derive(Debug, Clone, Default)]
+pub struct FailureModeAssessmentRecencySignal {
+    pub status: Option<String>,
+    pub weight: Option<i32>,
+    pub staleness_threshold_days: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ResilienceTestingSignals")]
+#[derive(Debug, Clone, Default)]
+pub struct ResilienceTestingSignals {
+    pub test_run_success_rate: Option<TestRunSuccessRateSignal>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#TestRunSuccessRateSignal")]
+#[derive(Debug, Clone, Default)]
+pub struct TestRunSuccessRateSignal {
+    pub status: Option<String>,
+    pub weight: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ScoreThresholds")]
+#[derive(Debug, Clone, Default)]
+pub struct ScoreThresholds {
+    pub good: Option<i32>,
+    pub fair: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ScoringConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ScoringConfiguration {
+    pub status: String,
+    pub scope: Option<String>,
+    pub source: Option<String>,
+    pub signals: Option<ScoringSignals>,
+    pub score_thresholds: Option<ScoreThresholds>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#EventActor")]
 #[derive(Debug, Clone, Default)]
 pub struct EventActor {
@@ -579,6 +705,10 @@ pub const DEV_OPS_AGENT_VERDICT_VALUES: &[&str] = &["FAIL", "PASS"];
 pub const EKS_LABEL_SELECTOR_OPERATOR_VALUES: &[&str] = &["DOES_NOT_EXIST", "EXISTS", "IN", "NOT_IN"];
 
 
+/// The values `EnablementStatus` accepts on the wire.
+pub const ENABLEMENT_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
 /// The values `FailureCategory` accepts on the wire.
 pub const FAILURE_CATEGORY_VALUES: &[&str] = &["EXCESSIVE_LATENCY", "EXCESSIVE_LOAD", "MISCONFIGURATION_AND_BUGS", "SHARED_FATE", "SINGLE_POINT_OF_FAILURE"];
 
@@ -651,6 +781,26 @@ pub const RESOURCE_DISCOVERY_ERROR_CODE_VALUES: &[&str] = &["ACCESS_DENIED", "CL
 pub const RESOURCE_DISCOVERY_RUN_STATUS_VALUES: &[&str] = &["COMPLETED_WITH_FAILURES", "FAILED", "NOT_STARTED", "RUNNING", "SUCCEEDED"];
 
 
+/// The values `ScoreBand` accepts on the wire.
+pub const SCORE_BAND_VALUES: &[&str] = &["FAIR", "GOOD", "NEEDS_ATTENTION"];
+
+
+/// The values `ScoreSignalName` accepts on the wire.
+pub const SCORE_SIGNAL_NAME_VALUES: &[&str] = &["FAILURE_MODE_ASSESSMENT_RECENCY", "FAILURE_MODE_FINDING_RESOLUTION_RATE", "FAILURE_MODE_FINDING_SEVERITY", "POLICY_ACHIEVABILITY", "TEST_RUN_SUCCESS_RATE"];
+
+
+/// The values `ScoreSignalStatus` accepts on the wire.
+pub const SCORE_SIGNAL_STATUS_VALUES: &[&str] = &["INSUFFICIENT_DATA", "SCORED"];
+
+
+/// The values `ScoringConfigurationScope` accepts on the wire.
+pub const SCORING_CONFIGURATION_SCOPE_VALUES: &[&str] = &["ACCOUNT", "ORG_STANDARD"];
+
+
+/// The values `ScoringConfigurationSource` accepts on the wire.
+pub const SCORING_CONFIGURATION_SOURCE_VALUES: &[&str] = &["ORG", "SELF"];
+
+
 /// The values `ServiceEventType` accepts on the wire.
 pub const SERVICE_EVENT_TYPE_VALUES: &[&str] = &["ASSERTION_CREATED", "ASSERTION_DELETED", "ASSERTION_UPDATED", "SERVICE_ACHIEVABILITY_UPDATED", "SERVICE_CREATED", "SERVICE_DELETED", "SERVICE_FUNCTION_CREATED", "SERVICE_FUNCTION_DELETED", "SERVICE_FUNCTION_RESOURCES_ADDED", "SERVICE_FUNCTION_RESOURCES_REMOVED", "SERVICE_FUNCTION_UPDATED", "SERVICE_INPUT_SOURCES_UPDATED", "SERVICE_POLICY_ASSOCIATED", "SERVICE_POLICY_DISASSOCIATED", "SERVICE_RESOURCES_ASSOCIATED", "SERVICE_RESOURCES_DISASSOCIATED", "SERVICE_SYSTEM_ASSOCIATED", "SERVICE_SYSTEM_DISASSOCIATED", "SERVICE_WORKFLOW_UPDATED"];
 
@@ -661,6 +811,10 @@ pub const SERVICE_FUNCTION_CRITICALITY_VALUES: &[&str] = &["PRIMARY", "SUPPLEMEN
 
 /// The values `ServiceFunctionSource` accepts on the wire.
 pub const SERVICE_FUNCTION_SOURCE_VALUES: &[&str] = &["AI_GENERATED", "USER"];
+
+
+/// The values `ServiceScoreEventType` accepts on the wire.
+pub const SERVICE_SCORE_EVENT_TYPE_VALUES: &[&str] = &["FAILURE_MODE_ASSESSMENT_COMPLETED", "FAILURE_MODE_ASSESSMENT_RECENCY_THRESHOLD_CROSSED", "FAILURE_MODE_FINDING_CHANGED", "SCORING_CONFIGURATION_CHANGED", "TEST_RUN_COMPLETED"];
 
 
 /// The values `SortOrder` accepts on the wire.
@@ -679,6 +833,10 @@ pub const SYSTEM_EVENT_TYPE_VALUES: &[&str] = &["SYSTEM_CREATED", "SYSTEM_DELETE
 pub const TEST_RUN_DEPENDENCY_SOURCE_VALUES: &[&str] = &["DISCOVERED", "MANUAL"];
 
 
+/// The values `TestRunReasonCode` accepts on the wire.
+pub const TEST_RUN_REASON_CODE_VALUES: &[&str] = &["INTERNAL_ERROR", "INVALID_CONFIGURATION", "PERMISSION_DENIED", "POLICY_NOT_CONFIGURED", "POLICY_RTO_MISMATCH", "QUOTA_EXCEEDED", "STOP_CONDITION_NOT_OK", "SUCCESS_CRITERIA_NOT_MET", "TARGET_NOT_FOUND", "TIMEOUT"];
+
+
 /// The values `TestRunSourceEventErrorCode` accepts on the wire.
 pub const TEST_RUN_SOURCE_EVENT_ERROR_CODE_VALUES: &[&str] = &["ACCESS_DENIED", "INTERNAL_ERROR"];
 
@@ -692,7 +850,7 @@ pub const TEST_RUN_SOURCE_TYPE_VALUES: &[&str] = &["OBSERVABILITY", "SUCCESS_CRI
 
 
 /// The values `TestRunStatus` accepts on the wire.
-pub const TEST_RUN_STATUS_VALUES: &[&str] = &["ERROR", "FAILED", "INITIALIZING", "PASSED", "RUNNING", "STOPPED", "STOPPING"];
+pub const TEST_RUN_STATUS_VALUES: &[&str] = &["ERROR", "FAILED", "FAILED_TO_COMPLETE", "INITIALIZING", "PASSED", "RUNNING", "STOPPED", "STOPPING"];
 
 
 /// The values `TestSourceOutcome` accepts on the wire.

@@ -67,6 +67,11 @@
 //! policies reach one service — its own, and those of the user journeys it is associated
 //! through — and how their targets fold into the values it reports.
 //!
+//! [`scoring`] holds the account's resilience scoring configuration — what
+//! `PutScoringConfiguration` writes and `GetScoringConfiguration` reads — together with the
+//! derivation of a service's resilience score under it and the SCORE event log every change
+//! to that configuration appends to.
+//!
 //! [`arn_shape`] holds the verdict that comes BEFORE that lookup: whether an ARN a request
 //! supplies names the kind of resource the member it arrived on requires at all, and the
 //! refusal of one that does not.
@@ -89,6 +94,7 @@ mod input_sources;
 mod invoker_role;
 mod not_found;
 mod policies;
+mod scoring;
 mod service_events;
 mod service_tests;
 mod system_events;
@@ -127,6 +133,19 @@ pub use not_found::{
     resource_not_found, service_function_not_found, INPUT_SOURCE_RESOURCE_TYPE,
     POLICY_RESOURCE_TYPE, SERVICE_FUNCTION_RESOURCE_TYPE, SERVICE_RESOURCE_TYPE,
     SYSTEM_RESOURCE_TYPE,
+};
+pub use scoring::{
+    band_for, default_scoring_configuration, resilience_score, score_thresholds_rejection,
+    signal_settings, ScoringConfigurationRecord, ServiceScoreEventRecord, SignalSettings,
+    MAX_SCORE_EVENTS_PER_SERVICE, SCORE_BAND_FAIR, SCORE_BAND_GOOD, SCORE_BAND_NEEDS_ATTENTION,
+    SCORE_EVENT_SCORING_CONFIGURATION_CHANGED, SCORE_MAX, SCORE_MIN,
+    SCORE_THRESHOLDS_GOOD_FIELD, SCORE_THRESHOLDS_OUT_OF_ORDER_MESSAGE,
+    SCORING_CONFIGURATION_CHANGED_DESCRIPTION, SCORING_CONFIGURATION_CHANGED_TITLE,
+    SCORING_DISABLED, SCORING_ENABLED, SCORING_SCOPE_ACCOUNT, SCORING_SCOPE_ORG_STANDARD,
+    SCORING_SOURCE_ORG, SCORING_SOURCE_SELF, SIGNAL_FAILURE_MODE_ASSESSMENT_RECENCY,
+    SIGNAL_FAILURE_MODE_FINDING_RESOLUTION_RATE, SIGNAL_FAILURE_MODE_FINDING_SEVERITY,
+    SIGNAL_POLICY_ACHIEVABILITY, SIGNAL_STATUS_INSUFFICIENT_DATA, SIGNAL_STATUS_SCORED,
+    SIGNAL_TEST_RUN_SUCCESS_RATE,
 };
 pub use service_events::{
     caller_actor, ServiceChange, ServiceEventRecord, ACTOR_TYPE_USER,
@@ -186,8 +205,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     AssociatedSystem, DependencyDiscoveryConfig, DevOpsAgentConfiguration,
-    DevOpsAgentConfigurationView, EffectivePolicyValues, PermissionModel, Service,
-    ServiceFunction, ServiceReportConfiguration, ServiceSummary, TestTemplateSummary,
+    DevOpsAgentConfigurationView, EffectivePolicyValues, PermissionModel, ResilienceScore,
+    ResilienceScoreSummary, Service, ServiceFunction, ServiceReportConfiguration, ServiceSummary,
+    TestTemplateSummary,
 };
 
 /// The ARN service namespace for this service's resources: the model's `sigv4Name` /
@@ -404,6 +424,10 @@ pub struct ServiceRecord {
     /// parent record for the same reason [`Self::assertions`] is, so deleting the service
     /// takes its log with it.
     pub events: Vec<ServiceEventRecord>,
+    /// This service's SCORE event log: one entry per change to the basis of its resilience
+    /// score, in the order they were recorded. See [`scoring`] — held inside the parent
+    /// record for the same reason [`Self::events`] is.
+    pub score_events: Vec<ServiceScoreEventRecord>,
 }
 
 impl ServiceRecord {
@@ -422,7 +446,11 @@ impl ServiceRecord {
     /// rather than filled with a value nothing derived. `dependencyDiscovery`,
     /// `rerunAssessment` and `tags` are NOT among them: each is a state the record always
     /// holds, so each is always reported.
-    pub fn to_service(&self, effective_policy_values: EffectivePolicyValues) -> Service {
+    pub fn to_service(
+        &self,
+        effective_policy_values: EffectivePolicyValues,
+        resilience_score: Option<ResilienceScore>,
+    ) -> Service {
         Service {
             service_arn: self.service_arn.clone(),
             name: self.name.clone(),
@@ -447,6 +475,7 @@ impl ServiceRecord {
             ou_id: self.ou_id.clone(),
             account_id: Some(self.account_id.clone()),
             dev_ops_agent_configuration: self.dev_ops_agent_configuration.clone(),
+            resilience_score,
             created_at: Some(to_date_time(self.created_at)),
             updated_at: Some(to_date_time(self.updated_at)),
         }
@@ -455,7 +484,7 @@ impl ServiceRecord {
     /// This record as the `ServiceSummary` shape `ListServices` enumerates — the same
     /// stored values the full `Service` projection reads, narrowed to the summary's
     /// members.
-    pub fn to_summary(&self) -> ServiceSummary {
+    pub fn to_summary(&self, resilience_score: Option<ResilienceScoreSummary>) -> ServiceSummary {
         let agent = self.dev_ops_agent_configuration.as_ref();
         ServiceSummary {
             service_arn: self.service_arn.clone(),
@@ -473,6 +502,7 @@ impl ServiceRecord {
             organization_id: None,
             ou_id: self.ou_id.clone(),
             account_id: Some(self.account_id.clone()),
+            resilience_score,
             created_at: Some(to_date_time(self.created_at)),
             updated_at: Some(to_date_time(self.updated_at)),
         }
@@ -618,6 +648,12 @@ pub struct ComAmazonawsResiliencehubv2NgrhservicecoreState {
     /// DIFFERENT creation parameters is refused rather than served.
     pub policy_idempotency: BTreeMap<String, PolicyIdempotencyRecord>,
     /// Every created system, keyed by its ARN. See [`systems`].
+    /// The account's resilience scoring configuration, or `None` while no
+    /// `PutScoringConfiguration` has written one. Held on the STORE rather than on a service
+    /// record because scoring is configured for the account and every service's score is
+    /// computed under it. See [`scoring`].
+    pub scoring_configuration: Option<ScoringConfigurationRecord>,
+    /// Every created system, keyed by its ARN. See [`systems`].
     pub systems: BTreeMap<String, SystemRecord>,
     /// `name` -> `systemArn`, so `CreateSystem` can refuse a duplicate name with
     /// `ConflictException` without scanning every record.
@@ -674,7 +710,8 @@ impl ComAmazonawsResiliencehubv2NgrhservicecoreState {
         self.resolve(arn, now)?;
         let record = self.services.get(arn)?;
         let effective = self.effective_policy_values(record);
-        Some(record.to_service(effective))
+        let score = self.resilience_score_of(record);
+        Some(record.to_service(effective, score))
     }
 
     /// Apply every clock-owed status change across the store — what a listing does before

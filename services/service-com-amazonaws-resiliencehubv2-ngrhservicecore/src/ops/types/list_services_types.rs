@@ -49,7 +49,15 @@ pub struct ServiceSummary {
     pub organization_id: Option<String>,
     pub ou_id: Option<String>,
     pub account_id: Option<String>,
+    pub resilience_score: Option<ResilienceScoreSummary>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#ResilienceScoreSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct ResilienceScoreSummary {
+    pub score: Option<f64>,
+    pub band: Option<String>,
 }
 

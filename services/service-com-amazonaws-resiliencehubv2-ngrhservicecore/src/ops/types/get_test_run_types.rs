@@ -37,6 +37,7 @@ pub struct TestRun {
     pub event_count: Option<i32>,
     pub parameters: Option<std::collections::HashMap<String, Vec<String>>>,
     pub error_message: Option<String>,
+    pub reason_code: Option<String>,
     pub stop_conditions: Option<Vec<StopCondition>>,
     pub logging_configuration: Option<LoggingConfiguration>,
     pub role_name: Option<String>,

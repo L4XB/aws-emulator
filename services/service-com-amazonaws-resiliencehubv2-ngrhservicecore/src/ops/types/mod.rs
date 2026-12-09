@@ -37,6 +37,8 @@ pub mod delete_user_journey_types;
 pub mod get_dependency_insights_types;
 pub mod get_failure_mode_finding_types;
 pub mod get_policy_types;
+pub mod get_resilience_score_types;
+pub mod get_scoring_configuration_types;
 pub mod get_service_types;
 pub mod get_system_types;
 pub mod get_test_run_types;
@@ -57,6 +59,7 @@ pub mod list_resolved_test_run_target_resources_types;
 pub mod list_resources_types;
 pub mod list_service_events_types;
 pub mod list_service_functions_types;
+pub mod list_service_score_events_types;
 pub mod list_service_topology_edges_types;
 pub mod list_services_types;
 pub mod list_system_events_types;
@@ -71,6 +74,7 @@ pub mod list_test_sources_types;
 pub mod list_test_templates_types;
 pub mod list_tests_types;
 pub mod list_user_journeys_types;
+pub mod put_scoring_configuration_types;
 pub mod put_test_sources_types;
 pub mod shared_types;
 pub mod start_dependency_insights_types;
@@ -136,6 +140,10 @@ pub use get_failure_mode_finding_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_resilience_score_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_scoring_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_service_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_system_types::*;
@@ -176,6 +184,8 @@ pub use list_service_events_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_service_functions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_service_score_events_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_service_topology_edges_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_services_types::*;
@@ -203,6 +213,8 @@ pub use list_test_templates_types::*;
 pub use list_tests_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_user_journeys_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_scoring_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_test_sources_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

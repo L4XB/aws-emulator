@@ -226,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_summaries: matched
                 .iter()
                 .take(page_size)
-                .map(|record| record.to_summary())
+                .map(|record| record.to_summary(store.resilience_score_summary(record)))
                 .collect(),
             // The token names where the NEXT page resumes, and is emitted only when
             // there is one: the last page carries no token.

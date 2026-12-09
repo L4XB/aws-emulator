@@ -1,0 +1,50 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: athena.list-calculation-executions-pages-newest-first-and-rejects-page-size-over-limit
+Issue-Shape-Id: com.amazonaws.athena#AmazonAthena
+Issue-Key: athena.list-calculation-executions-pages-newest-first-and-rejects-page-size-over-limit|_end_session#23|RuntimeError|raise RuntimeError(f"session still {state!r} {wait_s:.0f} s after TerminateSession")
+Issue-Commit: 77e28dff8817286e785b36d3c2ffa330cdec31c0
+
+# athena: a terminated Spark session does not reach TERMINATED inside the window a caller that has just finished its work has left — GetSessionStatus still reports TERMINATING, so the calculation-paging check cannot be graded
+
+> _Note: this issue was identified against the code base at commit `77e28dff8817286e785b36d3c2ffa330cdec31c0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+TerminateSession
+
+## Description
+One net-new root cause (Cause 1 of 1), grounded in the only failing athena check that is neither ALREADY FILED nor OWNED by an open issue.
+
+Cause 1 of 1: the shutdown TerminateSession begins does not complete inside the window the check's remaining budget gives it, so every GetSessionStatus poll after the terminate reports TERMINATING and the session never reads TERMINATED before the check gives up. Failing check: athena.list-calculation-executions-pages-newest-first-and-rejects-page-size-over-limit.
+
+AWS: Smithy (services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json) — TerminateSession POST /sessions/{SessionId}/terminate -> 200 with TerminateSessionResponse$State (SessionState); GetSessionStatus GET /sessions/{SessionId}/status -> 200 with SessionStatus. SessionStatus$State documents the two states at issue verbatim: "TERMINATING - The session is in the process of shutting down" and "TERMINATED - The session and its resources are no longer running". The operation's own documentation adds that a TerminateSession on an already-inactive session "succeeds but has no effect" and that "[c]alculations running in the session when TerminateSession is called are forcefully stopped". AWS publishes no duration for the shutdown, so how long TERMINATING lasts is recorded/implementation behaviour only: what the recorded client contract requires is that a terminate is FOLLOWED, within the time a caller that has just finished its work still has, by a status read reporting TERMINATED — the whole point of the state being observable is that it is transient.
+
+Emulator: after StartSession -> 3 completed calculations -> the pagination assertions, the check calls TerminateSession and then polls GetSessionStatus. Every poll answers Status.State = "TERMINATING"; the check aborts with RuntimeError: session still 'TERMINATING' 2 s after TerminateSession (behavioral_harness _end_session), so the check ends [error] and never reaches a verdict on the paging and MaxResults-refusal behaviour it exists to grade. The shutdown is clock-owed by a FIXED emulator-chosen span: state/sessions.rs declares SESSION_TERMINATION = Duration::from_secs(3) and SessionRecord::state_at returns TERMINATING while now < shutdown_began_at + SESSION_TERMINATION and TERMINATED only from that instant on, so a caller gets TERMINATED no earlier than a full 3 s after the terminate, no matter how little time it has left or how idle the session is. By that point the run budget this check had left for the shutdown (after the emulator's other clock-owed spans — SESSION_CREATION = 3 s for the start plus CALCULATION_COMPLETION = 3 s for each of the three calculations, each observed only at the poll granularity of the caller) was shorter than the span, so the last transition the session owes is the one it cannot deliver. Hypothesis (neither the model nor the replay output states this): the preceding create/start/calculate legs consume enough of the per-check budget — possibly including StartSession refusals the check's InvalidRequestException retry loop backs off over — that the ~3 s shutdown span no longer fits; the failing poll window was ~2 s.
+
+Why: a client that terminates a Spark session and then waits for its resources to be released — exactly what a caller must do before deleting the session's execution role, results bucket or workgroup, and what the recorded teardown does — is told the session is still shutting down and either blocks or tears down resources out from under a session the service still reports as live. TERMINATED is also the only state in which SessionStatus$EndDateTime is reported and in which ListExecutors settles the roster to TERMINATED, so none of those values are ever observable to such a client either. On the suite side the whole check is lost: its ListCalculationExecutions newest-first paging, its no-repeat/no-loss token walk and its MaxResults=101 refusal (InvalidRequestException, "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 100" — fixed text, with the member name 'maxResults' and the limit 100 taken from the model's @range) are all graded by the same check and go unverified.
+
+Fix: the session lifecycle's shutdown span in the Athena service state — the derivation that decides when a terminate is complete — and nothing in the TerminateSession handler's response shape, which already answers 200 with the state the session is in. The span a shutdown is owed should settle promptly enough that a caller which terminates and then polls observes TERMINATED within the window a normal teardown has, rather than being pinned to a fixed multi-second delay that is paid in full at the end of every session-using scenario; relatedly, the cumulative clock-owed spans a single scenario must sit through (session creation, then each calculation's completion, then the shutdown) should not add up to more than such a scenario's budget.
+
+Traces: athena.list-calculation-executions-pages-newest-first-and-rejects-page-size-over-limit ([error], RuntimeError: session still 'TERMINATING' 2 s after TerminateSession, raised from the check's _end_session helper after its final TerminateSession). Emulator code cited above: services/service-com-amazonaws-athena-amazonathena/src/ops/terminate_session.rs lines 182-202 (record.terminate(now), state reported from record.state_at(now)), services/service-com-amazonaws-athena-amazonathena/src/state/sessions.rs line 149 (SESSION_TERMINATION = 3 s), lines 395-408 (shutdown_began_at) and lines 482-495 (SessionRecord::state_at), plus lines 144 (SESSION_CREATION = 3 s) and services/service-com-amazonaws-athena-amazonathena/src/state/calculations.rs line 90 (CALCULATION_COMPLETION = 3 s) for the spans the same scenario pays before the shutdown.
+
+## Evidence
+Expected (AWS): TerminateSession succeeds and the session's shutdown completes, so a following GetSessionStatus reports Status.State = "TERMINATED" ("The session and its resources are no longer running") together with SessionStatus$EndDateTime, within the time a caller that has just finished its calculations still has to tear down the session's role, results bucket and workgroup.
+
+Actual (emulator): every GetSessionStatus after the TerminateSession answers Status.State = "TERMINATING"; the check aborts with
+  RuntimeError: session still 'TERMINATING' 2 s after TerminateSession
+  (check_athena_list_calculation_executions_pages_newest_first_and_rejects_page_size_over_limit.py, _end_session)
+The state is derived from a fixed emulator-chosen span: state/sessions.rs SESSION_TERMINATION = Duration::from_secs(3), and SessionRecord::state_at returns TERMINATING for now < shutdown_began_at + SESSION_TERMINATION, TERMINATED only afterwards — so TERMINATED is unreachable for any caller with less than that span left, and the same scenario has already paid SESSION_CREATION (3 s) for the start and CALCULATION_COMPLETION (3 s) for each of its three calculations. No HTTP status or error code diverges here: TerminateSession answers 200 and GetSessionStatus answers 200; the divergence is the state value served, "TERMINATING" where "TERMINATED" is owed.
+
+Collateral: because the check errors at this step, its graded assertions never run — ListCalculationExecutions newest-first ordering, the NextToken walk at MaxResults=1 and 2 with no id repeated or lost, and the MaxResults=101 refusal (InvalidRequestException, message "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: Member must have value less than or equal to 100") are all unverified.
+
+## Steps to Reproduce
+1. Create an S3 results bucket and an IAM execution role Athena's Spark engine may assume.
+2. CreateWorkGroup with Configuration.EngineVersion.SelectedEngineVersion = "PySpark engine version 3", ResultConfiguration.OutputLocation = s3://<bucket>/calculations/ and ExecutionRole = <role arn>.
+3. StartSession on that workgroup (EngineConfiguration CoordinatorDpuSize=1, MaxConcurrentDpus=2, DefaultExecutorDpuSize=1, SessionIdleTimeoutInMinutes=5) and poll GetSessionStatus until State = IDLE.
+4. StartCalculationExecution three times (e.g. CodeBlock "print(0 * 7)", "print(1 * 7)", "print(2 * 7)"), each polled with GetCalculationExecutionStatus until COMPLETED.
+5. Exercise ListCalculationExecutions at MaxResults=100, then 1, then 2, then MaxResults=101 (expecting the InvalidRequestException refusal).
+6. Call TerminateSession(SessionId=<session>) and immediately poll GetSessionStatus every 2 s.
+Observed: Status.State stays "TERMINATING" for the whole window the caller has left (~2 s here) and the wait raises "session still 'TERMINATING' ... after TerminateSession". Expected: the session reaches "TERMINATED" (with EndDateTime reported, and ListExecutors settling the coordinator to TERMINATED) within that window.
+
+Replay the check to confirm a fix: athena.list-calculation-executions-pages-newest-first-and-rejects-page-size-over-limit

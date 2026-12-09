@@ -187,6 +187,19 @@ pub const DKIM_BASE_SIGNING_KEY_LENGTH: &str = "RSA_1024_BIT";
 /// rather than refusing it.
 pub const BEHAVIOR_ON_MX_FAILURE_DEFAULT: &str = "USE_DEFAULT_VALUE";
 
+/// The MAIL FROM domain in force for an identity with no CUSTOM one configured.
+///
+/// `BehaviorOnMxFailure`'s own documentation names it: under `USE_DEFAULT_VALUE`
+/// "the mail is sent using amazonses.com as the MAIL FROM domain".
+pub const DEFAULT_MAIL_FROM_DOMAIN: &str = "amazonses.com";
+
+/// The `MailFromDomainStatus` of that default domain.
+///
+/// It is Amazon SES's own domain, so the MX record the status is about is the one
+/// SES publishes for it: there is no search left pending, which is `SUCCESS` —
+/// "Amazon SES detected the required MX record for the MAIL FROM domain".
+pub const DEFAULT_MAIL_FROM_DOMAIN_STATUS: &str = "SUCCESS";
+
 /// The custom MAIL FROM configuration stored for one identity.
 #[derive(Debug, Clone)]
 pub struct MailFromState {
@@ -243,12 +256,18 @@ impl MailFromState {
 /// sending does when the required MX record cannot be found whether or not a custom
 /// domain was ever configured: with none configured the documented default applies
 /// ([`BEHAVIOR_ON_MX_FAILURE_DEFAULT`], under which "the mail is sent using
-/// amazonses.com as the MAIL FROM domain"). There is no domain and no MX search to
-/// report for such an identity, so those two members carry no value.
+/// amazonses.com as the MAIL FROM domain").
+///
+/// All THREE members are `@required`, so all three are reported: the domain in force is
+/// the default one that behaviour names ([`DEFAULT_MAIL_FROM_DOMAIN`]) and its status is
+/// the status of that domain's own MX record ([`DEFAULT_MAIL_FROM_DOMAIN_STATUS`]).
+/// Omitting either leaves a response no strict client can read — an SDK refuses to build
+/// `MailFromAttributes` without them, so the whole read fails rather than the two members
+/// being absent from it.
 pub fn unconfigured_mail_from_view() -> crate::ops::types::MailFromAttributes {
     crate::ops::types::MailFromAttributes {
-        mail_from_domain: None,
-        mail_from_domain_status: None,
+        mail_from_domain: Some(DEFAULT_MAIL_FROM_DOMAIN.to_string()),
+        mail_from_domain_status: Some(DEFAULT_MAIL_FROM_DOMAIN_STATUS.to_string()),
         behavior_on_mx_failure: BEHAVIOR_ON_MX_FAILURE_DEFAULT.to_string(),
     }
 }

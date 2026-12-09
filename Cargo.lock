@@ -103,7 +103,8 @@ checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "serde",
  "version_check",
@@ -544,9 +545,9 @@ dependencies = [
 
 [[package]]
 name = "aws-credential-types"
-version = "1.3.1"
+version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "576e8da35751dc85409ec1cd15999f692c277a1fbe9336780fe6f15e49dd637d"
+checksum = "d13ca97060325a6f08feaad87d4a65c850192fd7b10372cd1f79d1f7d5a569e5"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
@@ -1196,9 +1197,9 @@ dependencies = [
 
 [[package]]
 name = "aws-runtime"
-version = "1.10.4"
+version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de8930c11353c72ae54aa24dc94d692df74d59814839cbaf8069d63dbcb4c519"
+checksum = "6e19a9e6a500fd13da1d4393b018b22d499c49fa5cff09bd03499f603840d442"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
@@ -1222,20 +1223,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-acm"
-version = "1.132.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b68b05cca5a2b16a0dde1871fab342f68f074557c7db87a4dd1bdb400f3395d9"
+checksum = "22a4b73a5d034568d5b5baf91029dca481c73327a623b1a4104a37c49217c53e"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1245,21 +1246,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-acmpca"
-version = "1.132.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a950913502176fb66b2e2307a59d48166e4bf47210bed125ee66e4828c5e201b"
+checksum = "f0ce7a0d213975a820ae6b4dab422211bb4a1a9ceae5d4ffc2e7e47f8bd5a347"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor 0.64.3",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1270,20 +1271,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-amplify"
-version = "1.135.0"
+version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03c20a94c3d33c9c2177331a77df17916b7c3291ed8ca3f7237b475c30513b1e"
+checksum = "ddee86e72d905077a4d6b38bda1fba035a3e6388a2b7f587c8b0716a4add1fe3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1293,20 +1294,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-apigateway"
-version = "1.129.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6456da5dcb8b9e3de04566417c78344d3ffcbd0b1565d4ba5a3097c302979dbe"
+checksum = "0af98004f7e7c12a842c279f8f6354138bf3b82657bd5594f353dcf0221302dc"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1317,20 +1318,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-apigatewayv2"
-version = "1.127.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7df6b60b261b5ff77c0498b05cf09e74a841ba236d2d292b1c491509abb89878"
+checksum = "7d183e9d450ff4cd11558eb9fe866ffa60372a586bf563d6843116412613d857"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1340,20 +1341,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-appconfig"
-version = "1.129.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6768da16fe0aadf4814b32ab116f5cc8a6ab5e934c7a52216c1398b1c0d7751"
+checksum = "9f553b830971f5e13ceec41968b3fa81c295d1ce61b5a53231a1e04cf12b0e34"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1364,20 +1365,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-apprunner"
-version = "1.124.0"
+version = "1.125.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a804122cacea20a9325082164f9f180262031b03364efcb9299f427bdbed7849"
+checksum = "a9f018c96adb257cff8a1b72424783f8a9b85c832a800b3d79fac1cdb60b8fbc"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1387,20 +1388,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-appsync"
-version = "1.137.0"
+version = "1.138.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89a3979b065a2a4dfe91ce7e88d0fd93beeca76089e8dc6c7af52148cf8ca6bd"
+checksum = "88086bb8c33e8b42e116f8f511f378e71de16df721d48de0c7be08b20dbc94fa"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1410,21 +1411,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-autoscaling"
-version = "1.146.0"
+version = "1.147.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3371433f9345fe42c0834e4fc665643d34622a6abe50bd0d18a1326e0069cb83"
+checksum = "857a60fae80a0c2db70e272dde144848aa05ab51da2f1a3734adc5f231c47ec3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -1436,71 +1437,67 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrockagentcorecontrol"
-version = "1.108.0"
+version = "1.109.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcd75c887acb9a2d9919311b4adae283f09864756f7a6ef77e2fb5bc9a83017d"
+checksum = "8f501635233ce066e0bd4a1e4324f96b048e2a62547e715160622add6b3581e2"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-billing"
-version = "1.84.0"
+version = "1.85.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "315070acfbc7989af0dcbc27bd073865602b5c3ca0898c94499e5da22f5779e4"
+checksum = "2d6fe996ac368a93519b81819a996fc9c69908e1b3ab20b3d139176580103f88"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-cloudformation"
-version = "1.144.0"
+version = "1.145.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a558c589ac8d424a0db79994183c879b8590e4419388fcff7fadbb622ccbaa30"
+checksum = "44c1e4f6f039edf364dd3b75224230f1ca6a467f17917da543c4832f50b386a0"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -1512,20 +1509,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudfront"
-version = "1.148.0"
+version = "1.149.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dedb0d1e3b66d0b22adcf142228b29c95952e9597717d2790213f5969096fc6"
+checksum = "a2ecce72724eda08f8c4602b7ff2e139b3fb2f2b1763c25bb8fbe8b35cda2d3f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -1536,20 +1533,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudtrail"
-version = "1.134.0"
+version = "1.135.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ede563c8bc828e03a9d92a6d0130ee6cb2b940a5edf1406d0873c339eaaceb51"
+checksum = "6df6384a349e385e3f82085f2768d7d3f5fd3dfb6f3383b80f3751c94725628b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1559,22 +1556,22 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudwatch"
-version = "1.146.0"
+version = "1.147.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6677e17926d2eb19e6d595021c63b906675943d466699747d13f3513fd4f3ebe"
+checksum = "2376405fbff954083a86f04d4404ad41327e8f1cc44963bac6be335534ffddaf"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor 0.64.3",
  "aws-smithy-compression",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1588,9 +1585,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudwatchlogs"
-version = "1.167.0"
+version = "1.168.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1d4910928f73ac46e212737170d32dd05a04f5e52bcf6989d4fc2af3fb68a93"
+checksum = "f388527538426d92c2ad9e3415181af98dfa3f9b35bd0bbf6c8ff4f811fa78df"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1598,11 +1595,11 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-eventstream 0.61.6",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1612,21 +1609,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codebuild"
-version = "1.150.0"
+version = "1.151.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ae907a69983e63e0c8d05e5da0bb252f84e6d0dae968f7fb1d91b6b3c6d70cd"
+checksum = "f1ed82799231497cb0beac829621f24d63cb330aded5f3996eb97b123b7955b6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor 0.64.3",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1637,20 +1634,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codecommit"
-version = "1.127.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "407148d95551471cd231376a19608e9533086638620a24fc5fc28a271de37d9a"
+checksum = "3c2c9379b6ec2c2b5a41201aba030354a6e2640924030dcf8ca8bdff23eb0d1b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1660,21 +1657,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codepipeline"
-version = "1.136.0"
+version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f039d0d56894f3f78b025ec39d3defa7af0ccde38757a8ee4f0337aa3f0a7fd4"
+checksum = "53803a96cd7016a18804d8133635d611391072d71b37b3111535b3136c7c5412"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor 0.64.3",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1685,20 +1682,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cognitoidentityprovider"
-version = "1.153.0"
+version = "1.154.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e70b486143a5116e41595a522cdfd4082a18cb487da751685573297614621fe2"
+checksum = "60686cb782f050eef8ed08fc2c58030ef8a4889013e1dca76ac73eaec2ed7fca"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1708,21 +1705,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-comprehend"
-version = "1.124.0"
+version = "1.125.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63f6dd7d599e616ee98cbe038b11a69a02cf0bda4bdedd6576f53c1339158313"
+checksum = "3f57c44bbe38863c5e1e6bde537782063ebc2e771a713ca649e52070760862db"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor 0.64.3",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1733,21 +1730,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-directconnect"
-version = "1.132.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5818b025795c1953cff2e6c86df996a5411cf5bf712e4f21de7be665932c1588"
+checksum = "bda4db8d9dc76b47accf48e6f05bd11070e8370bbcafb802f1b733db76404a5b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
- "aws-smithy-cbor 0.64.2",
+ "aws-smithy-cbor 0.64.3",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1758,20 +1755,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-dynamodb"
-version = "1.141.0"
+version = "1.142.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "813b99cf27e4f4f07395e4abdc7e53a9a745f70c01aeeadfdad902cba6fd4e52"
+checksum = "9a6c4ee54767d6a7ee6ca4515d748e3c0dd52e38cac5da23b41525d76caaa452"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1783,46 +1780,44 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-dynamodbstreams"
-version = "1.127.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df6e95dc10dd6766b40fafd845a33c5381bf05b031bac7f9571d24910635560f"
+checksum = "046ce7ceac5c63111a372f12575dcf319b4b7e260ee026a9e548f6aaae9bdc24"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-ec2"
-version = "1.286.0"
+version = "1.287.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "044a94c5abdb80490f7b7646c19a83908ad8c5d1266a57bd990a5e0d1737e8b8"
+checksum = "69eb020f5656b3bc5334321ec8b3553f96b11e0ececf3794e2b773c9ab6713df"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -1834,20 +1829,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ecr"
-version = "1.144.0"
+version = "1.145.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c319a86877f5abf22fa06155e4b50b6399e84f1df3230551df2afb8cf0f3391"
+checksum = "50dda981292590b5e9becb3fdfc754e1439a9edd9e29e952144daa9f3d857dfc"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1857,20 +1852,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ecs"
-version = "1.162.0"
+version = "1.163.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fd7d234197b5c5f6aa7db994a9a43f410d30eaf3f96c6a24b5538830a377022"
+checksum = "8c7af99d616c849e5416e2c976fac0e882d507d13a2c97fdf4c5b5a2c2c759b4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1880,45 +1875,43 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-efs"
-version = "1.129.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93b9e00e9d4351794dffc96cf0cdbdebba4add71507a3b0a38371dcc94464cbe"
+checksum = "45c0628c97cab69b9a676c4faa9a820261a73ba292a9e83cb3fadcb3fcaa40ef"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-eks"
-version = "1.165.0"
+version = "1.166.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b12432d92652c930896034eb25dfb5571e4e1836cb8aa42d504a84440e42f7e0"
+checksum = "de00c1276def400015eda8977f452a3137c5608b9b59b11214c3529f84f47743"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -1928,46 +1921,44 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-eksauth"
-version = "1.122.0"
+version = "1.123.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c38fe4b4ffedcff2a60f4d50d5192e235282dd7f459bf01bfdf0010841cc737d"
+checksum = "47b73e6fa5d0aa4dbf1c67d1a69247b2b1ea810dedbdc5d09fe719d05a34bbd6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-elasticloadbalancing"
-version = "1.125.0"
+version = "1.126.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f160c7be2452e47117315cbdc4cc388c064d992adcd64cf1c4de0a950339ef7"
+checksum = "6a2c5204d266f872b8d526d86630b17be1fa9abf24c2589cde256b99ef6b0616"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -1979,21 +1970,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-elasticloadbalancingv2"
-version = "1.139.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaafd623674e8a3c3045b1749eabfcf85886f97a9a1115bee3f4ad78a0030bd6"
+checksum = "959ffeeb12c091e3f782d373ad836e562740846e84c353e037bd1ab79f9e8be4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2005,20 +1996,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-eventbridge"
-version = "1.131.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d42ee3736284fd1f737d730a401831e4f32cc4018db933e3a928a292e911253b"
+checksum = "5473dd2fd10738135c2d3750d488804fd62e8bb28cfda06963c5a1acc653e93d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2037,11 +2028,11 @@ dependencies = [
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "bytes",
@@ -2053,20 +2044,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-globalaccelerator"
-version = "1.126.0"
+version = "1.127.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe6c325153ef08b8f5baf2650bde0970ebb64ef8f5bc5ba70aa189dfd61ee5d2"
+checksum = "13e881d4ff50e8bb8266ae5c24260d9403d1a5979ac2db1b822dd4465b29ba0e"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2076,21 +2067,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-iam"
-version = "1.141.0"
+version = "1.143.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aeacfc42b60ec6bb5c7944e256862729c911f7ddf1af4bbc8324f7cc2e28892e"
+checksum = "a957a3f6cf6f60409d6d3fe4da868a320681e3d433175fc465542f9f29e74657"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2102,20 +2093,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-kafka"
-version = "1.139.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c02bd8894ade5281e8c664106f326b4c5d9eec1b4acd2581026ce993d8865572"
+checksum = "5dba5c58ef17e4baa6ecb39c1688f51782195019f4093e79c11709499c935301"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2125,9 +2116,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-kinesis"
-version = "1.134.0"
+version = "1.135.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac5ec30c143b2f5f9a19db3f3a8ee9afa8600da6d1c1ee0e6f24fa98cf58c6db"
+checksum = "27c7f0b59783fa9910bb5925aa48634d5a7d2f85346c2cec9b031971ed6a2268"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2135,11 +2126,11 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-eventstream 0.61.6",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2149,45 +2140,43 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-kinesisvideo"
-version = "1.126.0"
+version = "1.127.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3878b1cee14dc04fd1fb19714be8cafa92d8568c404a44b69c21139dc6d64fe3"
+checksum = "95ef8d7993f3bc8f6674465fad294e9100f9e646963ad3c39752e70031fb1bb3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-kms"
-version = "1.134.0"
+version = "1.135.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5715759a5e5c323213f1889dc7f7e4347d6aca039146260d7376a05e1f1811fb"
+checksum = "dd46259dbc05945806691465712909bc9bf9ab08a4fbb39ccff4c32e99eb4283"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2197,34 +2186,32 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-lakeformation"
-version = "1.132.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "118b87d4ce4618e4e54c43341f8505843372dc98de6075fad3b34b6f39eb698b"
+checksum = "4dcda200657740f8f26a469da9bb53af04725476d0434703cadbc488c7f217c3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-lambda"
-version = "1.163.0"
+version = "1.164.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a07777d7d7268ebed4b98f249ba0b1b2bda94393419c809e443a92ae4141971e"
+checksum = "5850f26b5c5333ab47ac7abfbf1619303c74351dba057a361f82fba6d8e53134"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2232,11 +2219,11 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-eventstream 0.61.6",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2247,20 +2234,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-lightsail"
-version = "1.141.0"
+version = "1.142.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7b121a3085aaf963c552e781732d519f97aae03afdfa09ed5a5aab5de79b7ef"
+checksum = "a59b89becfd4a5d6e5146269ef74a5d0b2d54913eca84d241defe7897597ac20"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2270,70 +2257,66 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-mediatailor"
-version = "1.143.0"
+version = "1.144.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de4b924ac6a0c79aef0a0c819f26228b6bc23106cd1be422e0d47810e3a85a42"
+checksum = "d0f4a1bc3006b4954d4d9aded2d4156fe056ca154ed04fa66572eae68e6b42e1"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-mpa"
-version = "1.52.0"
+version = "1.53.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c324ebd34e7298b17c8ed98440c699eaff7a54bd1384b56b2b7456128e86529b"
+checksum = "d195697955aa9f3cda13fa29f40e151ee46bc67388b84f9f45f9cfe5014a67b6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-organizations"
-version = "1.142.0"
+version = "1.144.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e095604cfc5312b45b82323d4301c703efc7d198f69068d252104108e540c41"
+checksum = "1e4ae87ad3f119e5fc40bdcf08475088da317af7f5679b9525c4eb67bdee342a"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2343,9 +2326,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-polly"
-version = "1.131.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01bb51bd0d33b526e9dc9f5aa774621774cf2d4ddf3604e5cf9df08cc1c696d5"
+checksum = "43865a4395078dfbfef53a13043310fed75344040db6ded501cca20750b256a9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2354,11 +2337,11 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-eventstream 0.61.6",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "bytes",
@@ -2372,9 +2355,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-rds"
-version = "1.167.0"
+version = "1.168.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e6f0e6953896375a0a1cf0404616c54235cfad9192fa3124327d57fa2818470"
+checksum = "da8382dbdb749307b32c2498d000e455f5340226f3ae472f7de3d0e17b1260fd"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2382,12 +2365,12 @@ dependencies = [
  "aws-sigv4",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2400,46 +2383,44 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-rdsdata"
-version = "1.126.0"
+version = "1.127.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e36ac72cecad5adce602c6199d24157e9102d834195584186a6c7ff96d6d1ad"
+checksum = "c0cabf561cb31cb5e863fe772c17ec95a438cb873211b31d2a15600ea17caa71"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-redshift"
-version = "1.133.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adea4c6124d7006ffaf1c4553cf186084af5fb2820176e09250d9189b9db4107"
+checksum = "dd76cd9faf3dfb7ca648ead0938417a8997cafec6e8e0219f2d058662c5a9b54"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2451,20 +2432,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-redshiftserverless"
-version = "1.135.0"
+version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2d04d90e38a349a0f4fa1c0b4b15ab9fc4704a34805fe6aa4cdd54c04f072e0"
+checksum = "8a3277750277ba01a17a3305eba5a0d7ecc4029e91aae50d19d5d10e529b8810"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2474,20 +2455,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-resourcegroups"
-version = "1.127.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25703cd552fd25cb1662883226033bc6b3557f4bc9f78156bf31f89355412406"
+checksum = "5a00765e96e8595b0a6f49a0d8251c44be7fa7fdc0588537f93f256e1f64a870"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2497,20 +2478,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-route53"
-version = "1.139.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891dd6699c7c7dd5888ca23613ac3ada42167a1f2aaf35fbbe99d6c0520713e8"
+checksum = "db759955c8ddd615614792233986f627449eff89520616d5b5432f279703cf65"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2522,9 +2503,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-s3"
-version = "1.163.0"
+version = "1.164.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9765cbe48081570df401ebc65cae8a9e32912fac5f4cf3c6bdb2547b8ecb62c"
+checksum = "3de5da4a69e5e11fe26283ea9059d183abf8211e848ba3a22e8c17f7434868f9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2534,11 +2515,11 @@ dependencies = [
  "aws-smithy-checksums",
  "aws-smithy-eventstream 0.61.6",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2558,20 +2539,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-secretsmanager"
-version = "1.130.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c853bdc5488c19fbb6ee9de8c22d203b9deb9fdd6f36b6759c3e79aae151a43"
+checksum = "7b15b69ba7aa889a29d5c3ff8e680e707c24a0caaaa3b04a8e64855575129cb8"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2581,21 +2562,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ses"
-version = "1.127.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc19db4c36ceffb5a91e70e91f4e2e63331fa8e3a38a947a239ce92a7c3b4b2c"
+checksum = "bf9375bfb38865084239179e5c419a2600c827c74a1931b04da1c5d56ddc60a9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2607,45 +2588,43 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sesv2"
-version = "1.150.0"
+version = "1.151.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32ef4f26ec1504a15b1b494e525f5098a176d161f651dac4f351994418bcd51a"
+checksum = "ad52edfd7f8a89d09d1fdd0af9dfe940406ef4db44cb712f32c0eb86796ba1a6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-sfn"
-version = "1.129.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357708b9b6d55adc079aa45be1381822da1d2c5bf8929b710cc5c215a251437e"
+checksum = "60e5c6d51b0243ad7f3d22b01c535f70860011e3a9aaab3fb3dfd1b86d235c04"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2655,21 +2634,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sns"
-version = "1.125.0"
+version = "1.126.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59d53a048d0fa528e04631dd463425802a70b5e91d4601db1565248061c40dd8"
+checksum = "e6681ff77f9e43cc2c473b4a2ce66cbf623f5266786d00457e2b73ad70357b5f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2681,20 +2660,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sqs"
-version = "1.123.0"
+version = "1.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96cd4bf1c8592987accb4e66e6078c382fead13e59ab199a54a0b3e59d96d45e"
+checksum = "88cbb7453952848a93a134b264ad74cb2b1efbe971354a7abfc12801a94bf9c3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2704,20 +2683,20 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ssm"
-version = "1.140.0"
+version = "1.141.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b21055c95b64ad48792307e579637329ba1217bc392255118c9444b2b8846e47"
+checksum = "0913077fe2e8a95de04eea00cc2ff40d53497825f0e605a3f8cf1ac2eedd81a4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
  "fastrand",
@@ -2727,21 +2706,21 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sts"
-version = "1.130.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a08c6cd0304172f42fcfd618a606f26fd00bd6cab248bc22a492f6c821b31dd1"
+checksum = "f4c2bb966886d17587229c082020aac2327a8ae8565c425803e2ed5d3a4f8dc4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-query",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "aws-types",
@@ -2753,34 +2732,32 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-xray"
-version = "1.125.0"
+version = "1.126.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2be65aeecb9b76e19402131e94e9046482070be9f88e277da882445c5920ec54"
+checksum = "864db2873e1b75477d72348b2e6b8129d9e8947a4e5e0392514e8b5c978b2220"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
  "aws-runtime",
  "aws-smithy-async",
  "aws-smithy-http",
- "aws-smithy-json 0.65.1",
+ "aws-smithy-json 0.65.2",
  "aws-smithy-observability",
  "aws-smithy-runtime",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sigv4"
-version = "1.6.6"
+version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c5aa04c533733a77879294f1854c27b3715cc50ea71756d1f6a958702b1a9fb"
+checksum = "662b23f91d63437d26325d075a7415106cc5d92f5ae9a0352bbf76bf72dfd73c"
 dependencies = [
  "aws-credential-types",
  "aws-smithy-eventstream 0.61.6",
@@ -2825,12 +2802,12 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-cbor"
-version = "0.64.2"
+version = "0.64.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4266fb224b57a8fdab0aae88ec9948e530c2a007409fd7c6eee38da40591b307"
+checksum = "0705ee49bcb826ab3d410206e7adcae3839f2ca8e542a802263589a4b4d15895"
 dependencies = [
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "bigdecimal",
  "minicbor",
@@ -2839,9 +2816,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-checksums"
-version = "0.65.1"
+version = "0.65.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f2d12a431aab3703d55277278bad45f02208569b11506220b95fdc1ef0507"
+checksum = "849385d8585731398fd5098a6fce07b0b22a6c82659ba6ba125ed85d93d508e1"
 dependencies = [
  "aws-smithy-http",
  "aws-smithy-types",
@@ -2932,12 +2909,12 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-json"
-version = "0.65.1"
+version = "0.65.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b45f9fc77ffe92c92c341165a01a565bd30c39ecf5aa8c0719b41719009604f9"
+checksum = "caaaa5586fea705e8a3991d099a1af2c460bae77421f56c8c3416361de8de983"
 dependencies = [
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
 ]
 
@@ -2954,12 +2931,12 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-query"
-version = "0.64.0"
+version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "165f6265342a313ad6f7a1ac17a0cdba30c522039d3f41d8d6871ce8a2b34ecd"
+checksum = "7c072afe2ac571725f9b43506c5ffbb80af420568f19d886af626b5532c860bb"
 dependencies = [
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "aws-smithy-xml",
  "urlencoding",
@@ -2967,15 +2944,15 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime"
-version = "1.16.4"
+version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ed38b842f93dd8220cc8816750c72ce914b22c6eb3df02beb9632333ccb366d"
+checksum = "cf738cff98d05f8f26714c6a42d09e44ff60b9c050cedcf2150c5039263474ea"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-http",
  "aws-smithy-observability",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "bytes",
  "fastrand",
@@ -2989,9 +2966,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.22.1"
+version = "1.22.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20b0ce5fd8f8ec576f6737cf9a3a02172fddad2b90b8874577a4647fab11425c"
+checksum = "3929e35cba9b94cb64a97201dfa553c9e9f6660d2124d51e0e4f16d7e828bf3a"
 dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api-macros",
@@ -3028,9 +3005,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-schema"
-version = "1.2.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7ef30d39e131651359b60a1c560de9a9502a4c3754172ab2d6e8734fe21bcba"
+checksum = "896a7548c96117e20aa11e505f9c3942496d24bc6e9e07aec6c4ce43c3f360d1"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-types",
@@ -3039,9 +3016,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-types"
-version = "1.9.5"
+version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2085f9721fb3755821f8db7611a67ed15f4d6fdba6785b4db8ed7cd18eebee0f"
+checksum = "f4f15a68c087d4e2337db70fe46101cf578ed2e61944cbd76d51d90ef5ede759"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -3050,6 +3027,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "indexmap 2.14.2",
  "itoa",
  "pin-project-lite",
  "ryu",
@@ -3061,26 +3039,26 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-xml"
-version = "0.64.1"
+version = "0.64.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "590fdc1a70546b2f7f2061c42eaf173fb6f26d935330d069edc04dbd8f01d924"
+checksum = "a7509b4ab7eb1f0e900a03e4acc04f65b2a421be0fc186c1986abfcd7b0f91b4"
 dependencies = [
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "xmlparser",
 ]
 
 [[package]]
 name = "aws-types"
-version = "1.7.0"
+version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba0d970d3947bb064d2ae1d823efa186c1dbde88f88afa8f6549946e5d8deee"
+checksum = "2dfcdb13a8067e5df12559411770b3bda63b202525cd265bdcf5d13ede2ce0a4"
 dependencies = [
  "aws-credential-types",
  "aws-smithy-async",
  "aws-smithy-runtime-api",
- "aws-smithy-schema 1.2.0",
+ "aws-smithy-schema 1.3.0",
  "aws-smithy-types",
  "rustc_version",
  "tracing",
@@ -3435,9 +3413,9 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.12.1"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
+checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
  "hybrid-array",
  "zeroize",
@@ -3517,9 +3495,9 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "borsh"
-version = "1.8.1"
+version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "553c5d846a6ba5150c65e3b1b8ec073bcf1abc20f9b7220de384a4443ea4e20a"
+checksum = "8a1f4a482976d8fcdf7c3077aace5d52caadd1a736cd79dbceeb339a934c6706"
 dependencies = [
  "borsh-derive",
  "bytes",
@@ -3528,9 +3506,9 @@ dependencies = [
 
 [[package]]
 name = "borsh-derive"
-version = "1.8.1"
+version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12cdfe656708a01f89b451a7d36466e6fe6c414de0aa18fc54f864f6f9ca9f56"
+checksum = "b1a69e8200f49ed7aa75b19107fae0a78aaf87356cb2383f959e4933a22f44c5"
 dependencies = [
  "once_cell",
  "proc-macro-crate",
@@ -3568,7 +3546,7 @@ checksum = "9f64b19efc02f0dd6cac1d462e20a1098f425f09cb13624efbb1b7d63f061735"
 dependencies = [
  "bon",
  "cached 0.59.0",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "indenter",
  "insta",
  "peg",
@@ -3858,7 +3836,7 @@ checksum = "30c7e58c63808423ea96f46664059210cb9b68010ac40a83f9e29983d0a2b452"
 dependencies = [
  "cedar-policy-core",
  "itertools 0.15.0",
- "logos 0.16.1",
+ "logos 0.16.2",
  "miette",
  "pretty",
  "regex",
@@ -4011,7 +3989,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
- "block-buffer 0.12.1",
+ "block-buffer 0.12.2",
  "crypto-common 0.2.2",
  "inout 0.2.6",
  "zeroize",
@@ -4156,13 +4134,13 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.16.7"
+version = "0.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6d7d7104419e9f286686dbf55e39bcd6671b36c3e3d65eab354be7941b0d03e"
+checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
 dependencies = [
  "encode_unicode",
  "libc",
- "windows-link 0.2.1",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -4192,7 +4170,7 @@ version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d66bb491e9fc48cb3fed9d57df886880a751d540d645ebc86b6d9d35b8fa8457"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "tiny-keccak",
 ]
 
@@ -4412,13 +4390,13 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
-version = "0.7.11"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
 dependencies = [
  "cpubits",
  "ctutils",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "hybrid-array",
  "num-traits",
  "rand_core 0.10.1",
@@ -4442,7 +4420,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "hybrid-array",
  "rand_core 0.10.1",
 ]
@@ -4498,9 +4476,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
  "subtle",
@@ -4921,7 +4899,7 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer 0.12.1",
+ "block-buffer 0.12.2",
  "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
@@ -5316,7 +5294,7 @@ version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
 ]
 
 [[package]]
@@ -5690,14 +5668,14 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
  "js-sys",
  "libc",
- "r-efi 6.0.0",
+ "r-efi 7.2.0",
  "rand_core 0.10.1",
  "wasm-bindgen",
 ]
@@ -6079,9 +6057,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.13.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -6782,7 +6760,7 @@ version = "0.1.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "libc",
 ]
 
@@ -7026,9 +7004,9 @@ dependencies = [
 
 [[package]]
 name = "liblzma-sys"
-version = "0.4.9"
+version = "0.4.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c7e3581f367a78d7b7e7ae948d023310556f0cfc13156c2e4e00e25616492b9"
+checksum = "21107a18c9a517bbcea5fef39844b052ae223095ff715b980545858dc7a1c670"
 dependencies = [
  "cc",
  "libc",
@@ -7275,11 +7253,11 @@ dependencies = [
 
 [[package]]
 name = "logos"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb2c55a318a87600ea870ff8c2012148b44bf18b74fad48d0f835c38c7d07c5f"
+checksum = "43aa7fd33c3475f72ae40d32be4e4b317123328ccd0d82bc6e5d201255b43a2b"
 dependencies = [
- "logos-derive 0.16.1",
+ "logos-derive 0.16.2",
 ]
 
 [[package]]
@@ -7299,16 +7277,16 @@ dependencies = [
 
 [[package]]
 name = "logos-codegen"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58b3ffaa284e1350d017a57d04ada118c4583cf260c8fb01e0fe28a2e9cf8970"
+checksum = "5b90b35c1a21797fd0906d863686fb868f7320207e4181c0806ed35492a8524a"
 dependencies = [
  "fnv",
  "proc-macro2",
  "quote",
  "regex-automata",
  "regex-syntax",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7322,11 +7300,11 @@ dependencies = [
 
 [[package]]
 name = "logos-derive"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52d3a9855747c17eaf4383823f135220716ab49bea5fbea7dd42cc9a92f8aa31"
+checksum = "8b915f4c80ef3d8d1108ceb52f698129f02f7d9c1b30b82b2c57b7aa391b4735"
 dependencies = [
- "logos-codegen 0.16.1",
+ "logos-codegen 0.16.2",
 ]
 
 [[package]]
@@ -7342,7 +7320,7 @@ dependencies = [
  "ecb",
  "encoding_rs",
  "flate2",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "indexmap 2.14.2",
  "itoa",
  "jiff 0.2.46",
@@ -7598,9 +7576,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memmap2"
@@ -9063,7 +9041,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -9097,7 +9075,7 @@ version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34efee6fad0cf6d71642d20a66bfe0c281919c9577e7c66d20360dfcb7549272"
 dependencies = [
- "logos 0.16.1",
+ "logos 0.16.2",
  "miette",
  "prost-types",
  "thiserror 2.0.21",
@@ -9105,9 +9083,9 @@ dependencies = [
 
 [[package]]
 name = "psl"
-version = "2.1.272"
+version = "2.1.275"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70b928ade224b9bfe37560c36d45ebbb2bfc8aaa4dcd408b3fa7dbf1ad13cb9f"
+checksum = "9151cf1844afdc163043e9a92d0f631e0a9bdf3fdb5c5427bab7ca3abe640b71"
 dependencies = [
  "psl-types",
 ]
@@ -9244,7 +9222,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
  "bytes",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "lru-slab",
  "rand 0.10.4",
  "rand_pcg",
@@ -9318,9 +9296,9 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "r-efi"
-version = "6.0.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "ra_ap_limit"
@@ -9381,7 +9359,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "rand_core 0.10.1",
 ]
 
@@ -9977,7 +9955,7 @@ dependencies = [
  "blake2s_simd",
  "bzip2",
  "crc32fast",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "itertools 0.15.0",
  "libc",
  "libz-rs-sys",
@@ -10084,7 +10062,7 @@ dependencies = [
  "cc",
  "dns-lookup",
  "gethostname",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "junction",
  "libc",
  "mac_address",
@@ -10232,7 +10210,7 @@ dependencies = [
  "ascii",
  "constant_time_eq 0.6.2",
  "crossbeam-utils",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "hex",
  "indexmap 2.14.2",
  "itertools 0.15.0",
@@ -10451,12 +10429,9 @@ dependencies = [
 
 [[package]]
 name = "schannel"
-version = "0.1.30"
+version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cb23c424d8ee841bb4d813677ca237e2a610067d594fec130f87d6093495ab5"
-dependencies = [
- "windows-sys 0.61.2",
-]
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"
@@ -10570,9 +10545,9 @@ checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -10610,18 +10585,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -20093,7 +20068,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
- "logos 0.16.1",
+ "logos 0.16.2",
  "opencypher",
  "regex",
  "serde_json",
@@ -24022,7 +23997,9 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
+ "bigdecimal",
  "bytes",
+ "chrono",
  "hex",
  "http",
  "serde_json",
@@ -25295,9 +25272,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-hook-registry"
-version = "1.4.8"
+version = "1.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
 dependencies = [
  "errno",
  "libc",
@@ -26008,9 +25985,9 @@ dependencies = [
 
 [[package]]
 name = "sync_wrapper"
-version = "1.0.2"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
+checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 dependencies = [
  "futures-core",
 ]
@@ -26083,7 +26060,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -26747,9 +26724,9 @@ dependencies = [
 
 [[package]]
 name = "unicode-segmentation"
-version = "1.13.3"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "unicode-width"
@@ -26912,7 +26889,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "js-sys",
  "md-5 0.10.6",
  "rand 0.10.4",
@@ -27165,7 +27142,7 @@ checksum = "323b28ba00d5db95c8fef2125be8fc6db9e2787e1fd655aee6e80161787f437b"
 dependencies = [
  "codespan-reporting",
  "indexmap 2.14.2",
- "logos 0.16.1",
+ "logos 0.16.2",
  "rowan 0.17.0",
  "strum 0.28.0",
 ]
@@ -27693,7 +27670,7 @@ dependencies = [
  "constant_time_eq 0.6.2",
  "crc32fast",
  "flate2",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "indexmap 2.14.2",
  "libc",
  "memchr",

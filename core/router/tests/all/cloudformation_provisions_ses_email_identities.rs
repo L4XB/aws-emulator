@@ -37,6 +37,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_sesv2_simpleemailservice_v2::state::DEFAULT_MAIL_FROM_DOMAIN;
+
 use crate::cloudformation_firehose_stream_stabilisation::wait_for_stack_status;
 use crate::query_wire::{form_encode, outputs_of};
 
@@ -365,7 +367,11 @@ async fn a_completed_stack_published_email_identities_ses_really_holds() {
             held.get("MailFromAttributes")
                 .and_then(|attributes| attributes.get("MailFromDomain"))
                 .and_then(Value::as_str),
-            row.mail_from_domain,
+            // A declaration that names no custom MAIL FROM domain leaves the identity on
+            // the default one, which `MailFromAttributes` reports like any other: its
+            // three members are modelled `@required`, so the object carries the domain in
+            // force whether or not the stack declared one.
+            Some(row.mail_from_domain.unwrap_or(DEFAULT_MAIL_FROM_DOMAIN)),
             "case {case:?}: expected the declared custom MAIL FROM domain, got {held}"
         );
 

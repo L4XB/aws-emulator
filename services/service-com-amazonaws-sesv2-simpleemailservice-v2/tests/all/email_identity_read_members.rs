@@ -23,8 +23,9 @@
 //! * `MailFromAttributes` is likewise reported for every identity, because
 //!   `BehaviorOnMxFailure` states what sending does when the required MX record cannot
 //!   be found whether or not a custom MAIL FROM domain was ever configured: with none
-//!   configured the documented default applies and there is no domain and no MX-search
-//!   state to report, so those two members carry no value.
+//!   configured the documented default applies, and the domain and the MX-search state
+//!   reported beside it are that default domain's own. All three members are modelled
+//!   `@required`, so a read carries all three.
 //!
 //! The rows span what the rules generalise over: the identity kind (a domain and an
 //! address), how DKIM was configured for it (Easy DKIM at the default length, Easy
@@ -37,7 +38,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::DKIM_SIGNING_KEY_LENGTH_VALUES;
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
-    BEHAVIOR_ON_MX_FAILURE_DEFAULT, DKIM_BASE_SIGNING_KEY_LENGTH,
+    BEHAVIOR_ON_MX_FAILURE_DEFAULT, DEFAULT_MAIL_FROM_DOMAIN, DEFAULT_MAIL_FROM_DOMAIN_STATUS,
+    DKIM_BASE_SIGNING_KEY_LENGTH,
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -300,8 +302,12 @@ async fn every_read_reports_the_mail_from_behaviour() {
         let read = ses.get(case.identity).await;
         assert_eq!(
             read.mail_from(),
-            json!({"BehaviorOnMxFailure": BEHAVIOR_ON_MX_FAILURE_DEFAULT}),
-            "case {:?}: expected the behaviour that applies with no custom MAIL FROM domain and no domain or status beside it, got {:?}",
+            json!({
+                "MailFromDomain": DEFAULT_MAIL_FROM_DOMAIN,
+                "MailFromDomainStatus": DEFAULT_MAIL_FROM_DOMAIN_STATUS,
+                "BehaviorOnMxFailure": BEHAVIOR_ON_MX_FAILURE_DEFAULT,
+            }),
+            "case {:?}: expected the behaviour that applies with no custom MAIL FROM domain, beside the default domain it names and that domain's own MX state, got {:?}",
             case.identity,
             read.mail_from()
         );

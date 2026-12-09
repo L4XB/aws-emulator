@@ -34,20 +34,17 @@ pub struct GetEmailIdentityOutput {
 
 /// `MailFromAttributes`, with its schema written out instead of derived.
 ///
-/// WHY it is not `#[smithy_macros::smithy(shape = ...)]` like the shapes beside it: SES
-/// reports this object for EVERY identity — `BehaviorOnMxFailure` states what sending
-/// does when the MX record cannot be found, and its documented `USE_DEFAULT_VALUE`
-/// ("the mail is sent using amazonses.com as the MAIL FROM domain") is what applies
-/// while no custom MAIL FROM domain is configured — and such an identity has no domain
-/// and no MX search to report, so `MailFromDomain` and `MailFromDomainStatus` carry no
-/// value at all. The model marks all three members `@required`
+/// WHY it is not `#[smithy_macros::smithy(shape = ...)]` like the shapes beside it: the
+/// two members a CONFIGURED custom MAIL FROM domain fills are modelled `@required`
 /// (`smithy_query(query="shape",shape="MailFromAttributes",
 /// model_path="services/service-com-amazonaws-sesv2-simpleemailservice-v2/smithy-model/com-amazonaws-sesv2-simpleemailservice-v2.json")`),
 /// which the derive reads as "always on the wire": it refuses an `Option<T>` field for
 /// such a member ("Field 'mail_from_domain' is @required or @default in Smithy, so it
-/// must not be Option<T>."), leaving a derived response able to report only the empty
-/// string — which is no domain SES could have detected an MX record for, and no value of
-/// `MailFromDomainStatus`'s own enum at all.
+/// must not be Option<T>."). The fields stay optional HERE so this one type can hold a
+/// value under construction, but every value this service reports fills all three —
+/// `crate::state::unconfigured_mail_from_view` fills them for an identity with no custom
+/// domain too, because a response that omits a `@required` member is one no strict client
+/// can read: an SDK refuses to build the object and fails the whole read.
 ///
 /// The three member schemas below are the model's, member for member: same shape ids,
 /// same wire names, same order, same shape types (`MailFromDomainStatus` and

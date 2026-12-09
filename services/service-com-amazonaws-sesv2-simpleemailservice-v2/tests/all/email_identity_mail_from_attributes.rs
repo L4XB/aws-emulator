@@ -85,10 +85,15 @@ impl Reply {
 
 /// What a read reports for an identity with NO custom MAIL FROM domain: the behaviour
 /// that applies anyway — `USE_DEFAULT_VALUE`, under which "the mail is sent using
-/// amazonses.com as the MAIL FROM domain" — and no domain and no MX-search state, since
-/// there is none to report.
+/// amazonses.com as the MAIL FROM domain" — beside that default domain and the status of
+/// its own MX record. All three members are modelled `@required`, so all three are
+/// reported: a response that omits one is a response no strict client can read.
 fn unconfigured_attributes() -> Value {
-    json!({"BehaviorOnMxFailure": "USE_DEFAULT_VALUE"})
+    json!({
+        "MailFromDomain": "amazonses.com",
+        "MailFromDomainStatus": "SUCCESS",
+        "BehaviorOnMxFailure": "USE_DEFAULT_VALUE",
+    })
 }
 
 /// The emulated service behind its router, plus the shared engine so a case can

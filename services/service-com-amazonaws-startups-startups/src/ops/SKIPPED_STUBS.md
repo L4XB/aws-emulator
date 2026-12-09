@@ -18,4 +18,10 @@ union can be declared as `{Op}Output`. A `@required` union member and a
 `@required`-member reference cycle are NOT decline reasons — a scaffolded
 handler returns an error, so it never has to construct a value.
 
-// SKIPPED: GetSpendSummary — unsupported shape construct: operation 'GetSpendSummary' has a Unit/absent input, which the generator does not emit yet
+// HAND-AUTHORED since: GetSpendSummary — the generator declined it
+// ("operation 'GetSpendSummary' has a Unit/absent input, which the generator
+// does not emit yet"), so it was written by hand in `ops/get_spend_summary.rs`
+// with its `Unit` input schema and serde impls in
+// `ops/types/get_spend_summary_types.rs`. It is wired into the service's
+// `operations(...)` allow-list like any other operation, so nothing on this
+// list is unwired any more.

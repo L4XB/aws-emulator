@@ -21,6 +21,15 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The UTC civil-calendar arithmetic the spend ledger's windows are cut on (the
+# calendar month containing the as-of date, the thirty days and the four whole
+# weeks before it), from the maintained calendar crate rather than from day
+# counting written here.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `CurrencyAmount` is an EXACT decimal string, so a ledger amount is held and
+# added as an arbitrary-precision decimal rather than as a float: two amounts
+# added keep every digit, and only an average or a projection rounds.
+bigdecimal = "0.4"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

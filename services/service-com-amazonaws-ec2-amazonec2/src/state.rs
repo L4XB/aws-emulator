@@ -2121,6 +2121,12 @@ pub use recycle_bin_rules::{
     RECYCLE_BIN_RESOURCE_TYPE_VOLUME, recycle_bin_retention_period,
 };
 
+// WHERE the Amazon S3 bucket an AMI object is stored into lives — read out of that service's
+// own store, the way the retention rules above are — and the refusal for a bucket outside the
+// Region the request was signed for.
+mod store_image_bucket_region;
+pub use store_image_bucket_region::*;
+
 /// The account's KEY PAIRS: the record one is stored as, the bounds a create holds a
 /// request to, the quota and name refusals EC2 answers about one, and the one writer that
 /// stores one. Re-exported, so a handler reaches them as `crate::state::<item>` like every

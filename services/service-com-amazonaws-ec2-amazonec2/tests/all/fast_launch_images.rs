@@ -632,7 +632,7 @@ async fn a_value_the_model_does_not_document_is_refused_and_stores_nothing() {
             "EnableFastLaunch",
             vec![p("ImageId", seeded.linux.as_str())],
             400,
-            "InvalidParameterValue",
+            "InvalidRequest",
         ),
         (
             "a launch template named by both of its keys",

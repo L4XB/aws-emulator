@@ -1414,6 +1414,43 @@ pub fn issued_image_id_is_well_formed(id: &str) -> bool {
     issued_long_id_is_well_formed(IMAGE_ID_PREFIX, id)
 }
 
+/// Refuse an `ImageId` an operation validates with EC2's GENERIC request-parameter id parser
+/// rather than with the AMI-specific class: HTTP 400 [`INVALID_PARAMETER`], with
+/// [`invalid_id_message`]'s `Invalid id: "<value>"`.
+///
+/// WHICH class an operation answers for a value it cannot read as an AMI id is a fact of that
+/// operation's validator, recorded per operation — the describes of this account's images
+/// answer [`invalid_ami_id_malformed`], the strict ones [`unresolvable_image_id`], and
+/// `ExportImage` is recorded answering the generic parameter class for a value outside the two
+/// forms EC2 issues ids in ([`exportable_image_id_is_well_formed`]): the member is read as an
+/// id of the request rather than as a reference to an AMI resource, so a caller branching on
+/// the code is told about the PARAMETER. The sentence is the one template every quoted-id
+/// refusal of this crate shares, so the value the REQUEST sent is echoed under the same bound
+/// wherever it is quoted.
+///
+/// What it is answered FOR is the rule every id validator of this crate follows: the FORM
+/// question before the EXISTENCE one, so a readable id the account can see no image for still
+/// gets [`invalid_ami_id_not_found`].
+pub fn invalid_image_id_parameter<E>(image_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(INVALID_PARAMETER, 400, invalid_id_message(image_id))
+}
+
+/// Whether `id` is an AMI id EC2 could have ISSUED, in EITHER of the two forms it has issued ids
+/// in — the FORM reading of an operation that resolves one image and answers the generic
+/// parameter class for a value outside it ([`invalid_image_id_parameter`]).
+///
+/// [`issued_image_id_is_well_formed`]'s clauses on the long form, with the retired SHORT form
+/// accepted beside it ([`issued_id_is_well_formed`], the same reading an instance id takes): a
+/// short-form `ami-` value carries no identifier to decode, so this service can READ it as an
+/// AMI id and answers about the IMAGE it names — `InvalidAMIID.NotFound` for one the account can
+/// see no image for, which is what the describes of this account's images and
+/// `AttachImageWatermark`'s recorded refusal of a short-form id both answer — while a LONG-form
+/// value outside the issued form (the `ami-1234567890abcdef0` shape documentation examples reach
+/// for, and the all-zero placeholder) is no AMI id at all and is refused before any lookup.
+pub fn exportable_image_id_is_well_formed(id: &str) -> bool {
+    issued_id_is_well_formed(IMAGE_ID_PREFIX, id)
+}
+
 /// Refuse an AMI id the launch validator cannot read: HTTP 400 `InvalidAMIID.Malformed`,
 /// worded the way EC2's id parser words it there — [`invalid_id_message`]'s sentence
 /// followed by the id form it expected, `Invalid id: "<id>" (expecting "ami-...")`.

@@ -42,7 +42,7 @@ use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, EXPORT_IMAGE_TASK_STATUS_ACTIVE,
     EXPORT_IMAGE_TASK_STATUS_COMPLETED, EXPORT_IMAGE_TASK_STATUS_DELETED,
     EXPORT_IMAGE_TASK_STATUS_DELETING, EXPORT_IMAGE_TASK_STATUS_VALUES, INCORRECT_STATE,
-    INVALID_AMI_ID_MALFORMED, INVALID_AMI_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN,
+    INVALID_AMI_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN, INVALID_PARAMETER,
     INVALID_PARAMETER_VALUE, INVALID_REQUEST, ImageSpec, MAX_ACTIVE_IMPORT_PROGRESS,
     MAX_RESOURCE_IDS, MAX_S3_BUCKET_NAME_CHARS, MIN_S3_BUCKET_NAME_CHARS, MISSING_PARAMETER,
     TRANSITION_DELAY,
@@ -68,7 +68,10 @@ const MAX_DESCRIPTION_CHARS: usize = ec2::ops::export_image::MAX_EXPORT_DESCRIPT
 /// A well-formed AMI id no image of the account is stored under.
 const UNKNOWN_IMAGE_ID: &str = "ami-0ffffffffffffffff";
 
-/// Something that is not an AMI id at all.
+/// Something that is not an AMI id this service could have issued at all — which `ExportImage`
+/// validates with EC2's generic request-parameter class (`InvalidParameter`) rather than with
+/// the AMI-specific one; the wording it carries is pinned by
+/// `super::export_image_id_parameter_class`.
 const MALFORMED_IMAGE_ID: &str = "ami-not-an-id";
 
 /// A `(key, value)` request parameter.
@@ -999,7 +1002,7 @@ async fn a_request_ec2_will_not_accept_is_refused_and_stores_nothing() {
         (
             "a value that is not an AMI id at all",
             ExportSpec::new(MALFORMED_IMAGE_ID, "VMDK", "vm-exports"),
-            INVALID_AMI_ID_MALFORMED,
+            INVALID_PARAMETER,
         ),
         (
             "a description one character past its published maximum",

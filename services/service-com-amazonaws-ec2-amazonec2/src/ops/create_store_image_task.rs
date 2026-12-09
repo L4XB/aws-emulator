@@ -170,7 +170,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             MAX_STORE_IMAGE_TASKS, MAX_STORED_BYTES, invalid_s3_bucket_name, missing_parameter,
             request_region, require_resolvable_image, require_service_state,
-            s3_bucket_name_is_well_formed, store_image_object_key, store_image_task_limit_exceeded,
+            s3_bucket_name_is_well_formed, store_image_bucket_region_refusal,
+            store_image_object_key, store_image_task_limit_exceeded,
             store_image_task_payload_bytes_for, stored_ami_object, write_stored_ami_object,
         };
 
@@ -202,6 +203,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not be reached.
         if !s3_bucket_name_is_well_formed(&input.bucket) {
             return Err(invalid_s3_bucket_name());
+        }
+
+        // WHERE that bucket is, asked of the service that owns buckets and asked BEFORE
+        // anything is recorded: Amazon S3 serves a bucket only through the endpoint of the
+        // Region the bucket is in, and this store task writes the AMI object in the Region the
+        // request was signed for — so a bucket in any OTHER Region is one this write can never
+        // reach, and the call is refused with the answer Amazon S3 gives a request addressed
+        // to the wrong Region ([`crate::state::store_image_bucket_region_refusal`]). Asked
+        // with no guard of this store held, and it leaves neither a task nor an object behind.
+        if let Some(refusal) =
+            store_image_bucket_region_refusal(ctx, &region, &input.bucket).await
+        {
+            return Err(refusal);
         }
 
         // Everything this call needs of the store is read, and the task RECORDED, under ONE

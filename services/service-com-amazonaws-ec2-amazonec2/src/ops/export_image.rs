@@ -179,9 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE, ExportImageTaskRecord, MAX_CLIENT_TOKEN_CHARS,
             MAX_STORED_BYTES, MAX_STORED_EXPORT_IMAGE_TASKS, TRANSITION_DELAY,
-            export_image_task_payload_bytes, invalid_s3_bucket_name, missing_parameter,
-            request_region, require_service_state, require_visible_image,
-            resource_count_exceeded, s3_bucket_name_is_well_formed, tags_from_specifications,
+            export_image_task_payload_bytes, exportable_image_id_is_well_formed,
+            invalid_image_id_parameter, invalid_s3_bucket_name, missing_parameter, request_region,
+            require_service_state, require_visible_image, resource_count_exceeded,
+            s3_bucket_name_is_well_formed, tags_from_specifications,
             unusable_vm_import_service_role,
         };
 
@@ -255,6 +256,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_s3_bucket_name());
         }
 
+        // "The ID of the image" (`ExportImageRequest$ImageId`): the FORM of that id is a fact
+        // of the request, so it is read here, before anything is looked up under it — and this
+        // operation's validator answers a value outside the AMI ids EC2 issues with the
+        // GENERIC parameter class rather than with the AMI-specific one
+        // ([`crate::state::invalid_image_id_parameter`], where that per-operation difference
+        // is worded): the member is read as an id of the request, so a caller branching on the
+        // code is told about the parameter rather than about a missing AMI resource. The
+        // retired SHORT form is read as an id this service CAN resolve
+        // ([`crate::state::exportable_image_id_is_well_formed`]), so it is answered about the
+        // image it names below rather than refused for its length.
+        if !exportable_image_id_is_well_formed(&input.image_id) {
+            return Err(invalid_image_id_parameter(&input.image_id));
+        }
+
         // "The tags to apply to the export image task during creation"
         // (`ExportImageRequest$TagSpecifications`) — "you must specify the resource type to
         // tag, otherwise the request will fail" (`TagSpecification`), and the only type this
@@ -283,10 +298,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::Instant::now();
 
         // "The ID of the image" (`ExportImageRequest$ImageId`): the task exports THAT AMI, so
-        // an id the calling account can see no image for has nothing to export. Read through
-        // the crate's shared image-id validator, which separates a value that is no AMI id at
-        // all from a well-formed id no visible image has — the two answers the describes of
-        // this account's images keep.
+        // an id the calling account can see no image for has nothing to export. The FORM of
+        // the id was read above, with this operation's own class for a value outside the ids
+        // EC2 issues, so what is left here is the EXISTENCE question — a readable id the
+        // account can see no image for is `InvalidAMIID.NotFound`, the answer the describes of
+        // this account's images give for one.
         require_visible_image(&store, &input.image_id)?;
 
         // Idempotency: "Token to enable idempotency for export image requests"

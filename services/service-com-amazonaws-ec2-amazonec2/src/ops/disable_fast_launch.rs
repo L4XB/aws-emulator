@@ -164,9 +164,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            FAST_LAUNCH_STATE_DISABLING, FastLaunchMove, FastLaunchRecord, FastLaunchTransition,
-            image_id_is_well_formed, incorrect_state, invalid_ami_id_malformed,
-            require_service_state, require_visible_image, system_time_to_date_time,
+            DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE, FAST_LAUNCH_STATE_DISABLING,
+            FastLaunchMove, FastLaunchRecord, FastLaunchTransition, image_id_is_well_formed,
+            incorrect_state, invalid_ami_id_malformed, require_service_state,
+            require_windows_image, system_time_to_date_time,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it. The store
@@ -202,11 +203,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "You can only change these settings for Windows AMIs that you own or that have
-        // been shared with you": an id that is not an AMI id is malformed and one the
-        // account can see no image for does not exist. Whether the image is a Windows AMI
-        // is not asked here — only an image that carries a configuration can be
-        // discontinued, and only a Windows AMI can carry one.
-        require_visible_image(&store, &input.image_id)?;
+        // been shared with you": an id that is not an AMI id is malformed, one the
+        // account can see no image for does not exist, and an image whose platform is not
+        // Windows can never carry this setting at all — which is a request this service
+        // does not serve for the AMI it named rather than a state that would pass, so it
+        // is answered through the one place that rule lives
+        // ([`require_windows_image`], the same reading `EnableFastLaunch` takes) and
+        // BEFORE anything about a stored configuration is read.
+        require_windows_image(
+            &store,
+            &input.image_id,
+            DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
+        )?;
 
         if !store.fast_launch_images.contains_key(&input.image_id) {
             return Err(incorrect_state(format!(

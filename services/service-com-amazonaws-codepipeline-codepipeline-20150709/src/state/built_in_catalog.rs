@@ -106,27 +106,30 @@
 //! this file's own arrangement for the positions no page publishes: a stable order a
 //! listing can page through, not a claim about where the service holds each of them.
 //!
-//! # A published template keeps every placeholder
+//! # A published template is served with the console and the Region resolved
 //!
-//! Each `ActionTypeSettings` member this table fills is a TEMPLATE a console resolves:
-//! `ActionTypeSettings$entityUrlTemplate` is "[t]he URL returned to the CodePipeline
+//! Each `ActionTypeSettings` member this table fills is a TEMPLATE
+//! (`ActionTypeSettings$entityUrlTemplate` is "[t]he URL returned to the CodePipeline
 //! console that provides a deep link to the resources of the external system", and
 //! `CreateCustomActionTypeInput$configurationProperties` documents the `{Config:name}`
-//! reference a template names an action's configuration with. So an entry publishes the
-//! template TEXT, with every substitution point still in it — the configuration
-//! references `{Config:<property>}`, the external system's run of the action
-//! (`{ExternalExecutionId}`), the revision the action consumed (`{RevisionId}`), the
-//! console a deep link opens in ([`CATALOG_CONSOLE_PLACEHOLDER`]) and the Region that
-//! console is read in ([`CATALOG_REGION_PLACEHOLDER`]). Resolving some of them here and
-//! not the others would report half a template, in which a reader cannot tell which parts
-//! were ever placeholders — and a Region or a console resolved into the published text is
-//! a fact about the ONE call that read the catalog rather than about the action type.
+//! reference a template names an action's configuration with), and its substitution points
+//! are of two kinds:
 //!
-//! The place a template IS resolved is the other end of it: the link an action's state
-//! reports for the resource that action acts on ([`super::action_urls`]), which is a URL
-//! a caller FOLLOWS rather than a template a console renders — so there the console
-//! placeholder resolves to the AWS console base of the partition the Region read for
-//! belongs to and the Region placeholder to that Region.
+//! * the ones only a reader of ONE action can fill — the configuration references
+//!   `{Config:<property>}`, the external system's run of the action
+//!   (`{ExternalExecutionId}`) and the revision the action consumed (`{RevisionId}`) — which
+//!   a listing of action types publishes as they stand, because no action is being read;
+//! * the console a deep link opens in ([`CATALOG_CONSOLE_PLACEHOLDER`]) and the Region that
+//!   console is read in ([`CATALOG_REGION_PLACEHOLDER`]), which every reader of the catalog
+//!   needs and no reader can work out: those two are RESOLVED for the Region the catalog is
+//!   read for, so a published member comes back as an absolute console URL for the caller's
+//!   partition with that Region in it ([`super::action_urls::resolve_catalog_placeholders`],
+//!   the one expander this end and the link an action's state reports both go through).
+//!
+//! So the strings in the table below are the catalog's STORED text, with the console and the
+//! Region written as the two placeholders the read resolves; a client that reads a published
+//! member sees a link it can follow once it has filled in its own action's values, rather
+//! than a relative string whose console host it would have to invent.
 //!
 //! A partner's own pages name no console and no Region, and a provider whose reference
 //! page states no console page for the resource its action acts on carries no template at
@@ -136,16 +139,16 @@
 
 use super::*;
 
-/// What a published template in this table writes the console a deep link opens in as.
+/// What a STORED template in this table writes the console a deep link opens in as.
 ///
-/// A console link is a link into ONE console, which the published template names with
-/// this placeholder rather than with a host: the template is reported as it stands (see
-/// the module note), and only the link RESOLVED from it names a console — the AWS console
-/// base of the partition the Region that link is read for belongs to
-/// ([`super::action_urls::console_base`]).
+/// A console link is a link into ONE console, which the table writes with this placeholder
+/// rather than with a host, because the console is the one the Region a read is served for
+/// belongs to: the read resolves it to the AWS console base of that Region's partition
+/// ([`super::action_urls::console_base`]), so no entry carries a console of its own.
 pub const CATALOG_CONSOLE_PLACEHOLDER: &str = "{Console}";
 
-/// What a published template in this table writes the Region as.
+/// What a STORED template in this table writes the Region as, resolved by the read to the
+/// Region the catalog is read for.
 ///
 /// It is not a `{Config:<property>}` reference ([`super::action_urls`] is what resolves
 /// those, against an action's own configuration), so no action's configuration can be
@@ -229,7 +232,7 @@ pub struct BuiltInActionType {
     /// `ActionTypeSettings$entityUrlTemplate`: the deep link to the resource the action
     /// acts on, with `{Config:<property>}` standing for the value the action's
     /// configuration gives that property and [`CATALOG_REGION_PLACEHOLDER`] for the
-    /// Region the catalog is read for.
+    /// Region a read of the catalog is served for.
     pub entity_url_template: Option<&'static str>,
     /// `ActionTypeSettings$executionUrlTemplate`: the link to the external system's own
     /// view of the work this action ran.
@@ -256,10 +259,13 @@ impl BuiltInActionType {
         }
     }
 
-    /// The URLs this entry publishes, or `None` when it names none at all.
+    /// The URLs this entry holds, or `None` when it names none at all.
     ///
-    /// Reported as the table holds them: a published template keeps every placeholder,
-    /// the console and the Region among them (see the module note).
+    /// Reported as the table holds them, with the console and the Region still written as
+    /// the two placeholders the READ resolves: the catalog read path is what fills those in
+    /// for the Region it is serving
+    /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]), so one
+    /// stored row serves every Region.
     ///
     /// `None` and an empty `ActionTypeSettings` state the same fact, and the member is
     /// reported either way ([`ActionTypeRecord::to_action_type`] always carries it), so
@@ -284,7 +290,8 @@ impl BuiltInActionType {
     }
 
     /// This entry as a stored record, as every caller reads it: available in every
-    /// Region, publishing its provider's templates as templates and the configuration
+    /// Region, holding its provider's templates with the console and the Region still
+    /// written as placeholders for the read to resolve, the configuration
     /// properties its provider documents, and tagged by nobody.
     pub fn record(&self) -> ActionTypeRecord {
         ActionTypeRecord {
@@ -351,7 +358,7 @@ const fn entry(
 ///
 /// See this module's note for where every member of every entry comes from. Every version
 /// is `1`, the only version these actions publish.
-pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 28] = [
+pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 29] = [
     // ---- The positions the published catalog is observed to report ------------------
     BuiltInActionType {
         // The console page for this action's resource is the Region's bucket list: the
@@ -1010,28 +1017,13 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 28] = [
         configuration_properties: &[
             key_property(
                 "Owner",
-                "The GitHub account or organization that owns the repository",
+                "The repository owner (username or organization)",
                 true,
                 false,
             ),
-            key_property(
-                "Repo",
-                "The repository source changes are detected in",
-                true,
-                false,
-            ),
-            key_property(
-                "Branch",
-                "The branch source changes are detected on",
-                true,
-                false,
-            ),
-            non_key_property(
-                "OAuthToken",
-                "The token the pipeline reads the repository with",
-                true,
-                true,
-            ),
+            key_property("Repo", "The name of the repository", true, false),
+            key_property("Branch", "The tracked branch", true, false),
+            non_key_property("OAuthToken", "The OAuth2 token", true, true),
             key_property(
                 "PollForSourceChanges",
                 "The option to poll for source repository changes",
@@ -1040,6 +1032,41 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 28] = [
             ),
         ],
         ..entry("Source", "ThirdParty", "GitHub", "1", (0, 0), (1, 1))
+    },
+    // The partner integrations the published `ThirdParty` page reports AFTER the GitHub
+    // source action, which is why they sit here rather than in their own category's group
+    // below: the page's order is the catalog's, and GitHub leads these.
+    BuiltInActionType {
+        // The Alexa Skills Kit deploy action, whose reference page documents the four
+        // parameters below: the skill the deployment updates and the Login with Amazon
+        // credential triple the action calls the Alexa service with, which is why the
+        // secret and the refresh token are secret and are not keys of the configuration.
+        // The action deploys the skill definition the input artifact carries, with a second
+        // input artifact for the skill's own function code, and produces none; the partner
+        // publishes no deep-link template for it, so the entry carries no settings.
+        configuration_properties: &[
+            key_property(
+                "ClientId",
+                "The client ID of the Login with Amazon security profile the deployment \
+                 uses",
+                true,
+                false,
+            ),
+            non_key_property(
+                "ClientSecret",
+                "The client secret of that security profile",
+                true,
+                true,
+            ),
+            non_key_property(
+                "RefreshToken",
+                "The refresh token the deployment exchanges for an access token",
+                true,
+                true,
+            ),
+            key_property("SkillId", "The Alexa skill the deployment updates", true, false),
+        ],
+        ..entry("Deploy", "ThirdParty", "AlexaSkillsKit", "1", (1, 2), (0, 0))
     },
     // ---- Test -----------------------------------------------------------------------
     BuiltInActionType {

@@ -190,16 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary validator has already refused anything that is not one of its
         // values), `regionFilter` to the ones a caller in that Region can use — the
         // Region the request itself was signed for when it names none. The catalog the
-        // service publishes itself is the same in every Region: its deep links are
-        // TEMPLATES, which name the Region with the placeholder a console resolves
-        // (`crate::state::CATALOG_REGION_PLACEHOLDER`), so no Region is written into
-        // them here.
+        // service publishes itself is offered in every Region; what the Region of the
+        // REQUEST decides is the console a published deep link opens in and the Region
+        // that console is read in, which the read resolves into each entry's
+        // `ActionTypeSettings` ([`crate::state::ComAmazonawsCodepipelineCodepipeline20150709State::action_type_catalog`]).
         let owner_filter = input.action_owner_filter;
-        let region_filter = input
-            .region_filter
-            .unwrap_or_else(|| crate::state::request_region(&ctx.parts().headers));
+        let region = crate::state::request_region(&ctx.parts().headers);
+        let region_filter = input.region_filter.unwrap_or_else(|| region.clone());
 
-        let catalog = state.lock().action_type_catalog();
+        let catalog = state.lock().action_type_catalog(&region);
         let start = resume_at
             .map(|resume_at| crate::state::action_type_page_start(&catalog, &resume_at))
             .unwrap_or_default();

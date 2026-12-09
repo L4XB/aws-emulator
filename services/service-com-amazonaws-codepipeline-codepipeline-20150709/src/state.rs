@@ -1710,12 +1710,15 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
     /// opaque cursor that names a position rather than an offset
     /// ([`action_type_page_start`]).
     ///
-    /// The catalog reads the same for every caller: an action type the service provides
-    /// publishes its deep links as TEMPLATES, so neither the Region a call is made in nor
-    /// the console it would be read in resolves anything here
-    /// ([`CATALOG_REGION_PLACEHOLDER`]). WHICH entries a caller may use is the listing's
-    /// own question, which it settles with [`ActionTypeRecord::available_in`].
-    pub fn action_type_catalog(&self) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
+    /// `region` is the Region the catalog is being READ for — the Region whose console a
+    /// published deep link opens in. Each entry's `ActionTypeSettings` is served with the
+    /// console and the Region substitution points resolved for it
+    /// ([`action_urls::resolve_settings_placeholders`], the same expander the link an
+    /// action's state reports goes through) and the per-action ones left in the text, so a
+    /// client reading a template learns the console base and the Region from the catalog and
+    /// resolves only what its own action configures. WHICH entries a caller may use is the
+    /// listing's own question, which it settles with [`ActionTypeRecord::available_in`].
+    pub fn action_type_catalog(&self, region: &str) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
         let mut registered = self.action_types.clone();
         let mut catalog: Vec<(ActionTypeKey, ActionTypeRecord)> = BUILT_IN_ACTION_TYPES
             .iter()
@@ -1726,6 +1729,12 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
             })
             .collect();
         catalog.extend(registered);
+        for (_, record) in &mut catalog {
+            record.settings = record
+                .settings
+                .as_ref()
+                .map(|settings| action_urls::resolve_settings_placeholders(settings, region));
+        }
         catalog
     }
 

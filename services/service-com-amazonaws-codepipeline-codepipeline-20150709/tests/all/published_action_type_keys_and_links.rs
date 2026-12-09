@@ -295,7 +295,7 @@ const SETTINGS_ROWS: &[SettingsRow] = &[
 ];
 
 /// RULE 2: an action type whose provider publishes both a resource page and a page for the
-/// run reports both members, each as the TEMPLATE the provider publishes.
+/// run reports both members, each resolved for the Region the catalog is read for.
 #[tokio::test]
 async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
     let emulator = Emulator::served_at(None);
@@ -321,10 +321,9 @@ async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
         );
     }
 
-    // The two pages the invoke action publishes are DIFFERENT pages, each a template
-    // naming the function the action is configured with and the Region the console that
-    // follows it is read in — reported as the placeholders the service publishes, which no
-    // read of the catalog resolves.
+    // The two pages the invoke action publishes are DIFFERENT pages, each naming the
+    // function the action is configured with as the reference only a reader of that action
+    // can fill in, and each opening on the console of the Region the catalog was read for.
     let lambda = entry(&emulator, ("Invoke", "AWS", "Lambda", "1"), region).await;
     let links: Vec<&str> = ["entityUrlTemplate", "executionUrlTemplate"]
         .iter()
@@ -338,16 +337,17 @@ async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
         links[0], links[1],
         "the resource page and the run page are different pages, got {links:?}"
     );
+    let console = crate::reported_action_links::console_base(region);
     for link in &links {
         assert!(
-            link.contains("{Region}") && link.contains("{Config:FunctionName}"),
-            "the published link {link:?} names the Region and the function the action \
-             configures with the placeholders a console resolves"
+            link.contains("{Config:FunctionName}"),
+            "the published link {link:?} names the function the action configures with the \
+             reference only a reader of that action resolves"
         );
         assert!(
-            !link.contains(region),
-            "the published link {link:?} is a template, so no Region the catalog was read \
-             for is written into it"
+            link.starts_with(&console) && link.contains(region),
+            "the published link {link:?} opens on the console of the Region the catalog was \
+             read for ({console}) and names that Region"
         );
     }
 }

@@ -9,9 +9,9 @@
 //! the text a console displays for it, the secret flag of a credential the caller hands
 //! over and the provider's own `key` flag for that one parameter; the provider's
 //! documented input- and output-artifact bounds; and every deep link the provider
-//! publishes, reported as the TEMPLATE it is, with the console it opens in, the Region
-//! that console is read in and the action's configuration all left as the placeholders a
-//! console resolves.
+//! publishes, with the console it opens in and the Region that console is read in resolved
+//! for the Region the catalog is read for and the action's own references left as the
+//! placeholders only a reader of one action can fill in.
 //!
 //! Every read goes through the router, so nothing here can pass by reading a handler's
 //! internals.
@@ -30,6 +30,14 @@ use service_com_amazonaws_codepipeline_codepipeline_20150709::state::{
 /// (`smithy_query query="shape" shape="ActionConfigurationProperty"`), which a property
 /// the provider does not define as a key reports.
 const KEY_DEFAULT: bool = false;
+
+/// The AWS console base a deep link into the console of a commercial-partition Region opens
+/// at, written out here rather than read off the implementation: every row below is read in
+/// `us-east-1`.
+const CONSOLE: &str = "https://console.aws.amazon.com";
+
+/// The Region every row of [`catalog_detail`] is read for.
+const READ_FOR: &str = "us-east-1";
 
 /// The `X-Amz-Target` prefix OPERATIONS.md records for this service.
 const TARGET_PREFIX: &str = "CodePipeline_20150709";
@@ -226,7 +234,7 @@ fn catalog_detail() -> Vec<Row> {
                     "version": "1",
                 },
                 "settings": {
-                    "entityUrlTemplate": "{Console}/s3/home?region={Region}#",
+                    "entityUrlTemplate": format!("{CONSOLE}/s3/home?region={READ_FOR}#"),
                 },
                 "actionConfigurationProperties": [
                     described("S3Bucket", "The Amazon S3 Bucket", true, false),
@@ -261,10 +269,15 @@ fn catalog_detail() -> Vec<Row> {
                 },
                 "settings": {
                     "entityUrlTemplate":
-                        "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
+                        format!(
+                            "{CONSOLE}/lambda/home?region={READ_FOR}\
+                             #/functions/{{Config:FunctionName}}"
+                        ),
                     "executionUrlTemplate":
-                        "{Console}/cloudwatch/home?region={Region}\
-                         #logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
+                        format!(
+                            "{CONSOLE}/cloudwatch/home?region={READ_FOR}\
+                             #logStream:group=%252Faws%252Flambda%252F{{Config:FunctionName}}"
+                        ),
                 },
                 "actionConfigurationProperties": [
                     described("FunctionName", "The AWS Lambda function to invoke", true, false),
@@ -292,11 +305,15 @@ fn catalog_detail() -> Vec<Row> {
                 },
                 "settings": {
                     "entityUrlTemplate":
-                        "{Console}/codesuite/codebuild/projects/{Config:ProjectName}\
-                         ?region={Region}",
+                        format!(
+                            "{CONSOLE}/codesuite/codebuild/projects/{{Config:ProjectName}}\
+                             ?region={READ_FOR}"
+                        ),
                     "executionUrlTemplate":
-                        "{Console}/codesuite/codebuild/projects/{Config:ProjectName}\
-                         /history?region={Region}",
+                        format!(
+                            "{CONSOLE}/codesuite/codebuild/projects/{{Config:ProjectName}}\
+                             /history?region={READ_FOR}"
+                        ),
                 },
                 "actionConfigurationProperties": [
                     described(
@@ -347,9 +364,15 @@ fn catalog_detail() -> Vec<Row> {
                 },
                 "settings": {
                     "entityUrlTemplate":
-                        "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
+                        format!(
+                            "{CONSOLE}/lambda/home?region={READ_FOR}\
+                             #/functions/{{Config:FunctionName}}"
+                        ),
                     "executionUrlTemplate":
-                        "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
+                        format!(
+                            "{CONSOLE}/lambda/home?region={READ_FOR}\
+                             #/functions/{{Config:FunctionName}}"
+                        ),
                 },
                 "actionConfigurationProperties": [
                     described(
@@ -446,28 +469,13 @@ fn catalog_detail() -> Vec<Row> {
                 "actionConfigurationProperties": [
                     described(
                         "Owner",
-                        "The GitHub account or organization that owns the repository",
+                        "The repository owner (username or organization)",
                         true,
                         false,
                     ),
-                    described(
-                        "Repo",
-                        "The repository source changes are detected in",
-                        true,
-                        false,
-                    ),
-                    described(
-                        "Branch",
-                        "The branch source changes are detected on",
-                        true,
-                        false,
-                    ),
-                    described_non_key(
-                        "OAuthToken",
-                        "The token the pipeline reads the repository with",
-                        true,
-                        true,
-                    ),
+                    described("Repo", "The name of the repository", true, false),
+                    described("Branch", "The tracked branch", true, false),
+                    described_non_key("OAuthToken", "The OAuth2 token", true, true),
                     described(
                         "PollForSourceChanges",
                         "The option to poll for source repository changes",
@@ -488,9 +496,8 @@ fn catalog_detail() -> Vec<Row> {
 #[tokio::test]
 async fn each_published_action_type_reports_its_providers_documented_detail() {
     let emulator = Emulator::new();
-    let region = "us-east-1";
     for Row { case, id, entry } in catalog_detail() {
-        let reported = emulator.entry(region, &json!({}), id).await;
+        let reported = emulator.entry(READ_FOR, &json!({}), id).await;
         assert_eq!(
             reported, entry,
             "case {case:?} ({id:?}): unexpected catalog entry, got {reported}"
@@ -498,13 +505,14 @@ async fn each_published_action_type_reports_its_providers_documented_detail() {
     }
 }
 
-/// RULE, over the Region the catalog is read for: a published deep link is a TEMPLATE, so
-/// it names the console it opens in and the Region that console is read in with the
-/// placeholders a console resolves — the same text for every reader. Neither the Region a
-/// call is signed for nor `ListActionTypes$regionFilter` is written into it, and a
-/// partner's own pages name neither.
+/// RULE, over the Region the catalog is read for: a published deep link names the console
+/// the Region the read is SERVED for is administered through and that Region itself, with
+/// neither substitution point left in the text — while everything else an entry reports is
+/// the provider's own, so the catalog read in two Regions differs in nothing but those two
+/// points. `ListActionTypes$regionFilter` narrows WHICH entries a page reports, not the
+/// console a published page names, and a partner's own pages name neither.
 #[tokio::test]
-async fn a_published_deep_link_keeps_its_placeholders_for_every_reader() {
+async fn a_published_deep_link_names_the_console_of_the_region_read_for() {
     let emulator = Emulator::new();
 
     // (case, the Region the call is signed for, regionFilter). The Regions differ in
@@ -521,7 +529,7 @@ async fn a_published_deep_link_keeps_its_placeholders_for_every_reader() {
         ("a filter naming another Region", "us-east-1", Some("us-west-2")),
     ];
 
-    let mut published_everywhere: Option<Vec<Value>> = None;
+    let mut held_everywhere: Option<Vec<Value>> = None;
     for (case, signed_in, filter) in cases {
         let body = match filter {
             None => json!({}),
@@ -534,7 +542,8 @@ async fn a_published_deep_link_keeps_its_placeholders_for_every_reader() {
         );
 
         // The catalog's own table says which entries name a console and a Region at all,
-        // so this walks every published template rather than a chosen few.
+        // so this walks every published deep link rather than a chosen few.
+        let console = crate::reported_action_links::console_base(signed_in);
         for entry in &BuiltInCatalog::regional() {
             let reported = emulator.entry(signed_in, &body, entry.id).await;
             for member in &entry.members {
@@ -546,34 +555,63 @@ async fn a_published_deep_link_keeps_its_placeholders_for_every_reader() {
                 });
                 for placeholder in [CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER] {
                     assert!(
-                        url.contains(placeholder),
-                        "case {case:?}: {:?}'s {member} must publish {placeholder} rather \
-                         than a console or a Region of its own, got {url}",
+                        !url.contains(placeholder),
+                        "case {case:?}: {:?}'s {member} resolves {placeholder} for the \
+                         Region it is read for, got {url}",
                         entry.id
                     );
                 }
-                for written_in in [signed_in, filter.unwrap_or(signed_in)] {
+                assert!(
+                    url.starts_with(&console) && url.contains(signed_in),
+                    "case {case:?}: {:?}'s {member} opens on the console of the Region the \
+                     read is served for ({console}) and names that Region, got {url}",
+                    entry.id
+                );
+                if let Some(elsewhere) = filter.filter(|elsewhere| *elsewhere != signed_in) {
                     assert!(
-                        !url.contains(written_in),
-                        "case {case:?}: {:?}'s {member} is a template, so {written_in} is \
-                         not written into it, got {url}",
+                        !url.contains(elsewhere),
+                        "case {case:?}: {:?}'s {member} is the page of the Region the read \
+                         is served for, not of the one the filter names ({elsewhere}), got \
+                         {url}",
                         entry.id
                     );
                 }
             }
         }
 
-        // The whole published catalog reads the same for every reader: the text is the
-        // action type's, not the call's.
-        match &published_everywhere {
-            None => published_everywhere = Some(listed),
+        // The same catalog with the two points the read resolved written back as the
+        // placeholders the table holds: everything else an entry reports is the action
+        // type's own, so it is the same text for every reader.
+        let held: Vec<Value> = listed.iter().map(|entry| held_text(entry, signed_in)).collect();
+        match &held_everywhere {
+            None => held_everywhere = Some(held),
             Some(first) => assert_eq!(
-                &listed, first,
-                "case {case:?}: the published catalog is the same for every reader, got \
-                 {listed:?}"
+                &held, first,
+                "case {case:?}: apart from the console and the Region it is read for, the \
+                 published catalog is the same for every reader, got {listed:?}"
             ),
         }
     }
+}
+
+/// `entry` with the console base and the Region a read for `region` resolved into its
+/// `settings` written back as the placeholders the catalog table holds, so two readers'
+/// pages can be compared for everything else they report.
+fn held_text(entry: &Value, region: &str) -> Value {
+    let mut held = entry.clone();
+    let console = crate::reported_action_links::console_base(region);
+    for (_, url) in held["settings"]
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("settings are a structure, got {entry}"))
+        .iter_mut()
+    {
+        if let Some(text) = url.as_str() {
+            *url = json!(text
+                .replace(&console, CATALOG_CONSOLE_PLACEHOLDER)
+                .replace(region, CATALOG_REGION_PLACEHOLDER));
+        }
+    }
+    held
 }
 
 /// The published entries whose deep links name the console and the Region, with the
@@ -617,10 +655,11 @@ impl BuiltInCatalog {
 
 /// RULE as an INVARIANT over the WHOLE published catalog, so a provider added later cannot
 /// break it: every entry reports described properties whose `key` is the one its provider
-/// declares and URL-shaped settings published as templates, only a partner integration has
-/// a sign-up page, and no reported string has a Region written into it.
+/// declares and URL-shaped settings resolved for the read, only a partner integration has
+/// a sign-up page, and no reported page leaves the console or the Region a reader needs
+/// unresolved.
 #[tokio::test]
-async fn every_published_entry_is_described_and_publishes_its_links_as_templates() {
+async fn every_published_entry_is_described_and_publishes_its_links_resolved_for_the_read() {
     let emulator = Emulator::new();
     let region = "us-west-2";
     let listed = emulator.listed(region, &json!({})).await;
@@ -695,17 +734,19 @@ async fn every_published_entry_is_described_and_publishes_its_links_as_templates
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case}: {member} is a string, got {entry}"));
             assert!(
-                (url.starts_with("https://") || url.starts_with(CATALOG_CONSOLE_PLACEHOLDER))
+                url.starts_with("https://")
                     && (URL_LENGTH.0..=URL_LENGTH.1).contains(&url.chars().count()),
-                "case {case}: {member} must be the provider's own https URL or a template \
-                 opening on {CATALOG_CONSOLE_PLACEHOLDER}, inside the modelled length \
+                "case {case}: {member} must be an absolute https page — the provider's own \
+                 or the console of the Region read for — inside the modelled length \
                  {URL_LENGTH:?}, got {url}"
             );
-            assert!(
-                !url.contains(region),
-                "case {case}: {member} is a template, so the Region the catalog was read \
-                 for is not written into it, got {url}"
-            );
+            for placeholder in [CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER] {
+                assert!(
+                    !url.contains(placeholder),
+                    "case {case}: {member} resolves {placeholder} for the Region the \
+                     catalog was read for, got {url}"
+                );
+            }
         }
         let owner = id["owner"].as_str().unwrap_or_default();
         if settings.contains_key("thirdPartyConfigurationUrl") {

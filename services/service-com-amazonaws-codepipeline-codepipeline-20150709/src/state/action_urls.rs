@@ -43,11 +43,13 @@
 //! ([`super::announced_address`]): it addresses a resource this emulator really answers
 //! for.
 //!
-//! Resolving a template is also not what the CATALOG does with it. A published
-//! `entityUrlTemplate` is reported as its provider publishes it, placeholders and all
-//! ([`super::built_in_catalog`]), because there the member is a template a console
-//! resolves; only the link resolved from it, which a caller follows, names one console and
-//! one Region.
+//! The CATALOG read is the other caller of the same expander: a listing of the action types
+//! the service publishes serves each `ActionTypeSettings` member with the console and the
+//! Region already resolved for the Region the listing is read for, and the per-action
+//! substitution points — `{Config:<property>}`, `{RevisionId}`, `{ExternalExecutionId}` —
+//! still in the text, because only the reader of ONE action's state can resolve those
+//! ([`resolve_catalog_placeholders`] is shared with [`super::built_in_catalog`] so the two
+//! ends cannot drift apart).
 //!
 //! Nothing here opens a connection or resolves a name: the template is a response string
 //! and the result is one too.
@@ -63,8 +65,8 @@ const CONFIG_REFERENCE_PREFIX: &str = "{Config:";
 /// `@length(min: 1, max: 2048)` (`smithy_query query="shape" shape="ActionState"`).
 const MAX_URL: usize = 2_048;
 
-/// The settings the action type `id` publishes, or `None` when this account can reach no
-/// action type with that identity, or that action type publishes none.
+/// The settings the action type `id` publishes for a read in `region`, or `None` when this
+/// account can reach no action type with that identity, or that action type publishes none.
 ///
 /// A registration of the identity wins over the catalog the service provides itself,
 /// exactly as the listing's own view of both does
@@ -73,11 +75,13 @@ const MAX_URL: usize = 2_048;
 pub fn action_type_settings(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     id: &ActionTypeId,
+    region: &str,
 ) -> Option<ActionTypeSettings> {
-    match store.registered_action_type(&ActionTypeKey::from_id(id)) {
+    let settings = match store.registered_action_type(&ActionTypeKey::from_id(id)) {
         Some(record) => record.settings.clone(),
         None => built_in_action_type(id)?.record().settings,
-    }
+    }?;
+    Some(resolve_settings_placeholders(&settings, region))
 }
 
 /// The `ActionState$entityUrl` of the declared action `action`, or `None` when its action
@@ -97,8 +101,8 @@ pub fn action_entity_url(
     execution: Option<&PipelineExecutionRecord>,
     region: &str,
 ) -> Option<String> {
-    let template = action_type_settings(store, &action.action_type_id)?.entity_url_template?;
-    let template = resolve_catalog_placeholders(&template, region);
+    let template =
+        action_type_settings(store, &action.action_type_id, region)?.entity_url_template?;
     let variables = execution
         .map(PipelineExecutionRecord::resolution_variables)
         .unwrap_or_default();
@@ -106,20 +110,49 @@ pub fn action_entity_url(
     resolve_url_template(&template, &configuration)
 }
 
-/// `template` with the two placeholders a PUBLISHED template carries for the console it
-/// opens in and the Region that console is read in
+/// `template` with the two placeholders the catalog table writes for the console a deep
+/// link opens in and the Region that console is read in
 /// ([`super::CATALOG_CONSOLE_PLACEHOLDER`], [`super::CATALOG_REGION_PLACEHOLDER`])
 /// resolved for this read.
 ///
-/// A published template keeps both (`super::built_in_catalog` states why), and this is the
-/// one end that resolves them: a link a caller FOLLOWS names one console and one Region,
-/// so the console placeholder resolves to the AWS console base of the Region's partition
-/// ([`console_base`]) and the Region placeholder to that Region. A template naming neither
-/// — a partner's own page, or one a caller registered — resolves to itself, host and all.
-fn resolve_catalog_placeholders(template: &str, region: &str) -> String {
+/// This is the ONE expander both ends of a settings template go through — the catalog a
+/// listing publishes ([`super::built_in_catalog`]) and the link an action's state reports —
+/// so the console base and the Region a reader is served are the same text in both. The
+/// console placeholder resolves to the AWS console base of the Region's partition
+/// ([`console_base`]) and the Region placeholder to that Region; the per-action substitution
+/// points (`{Config:<property>}`, `{RevisionId}`, `{ExternalExecutionId}`) are left as they
+/// stand, because only a reader of one action can resolve those. A template naming neither
+/// placeholder — a partner's own page, or one a caller registered — resolves to itself, host
+/// and all.
+///
+/// `region` is a Region label (`super::request_region` admits nothing else), so no text a
+/// request chose is written into the result.
+#[must_use]
+pub fn resolve_catalog_placeholders(template: &str, region: &str) -> String {
     template
         .replace(super::CATALOG_CONSOLE_PLACEHOLDER, &console_base(region))
         .replace(super::CATALOG_REGION_PLACEHOLDER, region)
+}
+
+/// `settings` with every member's console and Region substitution points resolved for a read
+/// in `region` ([`resolve_catalog_placeholders`]), member by member: the four members are
+/// four links into the same read, so one of them cannot be resolved without the others.
+#[must_use]
+pub fn resolve_settings_placeholders(
+    settings: &ActionTypeSettings,
+    region: &str,
+) -> ActionTypeSettings {
+    let resolved = |template: &Option<String>| {
+        template
+            .as_deref()
+            .map(|template| resolve_catalog_placeholders(template, region))
+    };
+    ActionTypeSettings {
+        third_party_configuration_url: resolved(&settings.third_party_configuration_url),
+        entity_url_template: resolved(&settings.entity_url_template),
+        execution_url_template: resolved(&settings.execution_url_template),
+        revision_url_template: resolved(&settings.revision_url_template),
+    }
 }
 
 /// The scheme a console base is reached over: the AWS console is served over HTTPS and

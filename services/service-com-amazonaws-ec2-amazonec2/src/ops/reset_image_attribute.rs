@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ResetImageAttribute
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ResetImageAttribute`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: puts the launch permissions of the AMI the request names back to their
+//! DEFAULT — none at all — in [`crate::state`]. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ResetImageAttribute::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Currently you can only reset the launch permission attribute" (`$Attribute`), and the
+//! default launch permissions of an AMI are the ones a register gives it: nobody but the
+//! owner may launch from it. So the reset drops every explicit grantee
+//! `ModifyImageAttribute` recorded AND the `all` group that makes an image public — the whole
+//! attribute, through the crate's one writer of it
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::reset_image_launch_permissions`]), which is
+//! what `DescribeImageAttribute` reports and what `DescribeImages` narrows its
+//! `ExecutableUsers` on.
+//!
+//! The refusals keep the order its sibling attribute writers answer in: an attribute this
+//! action cannot reset, then the AMI through the crate's one owner rule — a value that is no
+//! AMI id is malformed, a well-formed one the account can see no image for does not exist, and
+//! one it can see but does not own is not the caller's to change — and then `DryRun`, so a dry
+//! run of a call that would have been refused is refused with that reason instead and one that
+//! would have succeeded leaves the permissions as they stand.
 //!
 //! ## Shape of an operation
 //!
@@ -63,6 +73,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use crate::state::{
+    dry_run_operation, require_own_modifiable_image, require_service_state,
+    unrecognized_attribute,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -150,18 +165,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ResetImageAttribute` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ResetImageAttributeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ResetImageAttribute"))
+        // `ctx` carries request metadata only, and this operation reads none of it: the AMI is
+        // named by id and the permissions are the calling account's to reset. The store is
+        // reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "The attribute to reset (currently you can only reset the launch permission
+        // attribute)" (`$Attribute`): the modelled `ResetImageAttributeName` catalog — the
+        // generated [`RESET_IMAGE_ATTRIBUTE_NAME_VALUES`] — is the whole of what this action can
+        // put back. UNREACHABLE for any request this service serves today: the member IS that
+        // enum, so the request walk refuses a value outside it (and an absent one) before this
+        // handler runs — which is why the suite's out-of-catalog row is answered the
+        // validator's `ValidationError`. It is the same belt-and-braces check its sibling
+        // attribute writers keep, so that a catalog grown by a later model revision is refused
+        // in the sentence the operations that WRITE an attribute answer for this cause rather
+        // than reset as though it were the launch permissions.
+        if !RESET_IMAGE_ATTRIBUTE_NAME_VALUES.contains(&input.attribute.as_str()) {
+            return Err(unrecognized_attribute());
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+        // A `pending` AMI a copy produced reaches `available`, and a recycled one past its
+        // retention period is permanently gone, at instants those calls fixed — owed whether or
+        // not anybody asked, so they are applied before this one resolves the image it changes.
+        store.materialize_due_transitions();
+
+        // The attribute is an attribute OF AN AMI and the owner's to reset, exactly as it is the
+        // owner's to grant ([`crate::ops::modify_image_attribute`]), so the image is resolved
+        // through the crate's one reading of that rule: a value that is no AMI id is malformed, a
+        // well-formed one the account can see no image for does not exist, and one it can see but
+        // does not own is not authorized.
+        require_own_modifiable_image(&store, &input.image_id)?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT actually
+        // making the request, and provides an error response" (`DryRun`): after every parameter
+        // has been validated and the image resolved, and BEFORE the write, so a dry run leaves
+        // the permissions as they stand.
+        if input.dry_run.unwrap_or(false) {
+            return Err(dry_run_operation());
+        }
+
+        // "Resets an attribute of an AMI to its default value": the default launch permissions of
+        // an AMI are none at all, so every explicit grant goes and the image is public no longer,
+        // through the crate's one writer of that whole attribute. An AMI that was shared with
+        // nobody is already in that state, which is why this says nothing about whether anything
+        // was dropped — the operation models no output at all, and a caller reads the attribute
+        // back through `DescribeImageAttribute`.
+        store.reset_image_launch_permissions(&input.image_id);
+
+        Ok(ResetImageAttributeOutput)
     }
 }

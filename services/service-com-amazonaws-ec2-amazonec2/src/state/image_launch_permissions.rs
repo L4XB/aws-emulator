@@ -431,6 +431,23 @@ impl ComAmazonawsEc2Amazonec2State {
         true
     }
 
+    /// Put the launch permissions of the AMI `image_id` names back to their DEFAULT: none at all.
+    ///
+    /// The default launch permissions of an AMI are the ones a register gives it — nobody but the
+    /// owner may launch from it — so putting the attribute back to its default drops every
+    /// explicit grant AND the `all` group, the group being the image's own `Public` member (see the
+    /// module docs). One writer for that whole attribute, so the reset and the readers of it cannot
+    /// disagree about one grant, and the bytes the dropped grants were charged are given back
+    /// through [`Self::forget_image_launch_permissions`].
+    ///
+    /// An image that was shared with nobody is already in that state, so this says nothing about
+    /// whether anything was dropped: a caller reads the attribute back through
+    /// `DescribeImageAttribute`.
+    pub fn reset_image_launch_permissions(&mut self, image_id: &str) {
+        self.forget_image_launch_permissions(image_id);
+        self.set_image_public(image_id, false);
+    }
+
     /// Write whether the AMI `image_id` names has PUBLIC launch permissions.
     ///
     /// The one writer of `Image$Public` after a register, so the member a read reports and the

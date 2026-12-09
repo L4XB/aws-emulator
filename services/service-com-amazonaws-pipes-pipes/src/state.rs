@@ -299,69 +299,32 @@ pub fn tag_violation_from(
     None
 }
 
-/// WHOSE request-validation report a refused tag is stated in, which decides both the
-/// member that report names the tags at and how the report is CARRIED to the caller.
+/// The member a request-validation report names a refused tag at, which follows WHOSE report
+/// it is.
 ///
 /// The resource-tagging layer that fronts the ARN-addressed tagging operations words its own
-/// report, and it is recognisable: it names a member no model declares (the tags a write
-/// MERGES, the keys one names for REMOVAL), it states BOTH published bounds of the `@length`
-/// the tag broke, and it passes that report on inside the one-member document it renders a
-/// report in — so the document, not the sentence alone, is the value of the refusal's
-/// `message` member. The same layer fronts other services' tagging operations and answers
-/// their per-entry tag-bound refusals the same way, which
-/// `services/service-com-amazonaws-eks-awswesleyfrontend/src/service/tag_contract.rs` carries
-/// for the member it names there.
+/// report, and it is recognisable by the member it names: one no model declares — the tags a
+/// write MERGES ([`ADDED_TAGS_MEMBER`]), the keys one names for REMOVAL
+/// ([`REMOVED_TAG_KEYS_MEMBER`]) — and it states BOTH published bounds of the `@length` the
+/// tag broke. A report the SERVICE itself words names the member its own model declares
+/// ([`CREATE_TAGS_MEMBER`]).
 ///
-/// A report the SERVICE itself words names the member its own model declares and is the
-/// sentence alone: the document a client reads it out of is then the error document the wire
-/// protocol serializes around that member, and rendering one here as well would nest one
-/// inside the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TagReport {
-    /// The tagging layer's own report, at the member that layer names the tags at.
-    TaggingLayer(&'static str),
-    /// This service's own report, at the member the model declares.
-    Service(&'static str),
-}
+/// Which of them worded a report changes the MEMBER it names and nothing else: a report is
+/// prose either way ([`one_validation_error`]), because the one-member `{"message": …}`
+/// document a client reads it out of is the error document the wire protocol serializes
+/// around that member.
+///
+/// Source: the recorded refusal of an over-long tag key, which names the merged-tags member.
+pub const ADDED_TAGS_MEMBER: &str = "addedTags";
 
-impl TagReport {
-    /// The member this report names the refused tags at.
-    pub const fn member(self) -> &'static str {
-        match self {
-            Self::TaggingLayer(member) | Self::Service(member) => member,
-        }
-    }
+/// The member a tag KEY an `UntagResource` request names for removal is reported at, from
+/// the same source. See [`ADDED_TAGS_MEMBER`].
+pub const REMOVED_TAG_KEYS_MEMBER: &str = "removedTagKeys";
 
-    /// `clause` as the layer that words this report carries it: the report itself
-    /// ([`one_validation_error`]), and for the tagging layer the one-member document that
-    /// layer renders a report in, which is then what the refusal's `message` member carries
-    /// — the layer hands on the document it rendered, not the sentence inside it. That
-    /// rendering is `service_common`'s, shared with every other service the same layer
-    /// fronts, so two of them cannot word one layer's document differently.
-    fn carrying(self, clause: String) -> String {
-        let report = one_validation_error(clause);
-        match self {
-            Self::TaggingLayer(_) => {
-                service_common::tagging_refusal::validation_report_document(&report)
-            }
-            Self::Service(_) => report,
-        }
-    }
-}
-
-/// The report a refused tag of a `TagResource` request is stated in: the tagging layer's, at
-/// its own name for the tags that write merges. Source: the recorded refusal of an over-long
-/// tag key, which names this member and carries that layer's document.
-pub const ADDED_TAGS_REPORT: TagReport = TagReport::TaggingLayer("addedTags");
-
-/// The report a tag KEY an `UntagResource` request names for removal is refused in, from the
-/// same source.
-pub const REMOVED_TAG_KEYS_REPORT: TagReport = TagReport::TaggingLayer("removedTagKeys");
-
-/// The report a refused tag of a `CreatePipe` request is stated in: this service's own
+/// The member a refused tag of a `CreatePipe` request is reported at: this service's own
 /// validation of the pipe it is being asked to create. No recorded refusal names the tagging
 /// layer for it, so the member is the model's own in the casing a validation path uses.
-pub const CREATE_TAGS_REPORT: TagReport = TagReport::Service("tags");
+pub const CREATE_TAGS_MEMBER: &str = "tags";
 
 /// Both published bounds of a `@length`-constrained member, in the order and the wording
 /// request validation states them in — the maximum first, each as one `Member must …`
@@ -378,9 +341,13 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
 /// One refused request as request validation states it: how many clauses, then the
 /// clause. The writes below refuse one tag at a time, so one clause is stated.
 ///
-/// This is the report alone — prose, with the apostrophes it quotes a value and a member
-/// name with written plain. Whether the caller reads that report itself or the document the
-/// layer that worded it passes it on in is [`TagReport`]'s to decide.
+/// The report is the report alone — prose, with the apostrophes it quotes a value and a
+/// member name with written plain — and prose is the whole VALUE of the refusal's `message`
+/// member. The one-member `{"message": …}` document a client reads a report out of is the
+/// error document the wire protocol serializes AROUND that member, so no report is rendered
+/// into such a document here: that would serialize one document inside another and leave the
+/// caller a JSON blob where the diagnosis belongs. The escaping a body needs is the
+/// serializer's own, which is why the quoting here stays plain.
 fn one_validation_error(clause: String) -> String {
     format!("1 validation error detected: {clause}")
 }
@@ -400,26 +367,25 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
     format!("{{{}}}", entries.join(", "))
 }
 
-/// The message a write that installs tags refuses `violation` with, in the `report` that
-/// write's refusals are stated in (the operations do not share one, so the caller passes its
-/// own). `tags_shown` is the member's value as [`echoed_tags`] renders it.
+/// The message a write that installs tags refuses `violation` with, reported at `member` —
+/// the member the report that write's refusals are stated in names the tags at (the
+/// operations do not share one, so the caller passes its own). `tags_shown` is the member's
+/// value as [`echoed_tags`] renders it.
 ///
 /// A violated published BOUND is stated as request validation states one — the member,
 /// its value, and the bounds that value had to satisfy, all from this request and the
-/// model — worded as the one sentence that report is ([`one_validation_error`]) and carried
-/// the way the layer that worded it carries a report ([`TagReport`]). The
+/// model — worded as the one sentence that report is ([`one_validation_error`]). The
 /// character-set and reserved-prefix rules are not
 /// modelled constraints and no validation sentence states them: each is the documented
 /// rule itself, stated bare, because no report is being passed on.
-pub fn tag_refusal(report: TagReport, violation: TagViolation, tags_shown: &str) -> String {
-    let member = report.member();
+pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {
     match violation {
-        TagViolation::KeyLength => report.carrying(format!(
+        TagViolation::KeyLength => one_validation_error(format!(
             "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
              Map keys must satisfy constraint: [{}]",
             length_requirements(&TAG_KEY_LENGTH),
         )),
-        TagViolation::ValueLength => report.carrying(format!(
+        TagViolation::ValueLength => one_validation_error(format!(
             "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
              Map value must satisfy constraint: [{}]",
             length_requirements(&TAG_VALUE_LENGTH),
@@ -436,9 +402,8 @@ pub fn tag_refusal(report: TagReport, violation: TagViolation, tags_shown: &str)
 /// `key` is interpolated as given: a key named for removal travels as a list ELEMENT,
 /// which the boundary validator does walk, so it reaches this wording already bounded by
 /// that validator's own rendering.
-pub fn tag_key_refusal(report: TagReport, key: &str) -> String {
-    let member = report.member();
-    report.carrying(format!(
+pub fn tag_key_refusal(member: &str, key: &str) -> String {
+    one_validation_error(format!(
         "Value '[{key}]' at '{member}' failed to satisfy constraint: \
          Member must satisfy constraint: [{}]",
         length_requirements(&TAG_KEY_LENGTH),

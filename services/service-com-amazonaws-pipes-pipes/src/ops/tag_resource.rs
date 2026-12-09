@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .map(|(key, value)| (key.as_str(), value.as_str())),
                 );
                 return Err(TagResourceError::bad_request(crate::state::tag_refusal(
-                    crate::state::ADDED_TAGS_REPORT,
+                    crate::state::ADDED_TAGS_MEMBER,
                     violation,
                     &shown,
                 )));

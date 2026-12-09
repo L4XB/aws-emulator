@@ -506,15 +506,14 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
         let handed = &echoed["value"];
         // The member the model marks `@required` is reported for every reading, and it is
         // the first of the resolutions the type determined.
-        let due_interpreted = Some(interpreted);
         assert_eq!(
             (
                 handed["interpretedValue"].as_str(),
                 handed["originalValue"].as_str(),
                 handed["resolvedValues"].clone(),
             ),
-            (due_interpreted, Some(row.said), json!(resolved)),
-            "case {case:?}: the hook must be handed the reading {due_interpreted:?} beside \
+            (Some(interpreted), Some(row.said), json!(resolved)),
+            "case {case:?}: the hook must be handed the reading {interpreted:?} beside \
              the words the user said, with the resolutions {resolved:?} interpreted value \
              first, got {echoed}"
         );

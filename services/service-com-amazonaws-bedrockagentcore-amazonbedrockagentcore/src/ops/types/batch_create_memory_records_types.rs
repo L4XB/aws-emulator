@@ -35,6 +35,32 @@ pub struct MemoryRecordCreateInput {
 #[derive(Debug, Clone, Default)]
 pub struct BatchCreateMemoryRecordsOutput {
     pub successful_records: Vec<MemoryRecordOutput>,
-    pub failed_records: Vec<MemoryRecordOutput>,
+    pub failed_records: Vec<FailedMemoryRecordOutput>,
+}
+
+/// `MemoryRecordOutput` as a batch CREATE puts an entry it did not store on the wire: the
+/// `status`, the `requestIdentifier` the entry was tracked by and the `errorCode` /
+/// `errorMessage` of its rejection — and NO `memoryRecordId` member at all.
+///
+/// `memoryRecordId` targets `MemoryRecordId`, `@length(40..50)` with pattern
+/// `^mem-[a-zA-Z0-9-_]*$` (source: smithy_query query="shape" shape="MemoryRecordOutput"),
+/// so there is no value of it that can stand for "no record": an entry a create refused was
+/// written nowhere, so no record exists for the outcome to name. The member is `@required`,
+/// which leaves it non-`Option` and therefore always written, so declaring it unsupported is
+/// what keeps it off the wire — the mechanism a per-item failure whose identity members have
+/// no value uses wherever this tree has one. Every outcome that DOES name a record — a
+/// stored entry of this same create, and either outcome of a batch update or delete, whose
+/// entries address a record by the id the REQUEST stated — keeps carrying it, so those use
+/// [`MemoryRecordOutput`] itself.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.bedrockagentcore#MemoryRecordOutput",
+    unsupported = ["memoryRecordId"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct FailedMemoryRecordOutput {
+    pub status: String,
+    pub request_identifier: Option<String>,
+    pub error_code: Option<i32>,
+    pub error_message: Option<String>,
 }
 

@@ -827,9 +827,10 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
         "the converged task reports what its command wrote, got {converged}"
     );
     assert_eq!(
-        structured_text(&converged, "taskId"),
-        task_id,
-        "a task is reported under the id it was minted with, got {converged}"
+        structured(&converged, "taskId"),
+        &Value::Null,
+        "the id is reported by the call that minted the task; a read the caller addressed BY \
+         that id does not echo it back, got {converged}"
     );
 
     // A task cancelled before it converges: the command never runs, so nothing it would
@@ -876,8 +877,13 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
         "a cancelled task's command must never have run, got {marker}"
     );
 
-    // A taskId this session holds no task for is a tool-level failure, in band.
-    for (case, name) in [("get", "getTask"), ("stop", "stopTask")] {
+    // A taskId this session holds no task for is a tool-level failure, in band. The lead-in
+    // names the tool as the plane that serves it registers the tool, which for the task
+    // tools is their snake_case name (RECORDED for `stop_task`).
+    for (case, name, named) in [
+        ("get", "getTask", "get_task"),
+        ("stop", "stopTask", "stop_task"),
+    ] {
         let unknown = tool(
             &router,
             case,
@@ -891,7 +897,7 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
             "case {case:?}: an unknown task is an error result, got {unknown}"
         );
         assert!(
-            text_of(&unknown).starts_with(&format!("Error executing tool {name}")),
+            text_of(&unknown).starts_with(&format!("Error executing tool {named}")),
             "case {case:?}: expected the tool-failure lead-in, got {:?}",
             text_of(&unknown)
         );

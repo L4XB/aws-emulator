@@ -311,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             expiry_duration_days.map(|days| crate::state::record_expires_at(created_at, days));
 
         let mut stored = Vec::with_capacity(input.records.len());
-        let mut failed_records: Vec<MemoryRecordOutput> = Vec::new();
+        let mut failed_records: Vec<FailedMemoryRecordOutput> = Vec::new();
         // The identifiers the entries already taken were tracked by, so the FIRST entry
         // carrying one is stored and every later repeat of it is refused.
         let mut identifiers_taken: ::std::collections::HashSet<String> =

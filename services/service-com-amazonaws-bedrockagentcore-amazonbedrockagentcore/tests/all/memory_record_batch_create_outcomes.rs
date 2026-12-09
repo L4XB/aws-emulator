@@ -28,7 +28,8 @@
 //!
 //! Beside them: the `memoryRecordId` the operation MINTS for a stored record is `mem-`
 //! followed by a lowercase UUID, which is the form every id of a record of this plane
-//! carries.
+//! carries — and an outcome names a record only when one exists for it to name, so an entry
+//! this call stored nowhere carries no `memoryRecordId` member at all.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -397,6 +398,123 @@ async fn a_minted_record_id_is_mem_and_a_lowercase_uuid() {
         minted.len(),
         "expected every id to differ, got {minted:?}"
     );
+}
+
+/// RULE: a per-entry outcome names a record only when one exists for it to name — a stored
+/// entry's outcome carries the `memoryRecordId` the create minted, and an entry stored
+/// nowhere carries no `memoryRecordId` member at all.
+///
+/// `MemoryRecordOutput$memoryRecordId` targets `MemoryRecordId`, `@length(40..50)` with
+/// pattern `^mem-[a-zA-Z0-9-_]*$` (source: `smithy_query(query="shape",
+/// shape="MemoryRecordOutput")`), so no value of it stands for "no record".
+///
+/// The rows span what the rule generalises over: WHICH fault refused the entry (each of the
+/// three conditions a container cannot take), how many entries are refused, and whether the
+/// same request also stored entries beside them.
+#[tokio::test]
+async fn only_a_stored_entrys_outcome_names_a_record() {
+    // (case, the entries, how many of them are stored)
+    let rows: Vec<(&str, Vec<Value>, usize)> = vec![
+        (
+            "a refused entry beside a stored one",
+            vec![legal("named-one"), entry("no-namespace", json!([]), None)],
+            1,
+        ),
+        (
+            "an entry naming a strategy the memory does not have",
+            vec![
+                legal("named-two"),
+                entry("unknown-strategy", json!([NAMESPACE]), Some(ABSENT_STRATEGY)),
+            ],
+            1,
+        ),
+        (
+            "a repeated identifier",
+            vec![legal("named-thrice"), legal("named-thrice")],
+            1,
+        ),
+        (
+            "one fault of each kind, with two entries stored",
+            vec![
+                legal("named-four"),
+                entry("no-namespace", json!([]), None),
+                entry("unknown-strategy", json!([NAMESPACE]), Some(ABSENT_STRATEGY)),
+                legal("named-five"),
+                legal("named-four"),
+            ],
+            2,
+        ),
+        (
+            "every entry refused",
+            vec![
+                entry("all-refused-one", json!([]), None),
+                entry(
+                    "all-refused-two",
+                    json!([NAMESPACE]),
+                    Some(ABSENT_STRATEGY),
+                ),
+            ],
+            0,
+        ),
+    ];
+
+    for (case, records, stored_entries) in rows {
+        let router = emulator();
+        let (status, answer) = batch_create(&router, records).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected HTTP 201 from BatchCreateMemoryRecords, got {status} with \
+             {answer:?}"
+        );
+
+        let succeeded = answer["successfulRecords"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            succeeded.len(),
+            stored_entries,
+            "case {case:?}: expected {stored_entries} stored entries, got {answer:?}"
+        );
+        for outcome in &succeeded {
+            let id = outcome["memoryRecordId"].as_str().unwrap_or_default();
+            assert!(
+                is_mem_uuid(id),
+                "case {case:?}: a stored entry's outcome names the record it created, got \
+                 {outcome:?}"
+            );
+        }
+
+        let refused = answer["failedRecords"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !refused.is_empty(),
+            "case {case:?}: the fixture must refuse at least one entry, got {answer:?}"
+        );
+        for outcome in &refused {
+            assert_eq!(
+                outcome.get("memoryRecordId"),
+                None,
+                "case {case:?}: an entry stored nowhere carries no memoryRecordId member, got \
+                 {outcome:?}"
+            );
+            // The members a refused outcome DOES carry are the ones that identify the entry
+            // and classify its rejection.
+            assert_eq!(
+                outcome["status"].as_str(),
+                Some("FAILED"),
+                "case {case:?}: expected a FAILED outcome, got {outcome:?}"
+            );
+            for member in ["requestIdentifier", "errorCode", "errorMessage"] {
+                assert!(
+                    outcome.get(member).is_some(),
+                    "case {case:?}: a refused outcome carries {member:?}, got {outcome:?}"
+                );
+            }
+        }
+    }
 }
 
 /// Whether `id` is `mem-` followed by a lowercase hyphenated UUID (`8-4-4-4-12` hexadecimal

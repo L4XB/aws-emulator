@@ -13,6 +13,11 @@
 //! request whose every entry is refused is still answered — with an empty
 //! `successfulRecords`.
 //!
+//! A refused entry's outcome names NO record: `memoryRecordId` identifies a record this
+//! service holds, and an entry stored nowhere has none, so the member is absent from such an
+//! outcome ([`crate::ops::types::FailedMemoryRecordOutput`]) rather than carried with a value
+//! that identifies nothing.
+//!
 //! What a container cannot take ([`MemoryRecordCreateRefusal`]):
 //!
 //! * an entry that names no namespace at all — `namespaces` is `@required` and
@@ -35,7 +40,7 @@ use std::collections::HashSet;
 
 use ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control_plane;
 
-use crate::ops::types::{MemoryRecordCreateInput, MemoryRecordOutput};
+use crate::ops::types::{FailedMemoryRecordOutput, MemoryRecordCreateInput};
 
 use super::{
     normalize_memory_id, MEMORY_RECORD_NAMESPACE_FORM_ERROR_CODE, MEMORY_RECORD_STATUS_FAILED,
@@ -172,16 +177,15 @@ pub fn memory_record_create_refusal(
 /// The per-record outcome a batch create reports for an entry the container did not take.
 ///
 /// It is tracked by the `requestIdentifier` the entry carried — that is how a client tells
-/// which of the entries it listed was refused — and names NO record: no record was created
-/// to have an id, and `memoryRecordId` is `@required` on the outcome shape, so it is carried
-/// empty rather than naming a record that does not exist.
+/// which of the entries it listed was refused — and names NO record: the entry was written
+/// nowhere, so there is no record for the outcome to identify, and the outcome carries no
+/// `memoryRecordId` member at all ([`FailedMemoryRecordOutput`]).
 #[must_use]
 pub fn memory_record_create_failed_outcome(
     request_identifier: &str,
     refusal: &MemoryRecordCreateRefusal,
-) -> MemoryRecordOutput {
-    MemoryRecordOutput {
-        memory_record_id: String::new(),
+) -> FailedMemoryRecordOutput {
+    FailedMemoryRecordOutput {
         status: MEMORY_RECORD_STATUS_FAILED.to_string(),
         request_identifier: Some(request_identifier.to_string()),
         // The condition each refusal reports has its own class, and the per-record code is
@@ -322,10 +326,9 @@ mod tests {
             (
                 outcome.status.as_str(),
                 outcome.request_identifier.as_deref(),
-                outcome.memory_record_id.as_str(),
                 outcome.error_code,
             ),
-            ("FAILED", Some("draft-a"), "", Some(400)),
+            ("FAILED", Some("draft-a"), Some(400)),
             "expected a FAILED outcome tracked by the entry's identifier, got {outcome:?}"
         );
         assert_eq!(

@@ -59,7 +59,8 @@
 //! A failure of the invoked TOOL — a path that does not address the session workspace, a
 //! file the workspace does not hold, a workspace with no room left, a task id that names
 //! none — is reported IN BAND, on a 200 whose `result` carries `isError` and a text block
-//! beginning `Error executing tool ` and the tool's name ([`ToolOutcome::Failed`]). It is
+//! beginning `Error executing tool ` and the tool's name as the plane that serves it
+//! registers the tool ([`STOP_TASK_TOOL`], [`ToolOutcome::Failed`]). It is
 //! not a modelled API error: `isError` is documented as indicating that "the result
 //! represents an error", which is what a tool-level failure is, and a client that handles
 //! one keeps using its session. The modelled errors below are for the REQUEST — the
@@ -923,7 +924,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
             ));
         }
         let task = crate::state::CommandTaskRecord::submitted(seq, command, now);
-        let reported = task_outcome(&task, now);
+        let reported = submitted_outcome(&task, now);
         session.submit_task(task);
         Ok(reported)
     }
@@ -946,7 +947,7 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
             session_id,
             |session| match session.tasks.get(&task_id) {
                 Some(task) => task_outcome(task, now),
-                None => no_such_task("getTask", &task_id),
+                None => no_such_task(GET_TASK_TOOL, &task_id),
             },
         )
     }
@@ -976,15 +977,12 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                     // the task's own report, which would read as a stop that happened.
                     let status = task.status_as_of(now);
                     if task.cancel(now) {
-                        task_outcome(task, now)
+                        canceled_outcome(task, now)
                     } else {
-                        tool_failed(
-                            "stopTask",
-                            format!("Task {task_id} is already {status} and cannot be stopped."),
-                        )
+                        tool_failed(STOP_TASK_TOOL, task_cannot_be_canceled(status))
                     }
                 }
-                None => no_such_task("stopTask", &task_id),
+                None => no_such_task(STOP_TASK_TOOL, &task_id),
             },
         )
     }
@@ -1228,41 +1226,143 @@ fn required_task_id(arguments: &ToolArguments) -> Result<String, InvokeCodeInter
         .ok_or_else(|| required_arguments(&["taskId"]))
 }
 
-/// How a task is reported, whichever tool reports it: its id and its status always, and
+/// What a task's report carries, whichever tool reports it: the blocks a client reads, the
+/// status the task stands in, and the run once its command has been performed.
+struct TaskReport {
+    content: Vec<ContentBlock>,
+    task_status: &'static str,
+    run: Option<TaskRun>,
+}
+
+/// How a task is reported, whichever tool reports it: its status always, and
 /// the two streams, the exit status and the duration once its work is over \u2014 not before,
 /// because a task that is still working has produced no status to report.
-fn task_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
+fn task_report(task: &crate::state::CommandTaskRecord, now: SystemTime) -> TaskReport {
     let status = task.status_as_of(now);
     let finished = matches!(
         status,
         crate::state::TASK_STATUS_COMPLETED | crate::state::TASK_STATUS_FAILED
     );
-    let run = task.outcome.as_ref().filter(|_| finished).map(|outcome| TaskRun {
-        stdout: outcome.stdout.clone(),
-        stderr: outcome.stderr.clone(),
-        exit_code: outcome.exit_code,
-        elapsed: task.reported_duration().unwrap_or(outcome.elapsed),
-    });
+    // A task a stop CANCELLED is reported with its two streams and NO exit status: the
+    // command it carried was never performed, so there is nothing it wrote and nothing
+    // exited, which is a different report from a command that ran and ended with a status.
+    let run = if status == crate::state::TASK_STATUS_CANCELED {
+        Some(TaskRun {
+            // Whatever the command had written before it was cancelled, which for a task
+            // cancelled before it was ever performed is nothing at all.
+            stdout: task
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.stdout.clone())
+                .unwrap_or_default(),
+            stderr: task
+                .outcome
+                .as_ref()
+                .map(|outcome| outcome.stderr.clone())
+                .unwrap_or_default(),
+            exit_code: None,
+            elapsed: None,
+        })
+    } else {
+        task.outcome.as_ref().filter(|_| finished).map(|outcome| TaskRun {
+            stdout: outcome.stdout.clone(),
+            stderr: outcome.stderr.clone(),
+            exit_code: Some(outcome.exit_code),
+            elapsed: Some(task.reported_duration().unwrap_or(outcome.elapsed)),
+        })
+    };
     let text = match &run {
         Some(run) if !run.stdout.is_empty() => run.stdout.clone(),
         Some(run) if !run.stderr.is_empty() => run.stderr.clone(),
         _ => format!("Task {} is {status}.", task.task_id),
     };
-    ToolOutcome::Task {
+    TaskReport {
         content: vec![text_block(text)],
-        task_id: task.task_id.clone(),
         task_status: status,
         run,
     }
 }
 
-/// The in-band failure for a task tool whose `taskId` names no task of this session.
-fn no_such_task(tool: &str, task_id: &str) -> ToolOutcome {
-    tool_failed(
-        tool,
-        format!("this code interpreter session holds no task {task_id}"),
-    )
+/// A task as a tool the caller addressed BY its id reports it (`getTask`): the task's own
+/// report, and no `taskId` beside it. The call already named the task, and the id is
+/// reported by the call that minted it ([`submitted_outcome`]).
+fn task_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
+    let TaskReport {
+        content,
+        task_status,
+        run,
+    } = task_report(task, now);
+    ToolOutcome::Task {
+        content,
+        task_id: None,
+        task_status,
+        run,
+    }
 }
+
+/// A task as the call that MINTED it reports it: the task's own report, plus the `taskId`
+/// this emulator minted, which is the one answer a caller can read it off, because every
+/// later call of the task plane is one the caller addresses BY that id.
+fn submitted_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
+    let TaskReport {
+        content,
+        task_status,
+        run,
+    } = task_report(task, now);
+    ToolOutcome::Task {
+        content,
+        task_id: Some(task.task_id.clone()),
+        task_status,
+        run,
+    }
+}
+
+/// The in-band failure for a task tool whose `taskId` names no task of this session.
+///
+/// The reason is the tool plane's fixed template for an id that was never issued, with the
+/// `taskId` the REQUEST carried as its only variable part.
+fn no_such_task(tool: &str, task_id: &str) -> ToolOutcome {
+    tool_failed(tool, format!("Task not found: {task_id}"))
+}
+
+/// The reason a `stopTask` reports for a task that has reached a status nothing moves it out
+/// of: the tool plane's fixed template, with the status slot filled from the TASK's own state
+/// and spelled as the `TaskStatus` member rather than as its wire value.
+fn task_cannot_be_canceled(status: &str) -> String {
+    format!("Task cannot be canceled (current status: TaskStatus.{})", status.to_ascii_uppercase())
+}
+
+/// What a `stopTask` that cancelled a task answers: the tool plane's fixed sentence for a
+/// cancelled command execution, which carries no variable part at all, beside the task's own
+/// report ([`task_report`]), so the stop and a later read of the same task agree about the
+/// status it stands in, the streams it wrote and the exit status it has none of.
+fn canceled_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
+    let TaskReport {
+        task_status, run, ..
+    } = task_report(task, now);
+    ToolOutcome::Task {
+        content: vec![text_block(STOP_TASK_CANCELED_TEXT)],
+        task_id: None,
+        task_status,
+        run,
+    }
+}
+
+/// See [`canceled_outcome`].
+const STOP_TASK_CANCELED_TEXT: &str = "Successfully canceled a command execution task";
+
+/// The name the TASK tools' in-band failures state them by.
+///
+/// A tool-level failure reads `Error executing tool <name>: <reason>`, and the name in it is
+/// the one the plane that serves the tool registers it under. RECORDED, the two registries
+/// differ: a refusal of the asynchronous task tools names them in snake_case
+/// (`Error executing tool stop_task: ...`), while a refusal of the workspace tools names
+/// them by the wire spelling of the `ToolName` value (`Error executing tool readFiles: ...`,
+/// recorded for the path-traversal refusal of the file tools). So the task tools' call sites
+/// state their own name and every other tool keeps passing the wire one.
+const STOP_TASK_TOOL: &str = "stop_task";
+/// See [`STOP_TASK_TOOL`].
+const GET_TASK_TOOL: &str = "get_task";
 
 /// What one tool invocation did, before it is worded as a `CodeInterpreterResult`.
 ///
@@ -1301,11 +1401,14 @@ enum ToolOutcome {
         elapsed: Duration,
     },
     /// A TASK of the asynchronous command plane, as the tool that submitted, read or
-    /// cancelled it reports it: its id and its status, plus the run once its command has
-    /// been performed.
+    /// cancelled it reports it: its status, plus the run once its command has been
+    /// performed, and its id on the answer of the call that MINTED it.
     Task {
         content: Vec<ContentBlock>,
-        task_id: String,
+        /// `Some` only on the answer of the call that minted the task
+        /// ([`submitted_outcome`]), which is where a caller reads the id it addresses the
+        /// task by; a call the caller already addressed BY that id does not echo it back.
+        task_id: Option<String>,
         task_status: &'static str,
         run: Option<TaskRun>,
     },
@@ -1317,8 +1420,11 @@ enum ToolOutcome {
 struct TaskRun {
     stdout: String,
     stderr: String,
-    exit_code: i32,
-    elapsed: Duration,
+    /// `None` for a task nothing exited for: one a stop cancelled, whose command was never
+    /// performed.
+    exit_code: Option<i32>,
+    /// `None` for the same reason: no time was spent on a command that never ran.
+    elapsed: Option<Duration>,
 }
 
 /// The in-band failure of one tool: the lead-in AWS words a tool-level failure with,
@@ -1343,9 +1449,11 @@ impl ToolOutcome {
             },
             // A tool-level failure is reported on the result rather than as an API
             // error, with the lead-in the tool plane words every one of them with: the
-            // fixed `Error executing tool `, the tool's own name, and the reason. No
-            // file content and no resource link accompanies it — the tool did not do
-            // what was asked, so there is nothing of the workspace to carry.
+            // fixed `Error executing tool `, the tool's own name as the plane that serves
+            // it registers the tool (the call site states which, see [`STOP_TASK_TOOL`]),
+            // and the reason. No file content and no resource link accompanies it — the
+            // tool did not do what was asked, so there is nothing of the workspace to
+            // carry.
             Self::Failed { tool, reason } => CodeInterpreterResult {
                 content: vec![text_block(format!("Error executing tool {tool}: {reason}"))],
                 structured_content: None,
@@ -1386,16 +1494,21 @@ impl ToolOutcome {
             } => CodeInterpreterResult {
                 content,
                 structured_content: Some(ToolResultStructuredContent {
-                    task_id: Some(task_id),
+                    task_id,
                     task_status: Some(task_status.to_string()),
                     stdout: run.as_ref().map(|run| run.stdout.clone()),
                     stderr: run.as_ref().map(|run| run.stderr.clone()),
-                    exit_code: run.as_ref().map(|run| run.exit_code),
+                    exit_code: run.as_ref().and_then(|run| run.exit_code),
                     execution_time: run
                         .as_ref()
-                        .map(|run| run.elapsed.as_secs_f64() * MILLISECONDS_PER_SECOND),
+                        .and_then(|run| run.elapsed)
+                        .map(|elapsed| elapsed.as_secs_f64() * MILLISECONDS_PER_SECOND),
                 }),
-                is_error: Some(run.as_ref().is_some_and(|run| run.exit_code != 0)),
+                is_error: Some(
+                    run.as_ref()
+                        .and_then(|run| run.exit_code)
+                        .is_some_and(|exit_code| exit_code != 0),
+                ),
             },
             // Nothing performed this work, so there is no run to report: no output, no
             // exit status, no duration — and no structured report at all, which would

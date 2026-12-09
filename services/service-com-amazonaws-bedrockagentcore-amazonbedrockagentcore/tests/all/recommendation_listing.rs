@@ -6,6 +6,9 @@
 //!
 //! * a listing reports the recommendation jobs this plane holds, each as the modelled
 //!   `RecommendationSummary` of the record `StartRecommendation` persisted;
+//! * a job whose agent traces are supplied INLINE (`agentTraces.sessionSpans`) is accepted
+//!   and answered 202 like any other, however many spans it carries, and is then paged by a
+//!   walk like any other job;
 //! * the page carries at most `maxResults` summaries, a `nextToken` is present only while
 //!   jobs remain after the page, and following that chain reports every held job exactly
 //!   once — so a walk terminates on a page with no token whatever page size it asks for;
@@ -503,6 +506,66 @@ async fn a_next_token_this_listing_did_not_issue_is_refused() {
         next_token(&resumed),
         None,
         "resuming: expected no token on the last page, got {resumed:?}"
+    );
+}
+
+/// The recorded sequence itself: three jobs started with their agent traces supplied INLINE,
+/// then one walk at `maxResults=2`.
+///
+/// Each start is answered 202 with an id of the modelled form — nothing of the request is
+/// ingested, analysed or waited for, so the call that starts a job is as prompt as any other
+/// write of this plane — and the walk then pages the three jobs: at least two pages, at most
+/// two summaries each, every id on exactly one page, and no `nextToken` on the last page.
+///
+/// Rows differ along how much the inline traces carry: `AgentTracesConfig$sessionSpans`
+/// targets `Spans`, `@length(1..20000)` of `Span` documents (source:
+/// `smithy_query(query="shape", shape="AgentTracesConfig")`), so the three jobs are started
+/// with one span, a handful, and a count well past what a recorded trace carries.
+#[tokio::test]
+async fn jobs_started_with_inline_traces_are_paged_by_a_walk() {
+    let (router, _engine) = emulator();
+
+    // (the job's name, how many inline spans its traces carry)
+    let fixtures: [(&str, usize); 3] = [
+        ("inline_one", 1),
+        ("inline_handful", 5),
+        ("inline_many", 500),
+    ];
+    let mut started: Vec<String> = Vec::new();
+    for (name, spans) in fixtures {
+        started.push(start_recommendation(&router, name, spans).await);
+    }
+    let all: BTreeSet<String> = started.iter().cloned().collect();
+    assert_eq!(
+        all.len(),
+        started.len(),
+        "expected three distinct jobs, got {started:?}"
+    );
+
+    let pages = walk("the recorded walk", &router, Some(2), None).await;
+    assert!(
+        pages.len() >= 2,
+        "expected at least two pages for three jobs at two per page, got {:?}",
+        pages.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+    for (at, page) in pages.iter().enumerate() {
+        assert!(
+            page.len() <= 2,
+            "page {}: expected at most two summaries, got {}",
+            at + 1,
+            page.len()
+        );
+    }
+    let ids = walked_ids(&pages);
+    let distinct: BTreeSet<String> = ids.iter().cloned().collect();
+    assert_eq!(
+        distinct.len(),
+        ids.len(),
+        "expected no recommendationId on two pages, got {ids:?}"
+    );
+    assert_eq!(
+        distinct, all,
+        "expected every started job on exactly one page, got {ids:?}"
     );
 }
 

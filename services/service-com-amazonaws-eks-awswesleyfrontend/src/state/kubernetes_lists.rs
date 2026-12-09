@@ -475,6 +475,22 @@ pub fn listed(
     request: &ListRequest,
     render: impl Fn(&str) -> Option<::serde_json::Value>,
 ) -> ::serde_json::Value {
+    listed_in(CORE_API_VERSION, kind, names, request, render)
+}
+
+/// The same chunk of a collection of the group `api_version`, which is the `apiVersion`
+/// the list document itself carries.
+///
+/// A list IS an object of the group its items belong to — a `DeploymentList` is an object
+/// of `apps/v1` — so a collection outside the core group is listed through this, and the
+/// core group's own collections through [`listed`].
+pub fn listed_in(
+    api_version: &str,
+    kind: &str,
+    names: &[String],
+    request: &ListRequest,
+    render: impl Fn(&str) -> Option<::serde_json::Value>,
+) -> ::serde_json::Value {
     let start = match request.resume_after.as_deref() {
         Some(after) => names.partition_point(|name| name.as_str() <= after),
         None => 0,
@@ -515,7 +531,7 @@ pub fn listed(
     }
     ::serde_json::json!({
         "kind": kind,
-        "apiVersion": CORE_API_VERSION,
+        "apiVersion": api_version,
         "metadata": ::serde_json::Value::Object(metadata),
         "items": items,
     })

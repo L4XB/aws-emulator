@@ -40,8 +40,8 @@ use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 
 use crate::certificate_authority::REGION;
 use crate::kubernetes_api::{
-    account_bearer_token, dial, kubeconfig_of, poll_until_active, tls_connection, ApiAnswer,
-    Kubeconfig,
+    account_bearer_token, dial, dial_as, kubeconfig_of, poll_until_active, tls_connection,
+    ApiAnswer, Kubeconfig,
 };
 use crate::kubernetes_cluster_resources::{instance, register_nodes};
 use crate::wire::{call, encode_label, Answer};
@@ -174,7 +174,11 @@ fn ec2_element(xml: &str, name: &str) -> String {
 /// The router and the engine come back with the kubeconfig so the caller HOLDS them: the
 /// published address is served by this emulator's own listener, which lives as long as
 /// they do.
-async fn cluster_with_an_addressed_node(
+///
+/// `pub(crate)` so the suite over the subresources a client reads a workload's own answer
+/// through ([`crate::kubernetes_object_subresources`]) reaches an ADDRESSED pod the same
+/// way: a pod with no address of its own has nothing listening at one.
+pub(crate) async fn cluster_with_an_addressed_node(
     cluster: &str,
 ) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Kubeconfig) {
     let (router, engine) = emulator();
@@ -775,7 +779,7 @@ async fn a_command_run_inside_a_container_is_carried_on_the_switched_connection(
             Some(code) => {
                 assert_eq!(
                     carried.outcome["details"]["causes"][0],
-                    json!({ "type": "ExitCode", "message": code.to_string() }),
+                    json!({ "reason": "ExitCode", "message": code.to_string() }),
                     "case {case:?}: the outcome's cause carries the exit code, got {:?}",
                     carried.outcome
                 );
@@ -965,4 +969,306 @@ async fn the_exec_subresource_refuses_what_it_cannot_run() {
             "case {case:?}: expected the reason of that refusal, got {document:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// RULE: what a container reads is what its pod DECLARED — the values of a ConfigMap or
+// downward API volume it mounts, readable at the path the mount makes them readable at,
+// and the variables its `env` and `envFrom` sourced from those same objects. A volume
+// FOLLOWS the object it was populated from, while the environment is bound once, when the
+// container was started.
+// ---------------------------------------------------------------------------
+
+/// The ConfigMap the pod of these cases is populated out of, and the keys it holds.
+const SOURCE_CONFIG_MAP: &str = "exec-sources";
+const CONFIG_KEY: &str = "app.conf";
+const CONFIG_VALUE: &str = "listen=8080;mode=first";
+/// The same key once a client has PATCHED the ConfigMap, which is what a mounted volume
+/// must then read.
+const CONFIG_VALUE_PATCHED: &str = "listen=8080;mode=second";
+const MODE_KEY: &str = "MODE";
+const MODE_VALUE: &str = "canary";
+const GREETING_KEY: &str = "greeting";
+const GREETING_VALUE: &str = "hello";
+
+/// The pod that mounts it, and the paths its container mounts each volume at.
+const SOURCES_POD: &str = "exec-sources-reader";
+const MOUNT_DIRECTORY: &str = "/etc/sources";
+const CHOSEN_DIRECTORY: &str = "/etc/chosen";
+const POD_INFO_DIRECTORY: &str = "/etc/podinfo";
+
+/// One row of the sources table: the command the client runs inside the container and
+/// what the container's own declarations make it write.
+struct SourceRow {
+    case: &'static str,
+    command: Vec<String>,
+    /// The whole of what the command writes on standard output, for a row whose output is
+    /// exactly one value.
+    output: Option<String>,
+    /// What it must CONTAIN, for a row whose output is a listing whose order is the
+    /// program's own.
+    contains: Vec<String>,
+}
+
+/// Run `command` inside the container of [`SOURCES_POD`] and answer what it wrote on
+/// standard output.
+async fn written_by(config: &Kubeconfig, case: &str, command: &[&str]) -> String {
+    let flags: Vec<(&str, &str)> = vec![("stdout", "true"), ("stderr", "true")];
+    let target = exec_target(SOURCES_POD, Some(CONTAINER), command, &flags);
+    let carried = exec(config, case, &target, PROTOCOL, None)
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!("case {case:?}: the command must be run, got the refusal {refusal:?}")
+        });
+    assert_eq!(
+        carried.outcome["status"],
+        json!("Success"),
+        "case {case:?}: the command must succeed, got {:?} with {:?} on standard error",
+        carried.outcome,
+        carried.errors()
+    );
+    carried.output()
+}
+
+#[tokio::test]
+async fn a_container_reads_the_objects_its_pod_declared() {
+    let (_router, _engine, config) = cluster_with_an_addressed_node("exec-sources").await;
+    let case = "the suite's own sources";
+    let created = dial(
+        &config,
+        case,
+        "POST",
+        &format!("/api/v1/namespaces/{NAMESPACE}/configmaps"),
+        Some(&json!({
+            "metadata": { "name": SOURCE_CONFIG_MAP },
+            "data": {
+                CONFIG_KEY: CONFIG_VALUE,
+                MODE_KEY: MODE_VALUE,
+                GREETING_KEY: GREETING_VALUE,
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case {case:?}: the ConfigMap must be created, got {created:?}"
+    );
+    // The pod: a container whose program is a server, so the pod stays Running and a
+    // command can be run inside it — mounting the ConfigMap three ways (every key, one
+    // key at a path the items choose, and one key at the mount path itself) beside a
+    // volume of the pod's own fields, and sourcing its variables from the same objects.
+    create_pod(
+        &config,
+        case,
+        SOURCES_POD,
+        json!({ "app": "exec-sources" }),
+        json!({
+            "restartPolicy": "Always",
+            "volumes": [
+                { "name": "sources", "configMap": { "name": SOURCE_CONFIG_MAP } },
+                {
+                    "name": "chosen",
+                    "configMap": {
+                        "name": SOURCE_CONFIG_MAP,
+                        "items": [{ "key": CONFIG_KEY, "path": format!("nested/{CONFIG_KEY}") }],
+                    },
+                },
+                {
+                    "name": "podinfo",
+                    "downwardAPI": {
+                        "items": [{
+                            "path": "name",
+                            "fieldRef": { "fieldPath": "metadata.name" },
+                        }],
+                    },
+                },
+            ],
+            "containers": [{
+                "name": CONTAINER,
+                "image": IMAGE,
+                "command": ["httpd", "-f", "-p", "9091", "-h", "/www"],
+                "env": [
+                    { "name": "PLAIN", "value": "declared-here" },
+                    {
+                        "name": MODE_KEY,
+                        "valueFrom": {
+                            "configMapKeyRef": { "name": SOURCE_CONFIG_MAP, "key": MODE_KEY },
+                        },
+                    },
+                    {
+                        "name": "POD_NAME",
+                        "valueFrom": { "fieldRef": { "fieldPath": "metadata.name" } },
+                    },
+                    {
+                        "name": "POD_NAMESPACE",
+                        "valueFrom": { "fieldRef": { "fieldPath": "metadata.namespace" } },
+                    },
+                ],
+                "envFrom": [{
+                    "prefix": "SITE_",
+                    "configMapRef": { "name": SOURCE_CONFIG_MAP },
+                }],
+                "volumeMounts": [
+                    { "name": "sources", "mountPath": MOUNT_DIRECTORY },
+                    { "name": "chosen", "mountPath": CHOSEN_DIRECTORY },
+                    { "name": "podinfo", "mountPath": POD_INFO_DIRECTORY },
+                ],
+            }],
+        }),
+    )
+    .await;
+    pod_until(&config, case, SOURCES_POD, "the pod to run", |read| {
+        read.body["status"]["phase"] == json!("Running")
+    })
+    .await;
+
+    // The rows differ along what the rule generalises over: which declaration the value
+    // came from (a volume of every key, a volume of the key the items chose at the path
+    // they named, a volume of the pod's own fields, a variable sourced from a key, a
+    // variable sourced from a field, a literal variable, and every key as a variable
+    // under the prefix the source states).
+    let rows = vec![
+        SourceRow {
+            case: "the mounted value of a ConfigMap key",
+            command: vec!["cat".into(), format!("{MOUNT_DIRECTORY}/{CONFIG_KEY}")],
+            output: Some(CONFIG_VALUE.to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "every key of the ConfigMap, as a file named by its key",
+            command: vec!["ls".into(), "-1".into(), MOUNT_DIRECTORY.into()],
+            output: None,
+            contains: vec![
+                CONFIG_KEY.to_string(),
+                MODE_KEY.to_string(),
+                GREETING_KEY.to_string(),
+            ],
+        },
+        SourceRow {
+            case: "only the key the items chose, at the path they named",
+            command: vec![
+                "cat".into(),
+                format!("{CHOSEN_DIRECTORY}/nested/{CONFIG_KEY}"),
+            ],
+            output: Some(CONFIG_VALUE.to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "a field of the pod, as the file a downward API item names",
+            command: vec!["cat".into(), format!("{POD_INFO_DIRECTORY}/name")],
+            output: Some(SOURCES_POD.to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "a variable sourced from a key of the ConfigMap",
+            command: vec!["sh".into(), "-c".into(), format!("printf '%s' \"${MODE_KEY}\"")],
+            output: Some(MODE_VALUE.to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "a variable sourced from the pod's own name",
+            command: vec!["sh".into(), "-c".into(), "printf '%s' \"$POD_NAME\"".into()],
+            output: Some(SOURCES_POD.to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "a variable sourced from the namespace the pod runs in",
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf '%s' \"$POD_NAMESPACE\"".into(),
+            ],
+            output: Some(NAMESPACE.to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "a variable the container declared a literal value for",
+            command: vec!["sh".into(), "-c".into(), "printf '%s' \"$PLAIN\"".into()],
+            output: Some("declared-here".to_string()),
+            contains: Vec::new(),
+        },
+        SourceRow {
+            case: "every key of the ConfigMap as a variable, under the stated prefix",
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                format!("printf '%s' \"$SITE_{GREETING_KEY}\""),
+            ],
+            output: Some(GREETING_VALUE.to_string()),
+            contains: Vec::new(),
+        },
+    ];
+    for row in &rows {
+        let words: Vec<&str> = row.command.iter().map(String::as_str).collect();
+        let written = written_by(&config, row.case, &words).await;
+        if let Some(output) = &row.output {
+            assert_eq!(
+                written.trim_end(),
+                output.as_str(),
+                "case {:?}: expected {output:?}, got {written:?}",
+                row.case
+            );
+        }
+        for held in &row.contains {
+            assert!(
+                written.contains(held.as_str()),
+                "case {:?}: expected {held:?} among what was written, got {written:?}",
+                row.case
+            );
+        }
+    }
+
+    // A client PATCHES the ConfigMap: the volume the container mounts follows the object
+    // it was populated from, while the variable the container was STARTED with keeps the
+    // value it was bound to.
+    let patched = dial_as(
+        &config,
+        "a patched ConfigMap",
+        "PATCH",
+        &format!("/api/v1/namespaces/{NAMESPACE}/configmaps/{SOURCE_CONFIG_MAP}"),
+        "application/merge-patch+json",
+        Some(&json!({
+            "data": { CONFIG_KEY: CONFIG_VALUE_PATCHED, MODE_KEY: "promoted" },
+        })),
+    )
+    .await;
+    assert_eq!(
+        patched.status, 200,
+        "case \"a patched ConfigMap\": the patch must be answered with the stored object, \
+         got {patched:?}"
+    );
+    assert_eq!(
+        patched.body["data"][CONFIG_KEY],
+        json!(CONFIG_VALUE_PATCHED),
+        "case \"a patched ConfigMap\": the patched key must read back, got {patched:?}"
+    );
+    assert_eq!(
+        patched.body["data"][GREETING_KEY],
+        json!(GREETING_VALUE),
+        "case \"a patched ConfigMap\": a key the patch did not name must be left as it \
+         was, got {patched:?}"
+    );
+    let mounted = written_by(
+        &config,
+        "the mounted value after the patch",
+        &["cat", &format!("{MOUNT_DIRECTORY}/{CONFIG_KEY}")],
+    )
+    .await;
+    assert_eq!(
+        mounted.trim_end(),
+        CONFIG_VALUE_PATCHED,
+        "case \"the mounted value after the patch\": a mounted volume follows the object \
+         it was populated from, got {mounted:?}"
+    );
+    let bound = written_by(
+        &config,
+        "the environment after the patch",
+        &["sh", "-c", &format!("printf '%s' \"${MODE_KEY}\"")],
+    )
+    .await;
+    assert_eq!(
+        bound, MODE_VALUE,
+        "case \"the environment after the patch\": a container's environment is bound \
+         when it is started, so it must still read {MODE_VALUE:?}, got {bound:?}"
+    );
 }

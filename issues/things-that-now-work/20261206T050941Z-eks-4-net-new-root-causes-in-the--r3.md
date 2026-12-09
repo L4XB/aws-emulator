@@ -1,18 +1,43 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: eks.k8s-configmap-mounted-value-readable-inside-the-pod eks.k8s-service-clusterip-load-balances-across-pods eks.hpa-min-replicas-above-max-replicas-rejected eks.hpa-scales-out-under-cpu-load-and-back-in-when-it-stops eks.hpa-target-without-a-cpu-request-is-blocked-from-scaling eks.kubectl-applied-deployment-pod-runs-and-serves-its-configmap-through-a-service eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied
+Issue-Trace-Ids: eks.k8s-configmap-mounted-value-readable-inside-the-pod eks.k8s-service-clusterip-load-balances-across-pods eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied
 Issue-Shape-Id: com.amazonaws.eks#AWSWesleyFrontend
 Issue-Key: eks.k8s-configmap-mounted-value-readable-inside-the-pod|_sh#9|AssertionError|raise AssertionError(
 Issue-Key: eks.k8s-service-clusterip-load-balances-across-pods|_sh#22|AssertionError|raise AssertionError(
-Issue-Key: eks.hpa-min-replicas-above-max-replicas-rejected|_wait_for#9|Timeout|val = fn()
-Issue-Key: eks.hpa-scales-out-under-cpu-load-and-back-in-when-it-stops|_wait_for#8|Timeout|val = fn()
-Issue-Key: eks.hpa-target-without-a-cpu-request-is-blocked-from-scaling|_wait_for#8|Timeout|val = fn()
-Issue-Key: eks.kubectl-applied-deployment-pod-runs-and-serves-its-configmap-through-a-service|_wait_for#48|Timeout|val = fn()
 Issue-Key: eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied|_wait_for#31|Timeout|val = fn()
 Issue-Commit: 62ff768342d4e177bc6bfdcab6c88b3399d1726a
 
 # eks: 4 net-new root causes in the served cluster data plane — pods/exec still refuses POST for two more flows, all three HPA flows now reach no verdict at all, the kubectl-applied ConfigMap+Service serving flow never converges, and the Pod Identity scoping differential never converges
+
+## Resolution
+
+CAUSES 1 AND 4 ARE RESOLVED; CAUSES 2 AND 3 ARE STILL OPEN and were RE-FILED, with their
+own trace ids and replay keys, as
+`issues/things-that-do-not-work/20261209T000000Z-eks-the-hpa-flows-and-the-kubectl-applied-serving-flow-reach-no-verdict.md`.
+This report keeps only the trace ids and keys of the three units that now pass, so a
+later scan files nothing twice and nothing unresolved is recorded as working.
+
+* Cause 1 (`eks.k8s-configmap-mounted-value-readable-inside-the-pod`,
+  `eks.k8s-service-clusterip-load-balances-across-pods`) — FIXED. A node now materialises
+  into each container what the pod DECLARES: an `env` entry sourced with
+  `valueFrom`/`envFrom` holds the value its source holds (a field of the pod itself, a key
+  of a ConfigMap the cluster holds), bound once when the container is created, and a
+  ConfigMap or downward API volume is readable at the path its mount makes it readable at
+  and follows the object it was populated from
+  (`services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_container_sources.rs`).
+  The outcome a switched remote-command connection reports now carries the exit code's
+  cause kind in the cause's `reason` member, where a client reads it, so a non-zero exit
+  is no longer read as a protocol error.
+* Cause 4 (`eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied`)
+  — FIXED: the in-pod credential path answers and the unit passes.
+
+Beside them, the surfaces those flows and the open ones reach are now served: `watch=true`
+on a collection (the stream a client's rollout and condition waits are built on), `PATCH`
+of an object this server replaces, the `status` subresource of its objects, the `proxy`
+subresource of a Service and of a pod, the API server's own health endpoints, the
+`apiregistration.k8s.io` registrations, and the `metrics.k8s.io` figures the metrics
+server add-on takes.
 
 > _Note: this issue was identified against the code base at commit `62ff768342d4e177bc6bfdcab6c88b3399d1726a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

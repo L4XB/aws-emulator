@@ -226,7 +226,11 @@ impl CommandOutcome {
                 "message": format!("command terminated with exit code {code}"),
                 "reason": "NonZeroExitCode",
                 "details": {
-                    "causes": [{ "type": "ExitCode", "message": code.to_string() }],
+                    // A cause states WHAT it is in `reason`, which is the member a
+                    // `StatusCause`'s type is carried in: a client reads the exit code off
+                    // the cause whose reason is `ExitCode`, and reports a protocol error
+                    // for an outcome whose causes name none.
+                    "causes": [{ "reason": "ExitCode", "message": code.to_string() }],
                 },
             }),
             Self::NotStarted(detail) => ::serde_json::json!({
@@ -458,7 +462,7 @@ mod tests {
         let failed = CommandOutcome::Exited(7).to_status_json();
         assert_eq!(
             failed["details"]["causes"][0],
-            ::serde_json::json!({ "type": "ExitCode", "message": "7" }),
+            ::serde_json::json!({ "reason": "ExitCode", "message": "7" }),
             "case \"a non-zero exit\": expected the cause to carry the code, got {failed:?}"
         );
         assert_eq!(

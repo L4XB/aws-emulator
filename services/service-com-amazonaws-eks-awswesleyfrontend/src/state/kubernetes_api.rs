@@ -91,6 +91,7 @@ use ::service_common::in_band_tls::{Prefixed, TLS_RECORD_FIRST_BYTE};
 use ::tokio::io::AsyncReadExt as _;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use super::kubernetes_api_services as api_services;
 use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
 use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
 use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
@@ -101,6 +102,7 @@ use super::kubernetes_events::{self as events, EVENT_FIELD_SELECTORS};
 use super::kubernetes_image_pull;
 use super::kubernetes_impersonation as impersonation;
 use super::kubernetes_lists::ListRequest;
+use super::kubernetes_metrics as metrics;
 use super::kubernetes_objects::{
     NAMESPACED_FIELD_SELECTORS, NAMESPACE_FIELD_SELECTORS, POD_FIELD_SELECTORS,
     SERVICE_ACCOUNT_FIELD_SELECTORS,
@@ -115,6 +117,7 @@ use super::kubernetes_persistent_volumes::{
     PERSISTENT_VOLUME_FIELD_SELECTORS,
 };
 use super::kubernetes_protobuf;
+use super::kubernetes_proxy as proxy;
 use super::kubernetes_rbac::{self as rbac, RbacResource};
 use super::kubernetes_remote_command::{self as remote_command, AgreedUpgrade};
 use super::kubernetes_self_subject_review as self_review;
@@ -129,6 +132,24 @@ use super::ComAmazonawsEksAwswesleyfrontendState as ServiceStore;
 
 /// The path every Kubernetes core-API request is addressed under.
 const CORE_API_PREFIX: [&str; 2] = ["api", "v1"];
+
+/// The subresource an object's STATUS is addressed under, which is where a client reads
+/// one object's status rather than the whole object.
+const STATUS_SUBRESOURCE: &str = "status";
+
+/// The endpoints an API server reports its own health on, and the text each of them
+/// answers while the server answers at all.
+///
+/// "The Kubernetes API server provides three API endpoints (`healthz`, `livez` and
+/// `readyz`) to indicate the current status of the API server", each answering `ok` when
+/// it is healthy — which is what a client that has just been handed an endpoint polls
+/// before it addresses anything.
+const HEALTH_ENDPOINTS: [&str; 3] = ["healthz", "livez", "readyz"];
+/// See [`HEALTH_ENDPOINTS`].
+const HEALTHY_BODY: &str = "ok";
+
+/// The media type those endpoints answer their text with.
+const HEALTH_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
 /// How many request BODIES this service reads at once across every cluster's
 /// Kubernetes API address: the core's own HTTP in-flight cap, one permit per
@@ -174,6 +195,74 @@ fn body_ceiling() -> usize {
     usize::try_from(listener_caps::MAX_BYTES_PER_CONN)
         .unwrap_or(usize::MAX)
         .min(MAX_REQUEST_BYTES)
+}
+
+/// One answer this address writes, as the BODY a client reads it from: the bytes of a
+/// document, and the STREAM a watch is answered with ([`super::kubernetes_watch`]).
+///
+/// One type for both, because the HTTP server serves one body type per connection and a
+/// watch is answered on the same connection every other request is: a document is the
+/// whole body at once, while a watch's events are written as they happen and the body
+/// ends when the watch does.
+#[derive(Debug)]
+pub enum ApiBody {
+    /// The bytes of one document, which is every answer but a watch's.
+    Document(Full<Bytes>),
+    /// The events of one watch, written as the cluster changes. Held behind an
+    /// indirection: a watch carries the request it serves again and the objects it has
+    /// already reported, which is far more than a document's bytes, and every answer this
+    /// address writes would otherwise be that size.
+    Watched(Box<super::kubernetes_watch::WatchStream>),
+}
+
+impl ApiBody {
+    /// The body of one answer written whole.
+    #[must_use]
+    fn document(body: Full<Bytes>) -> Self {
+        Self::Document(body)
+    }
+}
+
+/// What the panic containment this address is served under builds a body from
+/// (`::emulator_server::contain_panics`), and what every helper that renders a document
+/// answers with.
+impl From<Bytes> for ApiBody {
+    fn from(bytes: Bytes) -> Self {
+        Self::Document(Full::new(bytes))
+    }
+}
+
+impl ::hyper::body::Body for ApiBody {
+    type Data = Bytes;
+    type Error = ::std::convert::Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut ::std::task::Context<'_>,
+    ) -> ::std::task::Poll<Option<Result<::hyper::body::Frame<Bytes>, Self::Error>>> {
+        // Both bodies can be moved while they are being polled — the document is its own
+        // bytes and the watch holds its timer behind a pin of its own — so the body this
+        // answer is, is reached without any pin projection.
+        match self.get_mut() {
+            Self::Document(body) => Pin::new(body).poll_frame(context),
+            Self::Watched(stream) => Pin::new(stream.as_mut()).poll_frame(context),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Document(body) => body.is_end_stream(),
+            // A watch ends when its own window passes, which nothing can say in advance.
+            Self::Watched(_) => false,
+        }
+    }
+
+    fn size_hint(&self) -> ::hyper::body::SizeHint {
+        match self {
+            Self::Document(body) => body.size_hint(),
+            Self::Watched(_) => ::hyper::body::SizeHint::default(),
+        }
+    }
 }
 
 /// One cluster's Kubernetes API plane: the objects it holds, the address it is
@@ -626,7 +715,7 @@ async fn answer(
     key: (String, String),
     request: ::http::Request<::hyper::body::Incoming>,
     upgraded: ::hyper::upgrade::OnUpgrade,
-) -> ::http::Response<Full<Bytes>> {
+) -> ::http::Response<ApiBody> {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     // The credential the request presents, the agent that sent it, and the media type
@@ -731,26 +820,29 @@ async fn answer(
             }
             None => TokenVerdict::Unverified,
         };
-        let served = serve(
-            &state,
-            auth.as_ref(),
-            &key,
-            &ApiRequest {
-                method: method.as_str(),
-                path: &path,
-                authorization: authorization.as_deref(),
-                cluster_id: cluster_id.as_deref(),
-                token_verdict,
-                user_agent: user_agent.as_deref(),
-                query: query.as_deref(),
-                accept: accept.as_deref(),
-                impersonate_user: impersonate_user.as_deref(),
-                impersonate_groups: &impersonate_groups,
-                content_type: &content_type,
-                body: &body,
-                agreed_upgrade: agreed.as_ref(),
-            },
-        );
+        let api_request = ApiRequest {
+            method: method.as_str(),
+            path: &path,
+            authorization: authorization.as_deref(),
+            cluster_id: cluster_id.as_deref(),
+            token_verdict,
+            user_agent: user_agent.as_deref(),
+            query: query.as_deref(),
+            accept: accept.as_deref(),
+            impersonate_user: impersonate_user.as_deref(),
+            impersonate_groups: &impersonate_groups,
+            content_type: &content_type,
+            body: &body,
+            agreed_upgrade: agreed.as_ref(),
+        };
+        // WHETHER this client asked to be TOLD about the collection's changes rather than
+        // answered one document of it ([`super::kubernetes_watch`]): the request is served
+        // once either way — which is what decides whether this server answers it at all —
+        // and a watch is then answered with the stream of what changes from there.
+        let watched = (method == ::http::Method::GET
+            && super::kubernetes_watch::asked_for_stream(query.as_deref()))
+        .then(|| super::kubernetes_watch::WatchedRequest::of(&api_request));
+        let served = serve(&state, auth.as_ref(), &key, &api_request);
         // The audit record goes out once the answer is decided and this service's
         // store is no longer held, which is why it is delivered here rather than
         // inside the routing.
@@ -773,7 +865,7 @@ async fn answer(
         // ([`super::kubernetes_pod_exec::served`]).
         if let (Some(prepared), Some(agreed)) = (served.command, agreed) {
             let terminal = prepared.has_terminal();
-            let switched = remote_command::switching_protocols(&agreed);
+            let switched = remote_command::switching_protocols(&agreed).map(ApiBody::document);
             let carried = kubernetes_pod_exec::served(
                 state.clone(),
                 key.clone(),
@@ -797,9 +889,24 @@ async fn answer(
                 }
             }
         }
+        // A request that asked for the STREAM rather than for a document is answered with
+        // the events of the collection it watches, written as the cluster changes
+        // ([`super::kubernetes_watch`]): the document just served said whether the request
+        // is one this server answers at all — a refusal is answered as the refusal it is —
+        // and the stream carries what changes from there.
+        if let Some(watched) =
+            watched.filter(|_| served.status == ::http::StatusCode::OK.as_u16())
+        {
+            return watch_response(super::kubernetes_watch::WatchStream::new(
+                state.clone(),
+                auth.clone(),
+                key.clone(),
+                watched,
+            ));
+        }
         match served.body {
             Some(negotiated) => {
-                media_response(served.status, negotiated.content_type, negotiated.bytes)
+                media_response(served.status, &negotiated.content_type, negotiated.bytes)
             }
             None => json_response(served.status, &served.document),
         }
@@ -1077,7 +1184,7 @@ pub struct Served {
 /// written with, and the bytes of it.
 #[derive(Debug)]
 pub struct NegotiatedBody {
-    pub content_type: &'static str,
+    pub content_type: String,
     pub bytes: Vec<u8>,
 }
 
@@ -1106,6 +1213,10 @@ pub fn serve(
     // switching the connection rather than with a document
     // ([`super::kubernetes_pod_exec`]).
     let mut command: Option<PreparedExec> = None;
+    // The BODY a request the routing carried to a workload inside the cluster is answered
+    // with, which is that workload's own rather than a document of this API server
+    // ([`super::kubernetes_proxy`]).
+    let mut carried: Option<NegotiatedBody> = None;
     // The CONTROL PLANE's own clock-owed moves, taken before anything of this cluster is
     // read ([`settle_control_plane`]).
     settle_control_plane(state, received_at);
@@ -1244,6 +1355,7 @@ pub fn serve(
                     Err(refusal),
                     received_at,
                     None,
+                    None,
                 ),
             };
             // The decision, or the `Status` a cluster this store no longer holds is
@@ -1270,7 +1382,8 @@ pub fn serve(
             };
             match decided {
                 Ok(true) => {
-                    let answer = route(state, auth, key, request, &acting, &mut command);
+                    let answer =
+                        route(state, auth, key, request, &acting, &mut command, &mut carried);
                     (Some(acting), true, answer)
                 }
                 Ok(false) => {
@@ -1292,6 +1405,7 @@ pub fn serve(
         answer,
         received_at,
         command,
+        carried,
     )
 }
 
@@ -1314,11 +1428,16 @@ fn answered(
     answer: Result<(u16, ::serde_json::Value), ApiRefusal>,
     received_at: SystemTime,
     command: Option<PreparedExec>,
+    carried: Option<NegotiatedBody>,
 ) -> Served {
     let (status, document) = match answer {
         Ok((status, document)) => (status, document),
         Err(refusal) => (refusal.status, refusal.to_status_json()),
     };
+    // The body a request this routing CARRIED to a workload is answered with is that
+    // workload's own ([`super::kubernetes_proxy`]), and only for the answer it really
+    // carried: a request refused anywhere after it carries none.
+    let carried = carried.filter(|_| status < 400);
     let answered_at = SystemTime::now();
     // A create names its object in the manifest rather than in the path, and a
     // `generateName` is named by the server; the object the answer carries is the one
@@ -1350,11 +1469,14 @@ fn answered(
     // encoding rather than in JSON. Beside it, the one answer of this API that is not
     // an object at all — the lines a container of a pod wrote, which the `log`
     // subresource answers as text ([`kubernetes_pod_logs::text_body`]).
-    let body = kubernetes_openapi::negotiated_body(request.path, request.accept, status, &document)
-        .or_else(|| kubernetes_pod_logs::text_body(request.path, status, &document))
-        .map(|(content_type, bytes)| NegotiatedBody {
-            content_type,
-            bytes,
+    let body = carried
+        .or_else(|| {
+            kubernetes_openapi::negotiated_body(request.path, request.accept, status, &document)
+                .or_else(|| kubernetes_pod_logs::text_body(request.path, status, &document))
+                .map(|(content_type, bytes)| NegotiatedBody {
+                    content_type: content_type.to_string(),
+                    bytes,
+                })
         });
     Served {
         status,
@@ -1380,6 +1502,7 @@ fn route(
     request: &ApiRequest<'_>,
     identity: &rbac::SubjectIdentity,
     command: &mut Option<PreparedExec>,
+    carried: &mut Option<NegotiatedBody>,
 ) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
     let ApiRequest {
         method,
@@ -1397,6 +1520,28 @@ fn route(
 
     // The discovery documents a Kubernetes client reads before anything else.
     match segments.as_slice() {
+        // Whether the API server is HEALTHY, which is the first thing a client that has
+        // just been handed an endpoint asks: "the /healthz endpoint ... /livez ...
+        // /readyz", each answering the text `ok` while the server answers at all. The
+        // answer is the server's own liveness rather than a verdict about the cluster:
+        // this address answering is what it reports.
+        [endpoint] if HEALTH_ENDPOINTS.contains(endpoint) => {
+            if method != ::http::Method::GET.as_str() {
+                return Err(ApiRefusal::method_not_allowed(method, path));
+            }
+            // The cluster still has to be one this store holds: a deleted cluster's
+            // address answers nothing, as every other path on it does.
+            let store = state.lock();
+            plane(&store, key)?;
+            // The answer is TEXT, as the endpoint answers it, rather than an object:
+            // the bytes travel beside the document the same way a workload's own answer
+            // does ([`super::kubernetes_proxy`]).
+            *carried = Some(NegotiatedBody {
+                content_type: HEALTH_MEDIA_TYPE.to_string(),
+                bytes: HEALTHY_BODY.as_bytes().to_vec(),
+            });
+            return Ok((200, ::serde_json::Value::String(HEALTHY_BODY.to_string())));
+        }
         ["version"] => {
             return Ok((200, version_document(state, key)));
         }
@@ -1410,6 +1555,12 @@ fn route(
             ));
         }
         ["apis"] => {
+            // The groups beside the core API this server serves. The METRICS group is
+            // DISCOVERABLE on every cluster — a client resolves a group once and caches
+            // what it resolved, so a group that appeared only after an add-on was
+            // installed would be one such a client never finds — while the FIGURES under
+            // it are served only by a cluster that runs the add-on which takes them
+            // ([`super::kubernetes_metrics`]).
             return Ok((
                 200,
                 ::serde_json::json!({
@@ -1424,6 +1575,8 @@ fn route(
                         rbac::api_group_entry(),
                         self_review::api_group_entry(),
                         access_review::api_group_entry(),
+                        metrics::api_group_entry(),
+                        api_services::api_group_entry(),
                     ],
                 }),
             ));
@@ -1501,6 +1654,75 @@ fn route(
                 && *version == autoscaling::AUTOSCALING_GROUP_VERSION =>
         {
             return route_autoscaling(state, key, request, rest, now);
+        }
+        // The METRICS of the cluster's pods and nodes, which the metrics server add-on
+        // takes ([`super::kubernetes_metrics`]): the group's own documents are
+        // discoverable on every cluster, and the FIGURES are served only by a cluster
+        // that runs the add-on — one that does not answers nothing there, which is what a
+        // client reads as the metrics API being unavailable.
+        ["apis", group] if *group == metrics::METRICS_API_GROUP => {
+            return Ok((200, metrics::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == metrics::METRICS_API_GROUP
+                && *version == metrics::METRICS_GROUP_VERSION =>
+        {
+            return Ok((200, metrics::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == metrics::METRICS_API_GROUP
+                && *version == metrics::METRICS_GROUP_VERSION =>
+        {
+            // A figure is the add-on's own reading: a cluster that does not run it holds
+            // none, so there is nothing there to read.
+            if !serves_metrics(state, key, now) {
+                return Err(ApiRefusal::no_such_path(path));
+            }
+            return route_metrics(state, key, request, rest, now);
+        }
+        // The API SERVICES this server registers: one per group version it serves and
+        // the aggregated one of an add-on's API ([`super::kubernetes_api_services`]),
+        // which is what a client reads to find out whether that API works at all.
+        ["apis", group] if *group == api_services::API_REGISTRATION_GROUP => {
+            return Ok((200, api_services::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == api_services::API_REGISTRATION_GROUP
+                && *version == api_services::API_REGISTRATION_GROUP_VERSION =>
+        {
+            return Ok((200, api_services::api_resource_list_document()));
+        }
+        ["apis", group, version, resource]
+            if *group == api_services::API_REGISTRATION_GROUP
+                && *version == api_services::API_REGISTRATION_GROUP_VERSION
+                && *resource == api_services::API_SERVICES_RESOURCE =>
+        {
+            if method != ::http::Method::GET.as_str() {
+                return Err(ApiRefusal::method_not_allowed(method, path));
+            }
+            return Ok((
+                200,
+                api_services::registration_list_json(
+                    serves_metrics(state, key, now),
+                    &ListRequest::from_query(query)?,
+                    now,
+                ),
+            ));
+        }
+        ["apis", group, version, resource, name]
+            if *group == api_services::API_REGISTRATION_GROUP
+                && *version == api_services::API_REGISTRATION_GROUP_VERSION
+                && *resource == api_services::API_SERVICES_RESOURCE =>
+        {
+            if method != ::http::Method::GET.as_str() {
+                return Err(ApiRefusal::method_not_allowed(method, path));
+            }
+            return api_services::registration_json(
+                serves_metrics(state, key, now),
+                name,
+                now,
+            )
+            .map(|document| (200, document));
         }
         // The ENDPOINT SLICES of the cluster's Services, which is the resource a
         // current client reads a Service's backends through
@@ -1797,6 +2019,11 @@ fn route(
     // record the create wrote ([`super::kubernetes_services`]) — so an address a
     // Service reports is one inside the CIDR `DescribeCluster` publishes.
     let network = store.service_network(&key.0, &key.1);
+    // The register this cluster's pods publish the servers their containers started in,
+    // which is what answers a request this server CARRIES to a workload
+    // ([`super::kubernetes_proxy`]). Read before the objects are borrowed, and read
+    // through its own lock when a request is answered.
+    let serving = plane(&store, key)?.serving.clone();
 
     let objects = &mut plane_mut(&mut store, key)?.objects;
     // The chunk a list asks for, read once: every collection below answers one
@@ -1859,6 +2086,79 @@ fn route(
                 ::serde_json::Value::String(objects.pod_log(namespace, name, &asked_for)?),
             ))
         }
+        // The STATUS subresource of an object this server holds: `GET <object>/status`
+        // answers that object, which is what a client that reads one object's status
+        // reads. The status of every object of this server is COMPUTED from the cluster's
+        // own state — the pods a workload runs, the decision an autoscaler's controller
+        // took — so a WRITE of one is refused rather than taken: there is nothing of a
+        // computed status for a client's write to store.
+        (method, ["namespaces", namespace, "pods", name, subresource])
+            if *subresource == STATUS_SUBRESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.pod_json(namespace, name)?))
+        }
+        (method, ["namespaces", namespace, "services", name, subresource])
+            if *subresource == STATUS_SUBRESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.service_json(namespace, name, &network)?))
+        }
+        (method, ["namespaces", namespace, "resourcequotas", name, subresource])
+            if *subresource == STATUS_SUBRESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.resource_quota_json(namespace, name)?))
+        }
+        (method, ["namespaces", namespace, resource, name, subresource])
+            if *resource == PERSISTENT_VOLUME_CLAIMS_RESOURCE
+                && *subresource == STATUS_SUBRESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.persistent_volume_claim_json(namespace, name)?))
+        }
+        (method, [resource, name, subresource])
+            if *resource == PERSISTENT_VOLUMES_RESOURCE
+                && *subresource == STATUS_SUBRESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.persistent_volume_json(name)?))
+        }
+        (method, ["namespaces", namespace, subresource])
+            if *subresource == STATUS_SUBRESOURCE && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.namespace_json(namespace)?))
+        }
+        // The PROXY subresource of a Service and of a Pod: a request a client makes
+        // THROUGH this API server to a workload inside the cluster
+        // ([`super::kubernetes_proxy`]). The answer is the workload's own — its status,
+        // its media type and its bytes — so the body travels beside the document rather
+        // than as one.
+        (method, ["namespaces", namespace, kind, target, subresource, asked @ ..])
+            if *subresource == proxy::PROXY_SUBRESOURCE
+                && (*kind == "services" || *kind == "pods") =>
+        {
+            let proxied = match *kind {
+                "services" => proxy::Proxied::Service,
+                _ => proxy::Proxied::Pod,
+            };
+            let target = proxy::ProxyTarget::read(target)?;
+            let answered = proxy::proxied(
+                objects,
+                serving.as_ref(),
+                proxied,
+                namespace,
+                &target,
+                method,
+                &asked.join("/"),
+            )?;
+            *carried = Some(NegotiatedBody {
+                content_type: answered
+                    .content_type
+                    .unwrap_or_else(|| JSON_MEDIA_TYPE.to_string()),
+                bytes: answered.body,
+            });
+            // The document is the one a client that reads this answer as an object would
+            // read; the bytes above are what it is written with.
+            Ok((answered.status, ::serde_json::Value::Null))
+        }
         (method, ["namespaces", namespace, "configmaps"])
             if method == ::http::Method::POST.as_str() =>
         {
@@ -1888,6 +2188,20 @@ fn route(
             Ok((
                 200,
                 objects.replace_config_map(namespace, name, &document)?,
+            ))
+        }
+        (method, ["namespaces", namespace, "configmaps", name])
+            if method == ::http::Method::PATCH.as_str() =>
+        {
+            let patch = read_write_document(method, content_type, body)?;
+            let stored = objects.config_map_json(namespace, name)?;
+            Ok((
+                200,
+                objects.replace_config_map(
+                    namespace,
+                    name,
+                    &patched(&stored, &patch, content_type),
+                )?,
             ))
         }
         (method, ["namespaces", namespace, "configmaps", name])
@@ -2031,6 +2345,20 @@ fn route(
             Ok((
                 200,
                 objects.replace_resource_quota(namespace, name, &document)?,
+            ))
+        }
+        (method, ["namespaces", namespace, "resourcequotas", name])
+            if method == ::http::Method::PATCH.as_str() =>
+        {
+            let patch = read_write_document(method, content_type, body)?;
+            let stored = objects.resource_quota_json(namespace, name)?;
+            Ok((
+                200,
+                objects.replace_resource_quota(
+                    namespace,
+                    name,
+                    &patched(&stored, &patch, content_type),
+                )?,
             ))
         }
         (method, ["namespaces", namespace, "resourcequotas", name])
@@ -2214,14 +2542,15 @@ fn route_apps(
     ) else {
         return Err(ApiRefusal::no_such_path(path));
     };
-    // The one SUBRESOURCE this group serves: a workload's scale, addressed under the
-    // workload it is the scale of ([`workloads::SCALE_SUBRESOURCE`]). A resource that
-    // has no scale at all has no such path, and neither has any other third segment.
+    // The SUBRESOURCES this group serves: a workload's scale, addressed under the
+    // workload it is the scale of ([`workloads::SCALE_SUBRESOURCE`]), and its STATUS,
+    // which a client reads the workload's own convergence off. A resource that has no
+    // scale at all has no such path, and neither has any other third segment.
     let subresource = match addressed.get(2).copied() {
         None => None,
         Some(segment)
-            if segment == workloads::SCALE_SUBRESOURCE
-                && resource.has_scale()
+            if (segment == workloads::SCALE_SUBRESOURCE && resource.has_scale()
+                || segment == STATUS_SUBRESOURCE)
                 && addressed.len() == 3 =>
         {
             Some(segment)
@@ -2232,7 +2561,19 @@ fn route_apps(
     let capacity = settled(&mut store, key, now)?;
     let list_request = ListRequest::from_query(request.query);
     let objects = &mut plane_mut(&mut store, key)?.objects;
-    if let (Some(_), Some(name)) = (subresource, name) {
+    if let (Some(subresource), Some(name)) = (subresource, name) {
+        // The STATUS a client reads the workload's convergence off: the workload itself,
+        // whose status this server COMPUTES from the pods it runs, so a write of one is
+        // refused rather than taken.
+        if subresource == STATUS_SUBRESOURCE {
+            return match method {
+                method if method == ::http::Method::GET.as_str() => Ok((
+                    200,
+                    objects.workload_json(resource, namespace, name, &capacity)?,
+                )),
+                method => Err(ApiRefusal::method_not_allowed(method, path)),
+            };
+        }
         // A scale is READ and WRITTEN, and the write a client makes is the replica
         // count: `kubectl scale` sends it as a merge patch, and the scale client's
         // own update sends the whole `Scale` object.
@@ -2284,11 +2625,117 @@ fn route_apps(
                 objects.replace_workload(resource, namespace, name, &manifest, now, &capacity)?,
             ))
         }
+        (method, Some(name)) if method == ::http::Method::PATCH.as_str() => {
+            let patch = read_write_document(method, request.content_type, body)?;
+            let stored = objects.workload_json(resource, namespace, name, &capacity)?;
+            Ok((
+                200,
+                objects.replace_workload(
+                    resource,
+                    namespace,
+                    name,
+                    &patched(&stored, &patch, request.content_type),
+                    now,
+                    &capacity,
+                )?,
+            ))
+        }
         (method, Some(name)) if method == ::http::Method::DELETE.as_str() => Ok((
             200,
             objects.delete_workload(resource, namespace, name, &capacity)?,
         )),
         (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
+    }
+}
+
+/// Whether the cluster keyed `key` serves the METRICS API at `now`: whether it runs the
+/// add-on that serves it ([`metrics::cluster_serves_metrics`]).
+///
+/// Read under its own short lock and released, like every other read this routing takes
+/// before it borrows the cluster's objects.
+fn serves_metrics(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    now: SystemTime,
+) -> bool {
+    let store = state.lock();
+    metrics::cluster_serves_metrics(&store, key, now)
+}
+
+/// Route one request to `metrics.k8s.io/v1beta1`: the usage of the cluster's pods and of
+/// its nodes, which the metrics server add-on serves ([`super::kubernetes_metrics`]).
+///
+/// `rest` is the path under the group version: the pods of one namespace or of every
+/// namespace, one pod of a namespace, the nodes, or one node. The figures are READ — a
+/// verb that would write one is a verb this group does not serve.
+fn route_metrics(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path) = (request.method, request.path);
+    if method != ::http::Method::GET.as_str() {
+        return Err(ApiRefusal::method_not_allowed(method, path));
+    }
+    let listing = ListRequest::from_query(request.query);
+    let mut store = state.lock();
+    // Everything this cluster is owed first, the starts of its pods among them: a figure
+    // is read off the run state those pods report, so what the clock already owes them is
+    // settled before anything is measured.
+    settled(&mut store, key, now)?;
+    // The cluster's NODES are the instances its node groups registered, read from the
+    // control plane's own records before the objects are borrowed
+    // ([`super::kubernetes_nodes`]).
+    let nodes: Vec<String> = store
+        .cluster_nodes(&key.0, &key.1)
+        .iter()
+        .filter_map(|node| {
+            node.get("metadata")
+                .and_then(|metadata| metadata.get("name"))
+                .and_then(::serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    let objects = &plane_mut(&mut store, key)?.objects;
+    match rest {
+        [resource] if *resource == metrics::POD_METRICS_RESOURCE => {
+            Ok((200, objects.all_pod_metrics_list_json(&listing?, now)))
+        }
+        ["namespaces", namespace, resource] if *resource == metrics::POD_METRICS_RESOURCE => {
+            Ok((
+                200,
+                objects.pod_metrics_list_json(
+                    namespace,
+                    &selected(listing?, &NAMESPACED_FIELD_SELECTORS)?,
+                    now,
+                )?,
+            ))
+        }
+        ["namespaces", namespace, resource, name]
+            if *resource == metrics::POD_METRICS_RESOURCE =>
+        {
+            Ok((200, objects.pod_metrics_json(namespace, name, now)?))
+        }
+        [resource] if *resource == metrics::NODE_METRICS_RESOURCE => Ok((
+            200,
+            metrics::node_metrics_list(&nodes, &listing?, now, |node| objects.node_usage(node)),
+        )),
+        [resource, name] if *resource == metrics::NODE_METRICS_RESOURCE => {
+            if !nodes.iter().any(|held| held == name) {
+                return Err(ApiRefusal::not_found_in(
+                    metrics::NODE_METRICS_RESOURCE,
+                    Some(metrics::METRICS_API_GROUP),
+                    name,
+                ));
+            }
+            Ok((
+                200,
+                metrics::node_metrics(name, &objects.node_usage(name), now),
+            ))
+        }
+        _ => Err(ApiRefusal::no_such_path(path)),
     }
 }
 
@@ -2318,6 +2765,22 @@ fn route_autoscaling(
         {
             (*namespace, Some(*name))
         }
+        // The STATUS subresource of one autoscaler: what the controller last decided,
+        // which is what a client that waits for its decision reads. The status is the
+        // controller's own, computed from the target's live replica count and the metrics
+        // this cluster measures, so a WRITE of it is refused rather than taken.
+        ["namespaces", namespace, resource, name, subresource]
+            if *resource == HORIZONTAL_POD_AUTOSCALERS_RESOURCE
+                && *subresource == STATUS_SUBRESOURCE =>
+        {
+            if method != ::http::Method::GET.as_str() {
+                return Err(ApiRefusal::method_not_allowed(method, path));
+            }
+            let mut store = state.lock();
+            settled(&mut store, key, now)?;
+            let objects = &mut plane_mut(&mut store, key)?.objects;
+            return Ok((200, objects.autoscaler_json(namespace, name)?));
+        }
         _ => return Err(ApiRefusal::no_such_path(path)),
     };
     let mut store = state.lock();
@@ -2346,6 +2809,19 @@ fn route_autoscaling(
             Ok((
                 200,
                 objects.replace_autoscaler(namespace, name, &manifest, now)?,
+            ))
+        }
+        (method, Some(name)) if method == ::http::Method::PATCH.as_str() => {
+            let patch = read_write_document(method, request.content_type, body)?;
+            let stored = objects.autoscaler_json(namespace, name)?;
+            Ok((
+                200,
+                objects.replace_autoscaler(
+                    namespace,
+                    name,
+                    &patched(&stored, &patch, request.content_type),
+                    now,
+                )?,
             ))
         }
         (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
@@ -2504,6 +2980,19 @@ fn route_rbac(
             Ok((
                 200,
                 objects.replace_rbac_object(resource, namespace, name, &manifest)?,
+            ))
+        }
+        (method, Some(name)) if method == ::http::Method::PATCH.as_str() => {
+            let patch = read_write_document(method, request.content_type, body)?;
+            let stored = objects.rbac_object_json(resource, namespace, name)?;
+            Ok((
+                200,
+                objects.replace_rbac_object(
+                    resource,
+                    namespace,
+                    name,
+                    &patched(&stored, &patch, request.content_type),
+                )?,
             ))
         }
         (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
@@ -2791,6 +3280,24 @@ fn read_write_document(
     read_manifest(JSON_MEDIA_TYPE, body)
 }
 
+/// The object a PATCH of the stored object `stored` leaves behind: the merge of `patch`
+/// into it, in the form the client stated it wrote the patch in
+/// ([`super::kubernetes_patch`]).
+///
+/// The merged object is then STORED by the ordinary replace of that resource, so an
+/// object a patch produced is validated, versioned and answered exactly as the same
+/// object sent whole would be — and a patch that changes nothing replaces the object with
+/// itself.
+fn patched(
+    stored: &::serde_json::Value,
+    patch: &::serde_json::Value,
+    content_type: &str,
+) -> ::serde_json::Value {
+    let stated = content_type.split(';').next().unwrap_or_default().trim();
+    let strategic = stated.eq_ignore_ascii_case(STRATEGIC_MERGE_PATCH_MEDIA_TYPE);
+    super::kubernetes_patch::patched(stored, patch, strategic)
+}
+
 /// The manifest a write request carries, read out of the encoding the client
 /// stated it wrote the body in.
 ///
@@ -2966,7 +3473,7 @@ fn cluster_kubernetes_version(
 }
 
 /// One object document as the HTTP answer a Kubernetes client reads.
-fn json_response(status: u16, document: &::serde_json::Value) -> ::http::Response<Full<Bytes>> {
+fn json_response(status: u16, document: &::serde_json::Value) -> ::http::Response<ApiBody> {
     media_response(
         status,
         kubernetes_openapi::DOCUMENT_MEDIA_TYPE,
@@ -2977,21 +3484,40 @@ fn json_response(status: u16, document: &::serde_json::Value) -> ::http::Respons
 /// One answer as the HTTP response a client reads it from, stating the media type it
 /// is written in — which is what tells a client that negotiated an encoding that it
 /// got the one it asked for.
-fn media_response(
-    status: u16,
-    media_type: &str,
-    bytes: Vec<u8>,
-) -> ::http::Response<Full<Bytes>> {
+fn media_response(status: u16, media_type: &str, bytes: Vec<u8>) -> ::http::Response<ApiBody> {
     let body = Bytes::from(bytes);
-    ::http::Response::builder()
+    let built = ::http::Response::builder()
         .status(status)
         .header(::http::header::CONTENT_TYPE, media_type)
-        .body(Full::new(body.clone()))
-        .unwrap_or_else(|_| ::http::Response::new(Full::new(body)))
+        .body(ApiBody::from(body.clone()));
+    built.unwrap_or_else(|_| ::http::Response::new(ApiBody::from(body)))
+}
+
+/// One WATCH as the HTTP response a client reads its events from: the stream itself, under
+/// the media type each event is written in — the document media type, because every event
+/// of it is one.
+///
+/// The response carries no length: the events are written as the cluster changes, so how
+/// many bytes the stream will carry is not known when the headers go out, which is what
+/// makes it a stream.
+fn watch_response(stream: super::kubernetes_watch::WatchStream) -> ::http::Response<ApiBody> {
+    let built = ::http::Response::builder()
+        .status(::http::StatusCode::OK)
+        .header(
+            ::http::header::CONTENT_TYPE,
+            kubernetes_openapi::DOCUMENT_MEDIA_TYPE,
+        )
+        .body(ApiBody::Watched(Box::new(stream)));
+    built.unwrap_or_else(|_| {
+        json_response(
+            ::http::StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+            &ApiRefusal::internal("the watch could not be answered").to_status_json(),
+        )
+    })
 }
 
 /// One refusal as the HTTP answer a Kubernetes client reads: the status it names,
 /// carrying its own `Status` object.
-fn rendered(refusal: &ApiRefusal) -> ::http::Response<Full<Bytes>> {
+fn rendered(refusal: &ApiRefusal) -> ::http::Response<ApiBody> {
     json_response(refusal.status, &refusal.to_status_json())
 }

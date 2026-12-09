@@ -122,6 +122,7 @@ use super::kubernetes_container_aws_cli::{
     ProjectedTokenFile,
 };
 use super::kubernetes_container_http_client::PodNetwork;
+use super::kubernetes_container_sources::{ContainerSources, MountedFile};
 use super::kubernetes_events::{
     EventObject, RecordedEvent, EVENT_SOURCE_KUBELET, EVENT_TYPE_NORMAL, EVENT_TYPE_WARNING,
     INVOLVED_KIND_POD,
@@ -320,6 +321,16 @@ pub struct PodRunRecord {
     /// ([`super::kubernetes_pod_logs`]) and what the cluster's log router delivers. A
     /// container that wrote nothing has no entry.
     pub output: Vec<(String, ContainerLogFile)>,
+    /// The ENVIRONMENT each container was started with, by container name.
+    ///
+    /// A container's environment is bound ONCE, when the node creates the container: the
+    /// values its `env` entries sourced from elsewhere are resolved then
+    /// ([`super::kubernetes_container_sources`]), and a later change to the object one of
+    /// them named does not reach the container that is already running — unlike a volume
+    /// of that object, which the node keeps up to date. So what a command run inside the
+    /// container is given is what was bound HERE, rather than what the same declarations
+    /// would resolve to now.
+    pub environments: Vec<(String, BTreeMap<String, String>)>,
 }
 
 /// The log file a node keeps for ONE container: what it holds, as the bytes a read of it
@@ -367,6 +378,16 @@ impl PodRunRecord {
             .iter()
             .find(|(held, _)| held == name)
             .map(|(_, run)| run)
+    }
+
+    /// The environment the container `name` was STARTED with, and `None` for a name this
+    /// record holds none for ([`Self::environments`]).
+    #[must_use]
+    pub fn environment_of(&self, name: &str) -> Option<&BTreeMap<String, String>> {
+        self.environments
+            .iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, variables)| variables)
     }
 
     /// The node's log file for the container `name`, and `None` for a container that wrote
@@ -476,6 +497,11 @@ struct ContainerProgram {
     /// objects while the store was held. What the program writes under a mount is kept
     /// on the volume rather than on the pod.
     mounts: Vec<ClaimMount>,
+    /// The files the node MATERIALISED into this container out of the pod's own
+    /// declarations: the values of a ConfigMap or downward API volume it mounts, readable
+    /// at the path that mount makes them readable at
+    /// ([`super::kubernetes_container_sources`]).
+    materialized: Vec<MountedFile>,
 }
 
 /// The run one pod's containers are owed at `now`: what to run, and where to record it.
@@ -872,7 +898,11 @@ fn due_runs(
                 pod_uid: pod.uid.clone(),
                 node,
                 at,
-                containers: pod_container_programs(&pod.spec, &mounts),
+                containers: pod_container_programs(
+                    &pod.spec,
+                    &mounts,
+                    &ContainerSources::of(held, namespace, pod_name, pod),
+                ),
                 // A pod of an add-on's own workload runs software Amazon EKS ships,
                 // not a program a caller declared.
                 shipped_software: plane
@@ -969,6 +999,7 @@ pub fn next_due_pod_step(objects: &ClusterObjects) -> Option<SystemTime> {
 fn pod_container_programs(
     spec: &::serde_json::Value,
     mounts: &[ClaimMount],
+    sources: &ContainerSources,
 ) -> Vec<ContainerProgram> {
     spec.get("containers")
         .and_then(::serde_json::Value::as_array)
@@ -990,7 +1021,13 @@ fn pod_container_programs(
                     .to_string(),
                 program: declared_program(container),
                 runs_the_images_program: declares_no_vector(container),
-                variables: declared_variables(container),
+                // The environment the node gives it: what the container declares, with the
+                // value every entry it sourced from elsewhere holds
+                // ([`super::kubernetes_container_sources`]).
+                variables: sources.variables(container),
+                // The files the node materialises into it out of the pod's own
+                // declarations, readable before the program it holds is started.
+                materialized: sources.mounted_files(spec, container),
                 // The projected service account tokens this container mounts, as the pod's
                 // own volumes ask for them: a source naming no lifetime of its own is
                 // projected for the window this service's API server issues such a token
@@ -1086,31 +1123,6 @@ pub(super) fn within_program_ceilings(program: Vec<String>) -> Vec<String> {
     program
 }
 
-/// The environment variables a container declares: `env` is "list of environment
-/// variables to set in the container", each entry a `name` and the `value` it holds. An
-/// entry whose value comes from somewhere else (`valueFrom`) states no value here, and is
-/// given as the empty value a variable with no value has.
-pub(super) fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, String> {
-    container
-        .get("env")
-        .and_then(::serde_json::Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|entry| {
-            let name = entry
-                .get("name")
-                .and_then(::serde_json::Value::as_str)
-                .filter(|name| !name.is_empty())?;
-            let value = entry
-                .get("value")
-                .and_then(::serde_json::Value::as_str)
-                .unwrap_or_default();
-            Some((name.to_string(), value.to_string()))
-        })
-        .collect()
-}
-
 /// What the pod's own ENVIRONMENT puts inside one of its containers, beside the shell's own
 /// catalog: the resolver the kubelet configured it with
 /// ([`super::kubernetes_cluster_dns`]), where a SERVER its program starts is reached
@@ -1201,6 +1213,7 @@ pub fn run_declared_program(
     pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
     mounts: &[ClaimMount],
+    materialized: &[MountedFile],
 ) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>) {
     let Some(line) = command_line(program, pod) else {
         return (
@@ -1216,8 +1229,8 @@ pub fn run_declared_program(
     // What the node keeps for the container is ONE log file carrying both of its
     // descriptors in the order it wrote them, so the session is told that its caller's
     // API is one stream.
-    let mut session =
-        container_session(variables, pod, aws, mounts, &started).reporting_one_stream();
+    let mut session = container_session(variables, pod, aws, mounts, materialized, &started)
+        .reporting_one_stream();
     let status = session.run(&line);
     // An `exit` the program performed is the status it ended with, the way a shell takes
     // it.
@@ -1294,6 +1307,7 @@ fn container_session(
     pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
     mounts: &[ClaimMount],
+    materialized: &[MountedFile],
     started: &Arc<Mutex<Vec<StartedServer>>>,
 ) -> ShellSession {
     let config = SessionConfig {
@@ -1357,6 +1371,12 @@ fn container_session(
     for (path, token) in aws.tokens {
         let _ = session.put_file(path, token);
     }
+    // ... and the rest of what the node MATERIALISED into it out of the pod's declarations:
+    // the values of a ConfigMap or downward API volume it mounts, at the path that mount
+    // makes each of them readable at ([`super::kubernetes_container_sources`]).
+    for file in materialized {
+        let _ = session.put_file(&file.path, &file.contents);
+    }
     session
 }
 
@@ -1398,14 +1418,15 @@ pub fn run_command(
     pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
     mounts: &[ClaimMount],
+    materialized: &[MountedFile],
     input: Option<String>,
 ) -> (ContainerCommand, Vec<WrittenVolume>) {
     let Some(line) = command_line(program, pod) else {
         return (ContainerCommand::default(), Vec::new());
     };
     let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut session =
-        container_session(variables, pod, aws, mounts, &started).reporting_both_streams();
+    let mut session = container_session(variables, pod, aws, mounts, materialized, &started)
+        .reporting_both_streams();
     if let Some(input) = input {
         session = session.with_standard_input(input);
     }
@@ -1531,6 +1552,7 @@ fn attempt(
                     cli: run.aws.as_ref(),
                 },
                 &container.mounts,
+                &container.materialized,
             );
             left.extend(wrote);
             (outcome, file)
@@ -1563,6 +1585,12 @@ fn attempt(
             )),
         }
         record.containers.push((container.name.clone(), outcome));
+        // The environment this container was STARTED with, kept on the record: a command
+        // run inside the container later is given exactly these variables, because a
+        // container's environment is bound once ([`PodRunRecord::environments`]).
+        record
+            .environments
+            .push((container.name.clone(), container.variables.clone()));
         let ContainerLogFile {
             lines,
             newline_terminated,

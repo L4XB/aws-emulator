@@ -44,6 +44,7 @@ use super::kubernetes_container_aws_cli::{
 };
 use super::kubernetes_container_http_client::PodNetwork;
 use super::kubernetes_container_run::{self as container_run, PodEnvironment};
+use super::kubernetes_container_sources::{ContainerSources, MountedFile};
 use super::kubernetes_objects::{
     ApiRefusal, POD_PHASE_PENDING, POD_PHASE_RUNNING,
 };
@@ -188,6 +189,11 @@ pub struct PreparedExec {
     /// command reads the files the container reads — and what it writes under a mount is
     /// kept on the volume ([`super::kubernetes_persistent_volumes`]).
     mounts: Vec<ClaimMount>,
+    /// The files the node MATERIALISED into that container out of the pod's own
+    /// declarations, so the command reads the ConfigMap value its mount makes readable
+    /// exactly where the container's own program reads it
+    /// ([`super::kubernetes_container_sources`]).
+    materialized: Vec<MountedFile>,
     /// The projected service account tokens that container mounts, as the pod's spec
     /// asks for them: the node's kubelet projects one into the container, so a command
     /// reading that path reads a real token.
@@ -285,10 +291,11 @@ fn plan(
         .kubernetes_api
         .get(key)
         .ok_or_else(|| ApiRefusal::not_found("clusters", &key.1))?;
-    let pod = plane
-        .objects
-        .namespaces
-        .get(namespace)
+    // The namespace the pod is addressed in, and the pod itself: a namespace this cluster
+    // does not hold holds no pod of that name either, so both are refused as the pod the
+    // request named not being there.
+    let held = plane.objects.namespaces.get(namespace);
+    let pod = held
         .and_then(|held| held.pods.get(pod_name))
         .ok_or_else(|| ApiRefusal::not_found("pods", pod_name))?;
     // The container the command runs in, chosen the way every other request that
@@ -327,6 +334,14 @@ fn plan(
         .objects
         .pod_claim_mounts(namespace, &pod.spec)
         .unwrap_or_default();
+    // What the node MATERIALISED into that container out of the pod's own declarations:
+    // the environment every entry it sourced from elsewhere holds and the files the
+    // volumes of the cluster's own objects are readable as
+    // ([`super::kubernetes_container_sources`]) — read here, so a command runs with
+    // exactly what the container's own program ran with.
+    let sources = held
+        .map(|held| ContainerSources::of(held, namespace, pod_name, pod))
+        .unwrap_or_default();
     Ok(PreparedExec {
         namespace: namespace.to_string(),
         pod_name: pod_name.to_string(),
@@ -335,7 +350,22 @@ fn plan(
         stdout: asked.stdout,
         stderr: asked.stderr,
         tty: asked.tty,
-        variables: container_run::declared_variables(&declared),
+        // A container's environment is bound ONCE, when the node created the container,
+        // so a command is given the variables that container was STARTED with — a later
+        // change to an object one of them was sourced from does not reach a container that
+        // is already running ([`container_run::PodRunRecord::environments`]). The
+        // declarations are resolved afresh only for a container no run was recorded for,
+        // which is a container no command runs in anyway.
+        variables: pod
+            .run
+            .as_ref()
+            .and_then(|run| run.environment_of(&container))
+            .cloned()
+            .unwrap_or_else(|| sources.variables(&declared)),
+        // The files the node materialises into the container are the volume's, which the
+        // node keeps up to date: a projected volume of an object "will be updated" when
+        // that object changes, so a command reads the value the object holds NOW.
+        materialized: sources.mounted_files(&pod.spec, &declared),
         mounts: mounts
             .into_iter()
             .filter(|mount| mount.container == container)
@@ -345,10 +375,7 @@ fn plan(
             &declared,
             Duration::from_secs(super::kubernetes_pod_identity::PROJECTED_TOKEN_SECONDS),
         ),
-        identity: plane
-            .objects
-            .namespaces
-            .get(namespace)
+        identity: held
             .and_then(|held| held.service_accounts.get(&pod.service_account_name))
             .map(|account| ProjectedIdentity {
                 namespace: namespace.to_string(),
@@ -509,6 +536,7 @@ impl PreparedExec {
                 cli: self.aws.as_ref(),
             },
             &self.mounts,
+            &self.materialized,
             input,
         );
         let outcome = match command.status {

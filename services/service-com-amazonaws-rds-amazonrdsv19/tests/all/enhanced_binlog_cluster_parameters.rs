@@ -161,6 +161,14 @@ fn entry_for<'a>(listed: &'a [Reported], name: &str) -> Option<&'a Reported> {
     listed.iter().find(|entry| entry.name == name)
 }
 
+/// The published record `specs` carries for `name`, if any.
+fn entry_for_spec<'a>(
+    specs: &'a [&'static ClusterParameterSpec],
+    name: &str,
+) -> Option<&'a &'static ClusterParameterSpec> {
+    specs.iter().find(|spec| spec.name == name)
+}
+
 /// The cluster parameters `family` publishes that `names` names, read from the published
 /// catalog of the family's own release line.
 fn published(family: &str, names: &[&str]) -> Vec<&'static ClusterParameterSpec> {
@@ -305,11 +313,22 @@ async fn every_published_value_of_an_enhanced_binlog_parameter_is_accepted() {
                 "case {case:?}: expected the group name echoed, got {echoed:?}"
             );
 
-            let listed = listing(&router, &case, &group, PARAMETER_SOURCE_USER).await;
+            // WHICH half of the report the setting lands in follows from whether it overrides
+            // the value the catalog publishes: a write repeating the published value leaves the
+            // value in force the published one, so the row stays in the published half (the
+            // sibling suite `parameter_value_source_of_a_setting` pins that rule whole). Either
+            // way the row carries the value and the apply method the request asked for — a
+            // parameter nobody has changed is reported at the method a change to it would take.
+            let source = if value == spec.default_value {
+                PARAMETER_SOURCE_ENGINE_DEFAULT
+            } else {
+                PARAMETER_SOURCE_USER
+            };
+            let listed = listing(&router, &case, &group, source).await;
             let Some(found) = entry_for(&listed, spec.name) else {
                 panic!(
-                    "case {case:?}: expected the group to report the value it was given, got \
-                     {:?}",
+                    "case {case:?}: expected the group to report the value it was given under \
+                     {source:?}, got {:?}",
                     listed.iter().map(|entry| &entry.name).collect::<Vec<_>>()
                 );
             };
@@ -322,7 +341,7 @@ async fn every_published_value_of_an_enhanced_binlog_parameter_is_accepted() {
                 (
                     Some(value),
                     Some(APPLY_METHOD_PENDING_REBOOT),
-                    Some(PARAMETER_SOURCE_USER)
+                    Some(source)
                 ),
                 "case {case:?}: the group must report the value and the apply method asked \
                  for, got {found:?}"
@@ -364,12 +383,31 @@ async fn one_request_records_the_whole_binlog_prerequisite_set() {
             "case {case:?}: expected the group name echoed, got {echoed:?}"
         );
 
-        let listed = listing(&router, &case, &group, PARAMETER_SOURCE_USER).await;
+        // Every setting of the request is recorded, each reported in the half the value in
+        // force comes from: the caller's where it overrides the published value, the published
+        // one where it repeats it.
+        let published = published(family, &BINLOG_PREREQUISITES.map(|(name, _)| name));
+        let overriding: Vec<&str> = BINLOG_PREREQUISITES
+            .iter()
+            .filter(|(name, value)| {
+                entry_for_spec(&published, name).is_none_or(|spec| spec.default_value != *value)
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(
+            !overriding.is_empty(),
+            "case {case:?}: the set must carry at least one setting that overrides a published \
+             value, got {overriding:?} of {BINLOG_PREREQUISITES:?}"
+        );
+        let own = listing(&router, &case, &group, PARAMETER_SOURCE_USER).await;
+        let published_half = listing(&router, &case, &group, PARAMETER_SOURCE_ENGINE_DEFAULT).await;
         for (name, value) in BINLOG_PREREQUISITES {
-            let Some(found) = entry_for(&listed, name) else {
+            let overrides = overriding.contains(&name);
+            let half = if overrides { &own } else { &published_half };
+            let Some(found) = entry_for(half, name) else {
                 panic!(
-                    "case {case:?}: expected {name} among the group's own parameters, got {:?}",
-                    listed.iter().map(|entry| &entry.name).collect::<Vec<_>>()
+                    "case {case:?}: expected {name} among the group's parameters, got {:?}",
+                    half.iter().map(|entry| &entry.name).collect::<Vec<_>>()
                 );
             };
             assert_eq!(
@@ -378,11 +416,14 @@ async fn one_request_records_the_whole_binlog_prerequisite_set() {
                 "case {case:?}: expected {name} recorded as the request asked, got {found:?}"
             );
         }
+        let mut carried: Vec<&str> = own.iter().map(|entry| entry.name.as_str()).collect();
+        carried.sort_unstable();
+        let mut expected = overriding.clone();
+        expected.sort_unstable();
         assert_eq!(
-            listed.len(),
-            BINLOG_PREREQUISITES.len(),
-            "case {case:?}: the group carries exactly what the request set, got {:?}",
-            listed.iter().map(|entry| &entry.name).collect::<Vec<_>>()
+            carried, expected,
+            "case {case:?}: the caller's half carries exactly the settings that override a \
+             published value"
         );
     }
 }

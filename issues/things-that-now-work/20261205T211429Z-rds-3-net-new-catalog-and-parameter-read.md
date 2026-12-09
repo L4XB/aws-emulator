@@ -12,6 +12,33 @@ Issue-Commit: 3e62cd9eff415c249cee041c086803d5791bcfad
 
 # rds: 3 net-new catalog and parameter read causes — ReservedDBInstancesOfferings rows are emulator-generated and DescribeDBParameters over-reports
 
+## Resolution
+
+Cause 3 is FIXED: a DB parameter group's setting is an override — reported under `Source`
+`user` — only where its value differs from the value that parameter's published record
+carries, so a write of the published value leaves the parameter in the published half and
+the caller-scoped report empty. The replay key
+`rds|DescribeDBParameters|2xx->2xx|$.DescribeDBParametersResponse.DescribeDBParametersResult.Parameters`
+replays clean.
+
+Causes 1 and 2 are DECLINED, and the key
+`rds|DescribeReservedDBInstancesOfferings|2xx->2xx|$...ReservedDBInstancesOfferings.ReservedDBInstancesOffering[*]`
+still diverges: what differs is the price columns (`FixedPrice`, `UsagePrice`,
+`RecurringCharges.RecurringCharge.RecurringChargeAmount`) and the order AWS lists the rows
+in. The Smithy model fixes the SHAPE of those members only, and AWS's reserved-instance
+price list is published outside the API and varies by Region and by date, so no rule
+produces the recorded figures and the recorded rows' own order follows none either (the two
+recorded queries of this fixture list their rows differently). Satisfying them would mean
+writing one recording's price table into the handler. What the catalogue is held to instead
+is pinned by tests: it is static reference data derived once, with stable unique offering
+ids that resolve back to their own row
+(`reserved_offering_product_catalog::an_offering_identifier_is_stable_and_describes_its_own_offering`),
+it spans both published terms (`31536000` and `94608000`) crossed with all three
+`OfferingType` values and both deployment shapes
+(`reserved_offering_product_catalog::every_published_engine_is_offered_under_its_own_spelling`),
+and every selection member narrows that catalogue rather than generating it
+(`reserved_db_instances`).
+
 > _Note: this issue was identified against the code base at commit `3e62cd9eff415c249cee041c086803d5791bcfad`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

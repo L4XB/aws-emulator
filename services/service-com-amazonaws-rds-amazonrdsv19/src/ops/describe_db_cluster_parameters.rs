@@ -204,13 +204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let group = &group;
 
-        // The parameters the FAMILY publishes that the group sets no value of its own for,
-        // narrowed to the ones reported UNDER `source`: a published entry carries the source
-        // its value comes from — the engine's own build or the managed service around it
+        // The parameters the FAMILY publishes that the group OVERRIDES no value of, narrowed
+        // to the ones reported UNDER `source`: a published entry carries the source its value
+        // comes from — the engine's own build or the managed service around it
         // (`crate::state::published_parameter_source`) — so the source a request selects by
         // and the source a row reports are one answer, and the sources partition the group's
-        // list. A parameter the GROUP sets reports under the caller's source instead, so it is
-        // no part of either half
+        // list. A parameter whose stored setting overrides the published value reports under
+        // the caller's source instead, so it is no part of either half; a setting that repeats
+        // the published value overrides nothing and stays here
         // (`crate::state::DbClusterParameterGroupRecord::parameter_is_the_callers`).
         let published_under = |source: &str| -> Vec<(String, Parameter)> {
             group
@@ -221,7 +222,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect()
         };
         // Which source the caller asked for decides what is reported: the group's own
-        // parameters (`user`, the ones the group carries a setting a caller applied for), the
+        // parameters (`user`, the ones whose stored setting overrides the value the family
+        // publishes for them), the
         // family's published defaults the engine settles (`engine-default`) or the ones the
         // service supplies (`system`) — or, where the caller names no source, EVERY parameter
         // of the group at once, which is the detailed parameter list this operation reports

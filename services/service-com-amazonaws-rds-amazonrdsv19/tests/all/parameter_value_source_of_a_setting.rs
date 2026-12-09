@@ -6,11 +6,12 @@
 //! The rule: a parameter group is a DELTA over the values its family publishes — it holds what a
 //! caller APPLIED to it, and only resetting a parameter takes that entry away — so
 //! `Parameter$Source`, "the source of the parameter value", is the caller's (`user`) for every
-//! parameter the group carries a setting for, under the value the caller submitted, and the
-//! source the family's published value comes from for every parameter it carries none for. How
-//! the submitted value COMPARES with the published one decides nothing: a caller that writes the
-//! value its family already publishes has still applied a value of its own, and the parameter
-//! reports under the caller's source until a reset removes the setting.
+//! parameter the group OVERRIDES the published value of, under the value the caller submitted,
+//! and the source the family's published value comes from for every other parameter of the
+//! group's list. A setting that writes the very value the family already publishes is no such
+//! delta: the value in force is still the published one, so the parameter keeps reporting under
+//! the published source, and the caller-scoped report carries nothing for it — exactly as it
+//! carried nothing before that setting was applied.
 //!
 //! The rows span what the rule generalises over: both levels (a DB parameter group and a DB
 //! cluster parameter group), four engine vocabularies, the published-domain forms a value can
@@ -269,11 +270,11 @@ pub(crate) async fn one_row(
     rows.into_iter().next()
 }
 
-/// Every value a caller sets is the CALLER's own — including one that repeats the value the
-/// parameter's family publishes — while a parameter no caller has set reports under the source
-/// its published value comes from.
+/// Every value a caller sets that OVERRIDES the published one is the CALLER's own, while a
+/// parameter no caller has set — and one set to the very value its family publishes — reports
+/// under the source its published value comes from.
 #[tokio::test]
-async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
+async fn a_set_value_is_the_callers_where_it_overrides_the_published_value() {
     let router = emulator();
 
     for (index, (case, level, family, name, own)) in ROWS.into_iter().enumerate() {
@@ -339,21 +340,21 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
              {published_source:?}, got {whole:?}"
         );
 
-        // 2. The caller writes the value the family already publishes. The group now carries a
-        //    setting a caller applied, so the parameter is the CALLER's: the caller-scoped
-        //    report carries it at that value, the whole report carries it once under the
-        //    caller's source, and the published half carries it no more — the sources partition
-        //    the group's parameters.
+        // 2. The caller writes the value the family already publishes. The group carries the
+        //    setting, but it overrides nothing — the value in force is still the published one —
+        //    so the parameter keeps reporting under the published source and the caller-scoped
+        //    report carries nothing for it.
         for (step, value) in [
             ("the published value", value_published),
-            // 3. A value of the caller's own: the same rule, at a value that differs from the
-            //    published one.
+            // 3. A value of the caller's own: now the group DOES override the published value,
+            //    so the parameter is the caller's, at the value submitted.
             ("a value of the caller's own", own),
-            // 4. And the published value again: how the submitted value compares with the
-            //    published one decides nothing, so the parameter stays the caller's.
+            // 4. And the published value again: the setting is back to overriding nothing, so
+            //    the parameter reports under the published source once more.
             ("the published value again", value_published),
         ] {
             let case = format!("{case}, writing {step}");
+            let overrides = value != value_published;
             write(&router, level, &case, &group, name, value).await;
             let own_half = one_row(
                 &router,
@@ -368,12 +369,12 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
                 own_half
                     .as_ref()
                     .map(|row| (row.value.clone(), row.source.clone())),
-                Some((
+                overrides.then(|| (
                     Some(value.to_string()),
                     Some(PARAMETER_SOURCE_USER.to_string())
                 )),
-                "case {case:?}: a value the caller applied is reported as the caller's, got \
-                 {own_half:?}"
+                "case {case:?}: the caller's half carries the parameter only where the setting \
+                 overrides the published value, got {own_half:?}"
             );
             let whole = one_row(&router, level, &case, &group, name, None).await;
             assert_eq!(
@@ -382,17 +383,26 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
                     .map(|row| (row.value.clone(), row.source.clone())),
                 Some((
                     Some(value.to_string()),
-                    Some(PARAMETER_SOURCE_USER.to_string())
+                    Some(
+                        if overrides {
+                            PARAMETER_SOURCE_USER
+                        } else {
+                            published_source
+                        }
+                        .to_string()
+                    )
                 )),
-                "case {case:?}: the whole report carries the caller's value under the caller's \
-                 source, got {whole:?}"
+                "case {case:?}: the whole report carries the value in force under the source it \
+                 comes from, got {whole:?}"
             );
             let published_half =
                 one_row(&router, level, &case, &group, name, Some(published_source)).await;
-            assert!(
+            assert_eq!(
                 published_half.is_none(),
-                "case {case:?}: a parameter the group sets is reported under the caller's source \
-                 and not under {published_source:?}, got {published_half:?}"
+                overrides,
+                "case {case:?}: the sources partition the group's parameters, so {published_source:?} \
+                 carries the parameter exactly where the caller's half does not, got \
+                 {published_half:?}"
             );
         }
     }

@@ -286,20 +286,61 @@ pub struct ParameterSetting {
     pub set_at: ::aws_smithy_types::DateTime,
 }
 
-/// Whether a group SETS the parameter `name` at all, which is what makes the value in force for
-/// it the CALLER's own.
+/// Whether a group OVERRIDES the parameter `name`: whether it carries a setting for it whose
+/// value is not the one that parameter's PUBLISHED record already carries.
 ///
-/// `Parameter$Source` is "the source of the parameter value", and a parameter group is a DELTA
-/// over the values its family publishes: the group holds what a caller APPLIED to it, and only
-/// resetting a parameter takes that entry away
-/// (`crate::ops::reset_db_parameter_group`), after which the parameter reports under the source
-/// its PUBLISHED value comes from again. So the source of a parameter is decided by WHETHER the
-/// group carries a setting for it, and never by how that setting's value compares with the
-/// published one: a caller that writes the value its family already publishes has still applied
-/// a value of its own, and a report narrowed to the caller's source carries that parameter under
-/// the value the caller submitted until a reset removes it.
-fn group_sets_parameter(parameters: &BTreeMap<String, ParameterSetting>, name: &str) -> bool {
-    parameters.contains_key(name)
+/// `Parameter$Source` is "the source of the parameter value", so what decides it is where the
+/// value IN FORCE comes from. A parameter group is a DELTA over the values its family
+/// publishes: the group holds what a caller applied to it, and resetting a parameter takes
+/// that entry away (`crate::ops::reset_db_parameter_group`), after which the parameter reports
+/// under the source its published value comes from again. A setting that writes the very value
+/// the family already publishes is no such delta — the value in force is still the published
+/// one, and still comes from the source that published it — so the parameter keeps reporting
+/// under that source, exactly as it did before the setting was applied, and a report narrowed
+/// to the caller's source carries nothing for it. Every OTHER setting is the caller's, under
+/// the value the caller submitted, until a reset removes it.
+///
+/// `published_value` answers the value the report's own PUBLISHED half carries for the
+/// parameter, where that half carries it at all: the two halves PARTITION the group's list, so
+/// the comparison is against the very row the parameter would fall back to and never against a
+/// catalogue that report does not serve — a parameter the published half carries no row for
+/// (one the family's own release does not carry, one the group's level publishes nothing about,
+/// or one whose published record states no value, which the engine autosizes at startup) has no
+/// published value a setting could be identical to, so any setting for it is the caller's. It
+/// is answered LAZILY, because a parameter the group carries no setting for is no override
+/// whatever the published half says, and that is the common case this is asked in.
+///
+/// The values are compared as the wire carries them, byte for byte: a value spelled otherwise
+/// than the published one is a value of the caller's own, since that is the value a report
+/// would then carry.
+fn group_overrides_parameter(
+    parameters: &BTreeMap<String, ParameterSetting>,
+    name: &str,
+    published_value: impl FnOnce() -> Option<&'static str>,
+) -> bool {
+    let Some(setting) = parameters.get(name) else {
+        return false;
+    };
+    published_value() != Some(setting.value.as_str())
+}
+
+/// The value the published half of a group's own report carries for `name`, out of `catalog`:
+/// the entry of that name the family's release carries ([`family_carries_parameter`]), resolved
+/// for the family ([`published_spec_for_family`]), where it states a value at all
+/// ([`published_default`]).
+///
+/// This is the one reading [`group_overrides_parameter`] compares a setting against, so the row
+/// a parameter falls back to and the value that decides whether there is anything to fall back
+/// to are the same answer.
+fn published_value_in(
+    family: &str,
+    catalog: Option<&'static [ClusterParameterSpec]>,
+    name: &str,
+) -> Option<&'static str> {
+    let spec =
+        spec_in_catalog(catalog, name).filter(|spec| family_carries_parameter(family, spec))?;
+    let value = published_spec_for_family(family, spec).default_value;
+    (!value.is_empty()).then_some(value)
 }
 
 /// A persisted cluster parameter group.
@@ -357,9 +398,19 @@ impl DbClusterParameterGroupRecord {
     }
 
     /// Whether the value in force for `name` on this group is the CALLER's own: whether the
-    /// group carries a setting a caller applied for it at all ([`group_sets_parameter`]).
+    /// group overrides the value its family publishes for the parameter
+    /// ([`group_overrides_parameter`]), out of the CLUSTER-level catalogue this group's own
+    /// report publishes ([`Self::published_defaults`]).
     pub fn parameter_is_the_callers(&self, name: &str) -> bool {
-        group_sets_parameter(&self.parameters, name)
+        group_overrides_parameter(&self.parameters, name, || {
+            published_value_in(
+                &self.family,
+                crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_catalog(
+                    &self.family,
+                ),
+                name,
+            )
+        })
     }
 
     /// The parameters whose value is the caller's, in name order
@@ -492,11 +543,12 @@ pub struct DbParameterGroupRecord {
     pub tags: Vec<Tag>,
     /// The parameters a caller has set on the group, by `ParameterName`, exactly as the
     /// cluster-level groups above carry theirs: `ModifyDBParameterGroup` writes them and
-    /// `DescribeDBParameters` reports every one of them with `Source` [`PARAMETER_SOURCE_USER`],
-    /// under the value the caller submitted, until a reset takes the entry away
-    /// ([`Self::parameter_is_the_callers`]). A freshly created group carries NONE —
-    /// the engine's own defaults belong to the FAMILY, which publishes them
-    /// ([`published_db_parameters`]), and are not materialised into a group.
+    /// `DescribeDBParameters` reports each one under the value the caller submitted — with
+    /// `Source` [`PARAMETER_SOURCE_USER`] where that value overrides the one the family
+    /// publishes, and under the published source where it repeats it
+    /// ([`Self::parameter_is_the_callers`]) — until a reset takes the entry away. A freshly
+    /// created group carries NONE — the engine's own defaults belong to the FAMILY, which
+    /// publishes them ([`published_db_parameters`]), and are not materialised into a group.
     pub parameters: BTreeMap<String, ParameterSetting>,
 }
 
@@ -520,9 +572,12 @@ impl DbParameterGroupRecord {
     /// Whether the value in force for `name` on this group is the CALLER's own — the
     /// instance-level counterpart of
     /// [`DbClusterParameterGroupRecord::parameter_is_the_callers`], read by the same rule
-    /// ([`group_sets_parameter`]).
+    /// ([`group_overrides_parameter`]) over the instance-level catalogue this group's own report
+    /// publishes (the published half of `crate::ops::describe_db_parameters`).
     pub fn parameter_is_the_callers(&self, name: &str) -> bool {
-        group_sets_parameter(&self.parameters, name)
+        group_overrides_parameter(&self.parameters, name, || {
+            published_value_in(&self.family, published_db_parameters(&self.family), name)
+        })
     }
 
     /// The parameters whose value is the caller's, in name order

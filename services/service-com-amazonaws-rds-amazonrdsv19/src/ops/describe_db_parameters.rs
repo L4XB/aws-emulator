@@ -12,9 +12,11 @@
 //! default where the group sets none.
 //!
 //! A parameter has ONE source in a group's report — the source of the value in force — so the
-//! sources PARTITION the group's parameters: a parameter the group carries a setting for reports
-//! under the caller's source, and every other published parameter under the source its published
-//! value comes from (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
+//! sources PARTITION the group's parameters: a parameter whose stored setting OVERRIDES the value
+//! its family publishes reports under the caller's source, and every other published parameter —
+//! including one whose setting repeats the published value, which changes nothing — under the
+//! source its published value comes from
+//! (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
 //!
 //! ## Shape of an operation
 //!
@@ -220,8 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT,
                 ),
                 // The group's own parameters: the ones whose value is the CALLER's, which
-                // are the ones the group carries a setting for whatever that setting's value
-                // is (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
+                // are the ones whose stored setting overrides the value the family publishes
+                // for them (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`);
+                // a setting that repeats the published value leaves the value in force the
+                // published one, so it is reported in the published half instead.
                 crate::state::ParameterSourceFilter::Customer => group
                     .caller_set_parameters()
                     .into_iter()
@@ -315,10 +319,11 @@ fn published_defaults(
 /// parameters for a specific source" and the source a parameter is reported under is the one
 /// its value comes from (`crate::state::published_parameter_source`).
 ///
-/// A parameter the GROUP carries a setting for is reported under the caller's source instead
-/// (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`), so it is no part of this
-/// half: the sources partition the group's parameters, and a parameter reported under two of
-/// them would be reported twice.
+/// A parameter whose stored setting OVERRIDES the published value is reported under the
+/// caller's source instead (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`),
+/// so it is no part of this half: the sources partition the group's parameters, and a parameter
+/// reported under two of them would be reported twice. A setting that repeats the published
+/// value overrides nothing, so its parameter stays in this half, at that value.
 fn published_defaults_sourced(
     group: &crate::state::DbParameterGroupRecord,
     source: &str,

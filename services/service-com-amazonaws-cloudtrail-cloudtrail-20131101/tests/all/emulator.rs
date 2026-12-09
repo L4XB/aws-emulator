@@ -566,6 +566,48 @@ pub fn cloudtrail_bucket_policy(bucket: &str) -> String {
     .to_string()
 }
 
+/// The NARROW form of the policy above: the object write granted over the ACCOUNT's own
+/// log-file area — `arn:aws:s3:::<bucket>/[<key-prefix>/]AWSLogs/<account-id>/*` — rather than
+/// over the whole bucket, which is the resource CloudTrail's documentation states for a trail's
+/// destination, behind the trail's own key prefix where it carries one.
+///
+/// It is the policy a client that followed that documentation attaches, so a delivery that
+/// landed outside the area the destination policy was judged over fails a suite using it. The
+/// whole-bucket form above stays for the suites that point several trails at one bucket.
+pub fn cloudtrail_log_area_bucket_policy(bucket: &str, key_prefix: Option<&str>) -> String {
+    let prefix = key_prefix
+        .map(|prefix| prefix.trim_matches('/'))
+        .filter(|prefix| !prefix.is_empty())
+        .map(|prefix| format!("{prefix}/"))
+        .unwrap_or_default();
+    serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AWSCloudTrailAclCheck",
+                "Effect": "Allow",
+                "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                "Action": "s3:GetBucketAcl",
+                "Resource": format!("arn:aws:s3:::{bucket}"),
+            },
+            {
+                "Sid": "AWSCloudTrailWrite",
+                "Effect": "Allow",
+                "Principal": {"Service": "cloudtrail.amazonaws.com"},
+                "Action": "s3:PutObject",
+                "Resource": format!(
+                    "arn:aws:s3:::{bucket}/{prefix}AWSLogs/{}/*",
+                    ::engine::emulator_account_id()
+                ),
+                "Condition": {
+                    "StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control"},
+                },
+            },
+        ],
+    })
+    .to_string()
+}
+
 /// The access policy a client attaches so CloudTrail may publish a trail's log-file
 /// notifications to the topic `topic_arn`.
 pub fn cloudtrail_topic_policy(topic_arn: &str) -> String {

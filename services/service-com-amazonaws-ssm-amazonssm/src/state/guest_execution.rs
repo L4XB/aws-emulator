@@ -491,6 +491,10 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     // the machine's network carries — read here, off two other services' stores and this
     // request's own context, for the reason everything else here is.
     let machine = machine_access(engine, ctx, instance_id, now);
+    // The catalog of the guest's own programs, which a program the interpreter runs starts a
+    // CHILD out of ([`super::guest_python::MachinePrograms`]): the interpreter is one of those
+    // programs, so the catalog is declared to it once the whole of it has been assembled below.
+    let machine_programs = ::std::sync::Arc::new(super::guest_python::MachinePrograms::default());
     let interpreter = Some(super::guest_python::interpreter_programs(
         programs,
         machine
@@ -500,6 +504,7 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
         // filesystem the machine MOUNTED is served to the program out of that filesystem
         // itself rather than out of a copy of the machine's storage.
         exports,
+        &machine_programs,
     ));
     let command_line = machine.as_ref().and_then(|machine| {
         super::guest_aws_cli::aws_cli_programs(
@@ -509,11 +514,22 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
             machine.egress.clone(),
         )
     });
-    GuestDelivery {
-        supplied: [resolver, packages, s3_files, nfs, interpreter, command_line]
+    // The one catalog every session of this delivery is given: the guest's shell, and the child
+    // a program of that guest starts. It is held as one, so a program reached through either is
+    // the same program answering out of the same state.
+    let supplied: Option<::std::sync::Arc<dyn ::service_common::posix_shell_session::EnvironmentPrograms>> =
+        [resolver, packages, s3_files, nfs, interpreter, command_line]
             .into_iter()
             .flatten()
-            .reduce(::service_common::posix_shell_session::layered),
+            .reduce(::service_common::posix_shell_session::layered)
+            .map(::std::sync::Arc::from);
+    if let Some(catalog) = supplied.as_ref() {
+        machine_programs.installed_in(catalog);
+    }
+    GuestDelivery {
+        supplied: supplied
+            .as_ref()
+            .map(::service_common::posix_shell_session::shared),
         identity: ec2_store::GuestIdentity {
             iam_role_name: ec2_store::instance_profile_role_name(engine, instance_id),
             iam_role_credentials: ec2_store::instance_role_credentials(

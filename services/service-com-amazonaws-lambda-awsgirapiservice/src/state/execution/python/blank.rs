@@ -61,7 +61,9 @@ impl Blank {
         // No seam, no durable execution and no mount: an environment no invocation has
         // adopted is serving none, so there is no caller whose identity a call could be made
         // as, no execution to checkpoint on and no file system of a function's to attach.
-        let session = Session::new(&capture, &bounds, None, None, &[]);
+        // Nor a catalog of programs: the environments adopted here are managed runtimes', whose
+        // programs are the sandbox's own alone.
+        let session = Session::new(&capture, &bounds, None, None, &[], None);
         // What is in flight from here until the environment stands is this emulator's own
         // work and none of any function's, so it is bounded by the span that work is allowed
         // and by no span of a run's.

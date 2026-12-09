@@ -535,14 +535,21 @@ impl ContainerAwsCli {
                 .map(|()| String::new()),
         };
         match answered {
-            Ok(document) => CliOutcome {
-                status: TRANSFER_SUCCEEDED,
-                output: if document.is_empty() {
-                    String::new()
-                } else {
-                    format!("{document}\n")
+            // The document the call answered, printed as the line asked for it: filtered through
+            // the selection it named and written in the format it named
+            // ([`::service_common::aws_s3_cli::printed_api_answer`]), which is how a program
+            // takes ONE member of an object's metadata as a word of its own.
+            Ok(document) => match cli::printed_api_answer(&document, call) {
+                Ok(printed) => CliOutcome {
+                    status: TRANSFER_SUCCEEDED,
+                    output: if printed.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{printed}\n")
+                    },
+                    errors: String::new(),
                 },
-                errors: String::new(),
+                Err(detail) => Self::diagnosed(API_COMMAND_ERROR, &detail),
             },
             Err(detail) => Self::diagnosed(API_SERVICE_ERROR, &detail),
         }

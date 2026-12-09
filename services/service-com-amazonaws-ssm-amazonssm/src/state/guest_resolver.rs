@@ -135,6 +135,12 @@ impl EnvironmentPrograms for ResolverPrograms {
             _ => None,
         }
     }
+
+    /// The two clients, which is what a caller asking whether the guest HAS one is answered —
+    /// a program of the guest starting one as a child is resolved by this before anything runs.
+    fn provides(&self, name: &str) -> bool {
+        matches!(name, QUERY_CLIENT | LOOKUP_CLIENT)
+    }
 }
 
 impl ResolverPrograms {

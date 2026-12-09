@@ -82,9 +82,10 @@ use ::std::time::Duration;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2_store;
 use ::service_common::aws_cli_options as cli_options;
 use ::service_common::aws_s3_cli::{
-    self as cli, ApiOperation, Location, ObjectAddress, Requested, API_COMMAND_ERROR,
+    self as cli, ApiCall, ApiOperation, Location, ObjectAddress, Requested, API_COMMAND_ERROR,
     API_SERVICE_ERROR, CLI_PROGRAM, NO_CREDENTIAL_LOCATED, TRANSFER_FAILED, TRANSFER_SUCCEEDED,
 };
+use ::service_common::aws_sqs_cli as sqs_cli;
 use ::service_common::aws_ssm_cli as ssm_cli;
 use ::service_common::aws_sts_cli as sts_cli;
 use ::service_common::posix_shell_session::{
@@ -104,10 +105,15 @@ use ::service_common::vpc_endpoint_calls::CallEgress;
 /// the CLI reports a transfer it could not make.
 pub const MAX_TRANSFERRED_BYTES: usize = ec2_store::MAX_GUEST_FILE_BYTES;
 
-/// The wall clock ONE command's calls may spend.
+/// The wall clock ONE command's calls may spend, BESIDE whatever wait the command itself asked
+/// the service for.
 ///
 /// CHOSEN: the call is in-process, so a command whose call cannot be answered reports that bound
-/// rather than being left outstanding for the rest of the script's run.
+/// rather than being left outstanding for the rest of the script's run. A command that ASKED to
+/// wait is given that wait on top of it ([`Self::performed_queue_command`]): "the duration (in
+/// seconds) for which the call waits for a message to arrive in the queue before returning"
+/// (`ReceiveMessage$WaitTimeSeconds`) is a duration the caller named, so a long poll it asked
+/// for must not be cut short by this emulator's own ceiling on a call that waits for nothing.
 pub const CALL_BUDGET: Duration = Duration::from_secs(5);
 
 /// The provider name the credential a call is signed with carries: it names this emulator rather
@@ -117,7 +123,6 @@ const GUEST_CREDENTIAL_SOURCE: &str = "aws-ec2-instance-profile";
 /// The service token the calls of this program address, which is the namespace a control on the
 /// machine's network decides them under.
 const S3_SERVICE: &str = "s3";
-
 /// The same for the token service, whose identity report this program also performs
 /// ([`Self::performed_identity_report`]).
 const STS_SERVICE: &str = "sts";
@@ -125,6 +130,10 @@ const STS_SERVICE: &str = "sts";
 /// The same for Systems Manager, whose parameter reads this program also performs
 /// ([`Self::performed_parameter_read`]).
 const SSM_SERVICE: &str = "ssm";
+
+/// The same for Amazon SQS, whose queue commands this program also performs
+/// ([`Self::performed_queue_command`]).
+const SQS_SERVICE: &str = "sqs";
 
 /// What the identity report's call SAYS, as the decision on the machine's network reads a
 /// request: the operation "models no input members", so the request addresses no member at all.
@@ -244,14 +253,27 @@ impl EnvironmentPrograms for GuestAwsCli {
         if let Some(call) = ssm_cli::requested_get_parameters(invocation.arguments) {
             return Some(self.performed_parameters_read(&call, &region));
         }
+        // ... and the QUEUE work a worker shipped to this machine performs: taking a message off
+        // a queue, giving it back, deleting it, sending one.
+        if let Some(command) = sqs_cli::requested_queue_command(invocation.arguments) {
+            return Some(self.performed_queue_command(&command, &region));
+        }
         if let Some(call) = cli::requested_api(invocation.arguments) {
-            return Some(self.performed_api(&call.operation, &region, files));
+            return Some(self.performed_api(&call, &region, files));
         }
         // Every other invocation of this program — another command group, another command of
         // these groups, a form they do not take — is one this guest performs nothing of, which
         // the session reports as a command it could not run.
         let requested = cli::requested(invocation.arguments)?;
         Some(self.performed_transfer(&requested, &region, invocation.standard_input, files))
+    }
+
+    /// The CLI itself, under the name or the path it is installed at: a program the machine's
+    /// image ships, which is what a caller asking whether the guest HAS it is answered — a
+    /// program of the guest starting it as a child is resolved by this before any call is made.
+    /// WHICH invocations of it this guest performs is still [`Self::run_invocation`]'s.
+    fn provides(&self, name: &str) -> bool {
+        name.rsplit('/').next().unwrap_or(name) == CLI_PROGRAM
     }
 }
 
@@ -357,15 +379,65 @@ impl GuestAwsCli {
             .map_err(|detail| failed(cli_options::COMMAND_ERROR, &detail))
     }
 
+    /// Perform one QUEUE command (`aws sqs …`) and answer what the CLI reports for it: the
+    /// response document on standard output — nothing at all for a call that answers no member,
+    /// which is what a receive that found no message and a delete answer — or the service's own
+    /// refusal on standard error with the status a refusal gives the command.
+    ///
+    /// The call goes through that service's own front door, signed as the session of the role the
+    /// instance profile carries, so the message a worker takes is the message that queue no
+    /// longer hands anybody else, its visibility timeout really runs, a message it does not
+    /// delete really comes back, and a role that may not read the queue is refused by the service
+    /// rather than answered a message.
+    fn performed_queue_command(
+        &self,
+        command: &sqs_cli::QueueCommand,
+        default_region: &str,
+    ) -> ProgramStreams {
+        let region = command.region.as_deref().unwrap_or(default_region);
+        // What the request SAYS, as the decision on the machine's own network reads one: the
+        // member that names the queue it addresses.
+        let body = match &command.call {
+            sqs_cli::QueueCall::SendMessage { queue_url, .. }
+            | sqs_cli::QueueCall::ReceiveMessage { queue_url, .. }
+            | sqs_cli::QueueCall::DeleteMessage { queue_url, .. }
+            | sqs_cli::QueueCall::ChangeMessageVisibility { queue_url, .. }
+            | sqs_cli::QueueCall::GetQueueAttributes { queue_url, .. } => {
+                ::serde_json::json!({ "QueueUrl": queue_url })
+            }
+            sqs_cli::QueueCall::GetQueueUrl { queue_name, .. } => {
+                ::serde_json::json!({ "QueueName": queue_name })
+            }
+        }
+        .to_string();
+        if let Err(detail) =
+            self.admits_call(SQS_SERVICE, command.call.operation(), region, &body)
+        {
+            return failed(cli_options::COMMAND_SERVICE_ERROR, &detail);
+        }
+        let client = match self.queue_client(region) {
+            Ok(client) => client,
+            Err(detail) => return failed(cli_options::COMMAND_ERROR, &detail),
+        };
+        // The wait a receive asks the service for, held to what a command of a GUEST may wait
+        // ([`MAX_GUEST_POLL`]), and the budget of the call set against the wait it really makes:
+        // the poll then ANSWERS — with the message, or with the nothing a queue that stayed
+        // empty hands over — instead of being cut off part way through a wait it asked for.
+        let command = polled_within(command);
+        let budget = CALL_BUDGET.saturating_add(waited_for(&command.call));
+        reported(self.made_within(budget, sqs_cli::performed(&client, &command)))
+    }
+
     /// Perform one LOW-LEVEL call (`aws s3api …`) and answer what the CLI reports for it: the
     /// response document on standard output, or the refusal on standard error with the status a
     /// refusal gives the command ([`API_SERVICE_ERROR`]).
     fn performed_api(
         &self,
-        operation: &ApiOperation,
+        call: &ApiCall,
         region: &str,
         files: &mut dyn ProgramFiles,
     ) -> ProgramStreams {
+        let operation = &call.operation;
         let answered = match operation {
             ApiOperation::PutObject {
                 target,
@@ -430,10 +502,18 @@ impl GuestAwsCli {
                 }),
         };
         match answered {
-            Ok(document) => ProgramStreams {
-                status: TRANSFER_SUCCEEDED,
-                output: lines(&document),
-                errors: Vec::new(),
+            // The document the call answered, printed as the line asked for it: filtered through
+            // the selection it named and written in the format it named
+            // ([`::service_common::aws_s3_cli::printed_api_answer`]), which is how a program
+            // takes ONE member of an object's metadata as a word of its own. A selection the CLI
+            // could not make is its own failure rather than an answer the line did not ask for.
+            Ok(document) => match cli::printed_api_answer(&document, call) {
+                Ok(printed) => ProgramStreams {
+                    status: TRANSFER_SUCCEEDED,
+                    output: lines(&printed),
+                    errors: Vec::new(),
+                },
+                Err(detail) => failed(API_COMMAND_ERROR, &detail),
             },
             Err(detail) => failed(API_SERVICE_ERROR, &detail),
         }
@@ -658,11 +738,20 @@ impl GuestAwsCli {
     where
         F: ::std::future::Future<Output = Result<T, String>>,
     {
+        self.made_within(CALL_BUDGET, call)
+    }
+
+    /// [`Self::made`] inside `budget`, for a command that asked the service to WAIT: the budget
+    /// such a call is given is its own wait and this program's ceiling beside it.
+    fn made_within<T, F>(&self, budget: Duration, call: F) -> Result<T, String>
+    where
+        F: ::std::future::Future<Output = Result<T, String>>,
+    {
         self.runtime.block_on(async move {
-            match ::tokio::time::timeout(CALL_BUDGET, call).await {
+            match ::tokio::time::timeout(budget, call).await {
                 Ok(answered) => answered,
                 Err(_elapsed) => Err(format!(
-                    "The command was stopped because its calls ran past the {CALL_BUDGET:?} this \
+                    "The command was stopped because its calls ran past the {budget:?} this \
                      emulator gives them."
                 )),
             }
@@ -771,6 +860,25 @@ impl GuestAwsCli {
         ))
     }
 
+    /// The queue client this command's call is made with, addressed to `region`: the same
+    /// in-process transport and the same credential as this module's object calls
+    /// ([`Self::client`]), through this workspace's one construction of that hop
+    /// ([`::service_common::sqs_client`]).
+    fn queue_client(&self, region: &str) -> Result<::aws_sdk_sqs::Client, String> {
+        let (access_key_id, secret_access_key, session_token) = self.signing_as()?;
+        Ok(::service_common::sqs_client::sqs_client_signed_as(
+            &self.callback,
+            region,
+            ::aws_sdk_sqs::config::Credentials::new(
+                access_key_id,
+                secret_access_key,
+                Some(session_token),
+                None,
+                GUEST_CREDENTIAL_SOURCE,
+            ),
+        ))
+    }
+
     /// The three values every client above signs with, and `Err` where the machine holds no
     /// credential at all: the CLI makes no call it has none for and reports
     /// [`NO_CREDENTIAL_LOCATED`], which is the failure of the call.
@@ -827,4 +935,46 @@ fn lines(written: &str) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// How long the call `call` asked the SERVICE to wait before answering, which is a duration the
+/// command line named and not one this emulator chose: "the duration (in seconds) for which the
+/// call waits for a message to arrive in the queue before returning"
+/// (`ReceiveMessage$WaitTimeSeconds`). Nothing for every other call, which waits for nothing.
+fn waited_for(call: &sqs_cli::QueueCall) -> Duration {
+    match call {
+        sqs_cli::QueueCall::ReceiveMessage {
+            wait_time_seconds, ..
+        } => Duration::from_secs(u64::try_from(wait_time_seconds.unwrap_or(0)).unwrap_or(0)),
+        _ => Duration::ZERO,
+    }
+}
+
+/// How long ONE poll of a GUEST's command really waits for a message.
+///
+/// EMULATOR ceiling, not an AWS one: "the duration (in seconds) for which the call waits for a
+/// message to arrive in the queue before returning" is up to twenty seconds
+/// (`ReceiveMessage$WaitTimeSeconds`), and a guest's command runs INSIDE the call that performs
+/// it — so a poll waited out in full would hold that call, and the client's own call, for as
+/// long as the queue stayed empty. The poll still ANSWERS what the queue holds: a message that
+/// is there is handed over at once (`…sqs…`'s arrival signal ends the wait on the instant a
+/// send raises it), and an empty queue answers the nothing it would answer at the end of the
+/// wait — which is what a worker written as a poll loop asks again for.
+const MAX_GUEST_POLL: Duration = Duration::from_secs(10);
+
+/// `command` with the wait a receive asks the service for held to [`MAX_GUEST_POLL`]; every
+/// other command is asked for exactly as the line wrote it.
+fn polled_within(command: &sqs_cli::QueueCommand) -> sqs_cli::QueueCommand {
+    let mut held = command.clone();
+    if let sqs_cli::QueueCall::ReceiveMessage {
+        wait_time_seconds, ..
+    } = &mut held.call
+    {
+        let asked = wait_time_seconds.unwrap_or(0);
+        let ceiling = i32::try_from(MAX_GUEST_POLL.as_secs()).unwrap_or(i32::MAX);
+        if asked > ceiling {
+            *wait_time_seconds = Some(ceiling);
+        }
+    }
+    held
 }

@@ -126,6 +126,8 @@ pub use super::run_clock::Clock;
 
 // Where a run of a DURABLE function reports the steps it took, so the execution it is the
 // run of carries them in its history ([`super::super::durable_steps`]).
+use ::service_common::posix_shell_session::EnvironmentPrograms;
+
 use super::super::durable_steps::DurableStepJournal;
 use super::aws_api::{AwsAccess, CallerIdentity, Refusal, MAX_CALLS_PER_RUN};
 use super::outcome::{captured, Capture};
@@ -460,7 +462,7 @@ pub fn run(request: &Run<'_>) -> Finished {
 pub fn snapshot(request: &Run<'_>) -> Finished {
     let clock = Clock::host();
     let started = Instant::now();
-    let mut finished = match Prepared::start(request, &clock, LAMBDA_STORAGE_ROOT) {
+    let mut finished = match Prepared::start(request, &clock, LAMBDA_STORAGE_ROOT, None) {
         Ok(prepared) => prepared.snapshot_once(request),
         Err(finished) => *finished,
     };
@@ -502,10 +504,29 @@ pub const LAMBDA_STORAGE_ROOT: &str = "/tmp";
 /// holds, not a path of this host.
 #[must_use]
 pub fn run_against_rooted(request: &Run<'_>, clock: &Clock, storage_root: &str) -> Finished {
+    run_against_rooted_in(request, clock, storage_root, None)
+}
+
+/// [`run_against_rooted`] for a run whose execution environment PROVIDES PROGRAMS of its own:
+/// the programs the owner of a MACHINE installed in its guest, which a program this run starts
+/// as a child resolves and performs exactly as the guest's own shell does
+/// ([`super::guest_child_process::answered_in`]).
+///
+/// Every caller running a FUNCTION passes `None` ([`run_against_rooted`] is that call): a managed
+/// runtime's environment has the sandbox's own utilities and the executables of its layers, and
+/// nothing else is installed in it. A caller running the program of a MACHINE hands over that
+/// machine's catalog, so a program of the guest is one program whichever form reached it.
+#[must_use]
+pub fn run_against_rooted_in(
+    request: &Run<'_>,
+    clock: &Clock,
+    storage_root: &str,
+    programs: Option<&Arc<dyn EnvironmentPrograms>>,
+) -> Finished {
     // The run's own DURATION is this host's own elapsed time whatever clock bounds the run:
     // what it reports is how long the caller waited, which is not a bound.
     let started = Instant::now();
-    let mut finished = match Prepared::start(request, clock, storage_root) {
+    let mut finished = match Prepared::start(request, clock, storage_root, programs) {
         Ok(prepared) => prepared.serve_once(request, clock),
         Err(finished) => *finished,
     };
@@ -584,6 +605,7 @@ impl Prepared {
         request: &Run<'_>,
         clock: &Clock,
         storage_root: &str,
+        programs: Option<&Arc<dyn EnvironmentPrograms>>,
     ) -> Result<Self, Box<Finished>> {
         let capture = Arc::new(Mutex::new(Capture::new(request.budget.log_bytes)));
         let bounds = Arc::new(Bounds::new(&request.budget, clock.clone()));
@@ -593,6 +615,7 @@ impl Prepared {
             request.aws,
             request.durable,
             request.file_systems,
+            programs,
         );
         let input = match runtime_input(request, &session, storage_root) {
             Ok(input) => input,
@@ -956,6 +979,15 @@ pub(super) struct Session {
     /// environment is prepared for its function ([`runtime_input`]), and stand until it is
     /// torn down.
     mounts: Mutex<Arc<MountedFiles>>,
+    /// The PROGRAMS the environment this run's guest is in provides, beyond the sandbox's own
+    /// utilities: the catalog the owner of a MACHINE installed in its guest, which a child this
+    /// run starts is resolved against ([`super::guest_child_process::answered_in`]).
+    ///
+    /// It belongs to the ENVIRONMENT — a machine's programs are the machine's, not one
+    /// invocation's — so it is set when the environment is built and stands until it is torn
+    /// down. `None` for every managed runtime's environment, whose programs are the sandbox's
+    /// own alone.
+    programs: Option<Arc<dyn EnvironmentPrograms>>,
 }
 
 /// The invocation an environment is serving right now.
@@ -978,6 +1010,7 @@ impl Session {
         aws: Option<&AwsAccess>,
         durable: Option<&DurableStepJournal>,
         file_systems: &[crate::state::FileSystemMount],
+        programs: Option<&Arc<dyn EnvironmentPrograms>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             serving: Mutex::new(Serving {
@@ -994,7 +1027,14 @@ impl Session {
                 file_systems,
             )),
             mounts: Mutex::new(Arc::new(MountedFiles::default())),
+            programs: programs.map(Arc::clone),
         })
+    }
+
+    /// The programs the environment provides, which a child this run starts is resolved
+    /// against — `None` for an environment that provides none of its own.
+    fn programs(&self) -> Option<&Arc<dyn EnvironmentPrograms>> {
+        self.programs.as_ref()
     }
 
     /// Bind the NEXT invocation onto this environment: its own log, its own bounds, its own
@@ -2801,7 +2841,10 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             }
             Ok(vm
                 .ctx
-                .new_str(super::guest_child_process::answered(&document))
+                .new_str(super::guest_child_process::answered_in(
+                    &document,
+                    starting.programs(),
+                ))
                 .into())
         },
     );

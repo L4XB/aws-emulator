@@ -457,7 +457,8 @@ impl ApiOperation {
     }
 }
 
-/// One `aws s3api` invocation: what it asks for, and the Region it asks it in.
+/// One `aws s3api` invocation: what it asks for, the Region it asks it in, and what the CLI
+/// does with the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiCall {
     /// The operation the command line names.
@@ -466,6 +467,11 @@ pub struct ApiCall {
     /// the one the environment holds — and `None` for a command line naming none, which is
     /// addressed to the Region its environment is in.
     pub region: Option<String>,
+    /// `--output`, the format the answer is printed in.
+    pub output: crate::aws_cli_options::OutputFormat,
+    /// `--query`, the selection of the answer that is printed, and `None` for a line naming
+    /// none — whose answer is printed whole.
+    pub query: Option<crate::aws_cli_options::ResponseQuery>,
 }
 
 /// What the command line `arguments` — the words AFTER the program name — asks of the CLI's
@@ -474,11 +480,15 @@ pub struct ApiCall {
 /// It performs the four commands of [`PERFORMED_S3API_COMMANDS`] over the parameters those
 /// commands take: `--bucket` and `--key`, which address the object, `--body` and
 /// `--content-type` on a write, the one OPERAND `get-object` takes (the file its bytes are
-/// written to), and `--region` — each in both forms the CLI takes a parameter's value in
-/// ([`parameter_of`]). Every other command of the group, every other parameter (each
-/// changes what the command does, so a line carrying one is not this invocation), a line
-/// missing the parameters its command needs, and one carrying an operand its command does not
-/// take, is answered nothing for.
+/// written to), and the options EVERY command of the CLI takes — `--region`, `--output`,
+/// `--query`, `--color` and the three switches that decide nothing about the call
+/// ([`crate::aws_cli_options::GLOBAL_PARAMETERS`]) — each in both forms the CLI takes a
+/// parameter's value in ([`parameter_of`]). A program that takes ONE member of an object's
+/// metadata as a word of its own (`SIZE=$(aws s3api head-object … --query ContentLength --output
+/// text)`) is written with those options, so a line carrying them is the invocation it writes.
+/// Every other command of the group, every other parameter (each changes what the command does,
+/// so a line carrying one is not this invocation), a line missing the parameters its command
+/// needs, and one carrying an operand its command does not take, is answered nothing for.
 #[must_use]
 pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
     let mut words = arguments.iter().map(String::as_str);
@@ -490,10 +500,18 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
         return None;
     }
     let (mut bucket, mut key, mut body, mut content_type, mut region) = (None, None, None, None, None);
+    // The options every command takes that decide how the ANSWER is printed rather than what
+    // the call is, read by the one reading of them this workspace has
+    // ([`crate::aws_cli_options`]).
+    let (mut output, mut query, mut color) = (None, None, None);
     let mut operands: Vec<String> = Vec::new();
     while let Some(word) = words.next() {
         if !word.starts_with("--") {
             operands.push(word.to_string());
+            continue;
+        }
+        // A switch of the CLI's own takes no value at all, so nothing after it is read as one.
+        if crate::aws_cli_options::GLOBAL_SWITCHES.contains(&word.trim_start_matches('-')) {
             continue;
         }
         // Both forms the CLI takes a parameter's value in, read the one way this workspace
@@ -505,6 +523,9 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             "body" => &mut body,
             "content-type" => &mut content_type,
             "region" => &mut region,
+            "output" => &mut output,
+            "query" => &mut query,
+            "color" => &mut color,
             // Every other parameter changes what the command does, so a line carrying one is
             // not an invocation this program performs.
             _ => return None,
@@ -553,7 +574,47 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             }
         }
     };
-    Some(ApiCall { operation, region })
+    // The colouring decides nothing about the call or what is written for it, but a value the
+    // option does not take is still a line the CLI refuses.
+    if color.is_some_and(|written| !COLOR_VALUES.contains(&written.as_str())) {
+        return None;
+    }
+    Some(ApiCall {
+        operation,
+        region,
+        // The format and the selection the line asked for, read as every group reads them: a
+        // format this program does not print and an expression the query language does not
+        // accept are each a line the CLI refuses before it makes any call.
+        output: match output {
+            Some(written) => crate::aws_cli_options::OutputFormat::of(&written)?,
+            None => crate::aws_cli_options::OutputFormat::default(),
+        },
+        query: match query {
+            Some(written) => Some(crate::aws_cli_options::ResponseQuery::read(&written)?),
+            None => None,
+        },
+    })
+}
+
+/// The values `--color` takes, which a line naming anything else is refused for — held here as
+/// the one reading of that option states them ([`crate::aws_cli_options`]).
+const COLOR_VALUES: [&str; 3] = ["on", "off", "auto"];
+
+/// What the CLI prints for one low-level call whose answer is `document`: the document filtered
+/// through the selection the line asked for and written in the format it asked for
+/// ([`crate::aws_cli_options::printed_selection`]), which is how a program takes ONE member of
+/// an object's metadata as a word of its own.
+///
+/// A call that answers no document at all prints nothing, whatever the line asked for: there is
+/// no answer to select from. `Err` carries what the CLI reports about a selection it could not
+/// make, which the caller reports as the command's own failure.
+pub fn printed_api_answer(document: &str, call: &ApiCall) -> Result<String, String> {
+    if document.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let parsed: ::serde_json::Value =
+        ::serde_json::from_str(document).unwrap_or(::serde_json::Value::Null);
+    crate::aws_cli_options::printed_selection(&parsed, call.output, call.query.as_ref())
 }
 
 /// Write `contents` as the object at `address` through the low-level command, and answer what
@@ -1057,11 +1118,13 @@ mod tests {
     }
 
     /// RULE: `aws s3api put-object|get-object|head-object|delete-object` over the parameters
-    /// those commands take is what this program performs of the low-level group, and every
-    /// other invocation is one it answers nothing for.
+    /// those commands take — the options every command of the CLI takes among them — is what
+    /// this program performs of the low-level group, and every other invocation is one it
+    /// answers nothing for.
     ///
     /// The rows differ along the command, which parameters the line carries (the address
-    /// alone, a body, a media type, another Region), the operand `get-object` takes, and the
+    /// alone, a body, a media type, another Region, the format and the selection the answer is
+    /// printed with, a switch that decides nothing), the operand `get-object` takes, and the
     /// forms that are not an invocation of these commands at all.
     #[test]
     fn the_low_level_invocations_this_program_performs() {
@@ -1069,75 +1132,92 @@ mod tests {
             bucket: bucket.to_string(),
             key: key.to_string(),
         };
+        /// One invocation with nothing but the operation named, which is every row's base.
+        fn asked_for(operation: ApiOperation) -> ApiCall {
+            ApiCall {
+                operation,
+                region: None,
+                output: crate::aws_cli_options::OutputFormat::Json,
+                query: None,
+            }
+        }
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<ApiCall>); 13] = [
+        let rows: [(&str, &str, Option<ApiCall>); 16] = [
             (
                 "a write of a local file",
                 "s3api put-object --bucket reports --key out.txt --body /tmp/out.txt",
-                Some(ApiCall {
-                    operation: ApiOperation::PutObject {
-                        target: object("reports", "out.txt"),
-                        body: Some("/tmp/out.txt".to_string()),
-                        content_type: None,
-                    },
-                    region: None,
-                }),
+                Some(asked_for(ApiOperation::PutObject {
+                    target: object("reports", "out.txt"),
+                    body: Some("/tmp/out.txt".to_string()),
+                    content_type: None,
+                })),
             ),
             (
                 "a write naming no body, which writes an empty object",
                 "s3api put-object --bucket reports --key marker",
-                Some(ApiCall {
-                    operation: ApiOperation::PutObject {
-                        target: object("reports", "marker"),
-                        body: None,
-                        content_type: None,
-                    },
-                    region: None,
-                }),
+                Some(asked_for(ApiOperation::PutObject {
+                    target: object("reports", "marker"),
+                    body: None,
+                    content_type: None,
+                })),
             ),
             (
                 "a write stating the object's media type, in another Region",
                 "s3api put-object --bucket reports --key out.json --body /tmp/out.json \
                  --content-type application/json --region eu-west-1",
                 Some(ApiCall {
-                    operation: ApiOperation::PutObject {
+                    region: Some("eu-west-1".to_string()),
+                    ..asked_for(ApiOperation::PutObject {
                         target: object("reports", "out.json"),
                         body: Some("/tmp/out.json".to_string()),
                         content_type: Some("application/json".to_string()),
-                    },
-                    region: Some("eu-west-1".to_string()),
+                    })
                 }),
             ),
             (
                 "a read into the file the command names",
                 "s3api get-object --bucket reports --key in.txt /tmp/in.txt",
-                Some(ApiCall {
-                    operation: ApiOperation::GetObject {
-                        source: object("reports", "in.txt"),
-                        outfile: "/tmp/in.txt".to_string(),
-                    },
-                    region: None,
-                }),
+                Some(asked_for(ApiOperation::GetObject {
+                    source: object("reports", "in.txt"),
+                    outfile: "/tmp/in.txt".to_string(),
+                })),
             ),
             (
                 "a question about the object alone",
                 "s3api head-object --bucket reports --key in.txt",
+                Some(asked_for(ApiOperation::HeadObject {
+                    target: object("reports", "in.txt"),
+                })),
+            ),
+            (
+                // The form a program that takes ONE member of the answer as a word of its own
+                // is written in.
+                "a question whose one answered member is printed as a word",
+                "s3api head-object --bucket reports --key in.txt --query ContentLength \
+                 --output text",
                 Some(ApiCall {
-                    operation: ApiOperation::HeadObject {
+                    output: crate::aws_cli_options::OutputFormat::Text,
+                    query: crate::aws_cli_options::ResponseQuery::read("ContentLength"),
+                    ..asked_for(ApiOperation::HeadObject {
                         target: object("reports", "in.txt"),
-                    },
-                    region: None,
+                    })
                 }),
+            ),
+            (
+                "a write carrying the switches that decide nothing about the call",
+                "s3api put-object --bucket reports --key marker --no-cli-pager --no-paginate",
+                Some(asked_for(ApiOperation::PutObject {
+                    target: object("reports", "marker"),
+                    body: None,
+                    content_type: None,
+                })),
             ),
             (
                 "a removal",
                 "s3api delete-object --bucket reports --key out.txt",
-                Some(ApiCall {
-                    operation: ApiOperation::DeleteObject {
-                        target: object("reports", "out.txt"),
-                    },
-                    region: None,
-                }),
+                Some(asked_for(ApiOperation::DeleteObject {
+                    target: object("reports", "out.txt"),
+                })),
             ),
             (
                 "another command of the group",
@@ -1158,12 +1238,9 @@ mod tests {
             (
                 "the values written with equals signs, the CLI's other form",
                 "s3api head-object --bucket=reports --key=in.txt",
-                Some(ApiCall {
-                    operation: ApiOperation::HeadObject {
-                        target: object("reports", "in.txt"),
-                    },
-                    region: None,
-                }),
+                Some(asked_for(ApiOperation::HeadObject {
+                    target: object("reports", "in.txt"),
+                })),
             ),
             (
                 "a read naming no file to write",
@@ -1173,6 +1250,11 @@ mod tests {
             (
                 "a write carrying an operand it does not take",
                 "s3api put-object --bucket reports --key out.txt /tmp/out.txt",
+                None,
+            ),
+            (
+                "a format this program does not print",
+                "s3api head-object --bucket reports --key in.txt --output yaml",
                 None,
             ),
         ];

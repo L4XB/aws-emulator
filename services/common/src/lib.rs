@@ -927,6 +927,11 @@ pub mod aws_ssm_cli;
 /// asks for, and the ONE performance of the report it names, for every service that runs such a
 /// line.
 pub mod aws_sts_cli;
+/// The ONE reading of the AWS CLI's `aws sqs` queue commands a caller-supplied command line
+/// asks for, and the ONE performance of the calls they name, for every service that runs such a
+/// line — the commands an in-guest queue worker takes its work off a queue and gives it back
+/// with.
+pub mod aws_sqs_cli;
 /// The ONE construction of the in-process Amazon CloudWatch client a service publishing an
 /// observation or reading a metric drives, so no two services configure that hop differently.
 pub mod cloudwatch_client;

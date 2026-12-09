@@ -55,11 +55,14 @@
 //!
 //! # What a child of this environment reads
 //!
-//! The FILES the environment holds as text, which is what the shell performs work over: the
-//! module hands the host the entries of the mounts and of the ephemeral storage whose bytes
-//! decode, up to the bounds below. An entry whose bytes are NOT text is a file of the
-//! environment to the handler itself ([`super::guest_mount`]) and is not in the tree a child
-//! runs over, because nothing here runs a program that works over bytes.
+//! The FILES the environment holds, as the BYTES each one holds: the module hands the host the
+//! entries of the mounts and of the ephemeral storage, each as the base64 of its own bytes, up
+//! to the bounds below. A file holds bytes, and a child that works over an OBJECT a command
+//! before it fetched, an archive or a digest works over exactly those — carrying the text they
+//! decode to instead would hand such a program a corrupted file and keep a corrupted one — so
+//! the crossing is the same one the storage of a MACHINE's own guest is carried over
+//! (`…ssm…::state::guest_machine_files`). What the child LEFT comes back the same way and is
+//! applied to the writable storage as the bytes it wrote.
 //!
 //! # Where a child's own output GOES
 //!
@@ -160,6 +163,7 @@ def waitstatus_to_exitcode(status):
 const SUBPROCESS_SOURCE: &str = r##"
 """The child-process interface of this runtime: one program of this execution environment."""
 
+import base64
 import errno
 import io
 import json
@@ -187,9 +191,14 @@ _ROOTS = (_LAYER_ROOT, _TASK_ROOT, _TMP_ROOT)
 # environment's own memory and handed over per child, so how many of them, how large one of
 # them may be and how deep the walk goes are bounded here. A file past these bounds is not in
 # the tree the program runs over, which is what the program reads as a file that is not there.
+#
+# The size is what a child of a MACHINE's guest really carries: a command that fetches an
+# OBJECT onto the machine and a program that computes over that file is the universal shape of
+# such work, and an object of a multipart upload is several parts of five mebibytes or more.
 _MAX_TREE_FILES = 512
-_MAX_TREE_BYTES = 2 * 1024 * 1024
-_MAX_FILE_BYTES = 256 * 1024
+_MAX_TREE_BYTES = 48 * 1024 * 1024
+_MAX_FILE_BYTES = 16 * 1024 * 1024
+_MAX_TREE_DEPTH = 32
 _MAX_TREE_DEPTH = 32
 
 
@@ -480,10 +489,11 @@ def _in_storage(path):
     return resolved
 
 
-def _file_text(path):
-    """What the file at `path` holds, as the text a program works over — `None` for a file
-    whose bytes are not text, or one longer than one file of this tree may be, neither of
-    which is something this environment's own shell performs work over."""
+def _file_carried(path):
+    """What the file at `path` holds, as a child of this environment is handed it: the BASE64 of
+    its own bytes, because a file holds bytes and a program that works over an object, an
+    archive or a digest works over exactly those — `None` for a file longer than one file of
+    this tree may be, and for one that could not be read at all."""
     try:
         with open(path, "rb") as stream:
             held = stream.read(_MAX_FILE_BYTES + 1)
@@ -493,10 +503,15 @@ def _file_text(path):
         return None
     if len(held) > _MAX_FILE_BYTES:
         return None
+    return base64.b64encode(held).decode("ascii")
+
+
+def _carried_bytes(carried):
+    """The bytes `carried` spells, which is how a file of this tree travels ([_file_carried])."""
     try:
-        return held.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+        return base64.b64decode(carried.encode("ascii"), validate=True)
+    except Exception:
+        return b""
 
 
 def _walk_tree(path, files, directories, held, depth):
@@ -515,11 +530,11 @@ def _walk_tree(path, files, directories, held, depth):
             continue
         if len(files) >= _MAX_TREE_FILES or held[0] >= _MAX_TREE_BYTES:
             continue
-        text = _file_text(entry)
-        if text is None:
+        carried = _file_carried(entry)
+        if carried is None:
             continue
-        held[0] = held[0] + len(text)
-        files[entry] = text
+        held[0] = held[0] + len(carried)
+        files[entry] = carried
 
 
 def _environment_tree():
@@ -551,10 +566,10 @@ def _apply_writes(written, sent):
         if resolved is None:
             continue
         kept.add(resolved)
-        text = written[path]
-        if sent.get(resolved) == text:
+        carried = written[path]
+        if sent.get(resolved) == carried:
             continue
-        _put_file(resolved, text)
+        _put_file(resolved, _carried_bytes(carried))
     for path in sorted(sent):
         resolved = _in_storage(path)
         if resolved is None or resolved in kept:
@@ -565,8 +580,8 @@ def _apply_writes(written, sent):
             pass
 
 
-def _put_file(path, text):
-    """Write `text` at `path` on the ephemeral storage, with the directories above it.
+def _put_file(path, held):
+    """Write the BYTES `held` at `path` on the ephemeral storage, with the directories above it.
 
     `path` is a resolved path of that storage ([_in_storage]), which is the only form this is
     called with.
@@ -575,8 +590,8 @@ def _put_file(path, text):
     try:
         if directory and not os.path.isdir(directory):
             os.makedirs(directory)
-        with open(path, "w") as stream:
-            stream.write(text)
+        with open(path, "wb") as stream:
+            stream.write(held)
     except OSError:
         pass
     except ValueError:
@@ -611,6 +626,8 @@ def _performed(argv, line, executable, cwd, env, fed):
         "cwd": _as_text(cwd) if cwd else os.getcwd(),
         "environment": dict(os.environ if env is None else env),
         "files": files,
+        # The files travel as the BYTES they are, which is what a file of this environment holds.
+        "bytes": True,
         "directories": directories,
         "readOnlyRoots": list(_READ_ONLY_ROOTS),
     }

@@ -293,7 +293,7 @@ impl EnvironmentPrograms for GuestObjectCli {
             return None;
         }
         if let Some(call) = cli::requested_api(invocation.arguments) {
-            return Some(self.performed_api(&call.operation, files));
+            return Some(self.performed_api(&call, files));
         }
         // Every other invocation of this program — another command group, another command of
         // these groups, a form they do not take — is one this guest performs nothing of, which
@@ -309,9 +309,10 @@ impl GuestObjectCli {
     /// refusal gives the command ([`API_SERVICE_ERROR`]).
     fn performed_api(
         &self,
-        operation: &ApiOperation,
+        call: &::service_common::aws_s3_cli::ApiCall,
         files: &mut dyn ProgramFiles,
     ) -> ProgramStreams {
+        let operation = &call.operation;
         let answered = match operation {
             ApiOperation::PutObject {
                 target,
@@ -359,10 +360,17 @@ impl GuestObjectCli {
             ApiOperation::DeleteObject { target } => self.delete(target).map(|()| String::new()),
         };
         match answered {
-            Ok(document) => ProgramStreams {
-                status: TRANSFER_SUCCEEDED,
-                output: lines(&document),
-                errors: Vec::new(),
+            // The document the call answered, printed as the line asked for it: filtered through
+            // the selection it named and written in the format it named
+            // ([`::service_common::aws_s3_cli::printed_api_answer`]), which is how a program
+            // takes ONE member of an object's metadata as a word of its own.
+            Ok(document) => match cli::printed_api_answer(&document, call) {
+                Ok(printed) => ProgramStreams {
+                    status: TRANSFER_SUCCEEDED,
+                    output: lines(&printed),
+                    errors: Vec::new(),
+                },
+                Err(detail) => failed(API_COMMAND_ERROR, &detail),
             },
             Err(detail) => failed(API_SERVICE_ERROR, &detail),
         }

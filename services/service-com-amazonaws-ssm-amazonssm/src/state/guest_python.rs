@@ -129,10 +129,14 @@ const USAGE_FAILURE: i32 = 2;
 /// It has to cover a program that WAITS FOR ANOTHER NODE: a script delivered to two nodes of a
 /// shared filesystem exchanges barrier files through it, so each node's program sits in a poll
 /// loop until the peer's own delivery reaches the same point — a wait of the run's own time,
-/// spent whether the peer is quick or slow. Held well inside what the programs of ONE request
-/// may take of this host between them ([`MAX_HOST_TIME_PER_REQUEST`]), so one program still
-/// cannot hold a thread of this process for longer than this emulator allows.
-const RUN_CEILING: Duration = Duration::from_secs(20);
+/// spent whether the peer is quick or slow. And a program that WAITS FOR A QUEUE: a worker takes
+/// its work off one with a long poll, which "waits for a message to arrive in the queue before
+/// returning" for as long as the call asked (`ReceiveMessage$WaitTimeSeconds`, up to 20
+/// seconds), so a span that could not cover one would stop the worker rather than let its poll
+/// answer. Held well inside what the programs of ONE request may take of this host between them
+/// ([`MAX_HOST_TIME_PER_REQUEST`]), so one program still cannot hold a thread of this process
+/// for longer than this emulator allows.
+const RUN_CEILING: Duration = Duration::from_secs(30);
 
 /// How far ONE reading of the run's clock moves it, sized so the whole step budget
 /// ([`MAX_STEPS`]) spends well under [`RUN_CEILING`] — which leaves a program that computes
@@ -168,8 +172,10 @@ const HOST_WAIT: Duration = HOST_CEILING.saturating_add(Duration::from_secs(3));
 /// its own, so without this the memory and CPU of one run would be multiplied by however many
 /// requests arrive at once. A command that finds every place taken waits a bounded span
 /// ([`PLACE_WAIT`]) and then reports a program it did not run, rather than queueing behind
-/// another request's for as long as that one lasts.
-const MAX_CONCURRENT_PROGRAMS: usize = 4;
+/// another request's for as long as that one lasts. Above the handful of nodes one client drives
+/// at once, because a program that WAITS — for a peer node, or for a queue — holds its place for
+/// the span it waits, and a client driving several such nodes would otherwise have them queue.
+const MAX_CONCURRENT_PROGRAMS: usize = 8;
 
 /// How long a command waits for one of [`MAX_CONCURRENT_PROGRAMS`] places, at most.
 ///
@@ -266,7 +272,11 @@ const MAX_PROGRAMS_PER_REQUEST: usize = 16;
 /// How much of THIS HOST's own time the programs of one request may take between them, which
 /// is the same product bounded in the other direction: a request whose programs have spent it
 /// runs no further program, however many of its allowance is left.
-const MAX_HOST_TIME_PER_REQUEST: Duration = Duration::from_secs(30);
+///
+/// Above what SEVERAL programs that each wait for a queue or for a peer node come to
+/// ([`RUN_CEILING`]), because every pass of a script a request delivers is a program of that
+/// one request.
+const MAX_HOST_TIME_PER_REQUEST: Duration = Duration::from_secs(150);
 
 /// What the programs of ONE REQUEST may spend between them: how many runs are left, and how
 /// much of this host's own time.
@@ -330,7 +340,13 @@ impl ProgramAllowance {
 const MAX_STEPS: u64 = 2_000_000;
 
 /// How much memory one program may add to this process. CHOSEN, for the same reason.
-const MAX_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
+///
+/// It covers a program that starts CHILD PROCESSES over the machine's files: the files of the
+/// machine cross to each child and back as the bytes they hold
+/// (`…lambda…::state::execution::guest_process`), so a program that fetches an OBJECT onto the
+/// machine with one command and computes over it with the next is measured holding that object
+/// and the crossing beside it.
+const MAX_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 
 /// How much one program may write to the scratch directory of the environment it runs in.
 /// CHOSEN, for the same reason: that directory is held in this process's memory.
@@ -394,6 +410,44 @@ pub struct GuestInterpreter {
     /// copy handed over at the start cannot be. Those paths are therefore served LIVE, out of
     /// the filesystem itself, for exactly as long as the program runs.
     exports: Option<::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::NfsClient>,
+    /// The PROGRAMS THE MACHINE has installed in its guest, which a program this interpreter
+    /// runs starts as a CHILD ([`MachinePrograms`]).
+    machine: Arc<MachinePrograms>,
+}
+
+/// The programs of the guest this interpreter is installed in, as the interpreter reaches them.
+///
+/// A program running on a machine starts the machine's own programs: `subprocess.run(["aws",
+/// …])` in a guest runs the AWS CLI the image ships, exactly as the line `aws …` of the script
+/// around it does. So the catalog a child is resolved against is the WHOLE catalog of that
+/// guest — and this interpreter is one of its programs, which is why the catalog cannot be held
+/// here as the interpreter's own: it is filled in once the guest's catalog has been assembled
+/// ([`super::guest_execution::delivery_in_guest`]), and held WEAKLY, so the catalog that holds
+/// this interpreter is not kept alive by it.
+///
+/// A delivery that assembled no catalog at all, and one whose catalog has been given up, leave
+/// the interpreter's programs with no child catalog: a child then resolves against the
+/// environment's own utilities alone, which is what a program of an environment with nothing
+/// installed in it starts.
+#[derive(Debug, Default)]
+pub struct MachinePrograms {
+    /// The guest's catalog, once it has been assembled.
+    held: ::std::sync::OnceLock<::std::sync::Weak<dyn EnvironmentPrograms>>,
+}
+
+impl MachinePrograms {
+    /// Declare `catalog` the programs of the guest these programs are installed in.
+    ///
+    /// Called once, by the caller that assembled the catalog; a second call changes nothing,
+    /// because a guest has one catalog.
+    pub fn installed_in(&self, catalog: &Arc<dyn EnvironmentPrograms>) {
+        let _ = self.held.set(Arc::downgrade(catalog));
+    }
+
+    /// The guest's catalog, for as long as it stands.
+    fn catalog(&self) -> Option<Arc<dyn EnvironmentPrograms>> {
+        self.held.get().and_then(::std::sync::Weak::upgrade)
+    }
 }
 
 /// The Python interpreter for the guest of a managed node, as the programs its environment
@@ -409,11 +463,13 @@ pub fn interpreter_programs(
     allowance: &Arc<ProgramAllowance>,
     aws: Option<AwsAccess>,
     exports: Option<::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::NfsClient>,
+    machine: &Arc<MachinePrograms>,
 ) -> Box<dyn EnvironmentPrograms> {
     Box::new(GuestInterpreter {
         allowance: Arc::clone(allowance),
         aws,
         exports,
+        machine: Arc::clone(machine),
     })
 }
 
@@ -537,11 +593,20 @@ impl EnvironmentPrograms for GuestInterpreter {
                     &self.allowance,
                     self.aws.clone(),
                     &file_systems,
+                    self.machine.catalog(),
                 );
                 keep_what_was_left(files, &ran.left);
                 ran.streams
             }
         })
+    }
+
+    /// The interpreter itself, under either name it is installed under: a program of the guest
+    /// a caller may ask whether the environment has at all, which is how a child naming it is
+    /// resolved before anything is run.
+    fn provides(&self, name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name);
+        INTERPRETERS.contains(&name)
     }
 }
 
@@ -823,6 +888,7 @@ fn performed(
     allowance: &Arc<ProgramAllowance>,
     aws: Option<AwsAccess>,
     file_systems: &[::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount],
+    machine: Option<Arc<dyn EnvironmentPrograms>>,
 ) -> Ran {
     // ONE of this process's places first, so a request that waits for one is charged the wait
     // whether or not it goes on to run a program.
@@ -869,7 +935,7 @@ fn performed(
                     path: format!("{KERNEL_MODULE}.py"),
                     source: KERNEL_SOURCE.to_string(),
                 }];
-                python::run_against_rooted(
+                python::run_against_rooted_in(
                     &python::Run {
                         modules: &modules,
                         handler: KERNEL_HANDLER,
@@ -927,6 +993,11 @@ fn performed(
                     // files the program opens are the machine's, at the paths the commands of
                     // the same script name them by ([`super::guest_machine_files`]).
                     GUEST_STORAGE_ROOT,
+                    // ... and the programs a CHILD of this program is resolved against are the
+                    // machine's own ([`MachinePrograms`]): a program of a guest starts the
+                    // guest's programs, so `subprocess` reaches the AWS CLI the image ships
+                    // exactly as the line of the script around it does.
+                    machine.as_ref(),
                 )
             };
             let contained =

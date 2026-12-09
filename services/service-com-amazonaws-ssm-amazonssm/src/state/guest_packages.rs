@@ -111,4 +111,12 @@ impl EnvironmentPrograms for PackageQuery {
             output: rendered_package(&self.agent, invocation.format()),
         })
     }
+
+    /// The query program, under either the name or the path it is installed at: a program of
+    /// the guest a caller may ask whether the machine HAS, which is how a child naming it is
+    /// resolved before anything runs. What that program then ANSWERS is still the agent's own
+    /// row alone ([`Self::run`]).
+    fn provides(&self, name: &str) -> bool {
+        name.rsplit('/').next().unwrap_or(name) == QUERY_PROGRAM
+    }
 }

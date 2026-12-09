@@ -81,10 +81,10 @@
 //! `/tmp` is a file the handler reads afterwards.
 //!
 //! What that tree holds is bounded, and bounded in the guest ([`super::guest_process`]): the
-//! files it hands over are the ones whose bytes are TEXT, up to its own count and byte
-//! ceilings. A child therefore reads the text files of the environment and not an entry whose
-//! bytes are not text — the shell performs work over text — while the handler itself reads
-//! every entry of its mounts, text or not.
+//! files it hands over are the entries of its mounts and of its storage, each as the BYTES that
+//! file holds, up to its own count and byte ceilings. A child therefore reads the files of the
+//! environment as they are — an object a command before it fetched is the object's own bytes —
+//! and what it left comes back the same way.
 //!
 //! # Bounds
 //!
@@ -96,13 +96,43 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 use ::service_common::posix_shell_session::{
-    command_base_name, script_interpreter, stream_text, Bounds, OutputLimits, SessionConfig,
-    ShellSession, BUILT_IN_COMMANDS, NESTED_SHELL_NAMES, VOLUME_COMMANDS,
+    command_base_name, script_interpreter, shared, stream_text, Bounds, EnvironmentPrograms,
+    OutputLimits, SessionConfig, ShellSession, BUILT_IN_COMMANDS, NESTED_SHELL_NAMES,
+    VOLUME_COMMANDS,
 };
 use ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS;
 use ::service_common::posix_shell_volume::{resolved_path, ShellVolume, VolumeLimits};
+
+/// The member a caller sets to hand the FILES of its environment over as the bytes they are
+/// ([`Request::carries_bytes`]).
+const BYTES_MEMBER: &str = "bytes";
+
+/// The files of one call, read out of its document: the bytes each one holds, taken out of the
+/// base64 a document carries bytes in where the caller hands them over that way, and out of the
+/// text otherwise. A value neither form reads is no file of the tree the child runs over.
+fn files(
+    parsed: &::serde_json::Value,
+    carries_bytes: bool,
+) -> BTreeMap<String, Vec<u8>> {
+    let Some(held) = parsed.get("files").and_then(::serde_json::Value::as_object) else {
+        return BTreeMap::new();
+    };
+    held.iter()
+        .filter_map(|(path, value)| {
+            let value = value.as_str()?;
+            let bytes = if carries_bytes {
+                ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, value)
+                    .ok()?
+            } else {
+                value.as_bytes().to_vec()
+            };
+            Some((path.clone(), bytes))
+        })
+        .collect()
+}
 
 /// The directories a managed runtime's sandbox has its OWN utilities installed in, which is
 /// where the programs the shell session performs itself are found. "PATH –
@@ -195,7 +225,15 @@ pub const MAX_CHILD_OUTPUT_BYTES: usize = MAX_CHILD_OUTPUT_LINES * MAX_CHILD_OUT
 const MAX_CHILD_FILES: usize = 1_024;
 
 /// See [`MAX_CHILD_FILES`].
-const MAX_CHILD_TREE_BYTES: usize = 8 * 1024 * 1024;
+///
+/// Sized for what a child of a MACHINE's guest really carries: the universal shape of an
+/// in-guest job is a command that fetches an OBJECT onto the machine and a program that computes
+/// over that file, and an object of a multipart upload is several parts of five mebibytes or
+/// more. A ceiling below that would answer such a fetch as a file that was not written, which is
+/// not a bound any machine has. Still the EMULATOR's own number — the tree is this process's
+/// memory, and the bytes cross the seam per child — and still far below what the run itself may
+/// hold on the storage it writes.
+const MAX_CHILD_TREE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The stack the thread one child's program is performed on is given: far above what a program
 /// nesting [`MAX_CHILD_PROGRAM_NESTING`] groups costs the grammar's recursive descent and the
@@ -239,8 +277,17 @@ struct Request {
     /// The bytes the caller handed the child on standard input, when it handed it any.
     input: Option<String>,
     /// The FILES of the execution environment, by absolute path: what the child may read, and
-    /// what the tree it writes starts out holding.
-    files: BTreeMap<String, String>,
+    /// what the tree it writes starts out holding — as the BYTES each file holds, because a
+    /// file of a machine's storage is bytes and a child that works over an object, an archive or
+    /// a digest works over exactly those.
+    files: BTreeMap<String, Vec<u8>>,
+    /// Whether the caller hands those files over as the bytes they ARE (each value the base64 of
+    /// them) rather than as text, and reads back what the child left the same way.
+    ///
+    /// The guest decides, because it is the guest that holds the files: an environment whose
+    /// files are text hands text over ([`answered`]'s callers), and one whose files are a
+    /// machine's storage hands the bytes ([`super::guest_process`]).
+    carries_bytes: bool,
     /// The DIRECTORIES of that environment, by absolute path: the ones its mounts and its
     /// ephemeral storage hold, including the ones holding no file at all — a child writes into
     /// a directory the environment has and into no other.
@@ -339,12 +386,32 @@ struct Child {
 /// performed.
 #[must_use]
 pub fn answered(document: &str) -> String {
+    answered_in(document, None)
+}
+
+/// [`answered`] for an environment that PROVIDES PROGRAMS of its own beyond the sandbox's
+/// utilities — the programs the owner of a MACHINE installed in its guest (its AWS CLI, its
+/// resolver clients, its interpreter), which a program running in that guest starts as a child
+/// exactly as the guest's own shell runs them.
+///
+/// A child is a program of the environment the caller runs in, so the catalog that environment
+/// provides is part of the command search: a name it provides resolves to that program (and is
+/// performed by the session the catalog is installed in, which is what makes the program's own
+/// state the one state behind both forms), and a name nothing provides is still the search
+/// ending with nothing. `None` is an environment whose programs are the sandbox's own alone,
+/// which is every managed runtime's ([`answered`]).
+#[must_use]
+pub fn answered_in(document: &str, programs: Option<&Arc<dyn EnvironmentPrograms>>) -> String {
     let request = read_request(document);
     let volume = child_volume(&request);
-    match resolve(&request, &volume) {
+    match resolve(&request, &volume, programs) {
         Resolved::Refused(failure) => refusal_document(&failure),
-        Resolved::Line(line) => run_in(&request, &volume, &line, vec![SHELL_NAME.to_string()]),
-        Resolved::Script { text, arguments } => run_in(&request, &volume, &text, arguments),
+        Resolved::Line(line) => {
+            run_in(&request, &volume, &line, vec![SHELL_NAME.to_string()], programs)
+        }
+        Resolved::Script { text, arguments } => {
+            run_in(&request, &volume, &text, arguments, programs)
+        }
     }
 }
 
@@ -368,6 +435,7 @@ fn run_in(
     volume: &ShellVolume,
     program: &str,
     arguments: Vec<String>,
+    programs: Option<&Arc<dyn EnvironmentPrograms>>,
 ) -> String {
     let session = ShellSession::in_volume(
         request.environment.clone(),
@@ -378,11 +446,18 @@ fn run_in(
     .reporting_both_streams()
     .in_directory(&request.cwd)
     .with_arguments(arguments);
+    // The programs the environment provides, installed in the session that performs the child:
+    // the one catalog the environment's own shell asks, so a program reached as a child is the
+    // same program answering out of the same state.
+    let session = match programs {
+        Some(programs) => session.with_environment_programs(shared(programs)),
+        None => session,
+    };
     let session = match &request.input {
         Some(input) => session.with_standard_input(input.clone()),
         None => session,
     };
-    match performed(session, program, &request.read_only_roots) {
+    match performed(session, program, &request.read_only_roots, request.carries_bytes) {
         Some(child) => ::serde_json::json!({
             "started": true,
             "pid": child.pid,
@@ -426,6 +501,7 @@ fn performed(
     mut session: ShellSession,
     program: &str,
     read_only_roots: &[String],
+    carries_bytes: bool,
 ) -> Option<Child> {
     let roots: Vec<String> = read_only_roots.to_vec();
     let run = move || {
@@ -438,11 +514,25 @@ fn performed(
         // ([`::service_common::posix_shell_session::stream_text`]).
         let stdout = stream_text(session.output(), session.output_ends_with_newline());
         let stderr = stream_text(session.errors(), session.errors_end_with_newline());
+        // What the child LEFT, each file as the caller hands files over: the base64 of its own
+        // bytes where that is how they travel, and the text it decodes to otherwise — a file
+        // whose bytes are no text at all is then not among them, because text is all such a
+        // caller's own tree holds.
         let files = match session.into_volume() {
             Some(volume) => volume
-                .stored_files()
+                .stored_bytes()
                 .filter(|(path, _)| !under_any(path, &roots))
-                .map(|(path, contents)| (path.to_string(), contents.to_string()))
+                .filter_map(|(path, contents)| {
+                    let held = if carries_bytes {
+                        ::base64::Engine::encode(
+                            &::base64::engine::general_purpose::STANDARD,
+                            contents,
+                        )
+                    } else {
+                        ::std::str::from_utf8(contents).ok()?.to_string()
+                    };
+                    Some((path.to_string(), held))
+                })
                 .collect(),
             None => BTreeMap::new(),
         };
@@ -500,6 +590,11 @@ fn child_volume_limits() -> VolumeLimits {
     }
 }
 
+/// The device of the environment a program's output is thrown away by writing to, which every
+/// sandbox and every machine has: `> /dev/null` is how a script runs a command for its effect
+/// rather than for its output, so a child performing one writes it there and keeps nothing.
+const NULL_DEVICE: &str = "/dev/null";
+
 /// The tree the child runs over: the directories and files the guest handed over, with the
 /// read-only mounts sealed as the read-only filesystems they are.
 ///
@@ -509,15 +604,18 @@ fn child_volume_limits() -> VolumeLimits {
 /// way it fails on the real runtime.
 fn child_volume(request: &Request) -> ShellVolume {
     let mut volume = ShellVolume::new(child_volume_limits());
+    // The discarding device of the environment the child runs in, which it has whether or not
+    // the guest handed any file over ([`NULL_DEVICE`]).
+    volume.add_discarding_device(NULL_DEVICE);
     for directory in &request.directories {
         volume.make_directories(directory);
     }
+    // Every file as the BYTES it holds, seeded before the read-only roots are sealed below —
+    // so a file of a mount is as readable and as unwritable as it is on the real runtime, and
+    // one whose bytes are no text at all is the file itself rather than the text it would
+    // decode to.
     for (path, contents) in &request.files {
-        if under_any(path, &request.read_only_roots) {
-            volume.seal_file(path, contents);
-        } else {
-            volume.put_file(path, contents);
-        }
+        volume.write_bytes(path, contents, false);
     }
     for root in &request.read_only_roots {
         volume.seal_directory(root);
@@ -527,7 +625,11 @@ fn child_volume(request: &Request) -> ShellVolume {
 
 /// The command search: what the call names, resolved against the environment's own filesystem
 /// and `PATH`. See the module docs.
-fn resolve(request: &Request, volume: &ShellVolume) -> Resolved {
+fn resolve(
+    request: &Request,
+    volume: &ShellVolume,
+    programs: Option<&Arc<dyn EnvironmentPrograms>>,
+) -> Resolved {
     if let Some(line) = &request.program {
         return Resolved::Line(line.clone());
     }
@@ -556,6 +658,9 @@ fn resolve(request: &Request, volume: &ShellVolume) -> Resolved {
         if let Some(line) = system_program_line(&path, &named, operands) {
             return Resolved::Line(line);
         }
+        if let Some(line) = environment_program_line(programs, &named, operands) {
+            return Resolved::Line(line);
+        }
         return Resolved::Refused(absent_program(&named));
     }
     for directory in search_path(&request.environment) {
@@ -567,7 +672,32 @@ fn resolve(request: &Request, volume: &ShellVolume) -> Resolved {
             return Resolved::Line(line);
         }
     }
+    if let Some(line) = environment_program_line(programs, &named, operands) {
+        return Resolved::Line(line);
+    }
     Resolved::Refused(absent_program(&named))
+}
+
+/// The command line a program the ENVIRONMENT provides is performed as, and `None` for an
+/// environment that provides no program called `named`.
+///
+/// The catalog is asked whether it provides the name at all
+/// ([`::service_common::posix_shell_session::EnvironmentPrograms::provides`]) — nothing is
+/// performed to find out — so a name it provides resolves to that program and every other name
+/// goes on being the search ending with nothing. Such a program is reached by its NAME wherever
+/// it is installed, exactly as the environment's own shell reaches it, so no directory of the
+/// search path has to hold a file for it.
+fn environment_program_line(
+    programs: Option<&Arc<dyn EnvironmentPrograms>>,
+    named: &str,
+    operands: &[String],
+) -> Option<String> {
+    if !programs?.provides(named) {
+        return None;
+    }
+    let mut words = vec![named.to_string()];
+    words.extend(operands.iter().cloned());
+    Some(command_line(&words))
 }
 
 /// What a call naming a program nothing resolved is answered with: the capability this emulator
@@ -787,7 +917,10 @@ pub fn interpreter_call(document: &str) -> Option<InterpreterCall> {
             continue;
         }
         let path = at(&request.cwd, word);
-        let source = request.files.get(&path).cloned()?;
+        let source = request
+            .files
+            .get(&path)
+            .map(|held| String::from_utf8_lossy(held).into_owned())?;
         let mut argv = vec![word.clone()];
         argv.extend(rest.cloned());
         return Some(InterpreterCall {
@@ -853,6 +986,11 @@ fn read_request(document: &str) -> Request {
             })
             .unwrap_or_default()
     };
+    // Whether the files travel as the BYTES they are ([`Request::carries_bytes`]).
+    let carries_bytes = parsed
+        .get(BYTES_MEMBER)
+        .and_then(::serde_json::Value::as_bool)
+        .unwrap_or(false);
     Request {
         argv: strings("argv"),
         program: text("program"),
@@ -860,7 +998,8 @@ fn read_request(document: &str) -> Request {
         cwd: text("cwd").unwrap_or_else(|| TASK_ROOT.to_string()),
         environment: mapping("environment"),
         input: text("input"),
-        files: mapping("files"),
+        files: files(&parsed, carries_bytes),
+        carries_bytes,
         directories: strings("directories"),
         read_only_roots: strings("readOnlyRoots"),
     }

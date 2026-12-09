@@ -23741,6 +23741,7 @@ dependencies = [
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-eventbridge",
  "aws-sdk-s3",
+ "aws-sdk-sqs",
  "aws-sdk-ssm",
  "aws-sdk-sts",
  "aws-smithy-runtime-api",

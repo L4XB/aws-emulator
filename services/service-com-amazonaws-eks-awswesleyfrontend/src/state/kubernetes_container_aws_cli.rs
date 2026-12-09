@@ -486,7 +486,7 @@ impl EnvironmentPrograms for PodContainerAwsCli {
             return Some(self.performed_identity_report(&call, &region, invocation, files));
         }
         if let Some(call) = cli::requested_api(invocation.arguments) {
-            return Some(self.performed_api(&call.operation, &region, invocation, files));
+            return Some(self.performed_api(&call, &region, invocation, files));
         }
         // Every other invocation of this program — another command group, another command
         // of these groups, a form they do not take — is one this container performs
@@ -562,11 +562,12 @@ impl PodContainerAwsCli {
     /// with the status a refusal gives the command ([`API_SERVICE_ERROR`]).
     fn performed_api(
         &self,
-        operation: &ApiOperation,
+        call: &cli::ApiCall,
         region: &str,
         invocation: &ProgramInvocation<'_>,
         files: &mut dyn ProgramFiles,
     ) -> ProgramStreams {
+        let operation = &call.operation;
         let client = match self.object_client(invocation, files, region) {
             Ok(client) => client,
             Err(detail) => return failed(API_COMMAND_ERROR, &detail),
@@ -629,10 +630,17 @@ impl PodContainerAwsCli {
                 .map(|()| String::new()),
         };
         match answered {
-            Ok(document) => ProgramStreams {
-                status: TRANSFER_SUCCEEDED,
-                output: lines(&document),
-                errors: Vec::new(),
+            // The document the call answered, printed as the line asked for it: filtered through
+            // the selection it named and written in the format it named
+            // ([`::service_common::aws_s3_cli::printed_api_answer`]), which is how a program
+            // takes ONE member of an object's metadata as a word of its own.
+            Ok(document) => match cli::printed_api_answer(&document, call) {
+                Ok(printed) => ProgramStreams {
+                    status: TRANSFER_SUCCEEDED,
+                    output: lines(&printed),
+                    errors: Vec::new(),
+                },
+                Err(detail) => failed(API_COMMAND_ERROR, &detail),
             },
             Err(detail) => failed(API_SERVICE_ERROR, &detail),
         }

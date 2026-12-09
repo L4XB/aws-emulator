@@ -48,10 +48,42 @@ pub fn sqs_client_over_callback(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_sqs::Client {
+    client_signing_with(callback, region, callback.aws_credentials_provider())
+}
+
+/// The same client, signing every call it makes as `credentials` rather than with the
+/// emulator's own.
+///
+/// What a service uses when the call it makes is one ANOTHER principal makes through it — the
+/// queue worker a client shipped to a machine, taking its work off a queue as the role that
+/// machine runs as — so Amazon SQS authorizes it against the policies in force on that
+/// principal, exactly as it authorizes any other signed request. The credentials are a session
+/// an emulated service minted through the token service; nothing here constructs an access key
+/// id or a secret.
+#[must_use]
+pub fn sqs_client_signed_as(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    credentials: ::aws_sdk_sqs::config::Credentials,
+) -> ::aws_sdk_sqs::Client {
+    client_signing_with(
+        callback,
+        region,
+        ::aws_sdk_sqs::config::SharedCredentialsProvider::new(credentials),
+    )
+}
+
+/// The ONE builder every construction above shares, so the hop is configured one way whoever
+/// the call is signed as.
+fn client_signing_with(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    credentials: impl ::aws_sdk_sqs::config::ProvideCredentials + 'static,
+) -> ::aws_sdk_sqs::Client {
     let config = ::aws_sdk_sqs::Config::builder()
         .behavior_version(::aws_sdk_sqs::config::BehaviorVersion::latest())
         .http_client(callback.http_client())
-        .credentials_provider(callback.aws_credentials_provider())
+        .credentials_provider(credentials)
         .region(::aws_sdk_sqs::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://sqs.{region}.amazonaws.com"))
         .retry_config(::aws_sdk_sqs::config::retry::RetryConfig::disabled())

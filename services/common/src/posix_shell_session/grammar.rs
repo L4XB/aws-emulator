@@ -172,6 +172,23 @@ pub trait EnvironmentPrograms: ::std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether this environment PROVIDES a program called `name` at all, asked WITHOUT
+    /// performing anything.
+    ///
+    /// A session never needs this — it asks a catalog to run a command and takes `None` for a
+    /// name it provides nothing under — but a caller that has to decide whether a program
+    /// EXISTS before running it does: starting a child process is a command search first and a
+    /// run second, so a name nothing provides is reported as a program that is not there rather
+    /// than as one that ran and failed.
+    ///
+    /// `false` by default, which is a catalog that cannot say: a caller then falls back to
+    /// whatever it knows about the environment, and a catalog whose programs are reachable from
+    /// such a caller answers for its own names.
+    fn provides(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
+
     /// Whether the program `name` with `arguments` ends what it writes with a LINE
     /// TERMINATOR, which is what a program that writes lines does — and what the session
     /// therefore does with the last of [`ProgramStreams::output`].
@@ -303,6 +320,74 @@ impl EnvironmentPrograms for LayeredPrograms {
     fn writes_trailing_newline(&self, name: &str, arguments: &[String]) -> bool {
         self.own.writes_trailing_newline(name, arguments)
             && self.supplied.writes_trailing_newline(name, arguments)
+    }
+
+    /// Either catalog's: a name one of them provides is a name this environment provides.
+    fn provides(&self, name: &str) -> bool {
+        self.own.provides(name) || self.supplied.provides(name)
+    }
+}
+
+/// ONE catalog of programs, SHARED by several sessions.
+///
+/// A session owns the catalog it is given ([`ShellSession::with_environment_programs`]), and an
+/// environment's programs are the same programs however many sessions run in it: the shell a
+/// caller drives, and the child a program started by that shell asks for. This hands each of
+/// them the one catalog rather than a copy of it, so a program reached through either is the
+/// same program answering out of the same state.
+#[derive(Debug)]
+pub struct SharedPrograms {
+    /// The catalog itself, held by every session it was handed to.
+    pub(super) held: ::std::sync::Arc<dyn EnvironmentPrograms>,
+}
+
+/// `programs` as a catalog one more session can be given ([`SharedPrograms`]).
+#[must_use]
+pub fn shared(programs: &::std::sync::Arc<dyn EnvironmentPrograms>) -> Box<dyn EnvironmentPrograms> {
+    Box::new(SharedPrograms {
+        held: ::std::sync::Arc::clone(programs),
+    })
+}
+
+impl EnvironmentPrograms for SharedPrograms {
+    fn run(
+        &self,
+        name: &str,
+        arguments: &[String],
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramOutcome> {
+        self.held.run(name, arguments, files)
+    }
+
+    fn run_with_input(
+        &self,
+        name: &str,
+        arguments: &[String],
+        standard_input: Option<&str>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramOutcome> {
+        self.held
+            .run_with_input(name, arguments, standard_input, files)
+    }
+
+    fn run_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
+        self.held.run_invocation(invocation, files)
+    }
+
+    fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
+        self.held.runs_on(name, arguments)
+    }
+
+    fn writes_trailing_newline(&self, name: &str, arguments: &[String]) -> bool {
+        self.held.writes_trailing_newline(name, arguments)
+    }
+
+    fn provides(&self, name: &str) -> bool {
+        self.held.provides(name)
     }
 }
 

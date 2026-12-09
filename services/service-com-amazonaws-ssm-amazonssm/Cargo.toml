@@ -149,6 +149,12 @@ aws-sdk-sts = { version = "1", default-features = false }
 # line (`service_common::ssm_client`, `service_common::aws_ssm_cli`) — the same front door a
 # client's own read of a parameter goes through.
 aws-sdk-ssm = { version = "1", default-features = false }
+# The AWS SDK for Amazon SQS, over the same callback: the AWS CLI a command's script invokes in a
+# node's guest performs that group's queue commands with it (`state::guest_aws_cli`) — how the
+# worker a client ships to a machine takes its work off a queue and gives it back — through this
+# workspace's one construction of that client and its one reading of that command line
+# (`service_common::sqs_client`, `service_common::aws_sqs_cli`).
+aws-sdk-sqs = { version = "1", default-features = false }
 # The payload "the parameters for a LAMBDA task type" states for a maintenance window task
 # (`MaintenanceWindowLambdaParameters$Payload`) is a blob, and a `restJson1` call carries a
 # blob member as the base64 of its bytes, so the dispatch that invokes the function encodes it

@@ -50,8 +50,15 @@ use ::service_common::posix_shell_session::EnvironmentPrograms;
 /// position every program of this session was in before that seam existed, and what the change
 /// that gives a cluster's nodes their instance profile can give them. Nor any network
 /// filesystem: a cluster node of this emulator mounts none, so every path its programs name is
-/// a path of the node's own storage.
+/// a path of the node's own storage. Nor a catalog of the node's own programs for a CHILD of
+/// one of its programs to start: a cluster node of this emulator installs none beside the
+/// interpreter, so a child of one of its programs resolves against the session's own utilities.
 #[must_use]
 pub fn node_python_interpreter() -> Box<dyn EnvironmentPrograms> {
-    interpreter_programs(&ProgramAllowance::for_one_request(), None, None)
+    interpreter_programs(
+        &ProgramAllowance::for_one_request(),
+        None,
+        None,
+        &::std::sync::Arc::default(),
+    )
 }

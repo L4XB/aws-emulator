@@ -159,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same instant whether or not anybody called, and only a CALL can learn it — so it
         // is driven here too, off the store lock
         // (`crate::state::automation::instance_state`).
-        crate::state::automation::instance_state::drive_due(&*self.engine, ctx).await;
+        crate::state::automation::instance_state::drive_due(&*self.engine, ctx, &region).await;
 
         // "The stop request type. Valid types include the following: Cancel and Complete.
         // The default type is Cancel."

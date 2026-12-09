@@ -107,6 +107,10 @@ pub(super) fn run_authorization_refusal(
     )
 }
 
+/// The name the SDK layer that relays a delivery's call reports Amazon ECS by, which is what
+/// the envelope of a refusal that service answered states ([`super::outcome`]).
+const ECS_SERVICE_NAME: &str = "AmazonECS";
+
 /// Run the task this handover's target describes, and answer what came of it.
 pub(super) async fn run(
     callback: &smithy_server_runtime::EmbeddedEmulator,
@@ -142,7 +146,7 @@ pub(super) async fn run(
     let request = run_request(&client, parameters, handover, overrides);
     match request.send().await {
         Ok(answered) => placed(&answered),
-        Err(error) => outcome(Err::<(), _>(error)),
+        Err(error) => outcome(Err::<(), _>(error), ECS_SERVICE_NAME),
     }
 }
 

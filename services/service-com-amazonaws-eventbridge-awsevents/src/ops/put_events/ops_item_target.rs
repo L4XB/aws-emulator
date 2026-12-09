@@ -144,7 +144,7 @@ pub(super) async fn create_ops_item(
         .await;
     // The session existed for THIS call, so it is given up on every path out of it.
     target_role_session::forget(stores, session);
-    outcome(answer)
+    outcome(answer, ssm_target::SSM_SERVICE_NAME)
 }
 
 /// The value the stated document holds for the member `name` of the call, or `None` when it

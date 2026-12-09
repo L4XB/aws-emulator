@@ -544,7 +544,7 @@ async fn send_batch(
         // The whole call failed, so no message of this batch was enqueued: each
         // of them failed the way a single send that answered this would have.
         Err(error) => {
-            let failure = outcome::<(), _>(Err(error));
+            let failure = outcome::<(), _>(Err(error), crate::state::SQS_SERVICE_NAME);
             return ::std::vec![failure; batch.len()];
         }
     };

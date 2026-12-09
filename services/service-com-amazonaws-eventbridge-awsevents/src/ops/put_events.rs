@@ -3551,10 +3551,32 @@ const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
 ///
 /// An `Ok` is a delivery the target accepted. An error is read through the
 /// SDK's own error metadata: a `NotImplemented` is this emulator's gap rather
-/// than a refusal of the event (see [`TargetKind::invoke`]), and anything else
-/// is a failed invocation under the CONDITION that answer belongs to
-/// ([`delivery_condition`]), carrying the answer the target gave as its message.
-fn outcome<T, E>(answer: Result<T, E>) -> crate::state::InvocationOutcome
+/// than a refusal of the event (see [`TargetKind::invoke`]), and an ANSWER the
+/// target's service refused the call with is a failed invocation under the CONDITION
+/// that answer belongs to, carrying that answer as its message.
+///
+/// Both halves of what the dead letter then reports come from that ONE answer, through the
+/// same rendering every other relayed refusal of this service goes through
+/// ([`answered_refusal_of`]): the sentence the called service worded, stated once, inside the
+/// block naming the service, the status it answered with, its own error code and the request
+/// id of the refused call. The SDK's rendering of a failed call is NOT that message — it is
+/// the SDK's account of its own error chain, which opens with a wrapper of its own and states
+/// the service's sentence once per layer it passed through — so it is kept only for what it
+/// is the only account of: a call that never became an answer, which is recorded as not
+/// attempted.
+///
+/// `service` is the name the SDK layer that relayed the call reports the called service by,
+/// which the caller states because it is the one that knows which service it called.
+fn outcome<T, E>(
+    answer: Result<
+        T,
+        ::aws_smithy_runtime_api::client::result::SdkError<
+            E,
+            ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+        >,
+    >,
+    service: &str,
+) -> crate::state::InvocationOutcome
 where
     E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata + ::std::error::Error + 'static,
 {
@@ -3563,15 +3585,26 @@ where
         Err(error) => error,
     };
     let rendered = ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string();
-    match error.code() {
-        Some(NOT_IMPLEMENTED_CODE) => crate::state::InvocationOutcome::NotAttempted(rendered),
-        Some(code) => crate::state::InvocationOutcome::Failed {
-            code: delivery_condition(code).to_string(),
-            message: rendered,
-        },
-        // No code at all: the call did not reach the target's service, which is
-        // this emulator failing to ask rather than the target refusing.
-        None => crate::state::InvocationOutcome::NotAttempted(rendered),
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata as _;
+    match (error.code(), error.raw_response()) {
+        (Some(NOT_IMPLEMENTED_CODE), _) => crate::state::InvocationOutcome::NotAttempted(rendered),
+        (Some(code), Some(answered)) => {
+            let (condition, message) = answered_refusal_of(
+                error.message().unwrap_or_default(),
+                service,
+                answered.status().as_u16(),
+                code,
+                &::service_common::relayed_refusal::answered_request_id(answered.headers()),
+            );
+            crate::state::InvocationOutcome::Failed {
+                code: condition,
+                message,
+            }
+        }
+        // No code at all, or no answer to read the refusal's own facts off: the call did not
+        // reach the target's service, which is this emulator failing to ask rather than the
+        // target refusing.
+        _ => crate::state::InvocationOutcome::NotAttempted(rendered),
     }
 }
 
@@ -3625,6 +3658,20 @@ fn delivery_condition(code: &str) -> &'static str {
 /// (`::service_common::query_error_envelope::new_request_id`).
 fn answered_refusal(reason: &str, service: &str, status: u16, code: &str) -> (String, String) {
     let request_id = ::service_common::query_error_envelope::new_request_id();
+    answered_refusal_of(reason, service, status, code, &request_id)
+}
+
+/// [`answered_refusal`] for a caller that HOLDS the answer's own request id — one it read off
+/// the answer the called service gave ([`::service_common::relayed_refusal::answered_request_id`])
+/// — rather than minting one for it: the id in the dead letter's message is then the id of the
+/// call that was actually refused.
+fn answered_refusal_of(
+    reason: &str,
+    service: &str,
+    status: u16,
+    code: &str,
+    request_id: &str,
+) -> (String, String) {
     (
         delivery_condition(code).to_string(),
         ::service_common::relayed_refusal::caught_exception_message(
@@ -3635,7 +3682,7 @@ fn answered_refusal(reason: &str, service: &str, status: u16, code: &str) -> (St
                 service,
                 status,
                 code,
-                request_id: &request_id,
+                request_id,
             },
         ),
     )
@@ -4147,6 +4194,15 @@ const SNS_PUBLISH_ACTION_NAME: &str = "SNS:Publish";
 
 /// The service name Amazon SNS's own error metadata carries.
 const SNS_SERVICE_NAME: &str = "AmazonSNS";
+
+/// The names the SDK layer that relays a delivery's call reports the remaining target services
+/// by, which is what the envelope of a refusal one of them answered states
+/// ([`answered_refusal_of`]). They are the names that layer uses for each service, the same
+/// spellings the siblings above carry for Amazon SQS, Amazon SNS, AWS Lambda, AWS KMS,
+/// CloudWatch Logs and AWS AppSync.
+const SFN_SERVICE_NAME: &str = "AWSStepFunctions";
+const CODEPIPELINE_SERVICE_NAME: &str = "AWSCodePipeline";
+const FIREHOSE_SERVICE_NAME: &str = "AmazonKinesisFirehose";
 
 /// The error code Amazon SNS answers a caller its resource policy does not permit
 /// (`AuthorizationErrorException`'s `awsQueryError` code), and the status that

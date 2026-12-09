@@ -591,15 +591,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for child in children {
             store.insert_automation_execution(child);
         }
-        // The statuses this execution goes on to reach are published to EventBridge as the
-        // clock makes them due, whether or not anybody reads the execution
-        // (`crate::state::automation_bus_events`). The store's guard is dropped first: the
+        // The steps this execution goes on to run and the statuses it goes on to reach are
+        // performed and published as the clock makes them due, whether or not anybody reads
+        // the execution (`crate::state::automation_bus_events`) — so a client that watches
+        // only what the runbook DOES sees it happen. The store's guard is dropped first: the
         // clock takes it.
         drop(store);
-        crate::state::automation_bus_events::drive_automation_event_clock(
-            &self.engine,
-            ctx.callback(),
-        );
+        crate::state::automation_bus_events::drive_automation_event_clock(&self.engine, ctx);
 
         Ok(StartAutomationExecutionOutput {
             automation_execution_id: Some(execution_id),

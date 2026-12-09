@@ -320,6 +320,7 @@ impl TargetKind {
                         .payload(::aws_sdk_lambda::primitives::Blob::new(body.as_bytes()))
                         .send()
                         .await,
+                    LAMBDA_SERVICE_NAME,
                 )
             }
             Self::Topic => {
@@ -348,7 +349,10 @@ impl TargetKind {
                 {
                     return Some(refusal);
                 }
-                outcome(client.publish().topic_arn(arn).message(body).send().await)
+                outcome(
+                    client.publish().topic_arn(arn).message(body).send().await,
+                    SNS_SERVICE_NAME,
+                )
             }
             Self::StateMachine => outcome(
                 clients
@@ -369,6 +373,7 @@ impl TargetKind {
                     .input(body)
                     .send()
                     .await,
+                SFN_SERVICE_NAME,
             ),
             Self::Stream => {
                 // One client for both calls this delivery makes on the stream,
@@ -412,6 +417,7 @@ impl TargetKind {
                         .partition_key(partition_key)
                         .send()
                         .await,
+                    stream_encryption::KINESIS_SERVICE_NAME,
                 )
             }
             Self::ApiDestination => {
@@ -457,6 +463,7 @@ impl TargetKind {
                         .client_request_token(handover.event_id)
                         .send()
                         .await,
+                    CODEPIPELINE_SERVICE_NAME,
                 )
             }
             Self::LogGroup => {
@@ -507,6 +514,7 @@ impl TargetKind {
                             .record(record)
                             .send()
                             .await,
+                        FIREHOSE_SERVICE_NAME,
                     ),
                     Err(error) => crate::state::InvocationOutcome::NotAttempted(format!(
                         "the record this event would be put as could not be built: {error}"

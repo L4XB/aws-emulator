@@ -127,7 +127,7 @@ pub(super) async fn deliver_log_event(
         if let Err(error) = &opened {
             let code = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(error);
             if code != Some(LOG_STREAM_ALREADY_OPEN_CODE) {
-                return outcome(opened);
+                return outcome(opened, LOGS_SERVICE_NAME);
             }
         }
     }
@@ -173,7 +173,7 @@ pub(super) async fn deliver_log_event(
             // rather than of the event's instant: classified into the condition
             // EventBridge reports for it and carrying that answer, the way every
             // target service's own answer is ([`outcome`]).
-            Err(error) => return outcome::<(), _>(Err(error)),
+            Err(error) => return outcome::<(), _>(Err(error), LOGS_SERVICE_NAME),
         };
         // A put is answered with "the rejected events" when CloudWatch Logs would
         // not hold one of them (`PutLogEvents$rejectedLogEventsInfo`). This

@@ -119,6 +119,12 @@ pub(super) fn automation_definition_resource(handover: &Handover<'_>) -> String 
     }
 }
 
+/// The name the SDK layer that relays a delivery's call reports AWS Systems Manager by, which
+/// is what the envelope of a refusal that service answered states ([`super::outcome`]). Read by
+/// the OpsCenter ingress delivery too ([`super::ops_item_target`]), whose call is made on the
+/// same service.
+pub(super) const SSM_SERVICE_NAME: &str = "AWSSimpleSystemsManagement";
+
 /// Send the command this handover's target names to the nodes its `RunCommandParameters`
 /// describe, and answer what came of it.
 pub(super) async fn send_command(
@@ -177,7 +183,7 @@ pub(super) async fn send_command(
             .build();
         request = request.targets(built);
     }
-    outcome(request.send().await)
+    outcome(request.send().await, SSM_SERVICE_NAME)
 }
 
 /// Start one execution of the runbook this handover's target names, and answer what came of
@@ -233,7 +239,7 @@ pub(super) async fn start_automation_execution(
         .await;
     // The session existed for THIS call, so it is given up on every path out of it.
     target_role_session::forget(stores, session);
-    outcome(answer)
+    outcome(answer, SSM_SERVICE_NAME)
 }
 
 /// What the document parameters of this delivery STATE: a mapping of a parameter's name to

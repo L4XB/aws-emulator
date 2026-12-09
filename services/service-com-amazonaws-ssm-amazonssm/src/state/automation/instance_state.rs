@@ -262,21 +262,28 @@ const FORM_URLENCODED: &str = "application/x-www-form-urlencoded";
 /// fails the step, naming its size.
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
-/// Drive every `aws:changeInstanceState` step of this Region that is waiting on Amazon EC2.
+/// Drive every `aws:changeInstanceState` step of `region` that is waiting on Amazon EC2.
 ///
-/// Called by the operations that report an automation, BEFORE they read the store: the step
-/// was owed at the same instant whether or not anybody called, so what the clock owes the
+/// Called by the operations that report an automation, BEFORE they read the store, and by the
+/// clock that carries this store's executions with nobody reading them
+/// ([`crate::state::automation_bus_events::drive_automation_event_clock`]): the step was owed
+/// at the same instant whether or not anybody called, so what the clock owes the
 /// execution — the steps of its walk and the calls one of those steps makes — is
 /// materialised first. Nothing is reported from here: the step's own record is what a read
 /// answers from.
+///
+/// `region` is the Region whose steps are driven, which a request takes from its own
+/// credential scope ([`crate::state::request_region`]) and the clock from the execution it
+/// owes the work to — so a step of any Region is driven by whichever of them reaches it.
 pub async fn drive_due<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
 ) {
     let Some(state) = crate::state::service_state(engine) else {
         return;
     };
-    let region = crate::state::request_region(ctx.parts());
+    let region = region.to_string();
     // A step this call has already asked about is not asked again: the instances it waits
     // for reach the state on Amazon EC2's own clock, which a second call in this request
     // would not move.

@@ -90,12 +90,22 @@ const UNKNOWN: &str = "UNKNOWN";
 
 /// The error AWS Lambda answers an invocation that carries nothing for a member the
 /// function's own configuration requires, and the sentence beside it: what such a delivery's
-/// `ERROR_MESSAGE` reports, wire code included, where the whole of the service's answer is
-/// carried. Spelled here rather than imported from the service, as the conditions above are.
+/// `ERROR_MESSAGE` reports, inside the block naming the call it was answered to. Spelled here
+/// rather than imported from the service, as the conditions above are.
 const INVALID_PARAMETER: &str = "InvalidParameterValueException";
 /// See [`INVALID_PARAMETER`].
 const ABSENT_TENANT_ID: &str = "The invoked function is enabled with tenancy configuration. \
      Add a valid tenant ID in your request and try again.";
+
+/// The name the SDK layer that relays a delivery's call reports AWS Lambda by, and the status
+/// it answered the refusal above with: the two facts of the refused CALL that the block beside
+/// its sentence states. Spelled here for the same reason the codes above are.
+const LAMBDA_SERVICE_NAME: &str = "Lambda";
+const INVALID_PARAMETER_STATUS: u16 = 400;
+
+/// How the block naming a relayed refusal's own call ENDS: this emulator's calls pass through
+/// no proxy, so the field the rendering states for one says so.
+const NO_PROXY_TAIL: &str = "; Proxy: null)";
 
 /// The `TenantIsolationMode` that dedicates an execution environment to one tenant, and so
 /// makes every invocation of the function name the tenant it is for
@@ -322,8 +332,7 @@ impl Failure {
     /// A sentence the `ERROR_MESSAGE` for the function `arn` has to carry: the one AWS
     /// Lambda answers a caller its resource-based policy does not permit, naming the
     /// principal, the action and the resource; and, for a refusal the function's own service
-    /// answered, that service's own code and sentence, which the message reports in full
-    /// beside the condition.
+    /// answered, that service's own sentence, which the message states once.
     fn reported_sentence(self, arn: &str) -> String {
         match self {
             Self::NoPolicyAdmitsIt => format!(
@@ -331,7 +340,22 @@ impl Failure {
                  resource: {arn} because no resource-based policy allows the \
                  {INVOKE_ACTION} action"
             ),
-            Self::TheFunctionRefusedIt => format!("{INVALID_PARAMETER}: {ABSENT_TENANT_ID}"),
+            Self::TheFunctionRefusedIt => ABSENT_TENANT_ID.to_string(),
+        }
+    }
+
+    /// The block the `ERROR_MESSAGE` states AFTER that sentence for a refusal the target's
+    /// own service ANSWERED, up to the identifier of the answer: the service that answered,
+    /// the status it answered with and its own error code — the facts of the refused call,
+    /// which is what a dead-letter consumer attributes the failure by. `None` for a refusal
+    /// EventBridge decided itself, which was answered by no call and states no such block.
+    fn answered_call_block(self) -> Option<String> {
+        match self {
+            Self::NoPolicyAdmitsIt => None,
+            Self::TheFunctionRefusedIt => Some(format!(
+                " (Service: {LAMBDA_SERVICE_NAME}; Status Code: {INVALID_PARAMETER_STATUS}; \
+                 Error Code: {INVALID_PARAMETER}; Request ID: "
+            )),
         }
     }
 }
@@ -724,7 +748,7 @@ async fn an_undeliverable_function_target_dead_letters_what_it_would_have_receiv
         // The sentence the refusal is reported in. A withheld invocation carries the one AWS
         // Lambda answers a caller its resource-based policy does not permit (the principal,
         // the action and the function); a refusal the function itself answered carries that
-        // service's own sentence, inside the error context the SDK renders around it.
+        // service's own sentence, stated ONCE, inside the block naming the call it answered.
         let expected_sentence = expected.failure.reported_sentence(&function_arn);
         let reported = attributes["ERROR_MESSAGE"]["StringValue"]
             .as_str()
@@ -733,6 +757,26 @@ async fn an_undeliverable_function_target_dead_letters_what_it_would_have_receiv
             reported.contains(&expected_sentence),
             "case {case:?}: expected the dead letter's ERROR_MESSAGE to carry \
              {expected_sentence:?}, got {reported:?}"
+        );
+        let Some(block) = expected.failure.answered_call_block() else {
+            continue;
+        };
+        // A refusal the target's own service ANSWERED states that service, the status, its
+        // error code and the identifier of the answer — once, after the sentence.
+        let stated = format!("{expected_sentence}{block}");
+        let answered_id = reported
+            .strip_prefix(&stated)
+            .and_then(|rest| rest.strip_suffix(NO_PROXY_TAIL));
+        let answered_id = answered_id.unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the answered refusal to read {stated:?} then the id of \
+                 the answer and {NO_PROXY_TAIL:?}, got {reported:?}"
+            )
+        });
+        assert!(
+            answered_id.len() == 36 && answered_id.matches('-').count() == 4,
+            "case {case:?}: expected the identifier of the answer in the 8-4-4-4-12 form, got \
+             {answered_id:?}"
         );
     }
 }

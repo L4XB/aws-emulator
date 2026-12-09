@@ -168,8 +168,9 @@ pub(super) fn stream_key_refusal(
 }
 
 /// The service name Amazon Kinesis's own error metadata carries, as the AWS SDK
-/// reports it for that client.
-const KINESIS_SERVICE_NAME: &str = "Kinesis";
+/// reports it for that client. Read by the data-stream delivery too, which states it in the
+/// envelope of a refusal that service answered ([`super::outcome`]).
+pub(super) const KINESIS_SERVICE_NAME: &str = "Kinesis";
 
 /// The error code Amazon Kinesis answers a write whose encryption key refused it,
 /// and the status that answer carries:

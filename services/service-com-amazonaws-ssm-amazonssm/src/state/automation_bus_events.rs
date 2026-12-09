@@ -415,14 +415,18 @@ impl AutomationEventClock {
     }
 }
 
-/// Start the one in-process task that publishes the status changes this store's automation
-/// executions reach as the clock makes them due, if one is not already running.
+/// Start the one in-process task that carries this store's automation executions onward as
+/// the clock makes their work due — performing the step runs they are owed and publishing the
+/// status changes they reach — if one is not already running.
 ///
-/// A client starts an automation and then watches the RULE's target — it makes no further
-/// Systems Manager call — so a change only the next call to this service could publish would
-/// never reach that target at all. This is what makes a running automation's statuses
-/// observable without one, and it changes no status: the clock publishes what each execution
-/// has already reached ([`ComAmazonawsSsmAmazonssmState::materialize_due`]).
+/// A client starts an automation and then watches what the runbook DOES: the rule's target, or
+/// the resource a step writes. It makes no further Systems Manager call, so work only the next
+/// call to this service could perform would never happen at all — the status would reach no
+/// target and the step would never run. This is what makes a running automation progress
+/// without one, and it changes no status of its own: the clock materialises what each execution
+/// has already come due for ([`ComAmazonawsSsmAmazonssmState::materialize_due`]), performs the
+/// step runs the walk has parked at ([`super::automation::actions::advance_automation_actions`],
+/// the same runs a reporting operation performs) and publishes what those left behind.
 ///
 /// At most one clock runs per store ([`AutomationEventClock::claim`]), it stands down as soon
 /// as no execution of the store is still running, and with no async runtime to spawn onto
@@ -430,7 +434,7 @@ impl AutomationEventClock {
 /// nothing is waiting for an event either.
 pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
-    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) {
     let Some(state) = super::service_state(&**engine) else {
         return;
@@ -442,7 +446,11 @@ pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
     let Some(generation) = state.lock().automation_event_clock.claim(now) else {
         return;
     };
-    let callback = callback.clone();
+    let callback = ctx.callback().clone();
+    // The identity of this service, kept so the clock can build the context the step runs it
+    // performs ride, exactly as a handler's do: the clock serves no request, so there is
+    // nothing of one to carry.
+    let identity = ctx.identity().clone();
     let engine = Arc::clone(engine);
     let task = runtime.spawn(async move {
         for _ in 0..MAX_CLOCK_TICKS {
@@ -450,22 +458,61 @@ pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
             let Some(state) = super::service_state(&*engine) else {
                 return;
             };
-            let (changes, running) = {
+            let owed = {
                 let mut store = state.lock();
                 if !store.automation_event_clock.ticked(generation, SystemTime::now()) {
                     return;
                 }
                 store.materialize_due(SystemTime::now());
-                (
-                    store.take_automation_status_changes(None),
-                    store.automation_executions_still_running(),
-                )
+                store.regions_with_running_automations()
+            };
+            // Every step the walk has parked at was owed a run from the instant it reached it,
+            // whoever calls next — and a client watching what the step DOES calls nothing of
+            // this service at all — so the runs are performed here, with no guard held, before
+            // what they left behind is published. The parts the context is built over name
+            // nothing: this task serves no request, so there is no caller, no credential and no
+            // body.
+            if !owed.is_empty() {
+                let parts = ::http::Request::new(()).into_parts().0;
+                let ctx = ::smithy_server_runtime::OperationContext::new(
+                    &parts,
+                    &identity,
+                    callback.clone(),
+                );
+                for region in &owed {
+                    super::automation::actions::advance_automation_actions(
+                        &*engine, &ctx, region, None,
+                    )
+                    .await;
+                    // And what a step whose work is Amazon EC2's has reached in that service
+                    // is owed at the same instant whether or not anybody called, and only a
+                    // CALL can learn it — asked for the SAME Region the runs above were
+                    // performed for ([`super::automation::instance_state::drive_due`]).
+                    super::automation::instance_state::drive_due(&*engine, &ctx, region).await;
+                }
+            }
+            let changes = {
+                let mut store = state.lock();
+                store.materialize_due(SystemTime::now());
+                store.take_automation_status_changes(None)
             };
             publish_by_region(&callback, &changes).await;
-            // Nothing is left for a clock to carry once every execution has ended: the next
-            // start begins a fresh one.
-            if !running {
-                break;
+            // Nothing is left for a clock to carry once every execution has ended, so the
+            // claim is given back HERE — in the same critical section that found nothing
+            // running. A start that inserts an execution before it either leaves this clock
+            // still holding the claim, in which case this clock carries that execution on its
+            // next tick, or finds the claim free and starts a clock of its own: an execution
+            // can never be left with no clock at all because one stood down beside it.
+            let stood_down = {
+                let mut store = state.lock();
+                let running = store.automation_executions_still_running();
+                if !running {
+                    store.automation_event_clock.release(generation);
+                }
+                !running
+            };
+            if stood_down {
+                return;
             }
         }
         if let Some(state) = super::service_state(&*engine) {
@@ -502,6 +549,20 @@ impl ComAmazonawsSsmAmazonssmState {
         self.automation_executions
             .values()
             .any(|execution| !execution.ended())
+    }
+
+    /// Every Region this store holds an unfinished automation execution in, in ascending
+    /// order: the Regions a clock owes work in, which is what it performs that work for.
+    pub fn regions_with_running_automations(&self) -> Vec<String> {
+        let mut regions: Vec<String> = self
+            .automation_executions
+            .values()
+            .filter(|execution| !execution.ended())
+            .map(|execution| execution.region.clone())
+            .collect();
+        regions.sort_unstable();
+        regions.dedup();
+        regions
     }
 
     /// Every status change the automation executions of `region` — or of EVERY Region, for

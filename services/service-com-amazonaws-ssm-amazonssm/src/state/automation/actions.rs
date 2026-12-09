@@ -18,11 +18,15 @@
 //! what is owed before it answers ([`advance_automation_actions`]) — exactly as the walk
 //! itself is materialised before a read reports it, and beside the sibling drive the one
 //! action whose work is another service's needs ([`super::instance_state::drive_due`], which
-//! the same operations call). What ONE call performs is bounded three ways, so a request's
-//! cost does not grow with what the Region holds: it performs the owed runs of the execution
-//! the request is ABOUT (and of the children a rate-controlled one runs, whose outcome is
-//! that parent's own status), at most [`MAX_ACTIONS_PER_CALL`] of them, and only while it has
-//! [`ACTIONS_CALL_CEILING`] left; the rest stay owed for the next call. One action's own run
+//! the same operations call). A client watching what a runbook DOES — the resource a step
+//! writes, the rule its status change reaches — calls nothing of this service at all, so the
+//! in-process clock this store runs performs those owed runs too
+//! ([`crate::state::automation_bus_events::drive_automation_event_clock`]): an execution
+//! progresses whether or not anybody reads it. What ONE pass performs is bounded three ways, so
+//! a request's cost does not grow with what the Region holds: it performs the owed runs of the
+//! execution the request is ABOUT (and of the children a rate-controlled one runs, whose outcome
+//! is that parent's own status), at most [`MAX_ACTIONS_PER_CALL`] of them, and only while it has
+//! [`ACTIONS_CALL_CEILING`] left; the rest stay owed for the next pass. One action's own run
 //! is bounded beside those by what is LEFT of the step's own `timeoutSeconds` window
 //! ([`within`]): a step is not run past the window the runbook gave it. A step one call TOOK
 //! is not taken by another until that caller has recorded it or its claim has lapsed

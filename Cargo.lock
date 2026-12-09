@@ -19246,6 +19246,7 @@ dependencies = [
  "service-com-amazonaws-licensemanager-awslicensemanager",
  "service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery",
  "service-com-amazonaws-marketplaceentitlementservice-awsmpentitlementservice",
+ "service-com-amazonaws-marketplacemetering-awsmpmeteringservice",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",

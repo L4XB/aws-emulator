@@ -18,9 +18,11 @@
 //! customer will renew or cancel their contract"); `AgreementEntitlement`'s
 //! `licenseArn` ("the ARN of the AWS License Manager license associated with the
 //! entitlement") names a licence `GetLicense` resolves, valid over the
-//! agreement's own window. An agreement that is no longer active entitles its
-//! acceptor to nothing: its records stop being reported and its licence is no
-//! longer available.
+//! agreement's own window; and the AWS Marketplace Metering Service resolves the
+//! registration token the acceptance minted and meters usage against the product
+//! the agreement bought, under that licence. An agreement that is no longer
+//! active entitles its acceptor to nothing: its records stop being reported and
+//! its licence is no longer available.
 //!
 //! The rows differ along what the rule generalises over: how many dimensions the
 //! accepted terms configure (none, one, two), whether a key is configured twice,
@@ -87,10 +89,9 @@ const DEACTIVATED: &str = "DEACTIVATED";
 /// cannot be exact.
 const INSTANT_TOLERANCE: f64 = 1.0;
 
-/// One emulator: a router carrying the agreement service beside the two services
-/// that own what accepting an agreement grants, all three over ONE shared
-/// engine — which is what makes this a cross-service test rather than three
-/// separate stores.
+/// One emulator: a router carrying the agreement service beside the services
+/// that own what accepting an agreement grants, all over ONE shared engine —
+/// which is what makes this a cross-service test rather than separate stores.
 fn marketplace_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -105,6 +106,11 @@ fn marketplace_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
         ::service_com_amazonaws_licensemanager_awslicensemanager::EmulatedService::new(Arc::clone(
             &engine,
         )),
+    );
+    router.register_service(
+        ::service_com_amazonaws_marketplacemetering_awsmpmeteringservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
     // The offers these cases quote against are published into this emulator's
     // catalog by `agreement_lifecycle`'s wire helper, which this suite calls
@@ -123,7 +129,22 @@ async fn sibling_call(
     operation: &str,
     body: Value,
 ) -> (u16, Value) {
-    let request = ::http::Request::builder()
+    sibling_call_presenting(router, target_prefix, signing_name, operation, body, None).await
+}
+
+/// [`sibling_call`], presenting `security_token` — the value SigV4 carries beside
+/// the key id for the TEMPORARY credential a compute platform's own role is
+/// served as, which is what the two metering operations served only to software
+/// inside the buyer's compute read. `None` for every other caller.
+async fn sibling_call_presenting(
+    router: &MultiServiceRouter,
+    target_prefix: &str,
+    signing_name: &str,
+    operation: &str,
+    body: Value,
+    security_token: Option<&str>,
+) -> (u16, Value) {
+    let mut builder = ::http::Request::builder()
         .method("POST")
         .uri("/")
         .header("host", "marketplace.us-east-1.amazonaws.com")
@@ -136,7 +157,11 @@ async fn sibling_call(
                  Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
                  SignedHeaders=host;x-amz-target, Signature=abc"
             ),
-        )
+        );
+    if let Some(security_token) = security_token {
+        builder = builder.header("x-amz-security-token", security_token);
+    }
+    let request = builder
         .body(Bytes::from(body.to_string()))
         .expect("the test request is well formed");
     let response = router.dispatch(request).await;
@@ -959,4 +984,459 @@ async fn publishing_a_grant_leaves_seeded_entitlements_alone() {
         vec![(Some("SeededUsers".to_string()), Some(1))],
         "case {case:?}: a withdrawal touches only what the agreement granted, got {body:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The metering loop the grant makes reachable
+// ---------------------------------------------------------------------------
+
+/// The security token SigV4 presents beside the key id for the TEMPORARY credential a
+/// compute platform's own role is served as.
+///
+/// `MeterUsage` and `RegisterUsage` are served only to software signing with such a role
+/// ("your software must use the IAM role for Amazon EC2 … the Amazon ECS task IAM role to
+/// sign the API call"), so every metering call below presents one; the value itself is
+/// never read.
+const PLATFORM_SECURITY_TOKEN: &str = "IQoJb3JpZ2luX2VjEXAMPLEPLATFORMROLESESSION";
+
+/// The public-key version the metering key of a published product is registered under,
+/// spelled out here rather than imported so a product published under some other version
+/// fails this suite.
+const METERING_PUBLIC_KEY_VERSION: i64 = 1;
+
+/// A public-key version no product is published with, so a registration under it has
+/// something to be refused for.
+const UNPUBLISHED_PUBLIC_KEY_VERSION: i64 = 2;
+
+/// Three of the dimensions usage may be metered on: the product's published set is every
+/// dimension the offer's rate card prices (the agreement crate's own `RATE_CARD`) plus the
+/// ones its terms entitle capacity in, so these rows are a SUBSET of it — one bought
+/// upfront by the terms below and two the buyer is billed for what it consumes. Spelled out
+/// here rather than imported, so a product published without them fails this suite.
+const METERED_DIMENSIONS: &[&str] = &["Users", "Storage", "DataTransfer"];
+
+/// A dimension the offer prices for no product, so reporting usage on it has something to
+/// be refused for.
+const UNPUBLISHED_DIMENSION: &str = "Teleports";
+
+/// A licence ARN no agreement granted — well formed, as `LicenseArn`'s pattern requires,
+/// and held by nothing.
+const UNGRANTED_LICENSE: &str =
+    "arn:aws:license-manager:us-east-1:000000000000:license/l-nothinggrantedthis";
+
+/// The `UsageRecordResult$Status` of a record the ledger took, from the model's own value
+/// list.
+const STATUS_SUCCESS: &str = "Success";
+
+/// One call to the AWS Marketplace Metering Service of this router, signed as software
+/// running on a supported compute platform.
+async fn metering_call(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+    sibling_call_presenting(
+        router,
+        "AWSMPMeteringService",
+        "aws-marketplace",
+        operation,
+        body,
+        Some(PLATFORM_SECURITY_TOKEN),
+    )
+    .await
+}
+
+/// A metering call that must succeed, with its parsed body.
+async fn metered(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+    let (status, answered) = metering_call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: {operation} must succeed, got {status} with {answered:?}"
+    );
+    answered
+}
+
+/// A metering call that must be refused with the modelled error `code` at `status`.
+async fn refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+    status: u16,
+    code: &str,
+) {
+    let (answered_status, answered) = metering_call(router, operation, body).await;
+    let answered_code = answered["__type"].as_str().unwrap_or("<no __type>").to_string();
+    assert_eq!(
+        (answered_status, answered_code.contains(code)),
+        (status, true),
+        "case {case:?}: expected {operation} refused with HTTP {status} {code}, got \
+         {answered_status} with {answered:?}"
+    );
+}
+
+/// Now, as whole epoch seconds — the units an awsJson timestamp goes on the wire in.
+fn now_secs() -> i64 {
+    i64::try_from(
+        ::std::time::SystemTime::now()
+            .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+            .expect("the clock is after the epoch")
+            .as_secs(),
+    )
+    .expect("the epoch second fits in an i64")
+}
+
+/// What `GetAgreementEntitlements` reports per entitlement: `(product code, licence ARN,
+/// registration token)` — everything an acceptor needs to resolve its registration and
+/// meter the usage of what it bought, all of it reported by the agreement itself.
+async fn granted_registrations(
+    router: &MultiServiceRouter,
+    agreement: &str,
+) -> Vec<(String, String, String)> {
+    let answer = call(
+        router,
+        "GetAgreementEntitlements",
+        json!({"agreementId": agreement}),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "reading the entitlements of {agreement} must succeed, got {} with {:?}",
+        answer.status, answer.body
+    );
+    answer.body["agreementEntitlements"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entitlement| {
+            (
+                entitlement["resource"]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                entitlement["licenseArn"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                entitlement["registrationToken"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Accepting an agreement makes the whole metering loop reachable from a client that
+/// bought the product: the registration token the agreement minted resolves to the
+/// registration it granted, usage is metered against that product on each dimension the
+/// offer prices it by, software registers under the product's published key version, and a
+/// batch is metered under the licence the agreement granted. What no agreement granted
+/// stays refused.
+#[tokio::test]
+async fn an_accepted_agreement_makes_the_metering_loop_reachable() {
+    let (router, _engine) = marketplace_emulator();
+    let agreement = agreement_over(
+        &router,
+        "ap-grantmeter",
+        vec![upfront_term("term.meter@1", "P12M", &[("Users", 5)])],
+    )
+    .await;
+    let registrations = granted_registrations(&router, &agreement).await;
+    assert_eq!(
+        registrations.len(),
+        PUBLISHED_PRODUCTS.len(),
+        "the agreement grants one registration per published product, got {registrations:?}"
+    );
+
+    for (product, license, token) in &registrations {
+        let case = product.as_str();
+        assert!(
+            !token.is_empty(),
+            "case {case:?}: the agreement must report the registration token it minted"
+        );
+
+        // The registration the token resolves to, which is the one the agreement granted.
+        let resolved = metered(
+            &router,
+            case,
+            "ResolveCustomer",
+            json!({"RegistrationToken": token}),
+        )
+        .await;
+        assert_eq!(
+            (
+                resolved["ProductCode"].as_str(),
+                resolved["CustomerAWSAccountId"].as_str(),
+                resolved["CustomerIdentifier"].as_str(),
+                resolved["LicenseArn"].as_str(),
+                resolved["Metadata"]["AgreementId"].as_str(),
+            ),
+            (
+                Some(product.as_str()),
+                Some(EMULATOR_ACCOUNT),
+                Some(EMULATOR_ACCOUNT),
+                Some(license.as_str()),
+                Some(agreement.as_str()),
+            ),
+            "case {case:?}: the token resolves to the registration the agreement granted, \
+             got {resolved:?}"
+        );
+
+        // Usage metered against that product, dimension by dimension: each is its own
+        // record of the ledger.
+        let mut record_ids: Vec<String> = Vec::new();
+        for dimension in METERED_DIMENSIONS {
+            let answered = metered(
+                &router,
+                case,
+                "MeterUsage",
+                json!({
+                    "ProductCode": product,
+                    "UsageDimension": dimension,
+                    "Timestamp": now_secs(),
+                    "UsageQuantity": 3,
+                }),
+            )
+            .await;
+            let id = answered["MeteringRecordId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                !id.is_empty(),
+                "case {case:?}: metering {dimension} must store a record, got {answered:?}"
+            );
+            assert!(
+                !record_ids.contains(&id),
+                "case {case:?}: the usage of {dimension} is its own record, got {id} among \
+                 {record_ids:?}"
+            );
+            record_ids.push(id);
+        }
+
+        // A dimension the product was not published with, and a product nothing
+        // published, are still refused.
+        refused(
+            &router,
+            case,
+            "MeterUsage",
+            json!({
+                "ProductCode": product,
+                "UsageDimension": UNPUBLISHED_DIMENSION,
+                "Timestamp": now_secs(),
+                "UsageQuantity": 1,
+            }),
+            400,
+            "InvalidUsageDimensionException",
+        )
+        .await;
+
+        // The signature `RegisterUsage` mints for the key version the product is
+        // published with, and the refusal for one it is not.
+        let registered = metered(
+            &router,
+            case,
+            "RegisterUsage",
+            json!({
+                "ProductCode": product,
+                "PublicKeyVersion": METERING_PUBLIC_KEY_VERSION,
+                "Nonce": format!("nonce-{case}"),
+            }),
+        )
+        .await;
+        assert!(
+            registered["Signature"]
+                .as_str()
+                .is_some_and(|signature| !signature.is_empty()),
+            "case {case:?}: registering must mint a signature, got {registered:?}"
+        );
+        assert!(
+            registered["PublicKeyRotationTimestamp"].is_null(),
+            "case {case:?}: the published key version has not been rotated out, so no \
+             rotation instant is reported, got {registered:?}"
+        );
+        refused(
+            &router,
+            case,
+            "RegisterUsage",
+            json!({
+                "ProductCode": product,
+                "PublicKeyVersion": UNPUBLISHED_PUBLIC_KEY_VERSION,
+            }),
+            400,
+            "InvalidPublicKeyVersionException",
+        )
+        .await;
+
+        // A batch metered under the licence the agreement granted, which "identifies
+        // both the product and the specific agreement", so the request names no
+        // ProductCode at all.
+        let licensed = metered(
+            &router,
+            case,
+            "BatchMeterUsage",
+            json!({
+                "UsageRecords": [{
+                    "LicenseArn": license,
+                    "CustomerAWSAccountId": EMULATOR_ACCOUNT,
+                    "Dimension": "Users",
+                    "Quantity": 2,
+                    "Timestamp": now_secs(),
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            (
+                licensed["Results"][0]["Status"].as_str(),
+                licensed["Results"][0]["MeteringRecordId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+                licensed["UnprocessedRecords"].as_array().map(Vec::len),
+            ),
+            (Some(STATUS_SUCCESS), true, Some(0)),
+            "case {case:?}: a record metered under the granted licence is honoured, got \
+             {licensed:?}"
+        );
+
+        // And the legacy style: the batch names the product, and the buyer that bought
+        // it is the entitled customer.
+        let by_product = metered(
+            &router,
+            case,
+            "BatchMeterUsage",
+            json!({
+                "ProductCode": product,
+                "UsageRecords": [{
+                    "CustomerIdentifier": EMULATOR_ACCOUNT,
+                    "Dimension": "Nodes",
+                    "Quantity": 7,
+                    "Timestamp": now_secs(),
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            (
+                by_product["Results"][0]["Status"].as_str(),
+                by_product["Results"][0]["MeteringRecordId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()),
+            ),
+            (Some(STATUS_SUCCESS), true),
+            "case {case:?}: a record of the buyer that bought the product is honoured, got \
+             {by_product:?}"
+        );
+    }
+
+    // What no agreement granted is still refused: a token nobody minted, a product nobody
+    // published, and a licence nobody granted.
+    let case = "nothing granted it";
+    refused(
+        &router,
+        case,
+        "ResolveCustomer",
+        json!({"RegistrationToken": "a-token-no-agreement-ever-minted"}),
+        400,
+        "InvalidTokenException",
+    )
+    .await;
+    refused(
+        &router,
+        case,
+        "MeterUsage",
+        json!({
+            "ProductCode": UNPUBLISHED_PRODUCT,
+            "UsageDimension": METERED_DIMENSIONS[0],
+            "Timestamp": now_secs(),
+            "UsageQuantity": 1,
+        }),
+        400,
+        "InvalidProductCodeException",
+    )
+    .await;
+    refused(
+        &router,
+        case,
+        "BatchMeterUsage",
+        json!({
+            "UsageRecords": [{
+                "LicenseArn": UNGRANTED_LICENSE,
+                "CustomerAWSAccountId": EMULATOR_ACCOUNT,
+                "Dimension": METERED_DIMENSIONS[0],
+                "Quantity": 1,
+                "Timestamp": now_secs(),
+            }],
+        }),
+        400,
+        "InvalidLicenseException",
+    )
+    .await;
+}
+
+/// A grant the agreement no longer makes stops being metered: cancelling the agreement
+/// takes the registration token and the licence away, and the buyer it entitled is no
+/// longer a customer of the product — while the product itself stays published, as a
+/// seller's catalog does.
+#[tokio::test]
+async fn a_cancelled_agreement_meters_nothing() {
+    let (router, _engine) = marketplace_emulator();
+    let agreement = agreement_over(
+        &router,
+        "ap-grantmetercancel",
+        vec![upfront_term("term.metercancel@1", "P12M", &[("Users", 2)])],
+    )
+    .await;
+    let registrations = granted_registrations(&router, &agreement).await;
+
+    let cancellation = cancel(&router, &agreement).await;
+    assert_eq!(
+        cancellation.status, 200,
+        "cancelling {agreement} must succeed, got {} with {:?}",
+        cancellation.status, cancellation.body
+    );
+
+    for (product, license, token) in &registrations {
+        let case = product.as_str();
+        refused(
+            &router,
+            case,
+            "ResolveCustomer",
+            json!({"RegistrationToken": token}),
+            400,
+            "InvalidTokenException",
+        )
+        .await;
+        refused(
+            &router,
+            case,
+            "BatchMeterUsage",
+            json!({
+                "UsageRecords": [{
+                    "LicenseArn": license,
+                    "CustomerAWSAccountId": EMULATOR_ACCOUNT,
+                    "Dimension": METERED_DIMENSIONS[0],
+                    "Quantity": 1,
+                    "Timestamp": now_secs(),
+                }],
+            }),
+            400,
+            "InvalidLicenseException",
+        )
+        .await;
+        // The product is still published — a cancelled purchase does not unpublish a
+        // seller's product — so what the buyer is told is that it is no longer entitled.
+        refused(
+            &router,
+            case,
+            "MeterUsage",
+            json!({
+                "ProductCode": product,
+                "UsageDimension": METERED_DIMENSIONS[0],
+                "Timestamp": now_secs(),
+                "UsageQuantity": 1,
+            }),
+            400,
+            "CustomerNotEntitledException",
+        )
+        .await;
+    }
 }

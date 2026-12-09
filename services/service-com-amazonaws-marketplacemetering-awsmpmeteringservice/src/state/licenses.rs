@@ -8,8 +8,9 @@
 //! the specific agreement" and the caller is told NOT to send a `ProductCode` at all.
 //! This module is what the second style resolves against.
 //!
-//! A license is granted out of band (a buyer's purchase), exactly like a registration
-//! token, so it is seeded into state and NEVER created by a metering call: an ARN this
+//! A license is granted by the buyer's purchase, exactly like a registration token, so it
+//! is published into this store by the service that holds the agreement that granted it
+//! ([`super::publish_license_grants`]) and NEVER created by a metering call: an ARN this
 //! store does not hold names no license, and the records carrying it are refused with
 //! `InvalidLicenseException` rather than metered against a product nobody granted.
 

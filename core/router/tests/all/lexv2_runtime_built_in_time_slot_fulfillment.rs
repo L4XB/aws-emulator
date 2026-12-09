@@ -113,25 +113,19 @@ def handler(event, context):
 /// interpreted value and the resolutions — or `None` for words that are no value of
 /// the type.
 ///
-/// [`NO_INTERPRETED_VALUE`] is the interpreted value of a reading Amazon Lex V2
-/// determined no ONE value for: the slot is filled, and the member is absent.
+/// A reading the type determined SEVERAL candidates for carries the first of them as its
+/// interpreted value: `Value$interpretedValue` is `@required` `@length(min: 1)` and
+/// `Value$resolvedValues` is "a list of values that Amazon Lex V2 determines are possible
+/// resolutions for the user input. The first value matches the `interpretedValue`" — the
+/// reading the runtime crate makes (`state::built_in_slot_types`, whose
+/// `built_in_time_words` and `built_in_slot_values` suites are the table for it), which
+/// this suite defers to for what a reading IS; what it adds is that such a value fills the
+/// slot and so reaches the fulfilment hook.
 struct Row {
     case: &'static str,
     said: &'static str,
     due: Option<(&'static str, &'static [&'static str])>,
 }
-
-/// What a row states for a filled slot whose value carries NO `interpretedValue`.
-///
-/// `Value$interpretedValue` is "the value that Amazon Lex V2 determines for the slot" and
-/// `Value$resolvedValues` is the list of candidates whose "first value matches the
-/// `interpretedValue`", so a reading with candidates at all has one. What a reading IS is
-/// the runtime crate's own (`state::built_in_slot_types`, whose `built_in_time_words` suite
-/// is the table for it), which this suite defers to; what it adds is that the value the turn
-/// determined is what reaches the fulfilment hook. No row of this suite names this today:
-/// it is here so a row whose reading carries no determined value can state that, rather
-/// than asserting an empty member.
-const NO_INTERPRETED_VALUE: &str = "";
 
 /// The whole emulator over ONE engine, as `core/router/src/lib.rs` assembles it.
 fn build_router() -> MultiServiceRouter {
@@ -510,9 +504,9 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             panic!("case {case:?}: the echoed slot must be the JSON the hook wrote ({error}): {echoed}")
         });
         let handed = &echoed["value"];
-        // The member is reported exactly where a value was determined: a reading the type
-        // settled on carries it, and one it determined none of carries none at all.
-        let due_interpreted = (interpreted != NO_INTERPRETED_VALUE).then_some(interpreted);
+        // The member the model marks `@required` is reported for every reading, and it is
+        // the first of the resolutions the type determined.
+        let due_interpreted = Some(interpreted);
         assert_eq!(
             (
                 handed["interpretedValue"].as_str(),

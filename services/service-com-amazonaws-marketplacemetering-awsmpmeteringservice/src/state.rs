@@ -5,17 +5,19 @@
 //! One store backs the whole metering loop, so every operation observes what the
 //! others wrote:
 //!
-//! * `registration_tokens` is what `ResolveCustomer` reads — a token is minted out
-//!   of band (a buyer's browser hands it to the seller's site), so it is seeded into
-//!   state and NEVER created by a lookup: a token that is not there is invalid.
+//! * `registration_tokens` is what `ResolveCustomer` reads — a token is minted by the
+//!   PURCHASE, not by this API (`AgreementEntitlement$registrationToken`), so it is
+//!   published into this store by the service that grants it ([`publish_license_grants`])
+//!   and NEVER created by a lookup: a token that is not there is invalid.
 //! * `products` is the seller's published catalog: the usage dimensions a product
 //!   accepts, the customers entitled to it, and its public-key versions. It is what
 //!   `InvalidProductCodeException`, `InvalidUsageDimensionException`,
 //!   `CustomerNotEntitledException` / `CustomerNotSubscribed` and
-//!   `InvalidPublicKeyVersionException` are decided from.
+//!   `InvalidPublicKeyVersionException` are decided from, and it is published through
+//!   the same seam.
 //! * `licenses` is the granted-license table a license-named metering record resolves
-//!   its product and agreement through — granted out of band like a token, so it is
-//!   seeded and never created by a lookup, and it is what `InvalidLicenseException` is
+//!   its product and agreement through — granted by the purchase like a token, so it is
+//!   published and never created by a lookup, and it is what `InvalidLicenseException` is
 //!   decided from.
 //! * `registrations` makes `RegisterUsage` stable: the signature is minted once per
 //!   (product, public-key version, nonce) and read back on every later call.
@@ -51,9 +53,14 @@ mod allocation_tags;
 /// The window a reported usage instant must fall in, for either metering operation.
 mod usage_window;
 
+/// The grants the metering loop resolves against — the published product, the granted
+/// licence and the registration token — as the service that GRANTS them publishes them.
+mod published_grants;
+
 pub use allocation_tags::*;
 pub use customer_identity::*;
 pub use licenses::*;
+pub use published_grants::*;
 pub use quantity::*;
 pub use usage_window::*;
 
@@ -75,7 +82,8 @@ pub const STATUS_DUPLICATE_RECORD: &str = "DuplicateRecord";
 /// A registration token a buyer's browser handed to the seller's website, with the
 /// registration it was minted for.
 ///
-/// Seeded into state; `ResolveCustomer` only ever reads it.
+/// Published by the service that granted the registration ([`publish_license_grants`]);
+/// `ResolveCustomer` only ever reads it.
 #[derive(Debug, Clone, Default)]
 pub struct TokenEntry {
     /// The legacy `CustomerIdentifier`. EMPTY for a new-style SaaS integration, for
@@ -301,20 +309,22 @@ pub type Registrations = BoundedMap<RegistrationKey, Registration, MAX_REGISTRAT
 
 /// Per-service state for com-amazonaws-marketplacemetering-awsmpmeteringservice. A handler reaches it through [`service_state`].
 ///
-/// Every store a caller can grow is bounded. The two seeded maps
-/// (`registration_tokens`, `products`) are fixtures no request writes to; the ledger
-/// is capped at [`MAX_METERING_RECORDS`] with its index held to exactly one entry per
-/// stored record; and the two caller-keyed stores are capped and evicted on their own
+/// Every store a caller can grow is bounded. The three published maps
+/// (`registration_tokens`, `products`, `licenses`) are written only by the publication
+/// seam, which no request reaches and which bounds them at [`MAX_PUBLISHED_GRANTS`]; the
+/// ledger is capped at [`MAX_METERING_RECORDS`] with its index held to exactly one entry
+/// per stored record; and the two caller-keyed stores are capped and evicted on their own
 /// terms (see [`IdempotencyLedger`] and [`Registrations`]).
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
-    /// Registration tokens, keyed by the token itself. Seeded; a lookup never
-    /// creates one, so no request grows this map.
+    /// Registration tokens, keyed by the token itself. Published by the service that
+    /// grants the registration; a lookup never creates one, so no request grows this map.
     pub registration_tokens: BTreeMap<String, TokenEntry>,
-    /// The published products, keyed by `ProductCode`. Seeded; no request grows it.
+    /// The published products, keyed by `ProductCode`. Published through the same seam;
+    /// no request grows it.
     pub products: BTreeMap<String, Product>,
-    /// The granted licenses, keyed by `LicenseArn`. Seeded; a metering call only ever
-    /// reads them, so no request grows this map.
+    /// The granted licenses, keyed by `LicenseArn`. Published through the same seam; a
+    /// metering call only ever reads them, so no request grows this map.
     pub licenses: BTreeMap<String, License>,
     /// `RegisterUsage` registrations. At most [`MAX_REGISTRATIONS`] entries.
     pub registrations: Registrations,

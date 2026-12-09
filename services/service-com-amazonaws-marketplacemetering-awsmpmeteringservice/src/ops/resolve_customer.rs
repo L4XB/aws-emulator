@@ -6,10 +6,11 @@
 //! returns the registration the token was minted for — the same identity on every
 //! call, because the answer is the stored record rather than anything derived from
 //! the request. A token the table does not hold is an `InvalidTokenException`; one
-//! whose expiry has passed is an `ExpiredTokenException`. Tokens are minted out of
-//! band (a buyer's browser hands one to the seller's site), so this operation only
-//! ever READS the table: a lookup never creates a token, and a resolved token is not
-//! consumed.
+//! whose expiry has passed is an `ExpiredTokenException`. A token is minted by the
+//! PURCHASE and not by this API — it is published into the table by the service that
+//! granted the registration ([`crate::state::publish_license_grants`]) — so this
+//! operation only ever READS the table: a lookup never creates a token, and a
+//! resolved token is not consumed.
 //!
 //! ## Shape of an operation
 //!

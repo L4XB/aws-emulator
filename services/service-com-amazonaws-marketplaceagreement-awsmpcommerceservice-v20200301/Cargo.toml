@@ -23,6 +23,11 @@ service-com-amazonaws-marketplaceentitlementservice-awsmpentitlementservice = { 
 # The License Manager store, which OWNS the licence `AgreementEntitlement$licenseArn`
 # names: the same publication creates it, so that ARN resolves to a licence.
 service-com-amazonaws-licensemanager-awslicensemanager = { workspace = true }
+# The AWS Marketplace Metering Service store, which OWNS the published product, the
+# granted licence and the registration token a metering call resolves against: the same
+# publication creates them, so the buyer can resolve its registration and meter usage
+# against the product it bought.
+service-com-amazonaws-marketplacemetering-awsmpmeteringservice = { workspace = true }
 # The Marketplace Discovery catalog, which OWNS the offers that publish the agreement
 # proposals a quote is created from (`GetOffer$agreementProposalId`): the proposal
 # `CreateAgreementRequest$agreementProposalIdentifier` names is resolved there

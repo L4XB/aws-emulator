@@ -21,7 +21,12 @@
 //! * a quote naming any other identifier — one no offer publishes, or one whose
 //!   offer has expired or is not yet available — is REFUSED with the modelled
 //!   `ValidationException` (HTTP 400) stating that the proposal is inactive, and
-//!   mints nothing.
+//!   mints nothing;
+//! * what the accepted quote GRANTS is what the AWS Marketplace Metering Service
+//!   meters: the registration token the acceptance minted resolves to the
+//!   registration it granted, and usage is metered against the product that
+//!   entitlement was provisioned to — under the licence it granted — with nothing
+//!   put in place by anything but the client's own calls.
 //!
 //! Every row goes over the assembled router, so each case exercises routing,
 //! deserialization, both handlers, the shared engine and serialization — the same
@@ -44,6 +49,16 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 
 /// The awsJson1_0 target prefix the agreement service routes on.
 const AGREEMENT_TARGET_PREFIX: &str = "AWSMPCommerceService_v20200301";
+
+/// The awsJson1_1 target prefix the AWS Marketplace Metering Service routes on.
+const METERING_TARGET_PREFIX: &str = "AWSMPMeteringService";
+
+/// The security token SigV4 presents beside the key id for the TEMPORARY credential a
+/// compute platform's own role is served as. `MeterUsage` is served only to software
+/// signing with such a role ("your software must use the IAM role for Amazon EC2 … the
+/// Amazon ECS task IAM role to sign the API call"), so the metering calls below present
+/// one; the value itself is never read.
+const PLATFORM_SECURITY_TOKEN: &str = "IQoJb3JpZ2luX2VjEXAMPLEPLATFORMROLESESSION";
 
 /// The URI prefix the Discovery model binds its operations under.
 const DISCOVERY_PREFIX: &str = "/2026-02-05";
@@ -118,6 +133,19 @@ async fn post(
     content_type: &str,
     body: Value,
 ) -> Answer {
+    post_presenting(router, uri, target, content_type, body, None).await
+}
+
+/// [`post`], presenting `security_token` — what SigV4 carries beside the key id for a
+/// temporary credential. `None` for every caller that signs with a long-term key.
+async fn post_presenting(
+    router: &MultiServiceRouter,
+    uri: &str,
+    target: Option<&str>,
+    content_type: &str,
+    body: Value,
+    security_token: Option<&str>,
+) -> Answer {
     let mut builder = ::http::Request::builder()
         .method("POST")
         .uri(uri)
@@ -126,6 +154,9 @@ async fn post(
         .header("content-type", content_type);
     if let Some(target) = target {
         builder = builder.header("x-amz-target", target);
+    }
+    if let Some(security_token) = security_token {
+        builder = builder.header("x-amz-security-token", security_token);
     }
     let request = builder
         .body(Bytes::from(body.to_string()))
@@ -169,6 +200,27 @@ async fn catalog(router: &MultiServiceRouter, operation: &str, body: Value) -> A
         body,
     )
     .await
+}
+
+/// One operation of the AWS Marketplace Metering Service, as its awsJson1_1 protocol
+/// addresses it, signed as software running on a supported compute platform.
+async fn metering(router: &MultiServiceRouter, operation: &str, body: Value) -> Answer {
+    post_presenting(
+        router,
+        "/",
+        Some(&format!("{METERING_TARGET_PREFIX}.{operation}")),
+        "application/x-amz-json-1.1",
+        body,
+        Some(PLATFORM_SECURITY_TOKEN),
+    )
+    .await
+}
+
+/// Now, as whole epoch seconds — the units an awsJson timestamp goes on the wire in.
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since_epoch| since_epoch.as_secs() as i64)
 }
 
 /// `AgreementProposalId`'s own constraints — `@length(1..64)` and
@@ -478,5 +530,156 @@ async fn an_identifier_no_offer_published_is_refused_whatever_its_form() {
         "every refused quote must have minted nothing, so this is the store's FIRST \
          agreement request, got {:?}",
         created.body
+    );
+}
+
+/// The purchase makes the metering loop reachable on the assembled emulator, with no
+/// state put in place by anything but the client's own calls.
+///
+/// What the buyer bought is what it may meter: accepting the quote grants an entitlement,
+/// and the product the entitlement is provisioned to, the licence it granted and the
+/// registration token it minted are what the AWS Marketplace Metering Service answers
+/// for — `ResolveCustomer` resolves that token to the registration, `MeterUsage` reports
+/// usage against that product on a dimension of the terms accepted, and `BatchMeterUsage`
+/// meters a record under that licence. Nothing here reaches into the engine: every value
+/// used comes out of an earlier response, the way a client gets it.
+#[tokio::test]
+async fn what_a_purchase_grants_is_what_the_metering_service_meters() {
+    let router = router();
+    let offers = published_offers(&router).await;
+    let offer = offers
+        .iter()
+        .find(|offer| offer.on_sale)
+        .expect("the catalog must publish an offer on sale");
+
+    // The dimension the quote configures, which is therefore one of the product's: it is
+    // priced by the rate card the accepted term carries.
+    let dimension = "Users";
+    let created = agreement(
+        &router,
+        "CreateAgreementRequest",
+        json!({
+            "intent": "NEW",
+            "agreementProposalIdentifier": offer.proposal,
+            "requestedTerms": [{
+                "id": "term.metered@1",
+                "configuration": {
+                    "configurableUpfrontPricingTermConfiguration": {
+                        "selectorValue": "P12M",
+                        "dimensions": [{"dimensionKey": dimension, "dimensionValue": 4}],
+                    }
+                },
+            }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "quoting the published proposal {:?} must succeed, got {} with {:?}",
+        offer.proposal, created.status, created.body
+    );
+    let accepted = agreement(
+        &router,
+        "AcceptAgreementRequest",
+        json!({"agreementRequestId": created.str_at("/agreementRequestId")}),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "accepting the quote must succeed, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+    let agreement_id = accepted.str_at("/agreementId");
+
+    let entitlements = agreement(
+        &router,
+        "GetAgreementEntitlements",
+        json!({"agreementId": agreement_id}),
+    )
+    .await;
+    assert_eq!(
+        entitlements.status, 200,
+        "reading the entitlements of {agreement_id} must succeed, got {} with {:?}",
+        entitlements.status, entitlements.body
+    );
+    let product = entitlements.str_at("/agreementEntitlements/0/resource/id");
+    let license = entitlements.str_at("/agreementEntitlements/0/licenseArn");
+    let token = entitlements.str_at("/agreementEntitlements/0/registrationToken");
+    assert!(
+        !product.is_empty() && !license.is_empty() && !token.is_empty(),
+        "the acceptance must grant an entitlement naming a product, a licence and a \
+         registration token, got {:?}",
+        entitlements.body
+    );
+
+    let case = "the product the purchase granted";
+    let resolved = metering(&router, "ResolveCustomer", json!({"RegistrationToken": token})).await;
+    assert_eq!(
+        (resolved.status, resolved.str_at("/ProductCode")),
+        (200, product.clone()),
+        "case {case}: the registration token must resolve to the registration the \
+         purchase granted, got {} with {:?}",
+        resolved.status,
+        resolved.body
+    );
+    assert_eq!(
+        (
+            resolved.str_at("/LicenseArn"),
+            resolved.str_at("/Metadata/AgreementId")
+        ),
+        (license.clone(), agreement_id.clone()),
+        "case {case}: the resolved registration names the licence and the agreement it \
+         was granted under, got {:?}",
+        resolved.body
+    );
+
+    let metered = metering(
+        &router,
+        "MeterUsage",
+        json!({
+            "ProductCode": product,
+            "UsageDimension": dimension,
+            "Timestamp": now_secs(),
+            "UsageQuantity": 9,
+        }),
+    )
+    .await;
+    assert_eq!(
+        metered.status, 200,
+        "case {case}: metering usage of {dimension} must succeed, got {} with {:?}",
+        metered.status, metered.body
+    );
+    assert!(
+        !metered.str_at("/MeteringRecordId").is_empty(),
+        "case {case}: the metered usage must be stored under a record id, got {:?}",
+        metered.body
+    );
+
+    let batched = metering(
+        &router,
+        "BatchMeterUsage",
+        json!({
+            "UsageRecords": [{
+                "LicenseArn": license,
+                "CustomerAWSAccountId": resolved.str_at("/CustomerAWSAccountId"),
+                "Dimension": dimension,
+                "Quantity": 2,
+                "Timestamp": now_secs(),
+            }],
+        }),
+    )
+    .await;
+    assert_eq!(
+        (batched.status, batched.str_at("/Results/0/Status")),
+        (200, "Success".to_string()),
+        "case {case}: a record metered under the granted licence must be honoured, got \
+         {} with {:?}",
+        batched.status,
+        batched.body
+    );
+    assert!(
+        !batched.str_at("/Results/0/MeteringRecordId").is_empty(),
+        "case {case}: the honoured record must carry the id it was stored under, got {:?}",
+        batched.body
     );
 }

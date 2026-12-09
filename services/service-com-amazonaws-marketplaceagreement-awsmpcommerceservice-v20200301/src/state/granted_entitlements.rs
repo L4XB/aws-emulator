@@ -15,12 +15,22 @@
 //!   which the customer will renew or cancel their contract";
 //! * the AWS License Manager licence `AgreementEntitlement$licenseArn` names —
 //!   "the Amazon Resource Name (ARN) of the AWS License Manager license
-//!   associated with the entitlement".
+//!   associated with the entitlement";
+//! * the metered product the AWS Marketplace Metering Service answers for —
+//!   `MeterUsage` and `BatchMeterUsage` meter usage against "the product code
+//!   used during the publishing of a new product" for a buyer entitled to it,
+//!   `BatchMeterUsage` meters a record under the `LicenseArn` of "the specific
+//!   agreement", and `ResolveCustomer` resolves the registration token this
+//!   service minted for the acceptor "to register their account with the product
+//!   provider". None of the three is a resource that API creates, so the grant
+//!   is what makes them exist there.
 //!
-//! So an entitlement this service reports is PUBLISHED into those two stores:
+//! So an entitlement this service reports is PUBLISHED into those stores:
 //! the seller's `GetEntitlements` answers with the entitlement the agreement
-//! granted, and the licence ARN this service reports resolves to a licence
-//! `GetLicense` returns, instead of naming a record no other service holds.
+//! granted, the licence ARN this service reports resolves to a licence
+//! `GetLicense` returns, and the acceptor can resolve its registration and meter
+//! usage against the product it bought, instead of naming records no other
+//! service holds.
 //!
 //! [`publish`] is the one place that happens, and it RECONCILES rather than
 //! appends: the grants an agreement makes follow the agreement's own status and
@@ -36,6 +46,7 @@ use super::*;
 use ::service_com_amazonaws_licensemanager_awslicensemanager::ops::types as license_types;
 use ::service_com_amazonaws_licensemanager_awslicensemanager::state as license_manager;
 use ::service_com_amazonaws_marketplaceentitlementservice_awsmpentitlementservice::state as entitlement_service;
+use ::service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state as metering_service;
 
 /// The unit a granted dimension's capacity is counted in, from License
 /// Manager's own `EntitlementUnit` value list
@@ -158,6 +169,16 @@ struct Grant {
     /// is involved with, so the list is built once per agreement and not copied
     /// per entitlement.
     dimensions: ::std::sync::Arc<Vec<(String, i32)>>,
+    /// The product dimensions usage may be METERED on, shared per agreement for
+    /// the same reason ([`metered_dimensions`]).
+    metered_dimensions: ::std::sync::Arc<Vec<String>>,
+    /// The registration token this entitlement was provisioned with, which is
+    /// what its acceptor registers its account with at the product provider.
+    /// Held as the capability it is, so a `Grant` that reaches a formatter
+    /// cannot carry it into a log.
+    registration_token: Sensitive<String>,
+    /// When that token stops being valid.
+    registration_token_expires_at: SystemTime,
     /// When the agreement started, which is when the licence became valid.
     start_time: SystemTime,
     /// When it ends, and `None` for an agreement that has no end date.
@@ -223,7 +244,8 @@ pub fn publish<Eng: Send + Sync + 'static>(engine: &Eng, now: SystemTime) {
     let live = grants.iter().filter(|grant| grant.granted).count();
     let licensed = publish_licenses(engine, &grants);
     let entitled = publish_entitlements(engine, &grants);
-    if licensed && entitled {
+    let metered = publish_metered_products(engine, &grants);
+    if licensed && entitled && metered {
         state.lock().published_grants = Some(summary);
     }
     // Counts only: an entitlement's registration token is a capability and is
@@ -233,7 +255,7 @@ pub fn publish<Eng: Send + Sync + 'static>(engine: &Eng, now: SystemTime) {
         target: "marketplace_agreement.audit",
         granted = live,
         withdrawn = grants.len() - live,
-        complete = licensed && entitled,
+        complete = licensed && entitled && metered,
         "the entitlements accepted agreements grant were published to the services that own them"
     );
 }
@@ -277,6 +299,10 @@ fn grants(
     let mut grants = Vec::new();
     for agreement in store.agreements.values() {
         let dimensions = ::std::sync::Arc::new(entitled_dimensions(&agreement.accepted_terms));
+        let metered_dimensions = ::std::sync::Arc::new(metered_dimensions(
+            &agreement.accepted_terms,
+            &dimensions,
+        ));
         // An agreement past its own end date is one the clock has already ended
         // — expired there, or renewed into the agreement that continues its
         // chain, which this service materialises when it next settles that chain
@@ -306,6 +332,9 @@ fn grants(
                 issuer_account: party_account(agreement.proposer.account_id.as_deref()),
                 region: agreement.region.clone(),
                 dimensions: ::std::sync::Arc::clone(&dimensions),
+                metered_dimensions: ::std::sync::Arc::clone(&metered_dimensions),
+                registration_token: Sensitive::new(record.registration_token.clone()),
+                registration_token_expires_at: record.registration_token_expires_at,
                 start_time: agreement.start_time,
                 end_time: agreement.end_time,
                 granted,
@@ -372,6 +401,100 @@ fn entitled_dimensions(terms: &[AcceptedTerm]) -> Vec<(String, i32)> {
         }
     }
     capacity.into_iter().take(MAX_PUBLISHED_DIMENSIONS).collect()
+}
+
+/// The product dimensions usage may be METERED on under an agreement accepted
+/// over `terms`, which entitles capacity in the dimensions `entitled`.
+///
+/// `MeterUsageRequest$UsageDimension` is "one of the fcp dimension name provided
+/// during the publishing of the product", and what names the dimensions of a
+/// product here is the offer the agreement was accepted from: `RateCardItem` is
+/// "the per unit rates for each individual product dimension", so every
+/// dimension a rate card of an accepted term prices is a dimension of that
+/// product usage can be reported on — whether the buyer bought capacity in it
+/// upfront or is billed for what it consumes. A dimension the terms entitle
+/// capacity in is one of the product's too, so both are taken.
+///
+/// Sorted and deduplicated, and cut at [`MAX_PUBLISHED_DIMENSIONS`] like the
+/// capacity list beside it, so one accepted configuration cannot decide how much
+/// a publication writes.
+fn metered_dimensions(terms: &[AcceptedTerm], entitled: &[(String, i32)]) -> Vec<String> {
+    let mut keys: BTreeSet<String> = entitled.iter().map(|(key, _)| key.clone()).collect();
+    for term in terms {
+        let priced: Vec<&RateCardItem> = match term {
+            AcceptedTerm::usageBasedPricingTerm(pricing) => pricing
+                .rate_cards
+                .iter()
+                .flatten()
+                .flat_map(|card| card.rate_card.iter().flatten())
+                .collect(),
+            AcceptedTerm::configurableUpfrontPricingTerm(pricing) => pricing
+                .rate_cards
+                .iter()
+                .flatten()
+                .flat_map(|card| card.rate_card.iter().flatten())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for item in priced {
+            if let Some(key) = item.dimension_key.as_deref() {
+                keys.insert(key.to_string());
+            }
+        }
+    }
+    keys.into_iter().take(MAX_PUBLISHED_DIMENSIONS).collect()
+}
+
+/// Make what the AWS Marketplace Metering Service holds for these grants'
+/// licences exactly what they now grant: the product each entitlement is for,
+/// published with the dimensions its usage may be reported on and entitling the
+/// buyer that bought it; the licence that usage may be metered under; and the
+/// registration token the acceptor resolves its registration with.
+///
+/// A withdrawn grant is named among the licences but contributes no record, so
+/// the metering store drops its licence and its token exactly as the Entitlement
+/// Service drops its entitlement.
+///
+/// Bounded where it writes, by that store's own ceiling on published grants:
+/// answers whether every grant it was given was taken, which is what decides if
+/// this publication is recorded as the one the store now stands at.
+fn publish_metered_products<Eng: Send + Sync + 'static>(engine: &Eng, grants: &[Grant]) -> bool {
+    let mut licenses: BTreeSet<String> = BTreeSet::new();
+    let mut records: Vec<metering_service::PublishedGrant> = Vec::new();
+    for grant in grants {
+        licenses.insert(grant.license_arn.clone());
+        if grant.granted {
+            records.push(metered_grant(grant));
+        }
+    }
+    let offered = records.len();
+    metering_service::publish_license_grants(engine, &licenses, records) == Some(offered)
+}
+
+/// One grant as the metering service holds it.
+fn metered_grant(grant: &Grant) -> metering_service::PublishedGrant {
+    metering_service::PublishedGrant {
+        product_code: grant.product_code.clone(),
+        dimensions: grant.metered_dimensions.as_ref().clone(),
+        // The two members a metering record identifies its buyer by —
+        // `UsageRecord$CustomerIdentifier` "represents an individual buyer in
+        // your application" and `UsageRecord$CustomerAWSAccountId` "specifies
+        // the AWS account ID of the buyer". This emulator holds ONE identity for
+        // the acceptor, its account, so both name it and a record naming either
+        // is a record of this buyer — the same reading the entitlement published
+        // for the same grant takes ([`entitlement_records`]).
+        customer_identifier: grant.customer_account.clone(),
+        customer_aws_account_id: grant.customer_account.clone(),
+        license_arn: grant.license_arn.clone(),
+        agreement_id: grant.agreement_id.clone(),
+        registration_token: grant.registration_token.get().clone(),
+        registration_token_expires_at: Some(grant.registration_token_expires_at),
+        // Usage may be metered under the licence over exactly the window the
+        // agreement commits, which is the window the licence itself is valid
+        // over ([`license_record`]).
+        active_from_secs: metering_service::epoch_secs(grant.start_time),
+        active_until_secs: grant.end_time.map(metering_service::epoch_secs),
+    }
 }
 
 /// Make the Entitlement Service's records for these grants' licences exactly

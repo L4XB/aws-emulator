@@ -117,7 +117,10 @@ fn instance_events(events: &[Value]) -> Vec<Value> {
 /// `Resource$ResourceArn`'s own documentation gives for an instance
 /// (`arn:aws:ec2:<region>:<account>:instance/<id>`), over the account every ARN of this
 /// emulator carries.
-fn expected_instance_arn(instance_id: &str) -> String {
+///
+/// `pub(crate)` so the suites of this target state that one form once:
+/// `tests/all/operation_milestone_status.rs` names the same instance milestone.
+pub(crate) fn expected_instance_arn(instance_id: &str) -> String {
     format!(
         "arn:aws:ec2:{REGION}:{}:instance/{instance_id}",
         ::engine::emulator_account_id()

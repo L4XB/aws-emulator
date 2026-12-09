@@ -1730,6 +1730,24 @@ pub struct OperationTarget {
     pub refusal: Option<String>,
 }
 
+/// The outcome a milestone of an operation whose `OperationStatus` is `operation_status`
+/// reports: the `OperationEventStatus` it carries and the word a description names that
+/// outcome by — and `None` for an operation whose work is still running, which has
+/// reached no outcome to report.
+///
+/// The ONE construction site of that mapping, read both by the milestone of a resource
+/// the operation acted on ([`OperationTarget::milestone`]) and by the operation's own
+/// terminal milestone ([`StoredOperation::events`]). Every milestone of one record speaks
+/// about the same work, so what a status means for a milestone is decided here once and
+/// cannot come to differ between the two.
+fn milestone_outcome(operation_status: &str) -> Option<(&'static str, &'static str)> {
+    match operation_status {
+        OPERATION_STATUS_SUCCESS => Some((OPERATION_EVENT_STATUS_COMPLETED, "completed")),
+        OPERATION_STATUS_ERROR => Some((OPERATION_EVENT_STATUS_FAILED, "failed")),
+        _ => None,
+    }
+}
+
 impl OperationTarget {
     /// The `OperationEventStatus` of this resource's milestone, what explains it and when
     /// it was reached, given the status of the operation it belongs to.
@@ -1750,16 +1768,17 @@ impl OperationTarget {
                 self.asked_at,
             );
         }
-        match operation_status {
-            OPERATION_STATUS_SUCCESS => (OPERATION_EVENT_STATUS_COMPLETED, None, operation_ended_at),
-            OPERATION_STATUS_ERROR => (
-                OPERATION_EVENT_STATUS_FAILED,
-                operation_status_message,
-                operation_ended_at,
-            ),
+        let Some((status, _)) = milestone_outcome(operation_status) else {
             // Work that is still running has no status to explain.
-            _ => (OPERATION_EVENT_STATUS_IN_PROGRESS, None, self.asked_at),
-        }
+            return (OPERATION_EVENT_STATUS_IN_PROGRESS, None, self.asked_at);
+        };
+        (
+            status,
+            // `StatusMessage` explains a status; work that was carried out explains
+            // itself.
+            operation_status_message.filter(|_| status != OPERATION_EVENT_STATUS_COMPLETED),
+            operation_ended_at,
+        )
     }
 }
 
@@ -1790,7 +1809,8 @@ impl StoredOperation {
     /// databases are derived from its registration ([`StoredApplication::databases`]):
     /// every record starts `INPROGRESS`, so its first milestone is the start of its work,
     /// and a record the clock has brought to a terminal status has a last milestone at
-    /// the instant it reached it — `COMPLETED` for a success and `FAILED` for an error,
+    /// the instant it reached it — `COMPLETED` for a success and `FAILED` for an error
+    /// ([`milestone_outcome`], which every milestone of this record reads that from),
     /// carrying whatever that record explains its status with. A milestone therefore
     /// exists exactly because the operation passed it, and the events of an operation
     /// still running move to its terminal milestone at the same instant
@@ -1849,14 +1869,7 @@ impl StoredOperation {
                 timestamp,
             });
         }
-        let terminal = if self.status == OPERATION_STATUS_SUCCESS {
-            Some((OPERATION_EVENT_STATUS_COMPLETED, "completed"))
-        } else if self.status == OPERATION_STATUS_ERROR {
-            Some((OPERATION_EVENT_STATUS_FAILED, "failed"))
-        } else {
-            None
-        };
-        if let Some((status, verb)) = terminal {
+        if let Some((status, verb)) = milestone_outcome(&self.status) {
             events.push(milestone(
                 events.len(),
                 format!("{} {verb} for {kind} {}", self.op_type, self.resource_id),

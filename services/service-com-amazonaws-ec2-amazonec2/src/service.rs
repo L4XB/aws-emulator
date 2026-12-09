@@ -1025,6 +1025,12 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         req: &RtRequest,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> RtResponse {
+        // The ADDRESS this emulator is served at, recorded before anything else: it is the
+        // address the API of this account's Region is reached at, which a program INSIDE a
+        // guest addresses that API by ([`crate::state::guest_api_endpoint`]) — and such a
+        // program runs when the clock brings a machine up, with no request of its own to read
+        // an endpoint off.
+        crate::state::guest_api_endpoint::record_emulator_endpoint_of(&*self.engine, ctx);
         // The Region gate, ahead of every operation: EC2 is reached through a REGIONAL
         // endpoint, and a Region the account has not enabled serves it nothing at all —
         // every request to that endpoint is refused `AuthFailure` rather than answered

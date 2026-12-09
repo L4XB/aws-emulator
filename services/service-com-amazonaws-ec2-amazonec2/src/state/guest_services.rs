@@ -212,7 +212,8 @@ pub struct GuestRuntime {
     /// filesystem holds against that file, which is what `fallocate` takes and what the
     /// filesystem reports in use from then on.
     pub reserved: BTreeMap<String, i64>,
-    /// The units the machine's IMAGE ships enabled ([`super::guest_sockets::SSH_DAEMON`]) that a
+    /// The units the machine's IMAGE ships enabled ([`super::guest_sockets::SSH_DAEMON`], and
+    /// [`super::guest_time_sync::NTP_DAEMON`]) that a
     /// program of this guest has STOPPED.
     ///
     /// Such a unit is running from the moment the init system of the machine comes up, so what
@@ -554,9 +555,11 @@ impl GuestServices {
         if let Some(agent) = super::guest_agents::agent_unit_named(unit) {
             return self.control_agent(verb, agent, unit, now, host, files);
         }
-        // The unit the machine's IMAGE ships enabled, which the init system of this machine has
-        // started before anything of the guest's own ran ([`super::guest_sockets`]).
-        if unit == super::guest_sockets::SSH_DAEMON {
+        // The units the machine's IMAGE ships enabled, which the init system of this machine has
+        // started before anything of the guest's own ran ([`super::guest_sockets`] for the one it
+        // is reached over, [`super::guest_time_sync`] for the one that holds its clock on the
+        // link-local time source).
+        if unit == super::guest_sockets::SSH_DAEMON || unit == super::guest_time_sync::NTP_DAEMON {
             return self.control_image_unit(verb, unit);
         }
         let known = package_named(unit);
@@ -964,7 +967,8 @@ impl ::service_common::posix_shell_volume::DatagramSink for GuestServices {
 /// change `services`, the ones that report its CPU layout ([`super::guest_cpu`]), the one
 /// that lists its block devices ([`super::guest_block_devices`]), the ones that perform I/O
 /// THROUGH one ([`super::guest_disk_io`], which change `disks`), the one that reads the clock
-/// ([`super::guest_clock`]), the ones that report its own root FILESYSTEM
+/// ([`super::guest_clock`]), the one that reports its SYNCHRONISATION to the link-local time
+/// source ([`super::guest_time_sync`]), the ones that report its own root FILESYSTEM
 /// ([`super::guest_filesystem`]), the ones that report what is MOUNTED into it
 /// ([`super::guest_mounts`]), the one that reports the SOCKETS it is listening on
 /// ([`super::guest_sockets`]) and the one that reports the INITIALISATION of the boot `stage`
@@ -1034,6 +1038,14 @@ pub fn installed_programs(
     // has, asked after the programs above for the same reason.
     let own =
         ::service_common::posix_shell_session::layered(own, super::guest_clock::clock_programs());
+    // ... and the one it reports the SYNCHRONISATION of that clock with
+    // ([`super::guest_time_sync`]): every machine of this emulator runs the NTP client its image
+    // ships, locked onto the link-local time source, asked after the programs above for the same
+    // reason.
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_time_sync::time_sync_programs(services),
+    );
     // ... and the ones that report its own ROOT FILESYSTEM and RESERVE space on it
     // ([`super::guest_filesystem`]), for a machine whose root volume size this store holds,
     // asked after the programs above for the same reason.

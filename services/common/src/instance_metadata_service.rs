@@ -388,6 +388,29 @@ fn reported(
         .iter()
         .map(|line| format!("{line}\n"))
         .collect();
+    // The response's own HEADERS, for an invocation that asked for them: before the document on
+    // the client's own output (`-i`), or in the file `-D` named instead. A request nothing
+    // answered at all has no headers to write, which is what a connection that was never made
+    // leaves ([`response_header_lines`] is written from a response).
+    if let Some(answered_status) = answered.status {
+        let headers = response_header_lines(
+            answered_status,
+            (answered_status == SERVED).then_some(SERVED_MEDIA_TYPE),
+            body.len(),
+            ::std::time::SystemTime::now(),
+        );
+        match invocation.dump_header.as_deref() {
+            Some(STANDARD_OUTPUT_OPERAND) => output.extend(headers),
+            Some(written) => {
+                let block: String = headers.iter().map(|line| format!("{line}\n")).collect();
+                if !files.write(written, &block) && status == 0 {
+                    status = WRITE_ERROR;
+                }
+            }
+            None if invocation.include_headers => output.extend(headers),
+            None => {}
+        }
+    }
     match invocation.output.as_deref() {
         // `-o PATH` writes the answer to the node's own storage instead of its output, so the
         // client's own output carries nothing of it; a path the tree will not take is the
@@ -445,6 +468,54 @@ pub fn lines_of(written: &str) -> Vec<String> {
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
+    lines
+}
+
+/// The protocol version a response of this emulator is answered over, which is what the status
+/// line of a header block names.
+const HTTP_VERSION: &str = "HTTP/1.1";
+
+/// The form the `Date` header field carries an instant in: "an HTTP-date timestamp" in the
+/// IMF-fixdate form RFC 9110 requires of one, which is always written in GMT.
+const HTTP_DATE_FORMAT: &str = "%a, %d %b %Y %H:%M:%S GMT";
+
+/// The lines a client writes for the HEADERS of the response it was answered — what `-i`
+/// includes before the document, what a headers-only request (`-I`) writes on its own, and what
+/// `-D` saves — closed by the empty line that ends a header block.
+///
+/// Every field is a fact of the response itself: the status the server answered, the instant it
+/// answered at (`Date`, which "a server MUST generate" for a response it has a clock for), the
+/// media type of the document and its length in bytes. The reason phrase is the one the status
+/// code's own registration gives, read off the `http` crate's status type rather than written
+/// here, and a response carrying no media type carries no such field.
+///
+/// The ONE rendering of a response's headers this workspace has, so every guest's client writes
+/// one the same way.
+#[must_use]
+pub fn response_header_lines(
+    status: u16,
+    content_type: Option<&str>,
+    body_bytes: usize,
+    at: ::std::time::SystemTime,
+) -> Vec<String> {
+    let reason = ::http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|code| code.canonical_reason())
+        .unwrap_or_default();
+    let mut lines = vec![
+        format!("{HTTP_VERSION} {status} {reason}").trim_end().to_string(),
+        format!(
+            "Date: {}",
+            ::chrono::DateTime::<::chrono::Utc>::from(at).format(HTTP_DATE_FORMAT)
+        ),
+    ];
+    if let Some(media_type) = content_type {
+        lines.push(format!("Content-Type: {media_type}"));
+    }
+    lines.push(format!("Content-Length: {body_bytes}"));
+    // The empty line that ends a header block, which is what a script reading the headers off
+    // the client's output splits on.
+    lines.push(String::new());
     lines
 }
 
@@ -517,6 +588,15 @@ pub struct Invocation {
     /// will not download the pages, just check that they are there" (`--spider`). The other
     /// client has no such option.
     pub spider: bool,
+    /// Whether it asked for the response's own HEADERS to be written before the document:
+    /// "-i, --include — Include the HTTP response headers in the output". The headers of a
+    /// response are what a script reads the server's own clock and media type off
+    /// ([`response_header_lines`]).
+    pub include_headers: bool,
+    /// The file it asked those headers to be written to INSTEAD: "-D, --dump-header <filename>
+    /// — Write the received protocol headers to the specified file", where a destination written
+    /// `-` names the client's own standard output.
+    pub dump_header: Option<String>,
 }
 
 /// WHICH of the two HTTP clients a guest of this emulator ships an invocation is written for.
@@ -698,6 +778,14 @@ const IGNORED_VALUED_OPTIONS: &[&str] = &[
     "--max-filesize",
 ];
 
+/// The flags that carry no value and ask for the response's own HEADERS to be written before
+/// the document: "-i, --include — Include the HTTP response headers in the output".
+const INCLUDE_FLAGS: &[&str] = &["-i", "--include"];
+
+/// The options that name a file the response's headers are written to instead: "-D,
+/// --dump-header <filename> — Write the received protocol headers to the specified file".
+const DUMP_HEADER_OPTIONS: &[&str] = &["-D", "--dump-header"];
+
 /// The flags that carry no value and make the client REPORT an HTTP error as a failure of its
 /// own, rather than writing the response and exiting with success.
 const FAIL_FLAGS: &[&str] = &["-f", "--fail", "--fail-with-body"];
@@ -744,6 +832,7 @@ fn is_flag(flag: &str) -> bool {
         SILENT_FLAGS,
         HEAD_FLAGS,
         REMOTE_NAME_FLAGS,
+        INCLUDE_FLAGS,
         IGNORED_FLAGS,
     ]
     .iter()
@@ -761,6 +850,9 @@ fn applied_flag(invocation: &mut Invocation, flag: &str) {
     }
     if REMOTE_NAME_FLAGS.contains(&flag) {
         invocation.remote_name = true;
+    }
+    if INCLUDE_FLAGS.contains(&flag) {
+        invocation.include_headers = true;
     }
     if HEAD_FLAGS.contains(&flag) {
         // The flag asking for the headers alone IS the method the request is made with; an
@@ -832,7 +924,9 @@ impl Invocation {
                 });
                 continue;
             }
-            if VALUED_OPTIONS.contains(&option.as_str()) {
+            if VALUED_OPTIONS.contains(&option.as_str())
+                || DUMP_HEADER_OPTIONS.contains(&option.as_str())
+            {
                 let value = match value {
                     Some(value) => value,
                     None => arguments.next()?.clone(),
@@ -841,6 +935,7 @@ impl Invocation {
                     "-X" | "--request" => invocation.method = value.to_ascii_uppercase(),
                     "-H" | "--header" => invocation.headers.push(header(&value)?),
                     "-w" | "--write-out" => invocation.write_out = Some(value),
+                    "-D" | "--dump-header" => invocation.dump_header = Some(value),
                     _ => invocation.output = Some(value),
                 }
                 continue;
@@ -1207,4 +1302,148 @@ fn header(written: &str) -> Option<(String, String)> {
     let name = ::http::HeaderName::try_from(name.trim()).ok()?;
     let value = ::http::HeaderValue::try_from(value.trim()).ok()?;
     Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The address of a node's own metadata service, which every row below is written against:
+    /// what the invocation addresses is not what these rules are about, so it is the address this
+    /// module itself holds ([`metadata_address`]) rather than one written again here.
+    fn address() -> String {
+        format!("http://{}{METADATA_PREFIX}/instance-id", metadata_address())
+    }
+
+    /// `asked` as the argument vector a command line hands a client, closed by the address the
+    /// request is made to.
+    fn words(asked: &[&str]) -> Vec<String> {
+        let mut words: Vec<String> = asked.iter().map(|word| (*word).to_string()).collect();
+        words.push(address());
+        words
+    }
+
+    /// RULE: the options that ask for the response's own HEADERS are read, in both spellings
+    /// each of them is written in — the headers before the document, or in the file named
+    /// instead.
+    #[test]
+    fn the_options_asking_for_the_response_s_headers_are_read() {
+        // (case, the option words a command line carried, whether the headers come before the
+        // document, where they are written instead)
+        let rows: [(&str, &[&str], bool, Option<&str>); 7] = [
+            ("the headers before the document", &["-i"], true, None),
+            ("the same, by its long name", &["--include"], true, None),
+            (
+                "the headers in a file of the machine",
+                &["-D", "/tmp/headers"],
+                false,
+                Some("/tmp/headers"),
+            ),
+            (
+                "the same, joined to the long name",
+                &["--dump-header=/tmp/headers"],
+                false,
+                Some("/tmp/headers"),
+            ),
+            (
+                "the headers on the client's own output",
+                &["-D", "-"],
+                false,
+                Some("-"),
+            ),
+            (
+                "both, as a client that saves them and shows them",
+                &["-i", "-D", "/tmp/headers"],
+                true,
+                Some("/tmp/headers"),
+            ),
+            ("an invocation asking for neither", &["-s"], false, None),
+        ];
+        for (case, asked, included, dumped) in rows {
+            let read = Invocation::read(&words(asked))
+                .unwrap_or_else(|| panic!("case {case:?}: this client reads that invocation"));
+            assert_eq!(
+                read.include_headers, included,
+                "case {case:?}: expected include_headers == {included}, got {read:?}"
+            );
+            assert_eq!(
+                read.dump_header.as_deref(),
+                dumped,
+                "case {case:?}: expected the headers written at {dumped:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: the header block states the response's OWN facts — the status it was answered with,
+    /// the instant it was answered at, the media type of the document and its length — and ends
+    /// with the empty line that closes one.
+    #[test]
+    fn the_header_block_states_the_response_s_own_facts() {
+        // That instant on the civil calendar is 2023-11-14T22:13:20Z, which the field carries in
+        // the one form an HTTP date is written in.
+        let at = ::std::time::SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_700_000_000);
+        // (case, the status, the media type, the bytes of the document, the status line)
+        let rows: [(&str, u16, Option<&str>, usize, &str); 4] = [
+            (
+                "a document served",
+                200,
+                Some("text/plain"),
+                11,
+                "HTTP/1.1 200 OK",
+            ),
+            (
+                "a refusal carrying a document",
+                400,
+                Some("text/xml;charset=UTF-8"),
+                137,
+                "HTTP/1.1 400 Bad Request",
+            ),
+            (
+                "a refusal carrying none",
+                404,
+                None,
+                0,
+                "HTTP/1.1 404 Not Found",
+            ),
+            (
+                "a status no registration names",
+                599,
+                None,
+                0,
+                "HTTP/1.1 599",
+            ),
+        ];
+        for (case, status, media_type, bytes, status_line) in rows {
+            let lines = response_header_lines(status, media_type, bytes, at);
+            assert_eq!(
+                lines.first().map(String::as_str),
+                Some(status_line),
+                "case {case:?}: expected the status line {status_line:?}, got {lines:?}"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == "Date: Tue, 14 Nov 2023 22:13:20 GMT"),
+                "case {case:?}: expected the instant the response was answered at, got {lines:?}"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line == &format!("Content-Length: {bytes}")),
+                "case {case:?}: expected the document's own length, got {lines:?}"
+            );
+            let carried = lines
+                .iter()
+                .find_map(|line| line.strip_prefix("Content-Type: "));
+            assert_eq!(
+                carried, media_type,
+                "case {case:?}: expected the media type {media_type:?}, got {lines:?}"
+            );
+            assert_eq!(
+                lines.last().map(String::as_str),
+                Some(""),
+                "case {case:?}: a header block ends with an empty line, got {lines:?}"
+            );
+        }
+    }
 }

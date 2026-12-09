@@ -180,6 +180,12 @@ pub struct GuestNetworkView {
     /// ([`::service_common::firewall_endpoint_packets`]), and `None` on an engine that vends
     /// none — where no endpoint decides anything.
     filters: Option<EndpointPacketFilters>,
+    /// The `host:port` the API of this account's Region is reached at, which is the address
+    /// THIS EMULATOR is served at ([`super::ComAmazonawsEc2Amazonec2State::emulator_endpoint`])
+    /// — what a request a program of this guest makes to that address is answered by
+    /// ([`super::guest_api_endpoint`]). `None` for a view taken before this service has served
+    /// a request, where no such address is known yet.
+    api_endpoint: Option<String>,
     /// The attempts a program of this machine MADE, in the order it made them — the flows the
     /// account's own network carried for it, kept here because the program runs with the
     /// store's guard given up and accounted to the interfaces they crossed once it is over
@@ -233,6 +239,24 @@ struct PathOutcome {
 }
 
 impl GuestNetworkView {
+    /// Whether `host` and `port` address the API of this account's Region, which is the address
+    /// THIS EMULATOR is served at ([`Self::api_endpoint`]).
+    ///
+    /// Matched on the WHOLE address, host and port: another port of the same host is whatever is
+    /// listening there and not the API. An address recorded without a port is reached at the one
+    /// the request named, which is what such an address means — the port of its own scheme.
+    #[must_use]
+    pub fn addresses_the_api(&self, host: &str, port: i32) -> bool {
+        use ::service_common::data_plane_addressing as addressing;
+
+        let Some(served_at) = self.api_endpoint.as_deref() else {
+            return false;
+        };
+        let host = host.trim().trim_end_matches('.');
+        host.eq_ignore_ascii_case(addressing::host_only(served_at))
+            && addressing::addressed_port(Some(served_at)).is_none_or(|served| served == port)
+    }
+
     /// What an attempt to open a connection to `port` at `host` from this machine comes to.
     ///
     /// The decisions are taken in the order the packet meets them ([`Self::reaches`]), and a
@@ -647,6 +671,9 @@ impl ComAmazonawsEc2Amazonec2State {
             own_listening: self.instance_guest_server_ports(instance_id),
             hosts,
             filters: self.endpoint_packet_filters.clone(),
+            // The address the API of this Region is reached at, which is the address this
+            // emulator is served at ([`Self::emulator_endpoint`]).
+            api_endpoint: self.emulator_endpoint.clone(),
             attempts: Arc::default(),
         }
     }

@@ -4402,6 +4402,17 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// anything about a packet.
     pub(super) endpoint_packet_filters:
         Option<::service_common::firewall_endpoint_packets::EndpointPacketFilters>,
+    /// The `host:port` THIS EMULATOR is served at, as the requests it answers reach it — which
+    /// is the address the API of this account's Region is reached at, and so the address a
+    /// program INSIDE a guest addresses that API by
+    /// ([`guest_api_endpoint`](crate::state::guest_api_endpoint), the submodule that owns this
+    /// slice).
+    ///
+    /// Held HERE for the same reason the register above is: a guest's own program is performed
+    /// with no request of its own to read an endpoint off, so the address every request this
+    /// service serves reached is recorded on the store that program runs over. `None` until this
+    /// service has served a request, where nothing of a guest has an API address to address yet.
+    pub(super) emulator_endpoint: Option<String>,
 }
 
 /// A fresh account's EC2 state: the ambient network AWS gives it — the default VPC, that
@@ -4413,6 +4424,10 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // Nothing decides a packet crossing a firewall endpoint until the service is
             // mounted on an engine that vends the register.
             endpoint_packet_filters: None,
+            // ... and nothing of a guest has an API endpoint to address until this service has
+            // served a request to one
+            // ([`ComAmazonawsEc2Amazonec2State::record_emulator_endpoint`]).
+            emulator_endpoint: None,
             traffic_mirror_filters: BTreeMap::new(),
             traffic_mirror_filter_client_tokens: HashMap::new(),
             traffic_mirror_filter_rule_client_tokens: HashMap::new(),

@@ -46,9 +46,18 @@
 //!
 //! An address of no machine of this account is not this module's either: nothing of this guest
 //! can reach it, which is what the transfer program itself answers for one
-//! ([`super::guest_agents::downloaded`]). Neither is a form this client does not perform — a
-//! headers-only request, whose answer beside the status and the media type is not a fact this
-//! emulator holds — which is reported as a transfer that was not made rather than as a document.
+//! ([`super::guest_agents::downloaded`]) — with ONE exception, which is not an address of
+//! another machine at all: the host the API of this account's Region is served at, which THIS
+//! EMULATOR is the service of, so a request to it is answered here
+//! ([`super::guest_api_endpoint`]).
+//!
+//! What a response SAYS about itself is answered beside the document it carries: the status it
+//! was answered with, the instant it was answered at, the media type of the document and its
+//! length, written as the header block the client writes for `-i`, for a headers-only request
+//! (`-I`) and for `-D` — through the workspace's one rendering of a response's headers
+//! ([`::service_common::instance_metadata_service::response_header_lines`]). Each of those
+//! fields is a fact of the answer this emulator computed, so a script that reads the server's
+//! own clock or media type off the headers reads what the server answered.
 
 use ::std::collections::BTreeMap;
 
@@ -65,20 +74,25 @@ use super::guest_services::{served_from, GuestHttpResponse, GuestServer};
 /// The status the client exits with when it fetched what it was asked for.
 const FETCHED: i32 = 0;
 
-/// The status it exits with when it could not start the transfer it was asked for at all:
-/// "2  Failed to initialize" (the curl manual's exit codes), which is what this client answers
-/// for a form it does not perform.
-const NOT_PERFORMED: i32 = 2;
-
-/// The port a request that names none is made to: the one the scheme states.
-const DEFAULT_PORT: i32 = 80;
-
-/// The scheme this client fetches over, which is what the guest's own servers serve.
+/// The schemes this client fetches over: the one the guest's own servers serve, and the one the
+/// API of this account's Region is served over ([`super::guest_api_endpoint`]).
 const SCHEME: &str = "http";
+const SECURE_SCHEME: &str = "https";
+
+/// The port a request that names none is made to, for each of those schemes: the one that
+/// scheme states.
+const DEFAULT_PORT: i32 = 80;
+const SECURE_DEFAULT_PORT: i32 = 443;
 
 /// The method the shared reading answers for an invocation asking for the headers alone, which
-/// is the form this client performs nothing of.
+/// is the form that writes everything the server says about a document except the document
+/// itself.
 const HEAD_METHOD: &str = "HEAD";
+
+/// The method such a request MEASURES the document with: the server answers the same document
+/// either way, so the headers a headers-only request reports are the ones taken over the
+/// document a read of the same path serves.
+const READ_METHOD: &str = "GET";
 
 /// The name every machine resolves to its own loopback interface, and the names a machine of
 /// this family publishes for the IPv6 one — written by its own `/etc/hosts`, which is why a
@@ -112,21 +126,34 @@ pub fn fetched(
     }
     let invocation = Invocation::read(arguments)?;
     let target = Target::read(&invocation.url)?;
-    if invocation.method == HEAD_METHOD {
-        // A headers-only request asks for what a server SAYS about a document beside the
-        // document itself, and what a guest's server says beside its status and the media type
-        // of what it serves is not a fact this emulator holds. The client reports a form it
-        // did not perform rather than a document for a request it did not make.
-        return Some(not_performed(
+    // Whether the request addresses the API of this account's Region, which THIS EMULATOR is the
+    // service of ([`super::guest_api_endpoint`]): the address this emulator is served at, and
+    // the hosts that API's endpoint is PUBLISHED at. Read here and asked at each point below
+    // where nothing of the guest answers, so a port of this machine something of the guest IS
+    // listening on stays that server's.
+    let addresses_the_api = network.addresses_the_api(&target.host, target.port)
+        || super::guest_api_endpoint::is_api_endpoint_host(&target.host);
+    let served_by_the_api = |files: &mut dyn ProgramFiles| {
+        Some(answer_of(
             &invocation,
-            "this emulator's client does not report a server's own headers",
-        ));
-    }
+            &target,
+            &super::guest_api_endpoint::api_response(),
+            files,
+        ))
+    };
+    // What the server is asked for: a headers-only request measures the document a read of the
+    // same path serves ([`READ_METHOD`]), and every other method is the one the invocation
+    // named.
+    let asked = if invocation.method == HEAD_METHOD {
+        READ_METHOD
+    } else {
+        invocation.method.as_str()
+    };
     if !target.own_machine && !network.is_own_machine(&target.host) {
         // An address of ANOTHER machine: what the network between the two does with the packets
         // decides it, and the machine at that address serves the answer out of its own files.
         let port = u16::try_from(target.port).ok()?;
-        return match network.served(&target.host, port, &invocation.method, &target.path) {
+        return match network.served(&target.host, port, asked, &target.path) {
             GuestFetch::Served(answered) => {
                 Some(answer_of(&invocation, &target, &answered, files))
             }
@@ -136,16 +163,21 @@ pub fn fetched(
             GuestFetch::NotServed(GuestConnection::Dropped) => {
                 Some(timed_out(&invocation, &target))
             }
-            // Nothing of this account's network has that address, so this module carries no
-            // request to it at all.
+            // The API's own endpoint is no machine of this account, so it is answered here;
+            // every other such address is one this module carries no request to at all.
+            GuestFetch::NotServed(_) if addresses_the_api => served_by_the_api(files),
             GuestFetch::NotServed(_) => None,
         };
     }
     let Some(server) = listening.get(&target.port) else {
-        // Nothing of this machine is listening there, so no connection could be made at all.
+        // Nothing of this machine is listening there: the API this emulator serves answers at
+        // its own address, and every other port is a connection that could not be made at all.
+        if addresses_the_api {
+            return served_by_the_api(files);
+        }
         return Some(could_not_connect(&invocation, &target));
     };
-    let answered = served_from(server, files, &invocation.method, &target.path);
+    let answered = served_from(server, files, asked, &target.path);
     Some(answer_of(&invocation, &target, &answered, files))
 }
 
@@ -181,14 +213,16 @@ impl Target {
             format!("{SCHEME}://{url}")
         };
         let parsed = ::http::Uri::try_from(written.as_str()).ok()?;
-        if parsed.scheme_str() != Some(SCHEME) {
-            return None;
-        }
+        let default_port = match parsed.scheme_str() {
+            Some(SCHEME) => DEFAULT_PORT,
+            Some(SECURE_SCHEME) => SECURE_DEFAULT_PORT,
+            _ => return None,
+        };
         let host = parsed.host()?;
         Some(Self {
             host: host.to_string(),
             own_machine: is_own_machine(host),
-            port: parsed.port_u16().map_or(DEFAULT_PORT, i32::from),
+            port: parsed.port_u16().map_or(default_port, i32::from),
             path: parsed
                 .path_and_query()
                 .map_or_else(|| "/".to_string(), |path| path.as_str().to_string()),
@@ -212,16 +246,6 @@ fn is_own_machine(host: &str) -> bool {
     }
     host.parse::<::std::net::IpAddr>()
         .is_ok_and(|address| address.is_loopback())
-}
-
-/// What the client answers for a form it does not perform: no document, the status it exits
-/// with when it could not start a transfer, and the reason unless it was asked to say nothing.
-fn not_performed(invocation: &Invocation, said: &str) -> ProgramStreams {
-    ProgramStreams {
-        status: NOT_PERFORMED,
-        output: Vec::new(),
-        errors: diagnostic(invocation, format!("({NOT_PERFORMED}) {said}")),
-    }
 }
 
 /// What the client answers for a port nothing of this machine is listening on: no document, the
@@ -293,8 +317,9 @@ fn written_at(invocation: &Invocation, target: &Target) -> Option<String> {
     None
 }
 
-/// What the client answers for the response `answered`: the document where the invocation
-/// writes it, the format it was asked to write, and the status it exits with.
+/// What the client answers for the response `answered`: the response's own HEADERS where the
+/// invocation asked for them, the document where the invocation writes it, the format it was
+/// asked to write, and the status it exits with.
 fn answer_of(
     invocation: &Invocation,
     target: &Target,
@@ -305,6 +330,9 @@ fn answer_of(
     let mut errors: Vec<String> = Vec::new();
     let mut status = FETCHED;
     let body = String::from_utf8_lossy(&answered.body).into_owned();
+    // A headers-only request writes everything the server says about the document and none of
+    // the document itself, which is the form `-I` asks for.
+    let headers_only = invocation.method == HEAD_METHOD;
     if invocation.fail && answered.status >= FIRST_ERROR_STATUS {
         // "Fail silently (no output at all) on server errors": the document is not served at
         // all, and the client reports the status the server answered as its own failure.
@@ -316,18 +344,48 @@ fn answer_of(
                 answered.status
             ),
         );
-    } else if let Some(path) = written_at(invocation, target) {
-        // What was fetched goes in that file, so the client's own output carries nothing of it;
-        // a path the machine's tree will not take is the client's own write failure.
-        if !files.write(&path, &body) {
-            status = WRITE_ERROR;
-            errors = diagnostic(
-                invocation,
-                format!("({WRITE_ERROR}) Failure writing output to {path}"),
-            );
-        }
     } else {
-        output.extend(lines_of(&body));
+        // The response's own headers, read through the workspace's one rendering of a header
+        // block ([`::service_common::instance_metadata_service::response_header_lines`]): on the
+        // client's own output for an invocation that asked for them there (`-i`, and a
+        // headers-only request), and in the file `-D` named instead.
+        let headers = ::service_common::instance_metadata_service::response_header_lines(
+            answered.status,
+            answered.content_type.as_deref(),
+            answered.body.len(),
+            ::std::time::SystemTime::now(),
+        );
+        match invocation.dump_header.as_deref() {
+            Some(STANDARD_OUTPUT) => output.extend(headers),
+            Some(named) => {
+                let block: String = headers.iter().map(|line| format!("{line}\n")).collect();
+                let written = machine_path(named);
+                if !written.is_some_and(|path| files.write(&path, &block)) {
+                    status = WRITE_ERROR;
+                    errors = diagnostic(
+                        invocation,
+                        format!("({WRITE_ERROR}) Failure writing output to {named}"),
+                    );
+                }
+            }
+            None if invocation.include_headers || headers_only => output.extend(headers),
+            None => {}
+        }
+        if headers_only {
+            // Nothing of the document itself is written for such a request.
+        } else if let Some(path) = written_at(invocation, target) {
+            // What was fetched goes in that file, so the client's own output carries nothing of
+            // it; a path the machine's tree will not take is the client's own write failure.
+            if !files.write(&path, &body) {
+                status = WRITE_ERROR;
+                errors = diagnostic(
+                    invocation,
+                    format!("({WRITE_ERROR}) Failure writing output to {path}"),
+                );
+            }
+        } else {
+            output.extend(lines_of(&body));
+        }
     }
     if let Some(format) = &invocation.write_out {
         output.extend(lines_of(&written_out(format, &transfer_outcome(answered))));

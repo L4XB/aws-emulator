@@ -2995,6 +2995,17 @@ pub mod volume_telemetry;
 /// for the same reason.
 pub mod guest_clock;
 
+/// The TIME SOURCE one instance's guest synchronises that clock to — the link-local endpoint of
+/// the Amazon Time Sync Service — and the program it reports that synchronisation with. A
+/// SUBMODULE for the same reason [`image_usage_reports`] is one, and re-exported the way
+/// [`guest_memory`] is and for the same reason.
+pub mod guest_time_sync;
+
+/// The AWS API ENDPOINT one instance's guest reaches, and what this service answers a request
+/// made to it from inside that guest. A SUBMODULE for the same reason [`image_usage_reports`]
+/// is one, and reached through its own module the way [`guest_memory`] is.
+pub mod guest_api_endpoint;
+
 /// The SOCKETS one instance's guest is LISTENING on — the daemon its image ships enabled, the
 /// servers its own program started and the listener of its agent — and the program it reports
 /// them with. A SUBMODULE for the same reason [`image_usage_reports`] is one, and re-exported

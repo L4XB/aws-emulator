@@ -16,13 +16,16 @@
 //! off, rendered on the civil calendar in UTC — the zone an emulated machine runs in. The caller
 //! chooses the FORM: "`+FORMAT`" is `strftime` text — the NANOSECONDS specifier `date` documents
 //! among its conversions ([`NANOSECOND_SPECIFIER`]) — and the option spellings `date(1)` documents
-//! for the standard forms (`-u`, `-R`, `-I[FMT]`, `-d @SECONDS`, and their long names) select one
-//! of those forms instead.
+//! for the standard forms (`-u`, `-R`, `-I[FMT]`, `-d STRING`, and their long names) select one
+//! of those forms instead. A `-d` string that STATES an instant — the seconds since the epoch, an
+//! HTTP `Date` header, one of the two standards' date-times, a calendar date-time or a day — is
+//! the instant written ([`instant_named`]), which is how a script reads back a stamp something
+//! else produced.
 //!
 //! An invocation asking for something this module renders nothing of — an option it does not
-//! read, a format the civil calendar cannot be written in, or a date to be PARSED out of prose —
-//! answers [`None`], which every caller reports as a command it could not run rather than as an
-//! instant nothing stands behind.
+//! read, a format the civil calendar cannot be written in, or a RELATIVE date to be worked out of
+//! prose — answers [`None`], which every caller reports as a command it could not run rather than
+//! as an instant nothing stands behind.
 //!
 //! # Who reads it
 //!
@@ -142,7 +145,7 @@ impl Reading {
                             Some(value) => value,
                             None => arguments.next()?.clone(),
                         };
-                        reading.at_secs = Some(epoch_secs_of(&value)?);
+                        reading.at_secs = instant_named(&value)?;
                     }
                     _ => return None,
                 }
@@ -170,7 +173,7 @@ impl Reading {
                             if letters.peek().is_some() {
                                 return None;
                             }
-                            reading.at_secs = Some(epoch_secs_of(arguments.next()?)?);
+                            reading.at_secs = instant_named(arguments.next()?)?;
                         }
                         _ => return None,
                     }
@@ -273,10 +276,84 @@ fn iso_format(named: &str) -> Option<String> {
         .map(|(_, format)| (*format).to_string())
 }
 
-/// The epoch seconds the date string `named` states, for the one form of it that names an instant
-/// outright ([`EPOCH_PREFIX`]) — and `None` for prose this emulator does not parse.
-fn epoch_secs_of(named: &str) -> Option<i64> {
-    named.trim().strip_prefix(EPOCH_PREFIX)?.parse().ok()
+/// The word a date string names the instant the program is RUNNING at with, which is the instant
+/// `date` reads when it is given no date string at all.
+const NOW: &str = "now";
+
+/// The date-time forms a date string states an instant OUTRIGHT in, each with the OFFSET from
+/// universal time written in it: the one RFC 5322 states (the form `date -R` writes, and the form
+/// an HTTP `Date` header carries with a numeric offset), and the calendar date-times a program
+/// stamps its own output with.
+///
+/// `date(1)` documents the operand as "display time described by STRING"; the forms read here are
+/// the ones that name an instant without reference to the clock — which is what [`instant_named`]
+/// answers an instant for.
+const OFFSET_FORMATS: &[&str] = &[
+    "%a, %d %b %Y %H:%M:%S %z",
+    "%Y-%m-%d %H:%M:%S %z",
+    "%Y-%m-%dT%H:%M:%S%z",
+];
+
+/// The same forms written with a ZONE rather than an offset, for the one zone a machine of this
+/// emulator runs in: the HTTP-date form RFC 9110 requires of a `Date` header ("an HTTP-date
+/// timestamp", always written in GMT), the same form spelled with the zone's other name, the
+/// calendar date-times with no zone at all (read as universal time, the zone such a machine is
+/// in), and the form `date` itself writes when it is asked for no format — so a program that
+/// stamps with `date` and reads its own stamp back reads the instant it stamped.
+const ZONED_FORMATS: &[&str] = &[
+    "%a, %d %b %Y %H:%M:%S GMT",
+    "%a, %d %b %Y %H:%M:%S UTC",
+    "%Y-%m-%d %H:%M:%S UTC",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S",
+    "%a %b %e %H:%M:%S UTC %Y",
+];
+
+/// The forms that name a DAY rather than an instant, which is that day's first second.
+const DAY_FORMATS: &[&str] = &["%Y-%m-%d", "%Y/%m/%d"];
+
+/// The instant the date string `named` states, as the reading carries one: `Some(None)` for a
+/// string naming the instant the program is running at, `Some(Some(seconds))` for one naming an
+/// instant outright, and `None` for a string this module reads no instant out of.
+///
+/// The forms read are the ones that state an instant on the civil calendar or as the seconds
+/// since the epoch ([`EPOCH_PREFIX`], [`OFFSET_FORMATS`], [`ZONED_FORMATS`], [`DAY_FORMATS`]) —
+/// which is how a script hands this program a timestamp something else produced: the `Date`
+/// header of a response, a stamp another command wrote, or an instant it computed. A RELATIVE
+/// item ("yesterday", "2 days ago", "next monday") is prose this emulator does not parse, and is
+/// answered as a form nothing is performed of rather than as an instant nothing derived.
+fn instant_named(named: &str) -> Option<Option<i64>> {
+    let named = named.trim();
+    if named.eq_ignore_ascii_case(NOW) {
+        return Some(None);
+    }
+    if let Some(seconds) = named.strip_prefix(EPOCH_PREFIX) {
+        return seconds.trim().parse().ok().map(Some);
+    }
+    // The two standards' own date-times, read by the maintained parsers for them rather than by a
+    // format written here: they read the numeric offsets and the zone names each standard admits.
+    if let Ok(at) = DateTime::parse_from_rfc2822(named) {
+        return Some(Some(at.timestamp()));
+    }
+    if let Ok(at) = DateTime::parse_from_rfc3339(named) {
+        return Some(Some(at.timestamp()));
+    }
+    for format in OFFSET_FORMATS {
+        if let Ok(at) = DateTime::parse_from_str(named, format) {
+            return Some(Some(at.timestamp()));
+        }
+    }
+    for format in ZONED_FORMATS {
+        if let Ok(at) = ::chrono::NaiveDateTime::parse_from_str(named, format) {
+            return Some(Some(at.and_utc().timestamp()));
+        }
+    }
+    for format in DAY_FORMATS {
+        if let Ok(day) = ::chrono::NaiveDate::parse_from_str(named, format) {
+            return Some(Some(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp()));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -390,7 +467,7 @@ mod tests {
         // (case, words)
         let rows: [(&str, &[&str]); 5] = [
             ("an option it does not read", &["-Q"]),
-            ("a date string it does not parse", &["-d", "yesterday"]),
+            ("a relative date string it does not parse", &["-d", "yesterday"]),
             ("an operand that is no format", &["now"]),
             ("a specifier the calendar is only read in", &["+%#z"]),
             ("a specifier that is no specifier", &["+%"]),
@@ -400,6 +477,57 @@ mod tests {
             assert!(
                 answered.is_none(),
                 "case {case:?}: expected nothing to be performed of it, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a date string that STATES an instant is the instant written, in every form a script
+    /// hands this program one in — and a RELATIVE item is prose nothing is performed of.
+    #[test]
+    fn a_date_string_that_states_an_instant_is_the_instant_written() {
+        // (case, the date string, the epoch seconds it names)
+        let rows: [(&str, &str, &str); 10] = [
+            (
+                "the Date header of an HTTP response",
+                "Tue, 14 Nov 2023 22:13:20 GMT",
+                "1700000000",
+            ),
+            (
+                "the same standard's date-time with a numeric offset",
+                "Tue, 14 Nov 2023 22:13:20 +0000",
+                "1700000000",
+            ),
+            (
+                "the same instant written in another offset",
+                "Tue, 14 Nov 2023 23:13:20 +0100",
+                "1700000000",
+            ),
+            ("an ISO instant", "2023-11-14T22:13:20Z", "1700000000"),
+            (
+                "an ISO instant with an offset",
+                "2023-11-14T22:13:20+00:00",
+                "1700000000",
+            ),
+            (
+                "a calendar date-time in the zone such a machine runs in",
+                "2023-11-14 22:13:20",
+                "1700000000",
+            ),
+            (
+                "the form this program itself writes",
+                "Tue Nov 14 22:13:20 UTC 2023",
+                "1700000000",
+            ),
+            ("a day, which is its first second", "2023-11-14", "1699920000"),
+            ("the seconds since the epoch", "@1700000000", "1700000000"),
+            ("the instant the program is running at", "now", "1700000000"),
+        ];
+        for (case, named, expected) in rows {
+            let line = written(&words(&["-d", named, "+%s"]), at());
+            assert_eq!(
+                line.as_deref(),
+                Some(expected),
+                "case {case:?}: expected the instant {expected:?}, got {line:?}"
             );
         }
     }

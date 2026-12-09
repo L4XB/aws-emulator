@@ -16,10 +16,10 @@
 //! The rows differ along what the rule generalises over: how the address names the machine (the
 //! loopback address, the name every machine resolves to it), where the client writes what it
 //! fetched (its own output, a file of the machine), what it is asked to report (the document,
-//! the status the server answered), which status the server answers (the document it holds, a
-//! path it holds nothing at, a method it serves nothing for), and the failures that are the
-//! client's own (an error status it was asked to fail on, a port nothing listens on, a form it
-//! does not perform) — beside an address of another host, which nothing of this guest reaches.
+//! the status the server answered, the response's own headers), which status the server answers
+//! (the document it holds, a path it holds nothing at, a method it serves nothing for), and the
+//! failures that are the client's own (an error status it was asked to fail on, a port nothing
+//! listens on) — beside an address of another host, which nothing of this guest reaches.
 
 use std::time::{Duration, Instant};
 
@@ -261,16 +261,17 @@ async fn a_guest_program_fetches_a_server_of_its_own_machine() {
             ),
             expected: "POSTED: 405".to_string(),
         },
-        // A form this client does not perform is reported as a transfer that was not made,
-        // with nothing on standard output.
+        // A headers-only request writes everything the server SAYS about the document and none
+        // of the document itself: the status it answered, the instant it answered at, the media
+        // type and the length of the document.
         Row {
-            case: "a headers-only request, which this client does not perform",
+            case: "a headers-only request, which writes the response's own headers",
             label: "HEADERS:",
             probe: format!(
-                "curl -s -I http://127.0.0.1:{PORT}/probe.txt\n\
-                 echo \"HEADERS: $?\" > /dev/console"
+                "echo \"HEADERS: $(curl -s -I http://127.0.0.1:{PORT}/probe.txt | \
+                 head -n 1)\" > /dev/console"
             ),
-            expected: "HEADERS: 2".to_string(),
+            expected: "HEADERS: HTTP/1.1 200 OK".to_string(),
         },
     ];
 

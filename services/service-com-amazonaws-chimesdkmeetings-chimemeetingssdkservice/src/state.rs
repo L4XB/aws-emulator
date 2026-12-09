@@ -502,25 +502,6 @@ pub fn attendee_limit_reached(ceiling: usize) -> LimitExceededException {
     }
 }
 
-/// How many attendees a call naming `external_user_ids` would ADD to a meeting for which
-/// `already_held` answers whether an identity already has an attendee.
-///
-/// `ExternalUserId` is an idempotency token (`CreateAttendeeRequest$ExternalUserId`, "An
-/// idempotency token. Links the attendee to an identity managed by a builder
-/// application"), so an identity the meeting already holds an attendee for takes no
-/// further place, and one identity named twice in the same call takes one place — which is
-/// why the identities are counted as a SET.
-pub fn attendees_to_admit<'a>(
-    external_user_ids: impl IntoIterator<Item = &'a str>,
-    already_held: impl Fn(&str) -> bool,
-) -> usize {
-    external_user_ids
-        .into_iter()
-        .filter(|external_user_id| !already_held(external_user_id))
-        .collect::<std::collections::BTreeSet<&str>>()
-        .len()
-}
-
 /// `None` when a meeting holding `held` attendees may admit `incoming` more under
 /// `ceiling`, or the refusal when the call would take it past that ceiling.
 ///
@@ -529,6 +510,10 @@ pub fn attendees_to_admit<'a>(
 /// with the modelled `LimitExceededException`, rather than admitting the attendees that
 /// still fit. Every operation that adds attendees to a meeting — one at a time or in a
 /// batch — reads this one verdict, so none of them can admit what another would refuse.
+///
+/// `incoming` is how many attendees the call would ADD, which for a call carrying a list of
+/// items is the places its admissible items need ([`attendee_places_needed`]) — never
+/// simply how many items it carries.
 pub fn attendee_capacity_refusal(
     held: usize,
     incoming: usize,
@@ -653,10 +638,7 @@ impl StoredMeeting {
     /// Whether this meeting is a REPLICA of another: one created with a `PrimaryMeetingId`,
     /// whose media is replicated from that primary.
     pub fn is_replica(&self) -> bool {
-        self.meeting
-            .primary_meeting_id
-            .as_deref()
-            .is_some_and(|primary| !primary.is_empty())
+        created_as_replica(self.meeting.primary_meeting_id.as_deref())
     }
 
     /// The refusal a call that would set this meeting's attendees' capabilities earns, or
@@ -674,9 +656,25 @@ impl StoredMeeting {
     ///
     /// [`is_replica`]: Self::is_replica
     pub fn capability_write_refusal(&self) -> Option<BadRequestException> {
-        self.is_replica()
-            .then(|| bad_request(REPLICA_CAPABILITIES_MESSAGE))
+        replica_capability_write_refusal(self.is_replica())
     }
+}
+
+/// Whether a meeting created with this `PrimaryMeetingId` is a REPLICA of another: the one
+/// reading of that member, so a meeting the store holds ([`StoredMeeting::is_replica`]) and
+/// the meeting a create is still minting are judged replicas by the same fact.
+pub fn created_as_replica(primary_meeting_id: Option<&str>) -> bool {
+    primary_meeting_id.is_some_and(|primary| !primary.is_empty())
+}
+
+/// The refusal a call that would set the capability set of a REPLICA meeting's attendees
+/// earns, or `None` when `replica` is false.
+///
+/// The one place that verdict is worded. [`StoredMeeting::capability_write_refusal`] reads
+/// it for a meeting the store holds; a create that is still minting its meeting reads it
+/// for the meeting its own request describes.
+pub fn replica_capability_write_refusal(replica: bool) -> Option<BadRequestException> {
+    replica.then(|| bad_request(REPLICA_CAPABILITIES_MESSAGE))
 }
 
 /// Per-service state for com-amazonaws-chimesdkmeetings-chimemeetingssdkservice. A handler reaches it through [`service_state`].

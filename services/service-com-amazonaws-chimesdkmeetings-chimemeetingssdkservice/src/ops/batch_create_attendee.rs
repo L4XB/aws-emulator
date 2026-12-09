@@ -12,7 +12,10 @@
 //! the request rather than about what the meeting holds, so each refuses the whole call
 //! before any attendee is created. The meeting's attendee ceiling is the same kind of
 //! verdict for the other reason — it limits the MEETING rather than an item, so a request
-//! that would take the meeting past it is refused as a whole and adds nobody.
+//! that would take the meeting past it is refused as a whole and adds nobody. What it
+//! weighs against that ceiling is how many places the request NEEDS, which is what its
+//! ADMISSIBLE items need: an item this meeting is going to refuse mints nobody, so it never
+//! makes a request that fits look like one that does not.
 //!
 //! What the modelled `Errors` list reports is what is left: an item the MEETING refuses
 //! though the request was well formed — a capability set its features forbid — which does
@@ -227,13 +230,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against it BEFORE anything is minted: a batch that would carry the meeting past
         // the ceiling is refused with the modelled `LimitExceededException` and adds
         // nobody, rather than admitting the items that still fit and reporting the rest.
-        // The attendees the meeting already holds count against it, and an item naming an
-        // identity it already holds takes no further place.
-        let incoming = crate::state::attendees_to_admit(
-            input
-                .attendees
-                .iter()
-                .map(|item| item.external_user_id.as_str()),
+        //
+        // What is weighed against it is how many places this request NEEDS
+        // (`crate::state::attendee_places_needed`): the attendees the meeting already holds
+        // count against the ceiling, an item naming an identity it already holds takes no
+        // further place, and an item the MEETING is going to refuse on its own grounds — a
+        // capability set its features forbid — takes none either, since nothing is minted
+        // for it and the `Errors` list below is what reports it while the rest of the
+        // request is served.
+        let incoming = crate::state::attendee_places_needed(
+            &input.attendees,
+            meeting.is_replica(),
+            features.as_ref(),
             |external_user_id| {
                 meeting
                     .attendee_with_external_user_id(external_user_id)

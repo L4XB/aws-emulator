@@ -23,7 +23,10 @@
 //!    MEETING rather than an item, so a batch judges its WHOLE request against it before
 //!    anything is minted ([`attendee_capacity_refusal`]) and refuses the batch as a whole;
 //!    that verdict leaves this step with nothing to refuse, so it is what keeps the
-//!    guarantee true for the single-item route and for any later caller of this rule;
+//!    guarantee true for the single-item route and for any later caller of this rule. What
+//!    that whole-request verdict weighs is the places the request NEEDS
+//!    ([`attendee_places_needed`]): an item steps 1 to 3 already answered mints nobody, so
+//!    it occupies no place in the meeting and none in that count;
 //! 5. the `AttendeeId` and the `JoinToken` are minted, the record is inserted, and what
 //!    the STORE holds is what is answered.
 //!
@@ -55,6 +58,14 @@
 //! a batch all-or-nothing. Only what the MEETING refuses about an item it could otherwise
 //! admit (a capability set its features forbid) is reported per item in `Errors` while the
 //! rest of the request is served.
+//!
+//! The one verdict such a route reaches about its whole request is the MEETING's ceiling,
+//! and what it weighs is how many places the request needs ([`attendee_places_needed`]) —
+//! which is what its ADMISSIBLE items need, since an item the meeting is going to refuse
+//! on its own grounds ([`attendee_item_refusal`], steps 1 and 2) mints nobody and an
+//! identity the meeting already holds an attendee for (step 3) mints nobody either. A
+//! request whose admissible items fit is therefore served, with those refusals reported
+//! per item, rather than refused as a whole for places none of its items would have taken.
 
 use super::*;
 
@@ -194,6 +205,86 @@ impl RefusedAttendee {
 #[derive(Debug)]
 pub struct MeetingAbsentForList;
 
+/// Why a meeting with these features refuses the capability set `capabilities` — the set an
+/// item or a request CARRIES, `None` when it carries none — or `None` when the meeting
+/// admits it. `replica` is whether the meeting's attendees take their media from a primary
+/// meeting ([`StoredMeeting::is_replica`]).
+///
+/// Step 2 of the rule, stated once: whether the set may be written at all comes first — the
+/// verdict every operation that writes an attendee's capability set reads
+/// ([`replica_capability_write_refusal`]), so a create cannot install a set an update may
+/// not — and only then is the value judged against the meeting's features
+/// ([`capability_problem`]). A call carrying NO set asks for no capability write: it takes
+/// the meeting's documented defaults ([`default_capabilities`]), which are the meeting's
+/// own, so every meeting admits it.
+///
+/// Reads neither the store nor the identity the item names: the documentation refuses every
+/// request that includes a forbidden value ("all API requests that include …"), so the
+/// verdict follows from the set and the meeting alone — which is what lets a route judging
+/// its whole request ask it of an item before anything is resolved.
+pub fn attendee_capability_refusal(
+    capabilities: Option<&AttendeeCapabilities>,
+    replica: bool,
+    features: Option<&MeetingFeaturesConfiguration>,
+) -> Option<AttendeeRefusal> {
+    let requested = capabilities?;
+    if let Some(refusal) = replica_capability_write_refusal(replica) {
+        return Some(AttendeeRefusal::BadRequest(refusal));
+    }
+    capability_problem(requested, features)
+        .map(|problem| AttendeeRefusal::BadRequest(bad_request(problem)))
+}
+
+/// Why a meeting with these features refuses `item` on the item's OWN grounds — steps 1 and
+/// 2 of the rule, the item's `ExternalUserId` and the capability set it carries — or `None`
+/// when, as far as those steps can say, the meeting admits it.
+///
+/// The ceiling (step 4) is the one thing it does not read, which is what makes it the
+/// question a route that judges its WHOLE request against that ceiling has to ask of each
+/// item first: an item refused here mints nobody ([`admit_attendee`] returns before the
+/// mint), so it takes no place in the meeting and none in the count of places the request
+/// needs ([`attendee_places_needed`]).
+pub fn attendee_item_refusal(
+    item: &CreateAttendeeRequestItem,
+    replica: bool,
+    features: Option<&MeetingFeaturesConfiguration>,
+) -> Option<AttendeeRefusal> {
+    external_identifier_refusal(EXTERNAL_USER_ID_MEMBER, &item.external_user_id)
+        .map(AttendeeRefusal::BadRequest)
+        .or_else(|| attendee_capability_refusal(item.capabilities.as_ref(), replica, features))
+}
+
+/// How many places in a meeting a call carrying `items` NEEDS — how many attendees it would
+/// ADD — which is what that meeting's ceiling is weighed against
+/// ([`attendee_capacity_refusal`]). The meeting's features are `features`, it is a replica
+/// when `replica`, and `already_held` answers whether it already holds an attendee for an
+/// identity.
+///
+/// Only the items the meeting would ADMIT need a place. An item the meeting is going to
+/// refuse on its own grounds ([`attendee_item_refusal`]) mints nobody and is reported per
+/// item while the rest of the request is served, so it takes no place and cannot carry the
+/// request past the ceiling.
+///
+/// `ExternalUserId` is an idempotency token (`CreateAttendeeRequest$ExternalUserId`, "An
+/// idempotency token. Links the attendee to an identity managed by a builder
+/// application"), so an identity the meeting already holds an attendee for takes no further
+/// place, and one identity named twice in the same call takes one place — which is why the
+/// identities are counted as a SET.
+pub fn attendee_places_needed(
+    items: &[CreateAttendeeRequestItem],
+    replica: bool,
+    features: Option<&MeetingFeaturesConfiguration>,
+    already_held: impl Fn(&str) -> bool,
+) -> usize {
+    items
+        .iter()
+        .filter(|item| attendee_item_refusal(item, replica, features).is_none())
+        .map(|item| item.external_user_id.as_str())
+        .filter(|external_user_id| !already_held(external_user_id))
+        .collect::<::std::collections::BTreeSet<&str>>()
+        .len()
+}
+
 /// Everything a meeting answers a LIST of request items with: the per-item rule
 /// ([`admit_attendee`]) read over the list, with each outcome collected the one way the
 /// routes that carry a list report it.
@@ -265,9 +356,9 @@ pub fn admit_attendees(
 /// from the item.
 ///
 /// Whether the meeting's attendees' capability set is the meeting's to write at all is read
-/// HERE, from the stored meeting ([`StoredMeeting::capability_write_refusal`]), rather than
-/// handed in by the caller: that way no creation route can admit a capability set an update
-/// of the same attendee would refuse.
+/// HERE, from the stored meeting ([`StoredMeeting::is_replica`]) rather than handed in by
+/// the caller: that way no creation route can admit a capability set an update of the same
+/// attendee would refuse.
 ///
 /// Writes nothing when it refuses: a refused item leaves the meeting exactly as it was.
 pub fn admit_attendee(
@@ -298,31 +389,23 @@ pub fn admit_attendee(
     };
 
     // (2) A capability set the item CARRIES, judged against the meeting before anything
-    // about the identity it names is resolved. Whether the set may be written at all comes
-    // first — the one verdict every operation that writes an attendee's capability set
-    // reads ([`StoredMeeting::capability_write_refusal`]), so a create cannot install a set
-    // an update may not — and only then is the value judged against the meeting's features.
-    // An item carrying NO set asks for no capability write: it takes the meeting's
+    // about the identity it names is resolved, through the one statement of that verdict
+    // ([`attendee_capability_refusal`]) — which is also what a route that judges its whole
+    // request against the ceiling asks of each item, so neither can admit what the other
+    // refuses. An item carrying NO set asks for no capability write: it takes the meeting's
     // documented defaults, which are the meeting's own and not the caller's, so every
     // meeting admits it.
+    let replica = stored.is_replica();
+    if let Some(refusal) =
+        attendee_capability_refusal(item.capabilities.as_ref(), replica, features)
+    {
+        return AttendeeAdmission::Refused(RefusedAttendee {
+            external_user_id: item.external_user_id,
+            refusal,
+        });
+    }
     let capabilities = match item.capabilities {
-        Some(requested) => {
-            if let Some(refusal) = stored.capability_write_refusal() {
-                return AttendeeAdmission::Refused(RefusedAttendee {
-                    external_user_id: item.external_user_id,
-                    refusal: AttendeeRefusal::BadRequest(refusal),
-                });
-            }
-            match capability_problem(&requested, features) {
-                Some(problem) => {
-                    return AttendeeAdmission::Refused(RefusedAttendee {
-                        external_user_id: item.external_user_id,
-                        refusal: AttendeeRefusal::BadRequest(bad_request(problem)),
-                    });
-                }
-                None => requested,
-            }
-        }
+        Some(requested) => requested,
         None => default_capabilities(features),
     };
 

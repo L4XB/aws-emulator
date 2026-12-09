@@ -317,13 +317,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // attendees than the meeting it creates would admit is refused with the modelled
         // `LimitExceededException` and stores nothing — the same verdict `CreateAttendee`
         // and `BatchCreateAttendee` read, so no creation path admits what another refuses.
-        // The meeting is new, so every distinct `ExternalUserId` the request names would
-        // take a place in it.
-        let incoming = crate::state::attendees_to_admit(
-            input
-                .attendees
-                .iter()
-                .map(|item| item.external_user_id.as_str()),
+        //
+        // What is weighed against it is how many places the request NEEDS
+        // (`crate::state::attendee_places_needed`): the meeting is new, so every distinct
+        // `ExternalUserId` it names would take a place in it — except an item this meeting
+        // is going to refuse on its own grounds (a capability set its features forbid, or
+        // any set at all when this call makes the meeting a REPLICA of another), which mints
+        // nobody and is reported in `Errors` below while the rest of the request is served.
+        let incoming = crate::state::attendee_places_needed(
+            &input.attendees,
+            crate::state::created_as_replica(input.primary_meeting_id.as_deref()),
+            features.as_ref(),
             |_| false,
         );
         if let Some(refusal) = crate::state::attendee_capacity_refusal(0, incoming, ceiling) {

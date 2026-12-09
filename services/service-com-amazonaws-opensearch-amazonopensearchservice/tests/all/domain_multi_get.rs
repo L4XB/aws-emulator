@@ -27,6 +27,11 @@
 //! (one, and several in an order that is neither the stored nor the sorted one), what the
 //! address asks of the source (nothing, none of it, and a field pattern), and every way a
 //! body can address nothing or address it incompletely.
+//!
+//! One case of the set is the ROUTE itself: both scopes the engine registers the API at are
+//! served, so no request to either is answered as a path the plane has no handler for — which
+//! is what lets a client tell an index the cluster does not hold from an endpoint that does
+//! not exist.
 
 use serde_json::{json, Value};
 
@@ -613,4 +618,149 @@ async fn a_body_that_addresses_nothing_is_refused_with_the_engines_validation_en
         "case PUT /_mget: expected 405, got {} with {:?}",
         wrong.status, wrong.body
     );
+}
+
+/// The envelope a path the data plane serves NOTHING for earns: a bare string naming the
+/// request's own path and method. No answer to a route the plane DOES serve may carry it —
+/// which is what makes "this index does not exist" tellable from "this endpoint does not
+/// exist".
+const UNROUTED: &str = "no handler found";
+
+/// What one row of the route table expects of the entries the answer carries.
+enum Expected {
+    /// One entry per address, in request order: the index and the id it addressed, and
+    /// whether the cluster holds a document there.
+    Positional(Vec<(&'static str, &'static str, bool)>),
+    /// Every entry carries the engine's index-not-found exception for the index the path
+    /// named, because the cluster holds no such index — one entry per address, as a served
+    /// batch always carries.
+    IndexMissing {
+        index: &'static str,
+        addresses: usize,
+    },
+}
+
+/// One row of the route table: the scope and method a client addresses the API at, the form
+/// its body names addresses in, and what the entries must come back as.
+struct Routed {
+    method: &'static str,
+    path: String,
+    body: Value,
+    expected: Expected,
+}
+
+/// RULE: the data plane serves the multi-get API at BOTH the scopes the engine registers it
+/// at — the global `/_mget` and the index-scoped `/{index}/_mget` — so neither is ever
+/// answered as a path nothing is registered for; each is answered HTTP 200 with a `docs`
+/// array holding one entry per address in request order, carrying `found: true` with the
+/// document's source for an id the index holds and `found: false` for one it does not, and
+/// the index-scoped form against an index the cluster does not hold reports that index's own
+/// index-not-found exception rather than a routing failure.
+#[tokio::test]
+async fn both_scopes_of_the_multi_get_route_are_served_and_never_as_an_unrouted_path() {
+    let (emulator, host) = given_domain().await;
+
+    // The rows differ along what the rule generalises over: the SCOPE the request is sent at
+    // (global, and the index-scoped one), the METHOD (both the engine registers), the FORM the
+    // body addresses documents in (`docs` naming their own index, `docs` defaulted by the
+    // path, and `ids`), how many addresses one request carries, how the held and the unheld
+    // ids are ordered within it, and whether the index the path names is held at all. The
+    // positional rows of the sibling tests above assert each entry against the single read of
+    // it, so this table carries one such row and spends the rest on the scope they do not
+    // reach: the index-scoped form against an index the cluster does not hold.
+    let rows: Vec<Routed> = vec![
+        Routed {
+            method: "POST",
+            path: "/_mget".to_string(),
+            body: json!({
+                "docs": [
+                    { "_index": INDEX, "_id": "a-2" },
+                    { "_index": INDEX, "_id": UNHELD_IDS[0] },
+                    { "_index": OTHER_INDEX, "_id": "a-3" },
+                ]
+            }),
+            expected: Expected::Positional(vec![
+                (INDEX, "a-2", true),
+                (INDEX, UNHELD_IDS[0], false),
+                (OTHER_INDEX, "a-3", true),
+            ]),
+        },
+        Routed {
+            method: "POST",
+            path: format!("/{ABSENT_INDEX}/_mget"),
+            body: json!({ "ids": ["a-1", UNHELD_IDS[0]] }),
+            expected: Expected::IndexMissing {
+                index: ABSENT_INDEX,
+                addresses: 2,
+            },
+        },
+        Routed {
+            method: "GET",
+            path: format!("/{ABSENT_INDEX}/_mget"),
+            body: json!({ "docs": [{ "_id": "a-1" }] }),
+            expected: Expected::IndexMissing {
+                index: ABSENT_INDEX,
+                addresses: 1,
+            },
+        },
+    ];
+
+    for row in rows {
+        let case = format!("{} {}", row.method, row.path);
+        let answer = mget(&emulator, &host, row.method, &row.path, row.body).await;
+        assert!(
+            !answer.body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(UNROUTED),
+            "case {case}: the route must be served, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        let entries = answered_docs(&answer, &case);
+        match row.expected {
+            Expected::Positional(addresses) => {
+                assert_eq!(
+                    entries.len(),
+                    addresses.len(),
+                    "case {case}: expected one entry per address, got {:?}",
+                    answer.body
+                );
+                for (at, (index, id, found)) in addresses.iter().enumerate() {
+                    let entry = entries.get(at).cloned().unwrap_or(Value::Null);
+                    assert_eq!(
+                        (
+                            entry["_index"].as_str(),
+                            entry["_id"].as_str(),
+                            entry["found"].as_bool(),
+                            entry["_source"].is_object(),
+                        ),
+                        (Some(*index), Some(*id), Some(*found), *found),
+                        "case {case}: entry {at} must report {id} of {index} as found={found} \
+                         with its source iff found, got {entry:?}"
+                    );
+                }
+            }
+            Expected::IndexMissing { index, addresses } => {
+                assert_eq!(
+                    entries.len(),
+                    addresses,
+                    "case {case}: expected one entry per address, got {:?}",
+                    answer.body
+                );
+                for (at, entry) in entries.iter().enumerate() {
+                    assert_eq!(
+                        (
+                            entry["_index"].as_str(),
+                            entry["error"]["type"].as_str(),
+                            entry["found"].is_null(),
+                        ),
+                        (Some(index), Some("index_not_found_exception"), true),
+                        "case {case}: entry {at} must name the index it could not resolve, got \
+                         {entry:?}"
+                    );
+                }
+            }
+        }
+    }
 }

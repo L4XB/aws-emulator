@@ -1,0 +1,34 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: lexv2-models.list-bot-locales-serves-created-locales-by-name
+Issue-Shape-Id: com.amazonaws.lexmodelsv2#LexModelBuildingServiceV2
+Issue-Key: lex-models-v2|ListBotLocales|NotImplemented
+Issue-Commit: 70e89c15aee54d561b138ed139f223897f50e03e
+
+# Implement lex-models-v2 ListBotLocales: unimplemented scaffold stub
+
+> _Note: this issue was identified against the code base at commit `70e89c15aee54d561b138ed139f223897f50e03e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ListBotLocales
+
+## Description
+`ListBotLocales` is an unmodified scaffold stub, so it answers HTTP 501 and persists nothing. Implement it in `services/service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2/src/ops/list_bot_locales.rs`: replace the `Err(crate::scaffolded::Scaffolded::not_implemented(..))` with a real handler that reads and writes the service's state, then DELETE that file's `//! SCAFFOLDED, NOT IMPLEMENTED:` header line.
+
+That header line is the stub census — the one record of which operations are still scaffolds. Deleting it without implementing the handler, or leaving it in place on a handler you did implement, corrupts that record rather than closing this issue. A stub's 501 is also CORRECT for a stub: this issue asks you to implement the operation, never to change the error it returns while unimplemented.
+
+1 recorded unit(s) fail on their `ListBotLocales` call, so each one unblocks only when `ListBotLocales` works: `lexv2-models.list-bot-locales-serves-created-locales-by-name`.
+
+## Evidence
+The handler carries the scaffold marker `//! SCAFFOLDED, NOT IMPLEMENTED:` at the top of `services/service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2/src/ops/list_bot_locales.rs`. Replaying the corpus, the emulator refused the `ListBotLocales` call: File "context.py", line 123, in wrapper
+    return func(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "client.py", line 1094, in _make_api_call
+    raise error_class(parsed_response, operation_name)
+botocore.exceptions.ClientError: An error occurred (NotImplemented) when calling the ListBotLocales operation: operation ListBotLocales is scaffolded but not implemented in this emulator
+
+## Steps to Reproduce
+Boot the lex-models-v2 emulator
+Call ListBotLocales and observe HTTP 501 with no state persisted
+Replay any of the blocked units above and observe it fail on that refusal

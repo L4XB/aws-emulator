@@ -1,0 +1,71 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: codedeploy-get-application-revision-refusals
+Issue-Step: task#7
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: codedeploy-get-application-revision-refusals codedeploy-register-application-revision-without-revision-refused codedeploy-lambda-deployment-targets-listing-and-detail codedeploy-list-deployments-external-id-with-group-refused codedeploy-list-deployments-group-name-characters-refused codedeploy-create-deployment-group-ec2-tag-filter-rejected codedeploy-create-deployment-group-processes-to-suspend-refused codedeploy-create-deployment-group-without-service-role-rejected codedeploy-zonal-deployment-config-validation
+Issue-Shape-Id: com.amazonaws.codedeploy#CodeDeploy_20141006
+Issue-Key: codedeploy|GetApplicationRevision|4xx->4xx|$.__type
+Issue-Key: codedeploy|RegisterApplicationRevision|4xx->4xx|$.__type
+Issue-Key: codedeploy|GetDeploymentTarget|4xx->4xx|$.__type
+Issue-Key: codedeploy|GetDeploymentTarget|4xx->4xx|$.message
+Issue-Key: codedeploy|ListDeployments|4xx->4xx|$.__type
+Issue-Key: codedeploy|CreateDeploymentGroup|4xx->4xx|$.__type
+Issue-Key: codedeploy|CreateDeploymentConfig|4xx->4xx|$.__type
+Issue-Related: 20261209T141401Z-codedeploy-name-constraint-refusals-return-generic-framework-validation.md
+Issue-Related: 20261209T141401Z-codedeploy-required-input-and-filter-refusals-carry-reworded.md
+Issue-Commit: 5580c611ba45c8f94725b728563a29fb29c380e6
+
+# CodeDeploy refusals report the wrong modeled exception type for the condition actually hit
+
+> _Note: this issue was identified against the code base at commit `5580c611ba45c8f94725b728563a29fb29c380e6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetApplicationRevision
+
+## Description
+This bundle has 6 causes, all one shared fault: the emulator returns 400 for an input CodeDeploy also refuses, but selects a DIFFERENT modeled exception than the one that applies, and therefore also a different message. $.__type is wrong in all six, so clients that dispatch on the error code take the wrong branch. The six differ by operation and by which condition is misclassified, so all six must be closed.
+
+SHARED AWS GROUNDING. Smithy services/service-com-amazonaws-codedeploy-codedeploy-20141006/smithy-model/com-amazonaws-codedeploy-codedeploy-20141006.json (com.amazonaws.codedeploy#CodeDeploy_20141006); every error named below is bound to its operation in the model, errorKind client, httpError 400.
+
+Cause 1 of 6 — GetApplicationRevision, S3 revision with no s3Location. AWS: GetApplicationRevision models BOTH RevisionRequiredException and InvalidRevisionException. A revision whose revisionType is 'S3' but which carries no s3Location is a MISSING required sub-location, so the applicable error is RevisionRequiredException with message exactly 'S3Location must be specified' (fixed text naming the absent member). Emulator: 400 with __type 'InvalidRevisionException' and 'The revision was specified in an invalid format: it names no S3, GitHub, string or AppSpec content location' — it treats an absent location as a malformed one. Fix: the GetApplicationRevision revision validation, which must distinguish 'required sub-location absent' (RevisionRequiredException) from 'location present but malformed' (InvalidRevisionException). Traces: codedeploy-get-application-revision-refusals#task#7 (cluster also covers task#8).
+
+Cause 2 of 6 — RegisterApplicationRevision, revision with no revisionType. AWS: RegisterApplicationRevision models RevisionRequiredException and InvalidRevisionException; a revision object carrying no revisionType is refused with RevisionRequiredException and message exactly 'Revision location type must be specified'. Emulator: 400 with __type 'InvalidRevisionException' and 'The revision was specified in an invalid format: it names no S3, GitHub, string or AppSpec content location'. Fix: the RegisterApplicationRevision revision validation (same distinction as cause 1). Traces: codedeploy-register-application-revision-without-revision-refused#task#3 (cluster also covers task#4 and task#5).
+
+Cause 3 of 6 — GetDeploymentTarget, well-formed targetId that is not a target of the deployment. AWS: GetDeploymentTarget models DeploymentTargetDoesNotExistException and, separately, InvalidDeploymentTargetIdException. A Lambda targetId of the correct '<functionName>:<alias>' shape that simply does not belong to the deployment is a LOOKUP miss, so the error is DeploymentTargetDoesNotExistException with the template 'The target <targetArn> is not part of deployment <deploymentId>' — fixed text 'The target ' / ' is not part of deployment ', variable parts being the target's ARN (as resolved by the service) and the deploymentId from the request. Emulator: 400 with __type 'InvalidDeploymentTargetIdException' and 'The deployment target ID <targetId> is not in the valid format' — it reports a format error for a correctly formatted id. Fix: the GetDeploymentTarget handler's target lookup, which must only raise the format error for ids that fail the shape check and otherwise fall through to the not-found error. Traces: codedeploy-lambda-deployment-targets-listing-and-detail#task#18.
+
+Cause 4 of 6 — ListDeployments with externalId together with applicationName+deploymentGroupName. AWS: ListDeployments models InvalidInputException alongside ApplicationDoesNotExistException. Supplying externalId together with an application name and deployment group name is a mutually-exclusive-parameter error, refused with InvalidInputException and message exactly 'External Id can not be specified with application name and deployment group name together.' (fixed text). This check precedes any existence lookup. Emulator: 400 with __type 'ApplicationDoesNotExistException' and 'No application found for name: <applicationName>' — it skips the combination check and reports the application lookup instead, which also makes the real defect invisible when the application does exist. Fix: the ListDeployments input validation — perform the parameter-combination check before resolving the application. Traces: codedeploy-list-deployments-external-id-with-group-refused#task#1 (cluster also covers codedeploy-list-deployments-group-name-characters-refused#task#3).
+
+Cause 5 of 6 — CreateDeploymentGroup with an EC2 tag filter missing its Key. AWS: CreateDeploymentGroup models InvalidEC2TagException and DeploymentGroupAlreadyExistsException. An ec2TagFilters entry of type KEY_ONLY or KEY_AND_VALUE with no Key is refused with InvalidEC2TagException and message exactly 'A key must be provided the for KEY_ONLY and KEY_AND_VALUE EC2 Tag Filters.' (reproduce AWS's text verbatim, including its 'provided the for' word order). Because AWS refuses the call, no deployment group is created, so a subsequent retry of the same name is NOT a duplicate. Emulator: 400 with __type 'DeploymentGroupAlreadyExistsException' and 'An Deployment Group with the name <deploymentGroupName> already exists for this application.' — it never validates the tag filter, created the group on an earlier step that AWS refused, and then reports the name collision its own missing validation caused. Fix: the CreateDeploymentGroup input validation (ec2TagFilters/ec2TagSet) must run and refuse before any group is persisted. Traces: codedeploy-create-deployment-group-ec2-tag-filter-rejected#task#7 (cluster also covers that fixture's task#8, codedeploy-create-deployment-group-processes-to-suspend-refused#task#4 and codedeploy-create-deployment-group-without-service-role-rejected#task#3).
+
+Cause 6 of 6 — CreateDeploymentConfig with zonalConfig on a Lambda compute platform. AWS: CreateDeploymentConfig models both InvalidComputePlatformException and InvalidZonalDeploymentConfigurationException; input members computePlatform (ComputePlatform enum) and zonalConfig. A zonalConfig combined with computePlatform 'Lambda' is classified as a compute-platform error: InvalidComputePlatformException with message exactly 'Zonal deployments are only supported with EC2 deployments.' Emulator: 400 with __type 'InvalidZonalDeploymentConfigurationException' and 'zonalConfig deploys to one Availability Zone of instances at a time, so it does not apply to a Lambda deployment configuration'. Fix: the CreateDeploymentConfig validation, which must attribute the platform mismatch to the compute platform error class. Traces: codedeploy-zonal-deployment-config-validation#task#5.
+
+Why (all six): the error code is the machine-readable half of the contract. SDK retry policies, exception-typed catch blocks and IaC providers branch on __type, so a caller that catches RevisionRequiredException (causes 1-2), DeploymentTargetDoesNotExistException (cause 3), InvalidInputException (cause 4), InvalidEC2TagException (cause 5) or InvalidComputePlatformException (cause 6) does not catch at all against the emulator and surfaces an unexpected exception. Causes 3-5 are additionally misleading diagnostics: cause 3 tells a user their correctly-formed target id is malformed, cause 4 tells them an application they just created does not exist, and cause 5 tells them a group name is taken by a group AWS would never have created — all three send a debugging user down a wrong path.
+
+Fix (all six): the refusal-classification logic in each named operation's handler/validator in the codedeploy service under services/service-com-amazonaws-codedeploy-codedeploy-20141006 — the ordering of checks (cause 4), the absent-vs-malformed distinction (causes 1, 2, 3), validation running before persistence (cause 5), and the error class chosen for a platform mismatch (cause 6).
+
+## Evidence
+Replayed corpus simparity-wire-aws-v1; 6 clusters, all service=codedeploy, verdict=mismatch, expected_status 400 / actual_status 400, with $.__type diverging in every one.
+
+Cause 1 GetApplicationRevision (codedeploy-get-application-revision-refusals#task#7, 2 steps): $.__type expected 'RevisionRequiredException', got 'InvalidRevisionException'; $.message expected 'S3Location must be specified', got 'The revision was specified in an invalid format: it names no S3, GitHub, string or AppSpec content location'.
+
+Cause 2 RegisterApplicationRevision (codedeploy-register-application-revision-without-revision-refused#task#3, 3 steps): $.__type expected 'RevisionRequiredException', got 'InvalidRevisionException'; $.message expected 'Revision location type must be specified', got 'The revision was specified in an invalid format: it names no S3, GitHub, string or AppSpec content location'.
+
+Cause 3 GetDeploymentTarget (codedeploy-lambda-deployment-targets-listing-and-detail#task#18, 1 step): $.__type expected 'DeploymentTargetDoesNotExistException', got 'InvalidDeploymentTargetIdException'; $.message expected 'The target <targetArn> is not part of deployment <deploymentId>' (recorded instance: 'The target arn:aws:lambda:us-west-2:000000000000:function:sim2real-probe-codedeploy-tgt-fn-003b9bf0:unshifted is not part of deployment d-PLU5A7AIZ'), got 'The deployment target ID sim2real-probe-codedeploy-tgt-fn-003b9bf0:unshifted is not in the valid format'. The function name, alias and deployment id are per-run values filling the template.
+
+Cause 4 ListDeployments (codedeploy-list-deployments-external-id-with-group-refused#task#1, 2 steps): $.__type expected 'InvalidInputException', got 'ApplicationDoesNotExistException'; $.message expected 'External Id can not be specified with application name and deployment group name together.', got 'No application found for name: <applicationName>' (recorded instance names 'sim2real-probe-cd-app-27dc267d').
+
+Cause 5 CreateDeploymentGroup (codedeploy-create-deployment-group-ec2-tag-filter-rejected#task#7, 4 steps): $.__type expected 'InvalidEC2TagException', got 'DeploymentGroupAlreadyExistsException'; $.message expected 'A key must be provided the for KEY_ONLY and KEY_AND_VALUE EC2 Tag Filters.', got 'An Deployment Group with the name <deploymentGroupName> already exists for this application.' (recorded instance names 'sim2real-probe-codedeploy-dg-92e5285d').
+
+Cause 6 CreateDeploymentConfig (codedeploy-zonal-deployment-config-validation#task#5, 1 step): $.__type expected 'InvalidComputePlatformException', got 'InvalidZonalDeploymentConfigurationException'; $.message expected 'Zonal deployments are only supported with EC2 deployments.', got 'zonalConfig deploys to one Availability Zone of instances at a time, so it does not apply to a Lambda deployment configuration'.
+
+## Steps to Reproduce
+1. Boot the emulator; point a codedeploy client at it. Create an application <app>.
+2. Cause 1: GetApplicationRevision(applicationName=<app>, revision={revisionType:'S3'}) with no s3Location -> expect 400 __type RevisionRequiredException / 'S3Location must be specified'.
+3. Cause 2: RegisterApplicationRevision(applicationName=<app>, revision={}) -> expect 400 __type RevisionRequiredException / 'Revision location type must be specified'.
+4. Cause 3: run a Lambda deployment, ListDeploymentTargets to learn a real target, then GetDeploymentTarget(deploymentId=<d>, targetId='<functionName>:<some-other-alias>') using a correctly shaped but foreign id -> expect 400 __type DeploymentTargetDoesNotExistException / 'The target <arn> is not part of deployment <d>'.
+5. Cause 4: ListDeployments(applicationName=<app>, deploymentGroupName=<dg>, externalId='x') -> expect 400 __type InvalidInputException / 'External Id can not be specified with application name and deployment group name together.'
+6. Cause 5: CreateDeploymentGroup(applicationName=<app>, deploymentGroupName=<dg>, serviceRoleArn=<role>, ec2TagFilters=[{Type:'KEY_AND_VALUE', Value:'v'}]) with no Key -> expect 400 __type InvalidEC2TagException / 'A key must be provided the for KEY_ONLY and KEY_AND_VALUE EC2 Tag Filters.', and no deployment group created.
+7. Cause 6: CreateDeploymentConfig(deploymentConfigName=<cfg>, computePlatform='Lambda', zonalConfig={...}) -> expect 400 __type InvalidComputePlatformException / 'Zonal deployments are only supported with EC2 deployments.'
+8. Re-replay the fixtures in Issue-Trace/Issue-Step and Issue-Trace-Ids.

@@ -340,8 +340,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // A recorder that is RECORDING observes this account's resources with no further
         // call, and this one is recording from the instant it was created — there is no
-        // start for the caller to make — so the guard is released and the pump that runs
-        // those passes is started here, exactly as a start does it.
+        // start for the caller to make — so it owes the INVENTORY of what the account
+        // holds exactly as a started recorder does, the guard is released and the pump
+        // that runs those passes is started here, exactly as a start does it.
+        store.owe_recording_inventory();
         drop(store);
         crate::state::drive_recorder_clock(ctx, &self.engine, &region);
 

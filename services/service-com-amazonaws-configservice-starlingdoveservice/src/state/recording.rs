@@ -591,6 +591,9 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// types come round again a pass apart ([`RECORDING_PASS_DUE_AFTER`]), and the turn
     /// MOVES ON here, under the guard that took the pass, so a pass nothing finished does
     /// not leave the same type taken for ever.
+    /// The ONE pass that observes every recorded type at once is the INVENTORY a recorder
+    /// that has just begun recording owes ([`Self::owe_recording_inventory`]): the account as
+    /// one picture, taken by the recorder's own clock rather than by the call that started it.
     pub fn take_due_recording_pass(&mut self, now: SystemTime) -> Option<Vec<&'static str>> {
         if self.recording_pass_due.is_none_or(|due| now < due) {
             return None;
@@ -601,9 +604,30 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             // that evaluates the rules the account owes a verdict for.
             return Some(Vec::new());
         }
+        if self.recording_inventory_owed {
+            // The INVENTORY a recorder that has just begun recording owes
+            // ([`Self::recording_inventory_owed`]): every recorded type at once, so what the
+            // account holds is recorded as ONE picture — which is what a snapshot of the
+            // recorded state is a complete picture of — rather than one type per pass. Taken
+            // under the guard that took the pass, so it is owed once however that pass ends,
+            // and a type a pass given up on part-way did not reach comes round by turn.
+            self.recording_inventory_owed = false;
+            return Some(recorded);
+        }
         let turn = self.recording_pass_turn % recorded.len();
         self.recording_pass_turn = self.recording_pass_turn.wrapping_add(1);
         Some(vec![recorded[turn]])
+    }
+
+    /// Note that this account owes the INVENTORY a configuration recorder takes when it
+    /// begins recording, which the next pass performs
+    /// ([`Self::recording_inventory_owed`]).
+    ///
+    /// Called in the critical section that turns recording on, for the recorder that had
+    /// not recorded before: a recorder RESUMING records nothing of the state the stopped
+    /// window left behind, so it owes no inventory of it (`super::resumed_recording`).
+    pub fn owe_recording_inventory(&mut self) {
+        self.recording_inventory_owed = true;
     }
 
     /// The resource types one pass OBSERVES: the ones this emulator can read and the
@@ -2298,6 +2322,102 @@ mod tests {
                 !evaluated,
                 store.recording_pass_due
             );
+        }
+    }
+
+    /// A store whose customer managed configuration recorder is RECORDING with the
+    /// recording group `group`, which is the state a start leaves behind.
+    fn recording_store(
+        group: Option<crate::ops::types::RecordingGroup>,
+    ) -> ComAmazonawsConfigserviceStarlingdoveserviceState {
+        const RECORDER: &str = "the-recorder";
+        let mut store = ComAmazonawsConfigserviceStarlingdoveserviceState::default();
+        store.recorders.insert(
+            RECORDER.to_string(),
+            crate::state::RecorderEntry {
+                name: RECORDER.to_string(),
+                recording_group: group,
+                ..crate::state::RecorderEntry::default()
+            },
+        );
+        store.recorder_status.insert(
+            RECORDER.to_string(),
+            crate::state::RecorderStatusEntry {
+                name: RECORDER.to_string(),
+                recording: true,
+                ..crate::state::RecorderStatusEntry::default()
+            },
+        );
+        store
+    }
+
+    /// A recording group that records the resource types `types` NAMES and nothing else.
+    fn group_of(types: &[&str]) -> crate::ops::types::RecordingGroup {
+        crate::ops::types::RecordingGroup {
+            all_supported: false,
+            resource_types: Some(types.iter().map(ToString::to_string).collect()),
+            ..crate::ops::types::RecordingGroup::default()
+        }
+    }
+
+    /// The INVENTORY a configuration recorder owes once it begins recording is ONE pass
+    /// over every type it records — what the account holds, as one picture — and it is the
+    /// recorder's own clock that takes it, not the call that started it. Every pass after
+    /// that one takes a single type in turn and the types come round again, so no pass past
+    /// the inventory does the whole account's work.
+    ///
+    /// The rows differ along the recording group the recorder records with: one recording
+    /// every supported type, and one naming a single type.
+    #[test]
+    fn the_inventory_pass_takes_every_recorded_type_and_every_later_pass_one_in_turn() {
+        let cases: [(&str, Option<crate::ops::types::RecordingGroup>); 2] = [
+            ("a recorder recording every supported type", None),
+            (
+                "a recorder recording one named type",
+                Some(group_of(&[SQS_QUEUE_RESOURCE_TYPE])),
+            ),
+        ];
+        let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        for (case, group) in cases {
+            let mut store = recording_store(group);
+            let recorded = store.recorded_resource_types();
+            assert!(
+                !recorded.is_empty(),
+                "case {case:?}: expected the recorder to record at least one observable \
+                 type, got {recorded:?}"
+            );
+
+            // The start owes the inventory and the pass that performs it; nothing is taken
+            // before the clock makes that pass due.
+            store.owe_recording_inventory();
+            store.owe_recording_pass(started_at);
+            assert_eq!(
+                store.take_due_recording_pass(started_at),
+                None,
+                "case {case:?}: expected no pass to be due at the instant the recorder \
+                 started"
+            );
+
+            let mut at = started_at + RECORDING_PASS_DUE_AFTER;
+            assert_eq!(
+                store.take_due_recording_pass(at).as_deref(),
+                Some(recorded.as_slice()),
+                "case {case:?}: expected the inventory pass to observe every recorded type"
+            );
+
+            // Every pass after the inventory: one type, in turn, coming round again — which
+            // the second lap through the recorded types is what shows.
+            for expected in recorded.iter().chain(recorded.iter()) {
+                store.note_recording_pass_performed(at);
+                at += RECORDING_PASS_DUE_AFTER;
+                assert_eq!(
+                    store.take_due_recording_pass(at).as_deref(),
+                    Some([*expected].as_slice()),
+                    "case {case:?}: expected the pass after the inventory to observe one \
+                     type in turn, {expected:?}"
+                );
+            }
         }
     }
 }

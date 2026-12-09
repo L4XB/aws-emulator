@@ -2166,6 +2166,14 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// counts up, and the turn is read modulo the types recorded now, so a recording group
     /// that changes shape does not leave a type permanently skipped.
     pub recording_pass_turn: usize,
+    /// Whether this account owes the INVENTORY a configuration recorder takes when it
+    /// begins recording: Config "discovers all the supported resources in your account and
+    /// records their configurations" once a recorder is recording, so the pass that performs
+    /// it observes EVERY recorded type at once rather than one type per pass — the account
+    /// as one picture, which is what the recorder's first recording event is about. Set by
+    /// the call that turns recording on and taken by [`Self::take_due_recording_pass`];
+    /// every later pass takes its turn ([`Self::recording_pass_turn`]).
+    pub recording_inventory_owed: bool,
     /// The lease on the in-process pump that runs the passes this store owes, so one
     /// store has at most one and a pump that is no longer running them holds it no longer
     /// ([`PumpLease`], taken through [`PumpClaim`]).

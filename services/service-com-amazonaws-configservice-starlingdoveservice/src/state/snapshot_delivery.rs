@@ -267,6 +267,23 @@ pub async fn run_due_snapshot_delivery<Eng: Send + Sync + 'static>(
     let Some(state) = service_state(engine) else {
         return;
     };
+    {
+        // A delivery the channel is no longer waiting on observes nothing and writes
+        // nothing: this is the same question the critical section below asks, asked first
+        // so an observation is made only for a delivery that is really owed.
+        let store = state.lock();
+        if !store.awaits_snapshot_delivery(channel, snapshot_id) {
+            return;
+        }
+    }
+    // A snapshot is "a complete picture of the resources that are being recorded", so what
+    // the recorded types hold is observed before the picture is taken — the delivery
+    // carries the state of the account it is a snapshot OF, not only of what some earlier
+    // read happened to record. This observation is the recorder's own work, made by the
+    // clock that performs the delivery and never on the path of the call that asked for
+    // one, so nothing a caller waits on is charged for it.
+    super::materialise_recorded_types(callback, engine, region, &super::OBSERVABLE_RESOURCE_TYPES)
+        .await;
     let target = {
         let store = state.lock();
         if !store.awaits_snapshot_delivery(channel, snapshot_id) {

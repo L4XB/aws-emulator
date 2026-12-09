@@ -166,14 +166,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let name = input.configuration_recorder_name;
-        // Whether THIS call is the one that turned recording on, which is what owes the
+        // Whether THIS call RESUMED recording — a recorder that had recorded before and was
+        // stopped — rather than turning it on for the first time, which is what owes the
         // observation below: a start of a recorder that is already recording changes
-        // nothing, so it takes none.
-        let turned_on;
-        // Whether it RESUMED recording — a recorder that had recorded before and was
-        // stopped — rather than turning it on for the first time. The two observe the same
-        // resources and do opposite things with what they find, so they are decided here,
-        // in the critical section that turned recording on.
+        // nothing, so it owes none. Decided here, in the critical section that turned
+        // recording on.
         let resumed;
         // The whole decision and the write it makes are one critical section, which ends
         // before the observation below: that observation reads this account's resources
@@ -240,7 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // Starting a recorder that is already recording changes nothing: the start
             // this recorder is serving is the one already stamped.
-            turned_on = !status.recording;
+            let turned_on = !status.recording;
             resumed = turned_on && status.last_start_time.is_some();
             if turned_on {
                 // The status this recorder reports is about the latest recording event it
@@ -256,38 +253,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // recording on, so no observation can be held back by a window that is
                 // already over.
                 store.forget_state_at_resumption();
+            } else if turned_on {
+                // A recorder recording for the FIRST time owes the INVENTORY of what the
+                // account holds, which its own clock takes as the recording event it
+                // processes — noted under the guard that turned recording on, so the pass
+                // the clock makes due performs it whatever becomes of this request.
+                store.owe_recording_inventory();
             }
         }
         // A recorder that is recording keeps observing this account's resources with no
-        // further call, so the guard is released, the observation below is made and the
-        // pump that runs the later passes is started.
+        // further call, so the guard is released and the pump that runs its passes is
+        // started below.
         let region = crate::state::request_region(ctx);
-        // Turning recording on for the FIRST time takes an INVENTORY: Config "discovers all
-        // the supported resources in your account and records their configurations" when
-        // the configuration recorder starts recording, so the resources this recorder
-        // records are observed here and each one's current configuration is recorded — which
-        // is what makes a later change to one of them the SECOND item of that resource
-        // rather than its first.
+        // Turning recording on for the FIRST time owes an INVENTORY: Config "discovers all
+        // the supported resources in your account and records their configurations" once
+        // the configuration recorder is recording, so every resource this recorder records
+        // owes the configuration item of the state it is in — which is what makes a later
+        // change to one of them the SECOND item of that resource rather than its first.
         //
-        // RESUMING is the opposite: Config does not record the configuration changes made
-        // while the configuration recorder was stopped, so the state this observation finds
-        // — everything that came into existence, changed or went away in that window — is
-        // noted as the state recording resumed at and recorded NOWHERE, and what the
-        // recorder records from here on are the changes it observes from then on
-        // (`crate::state::resumed_recording`).
+        // That inventory is the RECORDER's own work, not this call's: it is recorded as the
+        // recording events the recorder processes, which is what its status reports
+        // (`ConfigurationRecorderStatus$lastStatus`, "the status of the latest recording
+        // event processed by the recorder"). So nothing of the account is read here — this
+        // call answers from the control-plane record alone, as the create of an
+        // always-recording service-linked recorder does
+        // (`crate::ops::put_service_linked_configuration_recorder`) — and the passes the
+        // clock owes from here on observe the recorded types and write what they find
+        // (`crate::state::recording`). A caller reading straight after this call therefore
+        // still sees the account as it was recorded before it, and the read it polls
+        // observes the resource it asks about for itself
+        // (`crate::state::materialise_recorded_resources`).
         //
-        // Only the call that TURNED recording on observes at all: a start of a recorder that
-        // was already recording changes nothing, so it observes nothing either.
+        // RESUMING is the opposite, and is the one case that has to observe BEFORE this
+        // call answers: Config does not record the configuration changes made while the
+        // configuration recorder was stopped, so the state the stopped window left behind —
+        // everything that came into existence, changed or went away in it — has to be noted
+        // as the state recording resumed at before anything records it, and recorded NOWHERE
+        // (`crate::state::resumed_recording`). What the recorder records from here on are
+        // the changes it observes from then on.
+        //
+        // Only the call that TURNED recording on owes any of this: a start of a recorder
+        // that was already recording changes nothing, so it owes nothing either.
         if resumed {
             crate::state::note_state_recording_resumed_at(
-                ctx.callback(),
-                &*self.engine,
-                &region,
-                &crate::state::OBSERVABLE_RESOURCE_TYPES,
-            )
-            .await;
-        } else if turned_on {
-            crate::state::materialise_recorded_types(
                 ctx.callback(),
                 &*self.engine,
                 &region,

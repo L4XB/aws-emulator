@@ -52,7 +52,7 @@
 //! ## What it costs
 //!
 //! The bank is built once ([`bank`]) and holds a few hundred templates, so every mark is
-//! compared against all of them. The comparison is therefore in two stages: a coarse grid
+//! compared against all of them. The comparison is therefore in two stages: a coarse measure
 //! shortlists the templates worth a closer look ([`SHORTLIST`] of them) and only those are
 //! compared on the fine grid, which keeps the work per mark a small multiple of the bank's
 //! size. How many marks one page may hold is bounded by its caller
@@ -100,6 +100,11 @@ mod alike;
 #[cfg(test)]
 #[path = "zprof.rs"]
 mod bounds;
+
+/// Telling apart the pairs of characters one stroke of a letterform separates.
+#[cfg(test)]
+#[path = "glyphs/zprobe.rs"]
+mod letterform_pairs;
 
 /// The side of the grid a mark and a template are compared on.
 const FINE: usize = 16;
@@ -1461,7 +1466,7 @@ pub(super) fn cut_of_width(named: &Named) -> Option<f32> {
 ///    costs four numbers per face and shortlists the [`SHORTLIST`] closest characters;
 /// 2. the grids themselves, cell against cell, over every face of those characters, which
 ///    keeps the [`CLOSE_LOOK`] closest;
-/// 3. the grids again with the one-cell search of [`Mark::agreement`], which settles the
+/// 3. the grids again with the one-cell search of [`Mark::agreement_above`], which settles the
 ///    answer.
 pub(super) fn recognise(ink: &Ink, glyph: &GlyphBox, line: Line) -> Option<Named> {
     recognise_region(ink, *glyph, line, &|_, _| true)
@@ -1715,6 +1720,13 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
 /// do not is the only part of either that is evidence, and weighing the whole of two such
 /// grids against each other decides them on how well the bank's cut of the common part
 /// happens to fit instead.
+///
+/// And where neither measure separates two characters, the reading STAYS with the one already
+/// held: the ink as drawn may unseat it only by a margin ([`ALIKE_SHARP`]), since a hair of it
+/// either way is where the page's own rendering laid the strokes the two characters SHARE —
+/// most of either grid, and no evidence at all about which of them was drawn. A reading taken
+/// on such a hair is a reading taken on a rounding: it names one character for another over the
+/// fraction of a cell by which two cuts of ONE letterform never land exactly together.
 fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Option<Candidate> {
     let best = candidates
         .iter()
@@ -1729,6 +1741,9 @@ fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Opt
             Some(face) => sharp_in_face(mark, held, face, 0.0),
         }
     };
+    // The character the blurred grids put ahead is the reading, and another of the ones they
+    // left tied with it takes its place only where the ink as drawn, or the stroke the two are
+    // DRAWN APART by, really separates the two.
     let mut chosen: Option<Candidate> = None;
     let mut sharpest = 0.0f32;
     for candidate in candidates
@@ -1738,13 +1753,17 @@ fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Opt
         let sharp = sharp_of(candidate);
         let nearer = match chosen.as_ref() {
             None => true,
-            // What the two characters are drawn APART by decides between them where it is
-            // ink enough to decide anything; where it is not, the ink as each of them draws
-            // it does.
+            // What the two characters are drawn APART by decides between them where it is ink
+            // enough to decide anything; where it is not, the ink as each of them draws it does
+            // — and then only where it puts the other character ahead by more than the fraction
+            // of a cell two renderings of ONE letterform differ by ([`ALIKE_SHARP`]). A hair
+            // either way is where the page's own rendering laid the strokes the two characters
+            // SHARE, which is most of either grid and says nothing about which of them the page
+            // drew; reading it as evidence hands the answer to a rounding.
             Some(held) => match told_apart(mark, candidate, held) {
                 Some(Ordering::Greater) => true,
                 Some(_) => false,
-                None => sharp > sharpest,
+                None => sharp > sharpest + ALIKE_SHARP,
             },
         };
         if nearer {
@@ -1776,25 +1795,77 @@ fn settled(mark: &Mark, candidates: &[Candidate], in_face: Option<usize>) -> Opt
 /// the mark at the one shift that fits the ink BOTH of them draw best, which is most of either
 /// grid, and the ink they are drawn apart by is then measured where it really stands.
 fn told_apart(mark: &Mark, one: &Candidate, other: &Candidate) -> Option<Ordering> {
-    // Only two characters of ONE CLASS, neither of them a bare STEM, are told apart this way.
+    // Only two characters of ONE CLASS are told apart this way, and ink that is nothing but a
+    // BARE STEM is told apart from nothing at all.
     //
-    // A figure and the letter it was cut from — a `0` and an `O`, a `5` and an `S`, a `1` and an
-    // `l` — are one letterform at two proportions, so the ink the one lays down and the other
+    // A figure and the letter it was cut from — a `0` and an `O`, a `5` and an `S`, a `6` and a
+    // `G` — are one letterform at two proportions, so the ink the one lays down and the other
     // does not is the proportion rather than a stroke: which of the two such a mark is, is the
     // width's to say ([`set_apart`]) and the word's ([`Alike`]), and this has nothing to add to
-    // it. The bare stems are the same case over again: a face draws its capital i, its small l,
-    // its figure one and its bar as one bar but for a serif, a foot or a flag, so WHICH of them
-    // a bar is, is what the face that drew it says and the word it stands in settles
+    // it. Nor has it anything to say about a figure against a letter of ANOTHER letterform: what
+    // tells a `6` from a `B` is the whole of either grid and not one stroke of it, while the
+    // stroke the two are drawn apart by is the part of a figure's own bowl a page's rendering is
+    // least faithful to.
+    //
+    // Ink that is nothing but a bare stem is the case the ink cannot settle, and WHICH of the
+    // stems such a mark is, is never the ink's to say at all: a face draws its capital i, its
+    // small l, its figure one and its bar as one bar but for a serif, a foot or a flag, so which
+    // of them a mark is, is what the face that drew it says and the word it stands in settles
     // ([`StemSet`], [`super::settle_stems`]) — and a serif the page's own rendering left a
-    // fraction of may not stand for the letter instead.
+    // fraction of may not stand for another of them instead. A mark carrying a stroke of its OWN
+    // beside a stem, held against ONE stem and one character that is no stem, is not that case:
+    // the dot of an `i` beside the bare stem of an `l` is ink the one is drawn with and the
+    // other is not, like any other stroke of a letterform, and whether the mark carries it is
+    // what says which of them it is.
+    let stems = (STEMS.contains(&one.ch), STEMS.contains(&other.ch));
+    let for_the_word = (stems.0 && stems.1) || ((stems.0 || stems.1) && mark.is_bare_stem());
     if !one.ch.is_ascii_alphanumeric()
         || !other.ch.is_ascii_alphanumeric()
         || one.ch.is_ascii_digit() != other.ch.is_ascii_digit()
-        || STEMS.contains(&one.ch)
-        || STEMS.contains(&other.ch)
+        || for_the_word
     {
         return None;
     }
+    let decide = |ours: f32, theirs: f32| match () {
+        () if ours - theirs > APART_MARGIN => Some(Ordering::Greater),
+        () if theirs - ours > APART_MARGIN => Some(Ordering::Less),
+        () => None,
+    };
+    let (carried_one, carried_other) = carried_apart(mark, one, other)?;
+    match (carried_one, carried_other) {
+        // One character is the other AND A STROKE MORE: the mark is that character where it
+        // carries the stroke, and the other where it does not.
+        (Some(one), None) => decide(one, CARRIED_APART),
+        (None, Some(other)) => decide(CARRIED_APART, other),
+        // EACH of the two lays down ink the other does not, or NEITHER does: either the two are
+        // two letterforms — a flat side against a bowl, a shoulder against a bar — and which of
+        // THOSE a mark is, is what the ink as each of them is drawn and how straight each of
+        // their sides runs already measure ([`sharp_against`], [`sides_of`]) over the whole of
+        // either grid, where a difference of letterform stands; or they are ONE letterform at
+        // two proportions — a figure and the letter it was cut from — and no stroke of either is
+        // evidence about which of them the page drew at all: which it is, is then the width's to
+        // say ([`set_apart`]) and the word's ([`Alike`]).
+        _ => None,
+    }
+}
+
+/// How much of the ink EACH of two characters lays down and the other does not the mark
+/// carries, as a share of that ink: `None` for a character the other's own ink accounts for
+/// entirely, where there is too little of that ink to measure anything by ([`DRAWN_APART`]),
+/// and `None` for the pair where no one face of the bank draws both characters.
+///
+/// Both shares are measured in ONE face and on the ink as each character is really drawn: the
+/// ink of two cuts from two different faces differs by the faces' own letterforms as much as by
+/// the two characters, and the blur that lets a stroke landing half a cell off its template's
+/// still meet it is also what would spread that one stroke of difference over the cells the two
+/// characters share. What covers that half cell here is the SHIFT: the two cuts are laid over
+/// the mark at the one shift that fits the ink BOTH of them draw best, which is most of either
+/// grid, and the ink they are drawn apart by is then measured where it really stands.
+fn carried_apart(
+    mark: &Mark,
+    one: &Candidate,
+    other: &Candidate,
+) -> Option<(Option<f32>, Option<f32>)> {
     let (held_one, held_other) = (&bank()[one.held], &bank()[other.held]);
     let cut_in = |glyph: &'static Glyph, face: usize| -> Option<&'static Mark> {
         glyph
@@ -1803,13 +1874,29 @@ fn told_apart(mark: &Mark, one: &Candidate, other: &Candidate) -> Option<Orderin
             .find(|cut| cut.face == face)
             .map(|cut| &cut.ink)
     };
-    // A face that draws BOTH characters: the face either of them was read from where that
-    // face draws the other too, and any face of the bank that draws both otherwise.
-    let face = [one.face, other.face]
+    // A face that draws BOTH characters: the face either of them was read from where that face
+    // draws the other too, and any face of the bank that draws both otherwise.
+    //
+    // Taken in the order the bank holds its faces rather than in the order the two characters
+    // were handed over, so that which of two characters a mark is does not depend on which of
+    // them the comparison asks about first: the two cuts of ONE face are what the ink they are
+    // drawn apart by is measured between, and a measurement taken in two different faces either
+    // way round can name both of them.
+    let draws_both =
+        |face: usize| cut_in(held_one, face).is_some() && cut_in(held_other, face).is_some();
+    let read_from = [one.face, other.face]
         .into_iter()
         .flatten()
-        .chain(held_one.faces.iter().map(|cut| cut.face))
-        .find(|face| cut_in(held_one, *face).is_some() && cut_in(held_other, *face).is_some())?;
+        .filter(|face| draws_both(*face))
+        .min();
+    let face = match read_from {
+        Some(face) => face,
+        None => held_one
+            .faces
+            .iter()
+            .map(|cut| cut.face)
+            .find(|face| draws_both(*face))?,
+    };
     let (cut_one, cut_other) = (cut_in(held_one, face)?, cut_in(held_other, face)?);
     // The cell a cut lays over the mark's cell `row`, `column` when it is moved `across` cells
     // right and `down` cells down; nothing, where that takes it outside the frame.
@@ -1888,24 +1975,7 @@ fn told_apart(mark: &Mark, one: &Candidate, other: &Candidate) -> Option<Orderin
             .fold(0.0f32, f32::max);
         Some(carried / apart)
     };
-    let decide = |ours: f32, theirs: f32| match () {
-        () if ours - theirs > APART_MARGIN => Some(Ordering::Greater),
-        () if theirs - ours > APART_MARGIN => Some(Ordering::Less),
-        () => None,
-    };
-    match (carried(cut_one, cut_other), carried(cut_other, cut_one)) {
-        // One character is the other AND A STROKE MORE: the mark is that character where it
-        // carries the stroke, and the other where it does not.
-        (Some(one), None) => decide(one, CARRIED_APART),
-        (None, Some(other)) => decide(CARRIED_APART, other),
-        // Each of the two lays down ink the other does not, or neither does: they are not one
-        // letterform and a stroke, but two letterforms — a flat side against a bowl, a
-        // shoulder against a bar — and which of THOSE a mark is, is what the ink as each of
-        // them is drawn and how straight each of their sides runs already measure
-        // ([`sharp_against`], [`sides_of`]) over the whole of either grid, where a difference
-        // of letterform stands.
-        _ => None,
-    }
+    Some((carried(cut_one, cut_other), carried(cut_other, cut_one)))
 }
 
 /// The character `mark` is drawn with, over the bank, by the three steps of [`recognise`].
@@ -2081,9 +2151,7 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
     // Measured on the BLURRED grids and on the ink as drawn alike: the blur is what makes two
     // characters that differ by one stroke of a letterform the same grid, so a pair the sharp
     // ink does separate — a flat side against a bowl, a bar against a shoulder — is a pair the
-    // ink DID decide, and the word it stands in has nothing to add to it. Only where neither
-    // measure separates the two, and the two really are ONE LETTERFORM ([`one_letterform`]), is
-    // the class left to the word.
+    // ink DID decide, and the word it stands in has nothing to add to it.
     let outside_stems = |ch: char| !STEMS.contains(&ch);
     let sharp_of = |candidate: &Candidate| -> f32 {
         let held = &bank()[candidate.held];
@@ -2108,11 +2176,22 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
         };
         let figure = closest(&|ch: char| ch.is_ascii_digit() && outside_stems(ch));
         let letter = closest(&|ch: char| ch.is_ascii_alphabetic() && outside_stems(ch));
+        // The pair is the character the ink NAMED and the closest character of the OTHER class:
+        // what it is for is the one question the ink of a single mark cannot answer, which class
+        // the mark belongs to, and that question is about the character it was read as. A pair
+        // of two characters neither of which the ink named — the closest figure beside some
+        // letter the reading already passed over — is a pair of two letterforms, and setting the
+        // reading to whichever of THOSE two the mark's width stands nearer puts a character the
+        // ink never named on the page.
         match (figure, letter) {
-            (Some(figure), Some(letter)) => Alike {
-                figure: Some(figure.ch),
-                letter: Some(letter.ch),
-            },
+            (Some(figure), Some(letter))
+                if figure.held == best.held || letter.held == best.held =>
+            {
+                Alike {
+                    figure: Some(figure.ch),
+                    letter: Some(letter.ch),
+                }
+            }
             _ => Alike::default(),
         }
     } else {
@@ -2185,14 +2264,14 @@ fn set_apart(mark: &Mark, one: char, other: char, face: Option<usize>) -> Option
 /// ([`nearer_in_face`]) or by the word the mark stands in, instead of by whichever of the two
 /// the narrowing happened to drop.
 ///
-/// The PROPORTIONS, which narrow to the shortlist, cannot separate two characters that stand
-/// EQUALLY near: a face sets its `H` and its `N` on one advance, with the same two stems and
-/// about the same ink, so the distance from a mark to each of them is the same number. Where
-/// that number is the poorest the shortlist holds, every character standing exactly as near as
-/// it is kept beside it — a shortlist of a fixed length would otherwise drop one of them for
-/// the order the bank happens to hold them in, and the character the page was drawn with is
-/// dropped as readily as any other, before the comparison that would have found it. What that
-/// costs is the characters tied with the poorest, which the bank bounds.
+/// The PROPORTIONS cannot separate two characters that stand EQUALLY near: a face sets its `H`
+/// and its `N` on one advance, with the same two stems and about the same ink, so the distance
+/// from a mark to each of them is the same number. Where that number is the poorest the
+/// shortlist holds, every character standing exactly as near as it is kept beside it — a
+/// shortlist of a fixed length would otherwise drop one of them for the order the bank happens
+/// to hold them in, and the character the page was drawn with is dropped as readily as any
+/// other, before the comparison that would have found it. What that costs is the characters
+/// tied with the poorest, which the bank bounds.
 ///
 /// Each step measures a character only while it can still change the step's answer: the
 /// poorest character the shortlist holds is what the next one has to beat to enter it, and a

@@ -20,23 +20,8 @@
 //! every character of it is named from the ink alone — at the sizes a small page is set at,
 //! and the same rule over the service's own wire is `tests/all/enlarged_pages.rs`.
 
+use super::test_pages::{characters, token, LARGER};
 use super::*;
-
-/// The alphabet the tokens are drawn from: capitals and figures with the glyph pairs no
-/// reader tells apart at a legible size left out (`0`/`O`, `1`/`I`, `Q`).
-const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPRSTUVWXYZ";
-
-/// How many times larger the pages below are made: enough that a page drawn a dozen pixels
-/// to the line is legible, which is why a caller enlarges one at all.
-const LARGER: u32 = 6;
-
-/// A token of eight characters of [`ALPHABET`] from `from`, the blocks of that alphabet taken
-/// in turn so every character of it is drawn by some row.
-fn token(from: usize) -> String {
-    (0..8)
-        .map(|at| ALPHABET[(from + at) % ALPHABET.len()] as char)
-        .collect()
-}
 
 /// Draw `lines` with the proportional outline face at `size` pixels and enlarge the page
 /// `LARGER` times, as a PNG.
@@ -108,12 +93,6 @@ fn page(lines: &[&str], size: f32) -> Vec<u8> {
         .write_to(&mut out, ImageFormat::Png)
         .expect("a grey page encodes as a PNG");
     out.into_inner()
-}
-
-/// The characters of `text`, with the spaces left out: where a line is broken into words is
-/// the separation rule's ([`super::figures`]), not this one's.
-fn characters(text: &str) -> String {
-    text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 /// A page drawn small and enlarged is read as the characters it was drawn with, at each of

@@ -4213,6 +4213,19 @@ mod upscaled;
 #[cfg(test)]
 mod receipts;
 
+/// Every character of a token alphabet, read off a page set in a pixel face and enlarged.
+#[cfg(test)]
+mod token_alphabet;
+
+/// The pages those tests, and [`glyphs`]', draw for the recogniser to read.
+#[cfg(test)]
+mod test_pages;
+
+/// Reading a line set small on a WIDE SHEET in a face the bank holds no cut of, enlarged.
+#[cfg(test)]
+#[path = "ocr/wide_sheet_probe.rs"]
+mod enlarged_wide_sheets;
+
 /// The ink one piece of a cut run is named from: the stroke the cut severed.
 #[cfg(test)]
 #[path = "ocr/trial.rs"]

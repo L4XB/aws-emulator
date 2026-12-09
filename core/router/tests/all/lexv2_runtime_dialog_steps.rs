@@ -22,11 +22,11 @@
 //!    answer that is neither asks the question again while its `maxRetries` allows another ask
 //!    (`smithy_query(query="shape",shape="ConfirmationState")`: Confirmed | Denied | None).
 //! 4. The intent's `postFulfillmentStatusSpecification` plays for the OUTCOME the fulfilment
-//!    reached: the success response for an intent left fulfilled or ready to fulfil, the
-//!    failure response for one left failed, and nothing at all while the dialog has not
-//!    reached fulfilment. A fulfilment code hook the bot turned off runs no function and is
-//!    still a fulfilment that succeeded, while a function that answered with messages of its
-//!    own has already said what the turn says.
+//!    FUNCTION's run reached: the success response for a run that left the intent fulfilled or
+//!    ready to fulfil, the failure response for one that left it failed, and nothing at all
+//!    where no such function ran — a hook the bot turned off, or marked not active, completes
+//!    no run, so no branch of that specification is selected. A function that answered with
+//!    messages of its own has already said what the turn says.
 //! 5. A dialog code hook that answers `Delegate` — "the next action is determined by Amazon
 //!    Lex V2" (`DialogAction$type`) — hands the next step back, so the dialog engine decides it
 //!    again over the state the function left and carries the turn on into the fulfilment pass;
@@ -827,10 +827,10 @@ def handler(event, context):
     )
 }
 
-/// RULE 4: the intent's `postFulfillmentStatusSpecification` plays for the outcome its
-/// fulfilment reached — the success response where it succeeded, the failure response where it
-/// failed, nothing where the function has already said what the turn says, and the success
-/// response with no function invoked at all where the bot turned the fulfilment hook off.
+/// RULE 4: the intent's `postFulfillmentStatusSpecification` plays for the outcome the run of
+/// its fulfilment function reached — the success response where that run succeeded, the failure
+/// response where it failed, nothing where the function has already said what the turn says,
+/// and nothing at all where the bot turned the fulfilment hook off, so no function ran.
 #[tokio::test]
 async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
     let router = build_router();
@@ -866,8 +866,9 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
         Authored::plain(json!({
             "intentName": DISABLED_INTENT,
             "sampleUtterances": [{"utterance": "tell me a joke"}],
-            // "Determines whether the fulfillment code hook is used": a hook the bot turned
-            // off invokes no function, and the fulfilment nobody had to perform did not fail.
+            // "Determines whether the fulfillment code hook is used. When active is false,
+            // the code hook doesn't run": a hook the bot turned off invokes no function, so
+            // no run of one completes and no branch of the specification below is selected.
             "fulfillmentCodeHook": {
                 "enabled": true,
                 "active": false,
@@ -895,11 +896,13 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
             vec![FAILURE_RESPONSE.to_string()],
         ),
         (
+            // No function ran, so nothing of what the specification authors for a run that
+            // did is selected: the intent is left for the caller to fulfil, and silent.
             "an intent whose fulfilment hook the bot turned off",
             "tell me a joke",
             DISABLED_INTENT,
             "ReadyForFulfillment",
-            vec![SUCCESS_RESPONSE.to_string()],
+            Vec::new(),
         ),
     ];
 

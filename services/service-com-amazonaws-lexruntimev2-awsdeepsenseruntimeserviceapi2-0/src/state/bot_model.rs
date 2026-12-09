@@ -237,7 +237,7 @@ impl ModelIntent {
     }
 
     /// The messages the intent's `postFulfillmentStatusSpecification` plays for
-    /// an intent whose fulfilment ENDED in `intent_state`.
+    /// an intent whose fulfilment FUNCTION ended in `intent_state`.
     ///
     /// "If the optional post-fulfillment response is specified, the messages are
     /// returned as follows. Success message - Returned if the Lambda function
@@ -247,6 +247,11 @@ impl ModelIntent {
     /// failed intent state" (`RecognizeText`'s own documentation) — so which of
     /// the two plays is read off the state the intent ended the turn in, and a
     /// dialog that has not reached fulfilment plays neither.
+    ///
+    /// Every branch of the specification belongs to a RUN of that function, so
+    /// asking for them at all is reserved to a turn that invoked one
+    /// ([`crate::state::code_hook`]): a hook the bot turned off or marked not
+    /// active runs nothing, and nothing of this is then played.
     pub fn post_fulfillment_messages(&self, intent_state: Option<&str>) -> Vec<Message> {
         let Some(fulfillment) = self.fulfillment.as_ref() else {
             return Vec::new();
@@ -265,6 +270,11 @@ impl ModelIntent {
     /// it: its own `timeoutResponse`, or the response authored for a failure where
     /// the intent authored no timeout one — a fulfilment nothing came back from is
     /// a fulfilment that failed.
+    ///
+    /// Like [`ModelIntent::post_fulfillment_messages`], this belongs to a RUN of
+    /// that function: it is asked only where the turn INVOKED one and the budget
+    /// ran out on it ([`crate::state::code_hook`]), never for a hook that was
+    /// never invoked at all.
     pub fn fulfillment_timeout_messages(&self) -> Vec<Message> {
         let Some(fulfillment) = self.fulfillment.as_ref() else {
             return Vec::new();

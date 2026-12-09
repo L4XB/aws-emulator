@@ -431,9 +431,8 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
         restore_unspoken_ask(store, key, turn.elicitation.as_ref());
     }
     // What the bot authored for the OUTCOME the turn's own passes reached, which
-    // is known only once every pass that could decide it has run — including the
-    // passes that ran nothing, since a fulfilment hook the bot turned off is a
-    // fulfilment nothing had to perform ([`outcome_response`]).
+    // is known only once every pass that could decide it has run
+    // ([`outcome_response`]).
     Ok(outcome_response(
         store,
         key,
@@ -575,6 +574,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
                 step: None,
                 run: HookRun::Failed,
                 spoke: false,
+                fulfillment_ran: false,
             };
             return Ok((
                 record_timed_out(store, key, now, played, turn),
@@ -644,6 +644,10 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
                 step: None,
                 run: HookRun::Failed,
                 spoke: false,
+                // The fulfilment function was invoked — it is its RUN that the
+                // turn abandoned — so the fulfilment's own specification is the
+                // one that speaks for this turn.
+                fulfillment_ran: true,
             };
             return Ok((
                 record_timed_out(store, key, now, played, turn),
@@ -652,6 +656,9 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
         };
         super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
         pass.spoke |= reply.messages.is_some();
+        // The fulfilment function RAN and completed, which is what the intent's
+        // `postFulfillmentStatusSpecification` speaks for ([`outcome_response`]).
+        pass.fulfillment_ran = true;
         turn = record_reply(store, key, now, model, &reply, turn);
     }
     Ok((turn, pass))
@@ -674,6 +681,13 @@ struct DialogPass {
     /// returned any has already said what the turn says, so nothing the bot
     /// authored for the outcome is played over it.
     spoke: bool,
+    /// Did the FULFILMENT pass of this turn invoke the intent's fulfilment
+    /// function? `postFulfillmentStatusSpecification` "provides settings for
+    /// messages sent to the user for after the Lambda fulfillment function
+    /// completes" (`FulfillmentCodeHookSettings$postFulfillmentStatusSpecification`),
+    /// so no branch of it is selected for a turn that invoked none
+    /// ([`outcome_response`]).
+    fulfillment_ran: bool,
 }
 
 /// The state the intent the turn is on is in, where it is on one.
@@ -831,19 +845,27 @@ fn record_step(
 ///   the bot plays what the step authored and then whatever the step it moved to
 ///   has to say, which is how a hook that validates and delegates is followed by
 ///   its configured copy and the next question in one turn.
-/// * the intent's own `postFulfillmentStatusSpecification` is the fulfilment's,
-///   and the fulfilment is the END of the dialog: "if the optional
-///   post-fulfillment response is specified, the messages are returned as
-///   follows. Success message - Returned if the Lambda function completes
-///   successfully and the intent state is fulfilled or ready fulfillment if the
-///   message is present. Failed message - The failed message is returned if the
-///   Lambda function throws an exception or if the Lambda function returns a
-///   failed intent state without a message" (`RecognizeText`'s own
-///   documentation) — read off the state the intent ended the turn in, and played
-///   for the turn that has nothing else to say. So this covers the fulfilment a
-///   silent function performed, the one a dialog pass closed itself, and the one
-///   NOTHING performed: a fulfilment hook the bot turned off leaves the
-///   fulfilment to nobody, and a fulfilment nobody had to perform did not fail.
+/// * the intent's own `postFulfillmentStatusSpecification` belongs to the
+///   FULFILMENT FUNCTION's run: it "provides settings for messages sent to the
+///   user for after the Lambda fulfillment function completes"
+///   (`FulfillmentCodeHookSettings$postFulfillmentStatusSpecification`), and each
+///   of its branches names an end of that run — the success response "when the
+///   fulfillment code hook completes successfully", the failure one where it
+///   "throws an exception or returns with the `State` field of the `Intent`
+///   object set to `Failed`", the timeout one "when the fulfillment code hook
+///   times out". So a turn that invoked NO fulfilment function selects no branch
+///   of it at all and plays nothing from it, however far the dialog itself got:
+///   an intent whose fulfilment hook the bot turned off, or marked not active,
+///   hands the fulfilment to nobody and stays silent for the caller to answer
+///   for. Where the function did run, which branch plays is read off the state
+///   the intent ended the turn in — "success message - returned if the Lambda
+///   function completes successfully and the intent state is fulfilled or ready
+///   fulfillment if the message is present. Failed message - the failed message
+///   is returned if the Lambda function throws an exception or if the Lambda
+///   function returns a failed intent state without a message"
+///   (`RecognizeText`'s own documentation) — and it is played for the turn that
+///   has nothing else to say, the fulfilment a silent function performed
+///   included.
 ///
 /// Neither plays over a function's own words: "the messages are ordered based on
 /// the order that you returned the messages from your Lambda function"
@@ -872,7 +894,7 @@ fn outcome_response(
         .as_ref()
         .map(|step| step.post_code_hook_messages(pass.run))
         .unwrap_or_default();
-    if played.is_empty() && turn.messages.is_empty() {
+    if played.is_empty() && turn.messages.is_empty() && pass.fulfillment_ran {
         played = authored.post_fulfillment_messages(reached);
     }
     if played.is_empty() {

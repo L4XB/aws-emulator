@@ -323,6 +323,48 @@ async fn each_endpoint_evaluates_the_time_functions_its_own_family_defines() {
             "case {case:?}: expected an instant with its offset, got {value:?}"
         );
     }
+
+    // WHICH fraction such a value prints is PostgreSQL's own rule and not the clock's, so it
+    // is asserted over LITERALS of the type: the digits the value carries, with the trailing
+    // zeros removed, and no fraction at all on the whole second. The rows span the forms a
+    // fraction takes — six significant digits, a fraction ending in one zero, one ending in
+    // five, and none at all.
+    for (case, written, expected) in [
+        (
+            "a fraction of six significant digits",
+            "2026-02-03 04:05:06.123456+00",
+            "2026-02-03 04:05:06.123456+00",
+        ),
+        (
+            "a fraction whose last digit is a zero",
+            "2026-02-03 04:05:06.676080+00",
+            "2026-02-03 04:05:06.67608+00",
+        ),
+        (
+            "a fraction of one digit written as six",
+            "2026-02-03 04:05:06.500000+00",
+            "2026-02-03 04:05:06.5+00",
+        ),
+        (
+            "a value on the whole second",
+            "2026-02-03 04:05:06+00",
+            "2026-02-03 04:05:06+00",
+        ),
+    ] {
+        let statement = format!("SELECT '{written}'::timestamptz");
+        let read = postgres.query(&statement).await.unwrap_or_else(|refusal| {
+            panic!("case {case:?}: {statement:?} must run, got {refusal:?}")
+        });
+        assert_eq!(
+            read.only(),
+            Some(expected),
+            "case {case:?}: expected {expected:?}, got {read:?}"
+        );
+        assert!(
+            Shape::Instant.matches(expected),
+            "case {case:?}: {expected:?} is the shape an instant has"
+        );
+    }
 }
 
 /// The SHAPE a time function's value has, which is what each of them is asserted against:
@@ -335,8 +377,9 @@ enum Shape {
     Milliseconds,
     /// The same, with six.
     Microseconds,
-    /// The same, with the fraction PostgreSQL prints — at most six digits, with its trailing
-    /// zeros stripped and no fraction at all on the whole second — and the UTC offset.
+    /// The same with the UTC offset PostgreSQL prints, carrying the fraction of a second the
+    /// value has: PostgreSQL prints a `timestamp with time zone` with the trailing zeros of
+    /// that fraction removed, and with no fraction at all for a value on the whole second.
     Instant,
     /// `YYYY-MM-DD`.
     Date,
@@ -388,17 +431,16 @@ impl Shape {
             Self::Microseconds => {
                 date_is_a_date(date) && clock_is_a_clock && fraction.len() == 6
             }
+            // The fraction PostgreSQL prints is the one the value carries: at most the six
+            // digits a `timestamptz` holds, with its trailing zeros removed, and absent
+            // altogether on the whole second — so a reading whose microseconds happen to end
+            // in a zero prints fewer digits, and one that must print six is not the rule.
             Self::Instant => {
                 date_is_a_date(date)
                     && clock_is_a_clock
-                    // PostgreSQL renders a `timestamp with time zone` to microsecond
-                    // precision with the TRAILING ZEROS of the fraction removed, and a value
-                    // on the whole second with no fraction at all, so what a reader sees is
-                    // up to six digits rather than always six — holding it to six exactly
-                    // would turn one instant in ten into a failure.
-                    && fraction.len() <= 6
-                    && (fraction.is_empty() || digits(fraction))
                     && value.ends_with("+00")
+                    && (fraction.is_empty()
+                        || (digits(fraction) && fraction.len() <= 6 && !fraction.ends_with('0')))
             }
         }
     }

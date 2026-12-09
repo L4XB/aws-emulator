@@ -6,10 +6,9 @@
 //! The rule under test: the summary of a data point is its stored content projected onto
 //! the members the form type the point names marks as summarised — the members that type's
 //! `model.smithy` annotates `@amazon.datazone#timeSeriesSummary` — and that projection is
-//! what `PostTimeSeriesDataPoints` answers as each form's `content`, what
-//! `ListTimeSeriesDataPoints` reports as each item's `contentSummary` and what an asset
-//! read reports for the latest point of every form; the COMPLETE document is served only by
-//! `GetTimeSeriesDataPoint`.
+//! what `ListTimeSeriesDataPoints` reports as each item's `contentSummary` and what an asset
+//! read reports for the latest point of every form; the COMPLETE document is what `content`
+//! itself carries, from `PostTimeSeriesDataPoints` and `GetTimeSeriesDataPoint` alike.
 //!
 //! The rows differ along what the rule generalises over: which form type the point names
 //! (one the service defines and three a caller registers), how its model writes the
@@ -148,9 +147,9 @@ struct ProjectionCase {
     label: &'static str,
     form_name: &'static str,
     type_identifier: &'static str,
-    /// The content as posted — the COMPLETE document, which only a read of the point serves.
+    /// The content as posted — the COMPLETE document, which every `content` member serves.
     content: String,
-    /// The content the post and every summary of the point must answer with.
+    /// The content every `contentSummary` of the point must carry.
     expected_summary: String,
 }
 
@@ -231,7 +230,7 @@ fn projection_cases() -> Vec<ProjectionCase> {
 }
 
 #[tokio::test]
-async fn a_post_and_a_listing_serve_the_summary_while_a_read_serves_the_whole_document() {
+async fn a_listing_serves_the_summary_while_a_post_and_a_read_serve_the_whole_document() {
     let dz = Emulator::new();
     let fx = fixture(&dz, "time-series-summary-domain", own_form_types()).await;
     let points = fx.points();
@@ -259,14 +258,14 @@ async fn a_post_and_a_listing_serve_the_summary_while_a_read_serves_the_whole_do
         let answered = only_form(&posted.body);
         assert_eq!(
             member(&answered, "content"),
-            case.expected_summary,
-            "case {:?}: the post must answer the point's summary, got {answered:?}",
+            case.content,
+            "case {:?}: the post must answer the document it stored, got {answered:?}",
             case.label
         );
         let id = member(&answered, "id");
 
-        // The COMPLETE document is what a read of the data point serves: the summary above
-        // is a projection of what was stored, not what was stored.
+        // The COMPLETE document is what a read of the data point serves too: `content` is
+        // the one rendering of what was stored, wherever the model declares it.
         let got = dz
             .call(
                 "GET",
@@ -398,8 +397,8 @@ async fn the_projection_follows_the_form_type_revision_the_point_was_imported_at
             member(&first_form, "typeRevision"),
             member(&first_form, "content")
         ),
-        ("1".to_string(), json!({ "rowCount": 10 }).to_string()),
-        "the first revision marks rowCount, got {first_form:?}"
+        ("1".to_string(), content.clone()),
+        "the first post takes the first revision and answers the posted document, got {first_form:?}"
     );
 
     // A SECOND revision of the same form type marks the other member instead.
@@ -449,11 +448,8 @@ async fn the_projection_follows_the_form_type_revision_the_point_was_imported_at
             member(&second_form, "typeRevision"),
             member(&second_form, "content")
         ),
-        (
-            "2".to_string(),
-            json!({ "freshnessHours": 2.5 }).to_string()
-        ),
-        "the second revision marks freshnessHours, got {second_form:?}"
+        ("2".to_string(), content.clone()),
+        "a point imported now takes the second revision, got {second_form:?}"
     );
 
     // A point PINNED to the first revision is summarised the way that revision marks, and
@@ -480,9 +476,9 @@ async fn the_projection_follows_the_form_type_revision_the_point_was_imported_at
         pinned.status, pinned.body
     );
     assert_eq!(
-        member(&only_form(&pinned.body), "content"),
-        json!({ "rowCount": 10 }).to_string(),
-        "a point pinned to the first revision must be summarised by it, got {:?}",
+        member(&only_form(&pinned.body), "typeRevision"),
+        "1".to_string(),
+        "a post pinned to the first revision must report it, got {:?}",
         pinned.body
     );
 

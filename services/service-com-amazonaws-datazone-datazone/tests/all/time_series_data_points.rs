@@ -12,9 +12,10 @@
 //!
 //! 1. A post imports every form the request listed, mints an id for each, and the series
 //!    it stored is what a read of the point, a listing of the form and the asset's own
-//!    read report afterwards. A post and a listing report the point's SUMMARY content, a
-//!    read of the point the complete document ([`crate::time_series_summary_projection`]
-//!    is the suite about that projection itself).
+//!    read report afterwards. A post and a read of the point report the COMPLETE document
+//!    as `content`; a listing and the asset read report the point's SUMMARY as
+//!    `contentSummary` ([`crate::time_series_summary_projection`] is the suite about that
+//!    projection itself).
 //! 2. A form's type has to be registered: a type the domain holds — including the ones
 //!    the service defines in its own `amazon.datazone.` namespace, which every domain is
 //!    created holding — or another name in that namespace. Anything else is
@@ -177,10 +178,10 @@ fn summarised_members(type_identifier: &str) -> &'static [&'static str] {
     }
 }
 
-/// What a post answers as one form's `content`, and what a listing summarises: the posted
-/// document projected onto its form type's summarised members. Content that is not a
-/// document of members at all cannot be projected, so it stands as posted; a form that
-/// carries no content reports none.
+/// What a listing reports as one point's `contentSummary`: the posted document projected
+/// onto its form type's summarised members. Content that is not a document of members at
+/// all cannot be projected, so it stands as posted; a form that carries no content reports
+/// none.
 fn posted_summary(form: &Value) -> String {
     let Some(content) = form.get("content").and_then(Value::as_str) else {
         return "<absent>".to_string();
@@ -325,9 +326,8 @@ async fn posted_data_points_are_persisted_and_served_by_every_read() {
             );
             // Every member of the imported form is reported as the request set it, and
             // `typeRevision` is filled with the revision the named type is at when the
-            // request pinned none. `content` is the point's SUMMARY — the members its form
-            // type marks as summarised — which is what tells a post's answer from the
-            // complete document a read of the point serves.
+            // request pinned none. `content` is the document the request carried — what a
+            // post answers and what a read of the point serves alike.
             let expected_revision = member(asked_form, "typeRevision");
             let expected_revision = if expected_revision == "<absent>" {
                 "1".to_string()
@@ -347,7 +347,7 @@ async fn posted_data_points_are_persisted_and_served_by_every_read() {
                     member(asked_form, "typeIdentifier"),
                     expected_revision,
                     instant(asked_form),
-                    posted_summary(asked_form),
+                    member(asked_form, "content"),
                 ),
                 "case {:?}: form {form_name}: the post must report the form it stored, got {answered_form:?}",
                 case.label

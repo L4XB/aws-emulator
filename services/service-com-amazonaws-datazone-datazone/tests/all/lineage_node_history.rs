@@ -34,9 +34,9 @@ const GRAPH_DEADLINE: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The node type names the service gives the nodes a run event contributes.
-const DATASET_NODE_TYPE: &str = "amazon.datazone.DatasetNodeType";
-const JOB_NODE_TYPE: &str = "amazon.datazone.JobNodeType";
-const JOB_RUN_NODE_TYPE: &str = "amazon.datazone.JobRunNodeType";
+const DATASET_NODE_TYPE: &str = "amazon.datazone.DatasetLineageNodeType";
+const JOB_NODE_TYPE: &str = "amazon.datazone.JobLineageNodeType";
+const JOB_RUN_NODE_TYPE: &str = "amazon.datazone.JobRunLineageNodeType";
 
 /// The one sentence this service refuses a pagination token it never issued with.
 const MALFORMED_PAGINATION_TOKEN: &str = "The token is malformed";
@@ -85,8 +85,9 @@ fn unnamespaced(name: &str) -> Value {
     json!({ "name": name })
 }
 
-/// The `sourceIdentifier` the service names the node of an OpenLineage name by: the
-/// namespace and the name joined, and the name alone when the event stated no namespace.
+/// The `sourceIdentifier` the service names the node of an OpenLineage DATASET name by: the
+/// namespace and the name joined with a slash, and the name alone when the event stated no
+/// namespace.
 fn node_identifier(namespace: Option<&str>, name: &str) -> String {
     match namespace {
         Some(namespace) => format!("{namespace}/{name}"),
@@ -94,9 +95,16 @@ fn node_identifier(namespace: Option<&str>, name: &str) -> String {
     }
 }
 
-/// The identifier of the node one RUN of this suite's job contributes.
+/// The identifier of the node this suite's JOB contributes: a job's namespace and name are
+/// joined with a DOT, where a dataset's are joined with a slash.
+fn job_identifier() -> String {
+    format!("{JOB_NAMESPACE}.{JOB_NAME}")
+}
+
+/// The identifier of the node one RUN of this suite's job contributes: the job's dotted
+/// identifier, then the `runId`.
 fn run_identifier(run_id: &str) -> String {
-    format!("{JOB_NAMESPACE}/{JOB_NAME}/{run_id}")
+    format!("{}/{run_id}", job_identifier())
 }
 
 /// A timestamp as a client puts an `@httpQuery` one on the wire: the RFC-3339 date-time
@@ -241,7 +249,7 @@ async fn a_processed_run_event_builds_a_node_for_everything_it_names() {
         },
         Contributed {
             case: "the job the run belongs to",
-            identifier: node_identifier(Some(JOB_NAMESPACE), JOB_NAME),
+            identifier: job_identifier(),
             type_name: JOB_NODE_TYPE,
             name: JOB_NAME,
             upstream: true,

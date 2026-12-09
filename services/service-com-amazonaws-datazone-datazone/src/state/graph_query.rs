@@ -164,12 +164,10 @@ pub fn graph_page_key_parts(key: &str) -> Option<(usize, String)> {
 /// describe one node differently. The edges are the ones that version states, which is what
 /// the traversal itself followed.
 ///
-/// `description` and `formsOutput` are absent: an OpenLineage run event states neither a
-/// description nor a metadata form for the things it names, so a node built from one holds
-/// none — and a query asking for forms by name ("Names of forms on the query entity that can
-/// be requested in the response", smithy_query query="doc" shape="AdditionalAttributes"
-/// member="formNames") is answered with the forms the entity holds under those names, of
-/// which there are none.
+/// `description` and `formsOutput` are absent: an OpenLineage run event states no
+/// description for the things it names, and the metadata forms a node carries are served by
+/// the read of that node (`GetLineageNode`, `crate::state::lineage_node_forms`) — a graph
+/// query reports which entities a traversal reached and how they are named, not their forms.
 #[must_use]
 pub fn lineage_node_item(node: &LineageNode, version: &LineageNodeVersion) -> LineageNodeItem {
     LineageNodeItem {

@@ -41,9 +41,9 @@ const GRAPH_DEADLINE: Duration = Duration::from_secs(90);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The node type names the service gives the nodes a run event contributes.
-const DATASET_NODE_TYPE: &str = "amazon.datazone.DatasetNodeType";
-const JOB_NODE_TYPE: &str = "amazon.datazone.JobNodeType";
-const JOB_RUN_NODE_TYPE: &str = "amazon.datazone.JobRunNodeType";
+const DATASET_NODE_TYPE: &str = "amazon.datazone.DatasetLineageNodeType";
+const JOB_NODE_TYPE: &str = "amazon.datazone.JobLineageNodeType";
+const JOB_RUN_NODE_TYPE: &str = "amazon.datazone.JobRunLineageNodeType";
 
 /// The one sentence this service refuses a pagination token it never issued with.
 const MALFORMED_PAGINATION_TOKEN: &str = "The token is malformed";
@@ -83,15 +83,16 @@ fn query_path(domain: &str, params: &str) -> String {
     format!("/v2/domains/{domain}/graph/query{params}")
 }
 
-/// The `sourceIdentifier` the service names a job's node by.
+/// The `sourceIdentifier` the service names a job's node by: a job's namespace and name are
+/// joined with a DOT, where a dataset's are joined with a slash.
 fn job_identifier(job: &str) -> String {
-    format!("{JOB_NAMESPACE}/{job}")
+    format!("{JOB_NAMESPACE}.{job}")
 }
 
 /// And one run of that job: a run is one execution OF a job, so its identifier extends the
-/// job's.
+/// job's dotted identifier.
 fn run_identifier(job: &str, run: &str) -> String {
-    format!("{JOB_NAMESPACE}/{job}/{run}")
+    format!("{}/{run}", job_identifier(job))
 }
 
 /// One OpenLineage run event, as a producer sends it.

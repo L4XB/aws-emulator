@@ -11,10 +11,10 @@
 //! member of `TimeSeriesEntityType` alone: a listing is the catalog's record of an
 //! entity, not where its series lives, so a call addressing one is refused.
 //!
-//! Each form this call answers with carries the point's content SUMMARISED by the form
-//! type the point names (`crate::state::summary_content_of`) — the members that type
-//! marks as summarised and no others. The complete posted document is stored, and
-//! `GetTimeSeriesDataPoint` is what serves it.
+//! Each form this call answers with carries the point's `content` as it was POSTED — the
+//! stored document itself, which is also what `GetTimeSeriesDataPoint` serves. The
+//! summarised projection belongs to the `contentSummary` the model declares on a summary
+//! form, not to `content`.
 //!
 //! ## Shape of an operation
 //!
@@ -294,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     forms: Some(
                         already
                             .iter()
-                            .map(|point| point.posted_form_output(domain))
+                            .map(|point| point.form_output())
                             .collect::<Vec<_>>(),
                     ),
                 });
@@ -387,10 +387,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             asset.time_series.import(point);
         }
 
-        // The response is read back off the stored series, through the DOMAIN: how a
-        // point's content is rendered is decided by the form type the point names, which
-        // is a record of the domain, so both are read here rather than while the series
-        // was being written.
+        // The response is read back off the stored series: every form it reports is the
+        // record this call actually imported, so nothing is answered that was not stored.
         let Some(domain) = store.domains.get(&input.domain_identifier) else {
             return Err(PostTimeSeriesDataPointsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -419,10 +417,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            // The post answers each form with its content SUMMARISED by the form type
-            // the point names (`crate::state::summary_content_of`): the complete document
-            // is what a read of the data point serves.
-            forms.push(stored.posted_form_output(domain));
+            // The post answers each form with the `content` it stored: the document the
+            // request carried, which is what a read of the data point serves too.
+            forms.push(stored.form_output());
         }
         Ok(PostTimeSeriesDataPointsOutput {
             domain_id: Some(asset.domain_id.clone()),

@@ -18,12 +18,14 @@
 //! node differ from the next, and is why a run is not between the datasets it touched.
 //!
 //! A node is VERSIONED by the instant of the event that touched it: a later event naming
-//! the same thing adds another version rather than replacing the node, and that sequence of
-//! versions is the node's history ("Lists the history of the specified data lineage node",
-//! smithy_query query="doc" shape="ListLineageNodeHistoryOutput"). Every version of one
-//! node shares that node's `LineageNodeId` and differs by its `eventTimestamp` — exactly
-//! the pair a `LineageNodeReference` names one version with (smithy_query
-//! shape="LineageNodeReference").
+//! the same thing at a later instant adds another version rather than replacing the node,
+//! and that sequence of versions is the node's history ("Lists the history of the specified
+//! data lineage node", smithy_query query="doc" shape="ListLineageNodeHistoryOutput").
+//! Every version of one node shares that node's `LineageNodeId` and differs by its
+//! `eventTimestamp` — exactly the pair a `LineageNodeReference` names one version with
+//! (smithy_query shape="LineageNodeReference"), which is why a node stands at ONE version
+//! per instant and a further event about an instant it already stands at replaces that
+//! version.
 //!
 //! The nodes are materialised by the CLOCK, at the instant the posting event's processing
 //! reaches its terminal status ([`super::settle_lineage_events`]), never by a read: a read
@@ -40,11 +42,11 @@ use std::collections::BTreeMap;
 /// the prefix `FormTypeName`'s own pattern admits, smithy_query shape="FormTypeName").
 /// There is one name per thing an OpenLineage run event reports: the datasets the run read
 /// and wrote, the job, and the run itself.
-pub const LINEAGE_NODE_TYPE_DATASET: &str = "amazon.datazone.DatasetNodeType";
+pub const LINEAGE_NODE_TYPE_DATASET: &str = "amazon.datazone.DatasetLineageNodeType";
 /// The type of the node the `job` an OpenLineage run event names contributes.
-pub const LINEAGE_NODE_TYPE_JOB: &str = "amazon.datazone.JobNodeType";
+pub const LINEAGE_NODE_TYPE_JOB: &str = "amazon.datazone.JobLineageNodeType";
 /// The type of the node the `run` an OpenLineage run event reports contributes.
-pub const LINEAGE_NODE_TYPE_JOB_RUN: &str = "amazon.datazone.JobRunNodeType";
+pub const LINEAGE_NODE_TYPE_JOB_RUN: &str = "amazon.datazone.JobRunLineageNodeType";
 
 /// The `EdgeDirection` members (model enum `com.amazonaws.datazone#EdgeDirection`:
 /// DOWNSTREAM | UPSTREAM) — which side of a node's edges a call asks about.
@@ -57,13 +59,25 @@ pub const EDGE_DIRECTION_DOWNSTREAM: &str = "DOWNSTREAM";
 /// revision of its type ([`super::FIRST_REVISION`]).
 pub const LINEAGE_NODE_TYPE_REVISION: &str = super::FIRST_REVISION;
 
-/// The separator between the parts of a node's `sourceIdentifier`.
+/// The separator between the namespace and the name of a DATASET node's `sourceIdentifier`.
 ///
-/// An OpenLineage name is a namespace plus a name unique in it, and a run is one execution
-/// of a job, so the identifier of each is its parts joined in that order — the same way
-/// the namespaces OpenLineage itself uses (`s3://bucket`, `postgres://host:port`) separate
-/// their parts.
-const SOURCE_IDENTIFIER_SEPARATOR: char = '/';
+/// An OpenLineage dataset name is a namespace plus a name unique in it, and the service
+/// names the dataset's node by those parts joined this way — the same way the namespaces
+/// OpenLineage itself uses (`s3://bucket`, `postgres://host:port`) separate their parts.
+const DATASET_SOURCE_IDENTIFIER_SEPARATOR: char = '/';
+
+/// The separator between the namespace and the name of a JOB node's `sourceIdentifier`.
+///
+/// A job's alternate id is DOTTED where a dataset's is slashed: the identifier reads as one
+/// dotted name, so a job namespace that itself contains `/` (as OpenLineage namespaces
+/// normally do) still splits back into namespace and job name on the last separator.
+const JOB_SOURCE_IDENTIFIER_SEPARATOR: char = '.';
+
+/// The separator between a job's `sourceIdentifier` and the `runId` of one run of it.
+///
+/// A run is one execution OF a job, so its identifier EXTENDS the job's dotted identifier
+/// rather than standing alone, and the extension is marked off from the job's own name.
+const JOB_RUN_SOURCE_IDENTIFIER_SEPARATOR: char = '/';
 
 /// The most datasets of ONE side of a run event that its graph records.
 ///
@@ -104,8 +118,9 @@ pub struct LineageNode {
     pub type_name: String,
     /// The identifier the posted events name this node by: "the alternate ID of the data
     /// lineage node" (smithy_query query="doc" shape="LineageNodeItem"
-    /// member="sourceIdentifier"), built by [`dataset_source_identifier`] and
-    /// [`job_run_source_identifier`] from what the event stated.
+    /// member="sourceIdentifier"), built by [`dataset_source_identifier`],
+    /// [`job_source_identifier`] and [`job_run_source_identifier`] from what the event
+    /// stated — one rule per node KIND.
     pub source_identifier: String,
     /// The name the event gave the thing this node stands for.
     pub name: Option<String>,
@@ -114,10 +129,13 @@ pub struct LineageNode {
     pub created_at_ms: i64,
     pub created_by: String,
     /// The node's versions, keyed by the epoch-millisecond instant of the event each one
-    /// came from and by that event's own identifier: a node gains ONE version per event
-    /// that names it, and the event is part of the key so two events stating the SAME
-    /// instant still make two versions. A `BTreeMap` keeps them in instant order, so a
-    /// history reads in one stable order and a pagination token can resume from a key.
+    /// came from and by that event's own identifier: a node gains ONE version per INSTANT
+    /// an event names it at, and a later event stating an instant the node already stands at
+    /// replaces the version there rather than adding a second one beside it — the pair
+    /// (node id, `eventTimestamp`) is what a `LineageNodeReference` names one version of a
+    /// node with (smithy_query shape="LineageNodeReference"), so that pair has to name
+    /// exactly one. A `BTreeMap` keeps them in instant order, so a history reads in one
+    /// stable order and a pagination token can resume from a key.
     pub versions: BTreeMap<(i64, String), LineageNodeVersion>,
 }
 
@@ -184,21 +202,65 @@ impl LineageNode {
         self.versions.values().next_back()
     }
 
+    /// This node as it stood at the whole second `at_secs`: the newest of its versions the
+    /// posted events had reached by then, or `None` when every version of it came later —
+    /// nothing was known about the node as of that instant.
+    ///
+    /// The comparison is at the WHOLE-SECOND resolution every instant this service reports is
+    /// rendered in, which is the resolution a history's timestamp bounds select on too, so a
+    /// caller asking for an instant an answer showed it addresses the version that answer
+    /// described.
+    #[must_use]
+    pub fn version_as_of(&self, at_secs: i64) -> Option<&LineageNodeVersion> {
+        self.versions
+            .values()
+            .rev()
+            .find(|version| version.event_timestamp_ms.div_euclid(1000) <= at_secs)
+    }
+
+    /// This node at `version`, as the modelled `LineageNodeReference` that names ONE version
+    /// of a node: its id and the event instant that version stands at (smithy_query
+    /// shape="LineageNodeReference").
+    #[must_use]
+    pub fn version_reference(
+        &self,
+        version: &LineageNodeVersion,
+    ) -> crate::ops::types::LineageNodeReference {
+        crate::ops::types::LineageNodeReference {
+            id: Some(self.id.clone()),
+            event_timestamp: Some(date_time(version.event_timestamp_ms)),
+        }
+    }
+
     /// Record `version` on this node, and re-apply [`MAX_LINEAGE_NODE_VERSIONS`].
     ///
     /// The graph a version reports is what was known about this node AT that instant, so it
-    /// carries the neighbours the versions before it already stated: the datasets
+    /// carries the neighbours the reports up to that instant already stated: the datasets
     /// OpenLineage reports for one run accumulate across the events of that run, so an
     /// event reporting a later state of a run does not un-read what the run had read.
+    ///
+    /// One version per INSTANT: an event stating an instant this node already stands at is a
+    /// further report ABOUT that instant, so it replaces the version there instead of adding
+    /// a second version the same `LineageNodeReference` would name.
     fn record_version(&mut self, mut version: LineageNodeVersion) {
-        let key = (
-            version.event_timestamp_ms,
-            version.source_event_id.clone(),
-        );
-        if let Some((_, earlier)) = self.versions.range(..key.clone()).next_back() {
-            merge_neighbors(&mut version.upstream_node_ids, &earlier.upstream_node_ids);
-            merge_neighbors(&mut version.downstream_node_ids, &earlier.downstream_node_ids);
+        let key = (version.event_timestamp_ms, version.source_event_id.clone());
+        let earlier = self
+            .versions
+            .iter()
+            .rev()
+            .find(|((instant, _), _)| *instant <= version.event_timestamp_ms)
+            .map(|(_, earlier)| {
+                (
+                    earlier.upstream_node_ids.clone(),
+                    earlier.downstream_node_ids.clone(),
+                )
+            });
+        if let Some((upstream, downstream)) = earlier {
+            merge_neighbors(&mut version.upstream_node_ids, &upstream);
+            merge_neighbors(&mut version.downstream_node_ids, &downstream);
         }
+        self.versions
+            .retain(|(instant, _), _| *instant != version.event_timestamp_ms);
         self.versions.insert(key, version);
         while self.versions.len() > MAX_LINEAGE_NODE_VERSIONS {
             let Some(oldest) = self.versions.keys().next().cloned() else {
@@ -290,27 +352,43 @@ impl LineageNodeVersion {
     }
 }
 
-/// The `sourceIdentifier` of the node an OpenLineage dataset or job name contributes: the
-/// namespace it is unique in and the name, joined — and the name alone for an event that
-/// states no namespace, because then the name is all the event gave the thing.
+/// The `sourceIdentifier` of the node an OpenLineage DATASET name contributes: the
+/// namespace it is unique in and the name, joined by [`DATASET_SOURCE_IDENTIFIER_SEPARATOR`]
+/// — and the name alone for an event that states no namespace, because then the name is all
+/// the event gave the dataset.
 #[must_use]
 pub fn dataset_source_identifier(name: &LineageName) -> String {
-    match name.namespace.as_deref() {
-        Some(namespace) => format!("{namespace}{SOURCE_IDENTIFIER_SEPARATOR}{}", name.name),
-        None => name.name.clone(),
-    }
+    join_source_identifier(name, DATASET_SOURCE_IDENTIFIER_SEPARATOR)
 }
 
-/// The `sourceIdentifier` of the node a `run` contributes: the job's identifier and the
-/// `runId`, joined the same way — a run is one execution OF a job, so its identifier
-/// extends the job's rather than standing alone, and two jobs that happen to report the
-/// same `runId` still name two runs.
+/// The `sourceIdentifier` of the node the `job` an OpenLineage run event names contributes:
+/// the same two parts a dataset's is built from, joined by the separator a JOB's identifier
+/// uses ([`JOB_SOURCE_IDENTIFIER_SEPARATOR`]) — and the name alone for an event that states
+/// no namespace, because then the name is all the event gave the job.
+#[must_use]
+pub fn job_source_identifier(job: &LineageName) -> String {
+    join_source_identifier(job, JOB_SOURCE_IDENTIFIER_SEPARATOR)
+}
+
+/// The `sourceIdentifier` of the node a `run` contributes: the JOB's identifier and the
+/// `runId`, joined — a run is one execution OF a job, so its identifier extends the job's
+/// rather than standing alone, and two jobs that happen to report the same `runId` still
+/// name two runs.
 #[must_use]
 pub fn job_run_source_identifier(job: &LineageName, run_id: &str) -> String {
     format!(
-        "{}{SOURCE_IDENTIFIER_SEPARATOR}{run_id}",
-        dataset_source_identifier(job)
+        "{}{JOB_RUN_SOURCE_IDENTIFIER_SEPARATOR}{run_id}",
+        job_source_identifier(job)
     )
+}
+
+/// An OpenLineage name as one identifier: its namespace and its name joined by `separator`,
+/// and the name alone when the event stated no namespace.
+fn join_source_identifier(name: &LineageName, separator: char) -> String {
+    match name.namespace.as_deref() {
+        Some(namespace) => format!("{namespace}{separator}{}", name.name),
+        None => name.name.clone(),
+    }
 }
 
 /// One node of the graph an event contributes: what it is, and what it is called.
@@ -383,7 +461,7 @@ pub fn lineage_node_plan(summary: &RunEventSummary) -> LineageNodePlan {
             .collect(),
         job: PlannedLineageNode {
             type_name: LINEAGE_NODE_TYPE_JOB,
-            source_identifier: dataset_source_identifier(&summary.job),
+            source_identifier: job_source_identifier(&summary.job),
             name: summary.job.name.clone(),
         },
         job_run: PlannedLineageNode {
@@ -627,4 +705,96 @@ pub fn lineage_node<'a>(domain: &'a Domain, identifier: &str) -> Option<&'a Line
         .lineage_nodes
         .values()
         .find(|node| node.addressed_by(identifier))
+}
+
+/// The `LineageNodeReference`s one side of a node's edges names, as a read of that node
+/// reports them: one reference per neighbour the version states, each naming the version the
+/// neighbour itself stood at as of `at_ms`.
+///
+/// An edge names a node by its id, so the node it names is the one the domain holds under
+/// that id; an id the domain holds nothing under, and a neighbour nothing was known about as
+/// of that instant, name no node to report. The list is bounded by the model's own ceiling on
+/// a `LineageNodeReferenceList` ([`MAX_LINEAGE_NEIGHBORS`]), which the recorded edges already
+/// satisfy.
+#[must_use]
+pub fn neighbor_references(
+    domain: &Domain,
+    neighbor_ids: &[String],
+    at_ms: i64,
+) -> Vec<crate::ops::types::LineageNodeReference> {
+    neighbor_ids
+        .iter()
+        .take(MAX_LINEAGE_NEIGHBORS)
+        .filter_map(|id| domain.lineage_nodes.get(id))
+        .filter_map(|neighbor| {
+            neighbor
+                .version_as_of(at_ms.div_euclid(1000))
+                .map(|version| neighbor.version_reference(version))
+        })
+        .collect()
+}
+
+/// The `formName` the metadata form of a JOB RUN node is reported under.
+///
+/// A hand-written name, for the same reason the node types above are
+/// ([`LINEAGE_NODE_TYPE_DATASET`]): the service defines the forms its own lineage nodes
+/// carry and the model declares none of them. Unqualified, as `FormName`'s own pattern
+/// requires (`^(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*$`, smithy_query shape="FormName"), while
+/// the TYPE it is an instance of is in the service's namespace
+/// ([`JOB_RUN_FORM_TYPE_NAME`]).
+pub const JOB_RUN_FORM_NAME: &str = "JobRunForm";
+
+/// The form type the metadata form of a job run node is an instance of: the one the service
+/// defines for it ([`super::MANAGED_FORM_TYPES`]), so a client can read its model.
+pub const JOB_RUN_FORM_TYPE_NAME: &str = "amazon.datazone.JobRunFormType";
+
+/// The metadata forms a read of `node` at `version` reports.
+///
+/// A DATASET and a JOB node carry none: an OpenLineage run event states no metadata for the
+/// data it names or for the job itself, so there is nothing to report for them until
+/// something else describes them. A JOB RUN node carries one — the run is what the event is
+/// a report ABOUT, so the node for it reports that run: the `runId` the event named it by,
+/// the `OpenLineageRunState` the event stated for it (smithy_query
+/// shape="OpenLineageRunState"), the alternate id the node is addressed by, and the job the
+/// run is one execution of, named by that job's own alternate id.
+///
+/// Every value is read off the stored node and the stored version, so a read reports the
+/// run as the posted events left it and nothing a caller sent is echoed.
+#[must_use]
+pub fn lineage_node_forms(
+    node: &LineageNode,
+    version: &LineageNodeVersion,
+) -> Vec<crate::ops::types::FormOutput> {
+    if node.type_name != LINEAGE_NODE_TYPE_JOB_RUN {
+        return Vec::new();
+    }
+    let mut content = serde_json::Map::new();
+    if let Some(run_id) = node.name.as_deref() {
+        content.insert("jobRunId".to_string(), run_id.into());
+        // A run's identifier EXTENDS its job's ([`job_run_source_identifier`]), so the job
+        // it belongs to is the identifier with that run's own part taken off again: the one
+        // the job node itself reports.
+        if let Some(job) = node
+            .source_identifier
+            .strip_suffix(&format!("{JOB_RUN_SOURCE_IDENTIFIER_SEPARATOR}{run_id}"))
+        {
+            content.insert(
+                "job".to_string(),
+                serde_json::json!({ "id": job }),
+            );
+        }
+    }
+    if let Some(run_state) = version.run_state.as_deref() {
+        content.insert("status".to_string(), run_state.into());
+    }
+    content.insert(
+        "jobRunSourceIdentifier".to_string(),
+        node.source_identifier.as_str().into(),
+    );
+    vec![crate::ops::types::FormOutput {
+        form_name: JOB_RUN_FORM_NAME.to_string(),
+        type_name: Some(JOB_RUN_FORM_TYPE_NAME.to_string()),
+        type_revision: Some(LINEAGE_NODE_TYPE_REVISION.to_string()),
+        content: serde_json::to_string(&serde_json::Value::Object(content)).ok(),
+    }]
 }

@@ -93,6 +93,26 @@ structure GlueTableFormType {
 }",
     },
     ManagedFormType {
+        // The job run form: the metadata a JOB RUN data-lineage node carries, reporting the
+        // run that node stands for — the run's own id and state, the alternate id the node
+        // is addressed by, and the job the run is one execution of.
+        name: "amazon.datazone.JobRunFormType",
+        model_smithy: "\
+structure JobRunFormType {
+    jobRunId: String
+
+    status: String
+
+    jobRunSourceIdentifier: String
+
+    job: JobReference
+}
+
+structure JobReference {
+    id: String
+}",
+    },
+    ManagedFormType {
         name: "amazon.datazone.RedshiftTableFormType",
         model_smithy: "\
 structure RedshiftTableFormType {

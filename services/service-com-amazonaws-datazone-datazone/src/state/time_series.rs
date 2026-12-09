@@ -21,10 +21,11 @@
 //! the entity has no series for is a miss ([`time_series_form_not_found_message`]) rather
 //! than an empty answer.
 //!
-//! The same stored content is rendered TWO ways, decided by the form type the point names:
-//! complete by the read of one data point, and as the SUMMARY of the point — the members
-//! that type marks as summarised ([`summary_content_of`]) — by the post that imports it
-//! and by every operation that reports a summary form of a series.
+//! A form's `content` is the stored document ITSELF wherever the model declares `content`:
+//! the post that imports a point and the read of one both serve what was stored. The
+//! SUMMARY of a point — its content projected onto the members the form type the point
+//! names marks as summarised ([`summary_content_of`]) — is what the model's own
+//! `contentSummary` member carries, and nothing else is projected.
 
 use std::collections::BTreeMap;
 
@@ -120,7 +121,8 @@ impl TimeSeriesDataPoint {
     }
 
     /// This point as the modelled `TimeSeriesDataPointFormOutput` — the full form, with
-    /// its COMPLETE content — which is what `GetTimeSeriesDataPoint` reports.
+    /// its COMPLETE content: the one rendering of `content`, which the post that imports
+    /// the point and `GetTimeSeriesDataPoint` both report.
     #[must_use]
     pub fn form_output(&self) -> crate::ops::types::TimeSeriesDataPointFormOutput {
         crate::ops::types::TimeSeriesDataPointFormOutput {
@@ -130,21 +132,6 @@ impl TimeSeriesDataPoint {
             timestamp: date_time(self.timestamp_ms),
             content: self.content.clone(),
             id: Some(self.id.clone()),
-        }
-    }
-
-    /// This point as the modelled `TimeSeriesDataPointFormOutput` with its content
-    /// SUMMARISED ([`summary_content_of`]) — which is what the post that imports it
-    /// reports, and what tells that answer from the complete form a read of the point
-    /// serves.
-    #[must_use]
-    pub fn posted_form_output(
-        &self,
-        domain: &Domain,
-    ) -> crate::ops::types::TimeSeriesDataPointFormOutput {
-        crate::ops::types::TimeSeriesDataPointFormOutput {
-            content: summary_content_of(domain, self),
-            ..self.form_output()
         }
     }
 
@@ -395,9 +382,9 @@ pub fn content_summary(content: &str) -> String {
 /// The content of `point` as the SUMMARY of the point: the document holding just the
 /// members its form type marks as summarised ([`super::summary_content`]).
 ///
-/// What the post that imports a point and every summary form of a series report, against
-/// the complete document a read of the point serves — the same stored content, rendered by
-/// the form type the point names rather than by the operation.
+/// What every `contentSummary` the model declares carries, against the complete document
+/// `content` itself carries — the same stored content, projected by the form type the point
+/// names rather than by the operation.
 ///
 /// The content stands UNPROJECTED when there is nothing to project it onto: a form type
 /// neither the domain nor the service has a model for, a revision of it the store no longer

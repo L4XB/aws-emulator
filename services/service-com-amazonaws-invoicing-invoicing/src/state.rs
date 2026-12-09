@@ -80,9 +80,18 @@
 //! for and `crate::service`'s document plane serves. Where those URLs lead and what is
 //! served there lives in [`invoice_documents`], beside the registry the documents are
 //! rendered from.
+//!
+//! An invoice may also carry the E-INVOICE issued for it ([`StoredInvoice::einvoice_id`]):
+//! the electronic form of that same invoice, which `GetEinvoiceDocument` renders in a
+//! standard e-invoicing format. It is held with its invoice rather than in a registry of
+//! its own, so no e-invoice exists without the invoice it was issued for; the rules for
+//! which e-invoice a request names and what its document says live in
+//! [`einvoice_documents`].
 
+mod einvoice_documents;
 mod invoice_documents;
 
+pub use einvoice_documents::*;
 pub use invoice_documents::*;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -92,7 +101,8 @@ use ::aws_smithy_types::DateTime;
 use ::rand::Rng;
 
 use crate::ops::types::{
-    AccessDeniedException, Contact, EinvoiceDeliveryPreference, FeatureConfigurations,
+    AccessDeniedException, BillingPeriod, Contact, EinvoiceDeliveryPreference,
+    FeatureConfigurations,
     InternalServerException, InvoiceConfiguration, InvoiceProfile, InvoiceSummary, InvoiceUnit,
     InvoiceUnitRule, MarketplacePunchOutPreference, ProcurementPortal,
     ProcurementPortalPreference, ProcurementPortalPreferenceSelector,
@@ -932,12 +942,18 @@ pub fn push_marketplace_punch_out_preference_digest(
     }
 }
 
-/// Push the digest parts of a `Contacts` list.
-pub fn push_contacts_digest(parts: &mut Vec<String>, contacts: &[Contact]) {
-    parts.push(contacts.len().to_string());
-    for contact in contacts {
-        push_optional_digest(parts, contact.name.as_deref());
-        push_optional_digest(parts, contact.email.as_deref());
+/// Push the digest parts of an optional `Contacts` list: an omitted list is a different
+/// request from one that states an empty list, so the two digest differently.
+pub fn push_contacts_digest(parts: &mut Vec<String>, contacts: Option<&[Contact]>) {
+    match contacts {
+        Some(contacts) => {
+            parts.push(contacts.len().to_string());
+            for contact in contacts {
+                push_optional_digest(parts, contact.name.as_deref());
+                push_optional_digest(parts, contact.email.as_deref());
+            }
+        }
+        None => parts.push(DIGEST_UNSET.to_string()),
     }
 }
 

@@ -506,17 +506,16 @@ fn cases() -> Vec<Case> {
         // A `@required` member absent on a procurement-portal write.
         Case::new(
             "CreateProcurementPortalPreference",
-            "no Contacts at all",
+            "no EinvoiceDeliveryEnabled at all",
             json!({
                 "ProcurementPortalName": "COUPA",
                 "BuyerDomain": "NetworkID",
                 "BuyerIdentifier": "AN01",
                 "SupplierDomain": "NetworkID",
                 "SupplierIdentifier": "AN02",
-                "EinvoiceDeliveryEnabled": false,
                 "PurchaseOrderRetrievalEnabled": false,
             }),
-            vec![Expected::absent("contacts")],
+            vec![Expected::absent("einvoiceDeliveryEnabled")],
         ),
         // `@range`'s maximum on the procurement-portal plane's own `MaxResults` (1..100),
         // a different bound from the invoice-unit plane's.

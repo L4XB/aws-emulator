@@ -36,7 +36,7 @@ use crate::refused_procurement_portal_writes::{
 /// declaration order of the `ProcurementPortalName` enum this crate's input is declared
 /// from (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), which
 /// is what the front door lists when a request names a value outside the set.
-const SUPPORTED_PORTALS: &[&str] = &["ZIP", "SAP_BUSINESS_NETWORK", "JAGGAER", "COUPA"];
+const SUPPORTED_PORTALS: &[&str] = &["ZIP", "SAP_BUSINESS_NETWORK", "JAGGAER", "COUPA", "CUSTOM"];
 
 /// The member a refusal of this input names, as the wire spells it: the lowerCamelCase form
 /// of the modelled member name.

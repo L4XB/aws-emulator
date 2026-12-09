@@ -201,9 +201,11 @@ fn rows() -> Vec<Row> {
 /// PunchOut enabled, from the create and from the configuration update alike.
 #[tokio::test]
 async fn the_punch_out_configuration_is_stored_only_while_the_feature_is_enabled() {
-    let (router, _engine) = emulator_with_engine();
-
     for (index, row) in rows().iter().enumerate() {
+        // One emulator per row: each row creates two preferences of its own and the table
+        // spans every portal the model declares, so one shared account would run into its
+        // preference quota rather than into the rule under test.
+        let (router, _engine) = emulator_with_engine();
         let case = &row.case;
         let stated_config = row.states_config.then_some(STATED_REDIRECT_URL);
 

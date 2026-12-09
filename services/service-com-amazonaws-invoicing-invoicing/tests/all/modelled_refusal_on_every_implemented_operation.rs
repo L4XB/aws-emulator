@@ -161,17 +161,23 @@ fn cases() -> Vec<Case> {
             "accountIds.1.member",
             json!({"AccountIds": ["not-an-account"]}),
         ),
+        // A `@required` member absent on the e-invoice document reader, beside a
+        // well-formed value for the other one.
+        Case::new(
+            "GetEinvoiceDocument",
+            "einvoiceId",
+            json!({"DocumentFormat": "UBL_2_1"}),
+        ),
         // The procurement-portal plane: the same classes, on its own members.
         Case::new(
             "CreateProcurementPortalPreference",
-            "contacts",
+            "einvoiceDeliveryEnabled",
             json!({
                 "ProcurementPortalName": "COUPA",
                 "BuyerDomain": "NetworkID",
                 "BuyerIdentifier": "AN01",
                 "SupplierDomain": "NetworkID",
                 "SupplierIdentifier": "AN02",
-                "EinvoiceDeliveryEnabled": false,
                 "PurchaseOrderRetrievalEnabled": false,
             }),
         ),
@@ -303,14 +309,14 @@ async fn every_implemented_operation_states_a_rejected_member_in_the_modelled_sh
         );
     }
 
-    // Every operation this emulator implements is covered: the model binds 21 operations
+    // Every operation this emulator implements is covered: the model binds 22 operations
     // (`smithy_query(query="digest")`) and this service implements every one of them.
     let mut covered: Vec<&str> = cases.iter().map(|case| case.operation).collect();
     covered.sort_unstable();
     covered.dedup();
     assert_eq!(
         covered.len(),
-        21,
+        22,
         "the table must refuse every implemented operation, got {covered:?}"
     );
 }
@@ -358,6 +364,12 @@ async fn a_request_inside_every_constraint_is_not_a_field_validation_failure() {
         // The invoice-document reader too: a well-formed id the registry holds no invoice
         // for is refused by the handler, not by the boundary.
         ("GetInvoicePDF", json!({"InvoiceId": "INV-0001"})),
+        // And the e-invoice document reader: an id inside its `@pattern` and `@length`
+        // that no e-invoice was issued under is the handler's answer, not the boundary's.
+        (
+            "GetEinvoiceDocument",
+            json!({"EinvoiceId": "EINV-0001", "DocumentFormat": "CXML_1_2"}),
+        ),
     ];
 
     for (operation, request) in accepted {

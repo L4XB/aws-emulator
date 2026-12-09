@@ -17,14 +17,17 @@ and by `services/service-com-amazonaws-ssm-amazonssm`.
 ## `ProcurementPortalName` admits a portal the snapshot does not declare
 
 - **What AWS does**: a procurement portal preference names its portal `ZIP`,
-  `SAP_BUSINESS_NETWORK`, `JAGGAER` or `COUPA`, and a value outside that set is refused
-  `ValidationException` with the whole set listed in the clause — which is how a caller
-  discovers it. The recorded refusal of `CreateProcurementPortalPreference` lists the four
-  in that order, and the recorded create accepts each of them.
+  `SAP_BUSINESS_NETWORK`, `JAGGAER`, `COUPA` or `CUSTOM`, and a value outside that set is
+  refused `ValidationException` with the whole set listed in the clause — which is how a
+  caller discovers it. The recorded refusal of `CreateProcurementPortalPreference` lists
+  `ZIP`, `SAP_BUSINESS_NETWORK`, `JAGGAER` and `COUPA` in that order, and the recorded
+  create accepts each of them; the snapshot adds `CUSTOM` after them.
 - **What the snapshot declares**: `ProcurementPortalName` without `JAGGAER` (an earlier
   snapshot declared neither it nor `ZIP`), so a request naming that portal would be
   refused for a portal the service onboards, and a refusal would advertise a set narrower
-  than the one the service holds values to.
+  than the one the service holds values to. Every value the snapshot DOES declare is in
+  the overlay as well — the overlay is a superset, never a narrowing — so a value the
+  snapshot gains (`CUSTOM`) is accepted here too.
 - **Where it is declared**: `src/ops/types/procurement_portal_value_set.rs` — a
   HAND-WRITTEN module, declared from `src/ops/types_local/mod.rs`, because every file under
   `src/ops/types/` that carries `@generated` is rewritten from the snapshot by a model
@@ -47,12 +50,15 @@ selector, the test-environment and e-invoice delivery structures with their own 
 lists, the Marketplace PunchOut preference, the contact list and the resource-tag list —
 each restated as the snapshot spells it.
 
+The overlay restates this request as the snapshot binds it, so a member the snapshot stops
+marking `@required` (`Contacts`) stops being required here as well.
+
 `tests/all/aws_supported_procurement_portals.rs` pins the wider set on the wire — every
 portal the create accepts and reads back, a value outside the set refused with the whole
 set listed in order, and the catalog reporting one portal per value — beside
 `tests/all/portal_value_set_advertised.rs`, which drives the correspondence between the
 set a refusal advertises and the set a create accepts. If the snapshot is ever refreshed
-with the four values, the local declaration should give way to it: take the create
+with every value of the set, the local declaration should give way to it: take the create
 operation's `Input` and `INPUT_SCHEMA` back to the rendered shape, and delete the overlay
 along with `src/ops/types/procurement_portal_value_set.rs` and
 `src/ops/types_local/mod.rs`.

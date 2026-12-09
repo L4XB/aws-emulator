@@ -55,8 +55,7 @@
           "target": "com.amazonaws.invoicing#MarketplacePunchOutPreference"
         },
         "Contacts": {
-          "target": "com.amazonaws.invoicing#Contacts",
-          "traits": { "smithy.api#required": {} }
+          "target": "com.amazonaws.invoicing#Contacts"
         },
         "ResourceTags": {
           "target": "com.amazonaws.invoicing#ResourceTagList"
@@ -86,6 +85,10 @@
         "COUPA": {
           "target": "smithy.api#Unit",
           "traits": { "smithy.api#enumValue": "COUPA" }
+        },
+        "CUSTOM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOM" }
         }
       }
     },

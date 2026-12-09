@@ -17574,6 +17574,7 @@ dependencies = [
  "hex",
  "http",
  "pdf-writer",
+ "quick-xml",
  "rand 0.9.5",
  "serde_json",
  "service-common",

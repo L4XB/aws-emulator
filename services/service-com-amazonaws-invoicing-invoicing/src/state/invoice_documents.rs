@@ -70,6 +70,14 @@ pub struct StoredInvoice {
     /// `DocumentId` set and its two URL members left unset: the URL and its expiry are
     /// minted per read (see the module docs), never stored.
     pub supplemental_documents: Vec<SupplementalDocument>,
+    /// The `EinvoiceId` of the E-INVOICE issued for this invoice, when one was: the
+    /// electronic form of this same invoice, which `GetEinvoiceDocument` renders in a
+    /// standard e-invoicing format from the invoice it is held with (see
+    /// [`super::einvoice_documents`]).
+    ///
+    /// `None` for an invoice no e-invoice was issued for, which is what every reader of an
+    /// `EinvoiceId` answers the modelled `ResourceNotFoundException` for.
+    pub einvoice_id: Option<String>,
 }
 
 impl StoredInvoice {
@@ -80,6 +88,7 @@ impl StoredInvoice {
         Self {
             summary,
             supplemental_documents: Vec::new(),
+            einvoice_id: None,
         }
     }
 
@@ -90,6 +99,13 @@ impl StoredInvoice {
         documents: Vec<SupplementalDocument>,
     ) -> Self {
         self.supplemental_documents = documents;
+        self
+    }
+
+    /// The same invoice, with the e-invoice issued for it.
+    #[must_use]
+    pub fn with_einvoice_id(mut self, einvoice_id: impl Into<String>) -> Self {
+        self.einvoice_id = Some(einvoice_id.into());
         self
     }
 }

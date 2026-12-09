@@ -148,6 +148,10 @@ pub const BUYER_DOMAIN_VALUES: &[&str] = &["NetworkID"];
 pub const CONNECTION_TESTING_METHOD_VALUES: &[&str] = &["PROD_ENV_DOLLAR_TEST", "TEST_ENV_REPLAY_TEST"];
 
 
+/// The values `DocumentFormat` accepts on the wire.
+pub const DOCUMENT_FORMAT_VALUES: &[&str] = &["CXML_1_2", "UBL_2_1"];
+
+
 /// The values `EinvoiceDeliveryAttachmentType` accepts on the wire.
 pub const EINVOICE_DELIVERY_ATTACHMENT_TYPE_VALUES: &[&str] = &["INVOICE_PDF", "RFP_PDF"];
 
@@ -177,7 +181,7 @@ pub const PROCUREMENT_PORTAL_ENV_VALUES: &[&str] = &["PROD", "TEST"];
 
 
 /// The values `ProcurementPortalName` accepts on the wire.
-pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] = &["COUPA", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
+pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] = &["COUPA", "CUSTOM", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
 
 
 /// The values `ProcurementPortalPreferenceStatus` accepts on the wire.

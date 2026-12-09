@@ -24,7 +24,7 @@ pub struct PutProcurementPortalPreferenceInput {
     pub purchase_order_retrieval_enabled: bool,
     pub marketplace_punch_out_enabled: Option<bool>,
     pub marketplace_punch_out_preference: Option<MarketplacePunchOutPreference>,
-    pub contacts: Vec<Contact>,
+    pub contacts: Option<Vec<Contact>>,
     pub client_token: Option<String>,
 }
 

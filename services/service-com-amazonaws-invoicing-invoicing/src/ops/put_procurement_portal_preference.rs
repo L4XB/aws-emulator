@@ -88,7 +88,7 @@
 //! * `ClientToken` (BasicStringWithoutSpace, len 0..1024, pattern ^\S+$, @idempotencyToken) —
 //!   A unique, case-sensitive identifier that you provide to ensure idempotency of the
 //!   request.
-//! * `Contacts` (Contacts, len 1..1) **required** — Updated list of contact information for
+//! * `Contacts` (Contacts, len 0..1) — Updated list of contact information for
 //!   portal administrators and technical contacts.
 //! * `EinvoiceDeliveryEnabled` (Boolean) **required** — Updated flag indicating whether
 //!   e-invoice delivery is enabled for this procurement portal preference.
@@ -278,7 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &mut parts,
                 input.marketplace_punch_out_preference.as_ref(),
             );
-            crate::state::push_contacts_digest(&mut parts, &input.contacts);
+            crate::state::push_contacts_digest(&mut parts, input.contacts.as_deref());
             crate::state::idempotent_request_digest(&parts)
         };
 
@@ -376,7 +376,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The members this operation marks required are stated by every request, so
             // each one replaces what was stored.
-            preference.contacts = Some(input.contacts);
             preference.einvoice_delivery_enabled = input.einvoice_delivery_enabled;
             preference.purchase_order_retrieval_enabled = input.purchase_order_retrieval_enabled;
             preference.marketplace_punch_out_enabled = Some(marketplace_punch_out.enabled);
@@ -387,6 +386,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // An optional member the request states replaces that part of the
             // configuration; one it omits leaves it as it was.
+            if let Some(contacts) = input.contacts {
+                preference.contacts = Some(contacts);
+            }
             if let Some(selector) = input.selector {
                 preference.selector = Some(selector);
             }

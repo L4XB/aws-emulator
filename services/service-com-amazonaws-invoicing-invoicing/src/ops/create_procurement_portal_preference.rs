@@ -70,7 +70,7 @@
 //! * `ClientToken` (BasicStringWithoutSpace, len 0..1024, pattern ^\S+$, @idempotencyToken) —
 //!   A unique, case-sensitive identifier that you provide to ensure idempotency of the
 //!   request.
-//! * `Contacts` (Contacts, len 1..1) **required** — List of contact information for portal
+//! * `Contacts` (Contacts, len 0..1) — List of contact information for portal
 //!   administrators and technical contacts responsible for the e-invoice integration.
 //! * `EinvoiceDeliveryEmail` (EmailString, len 1..1024, pattern
 //!   ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$, @sensitive) — The production email
@@ -87,7 +87,7 @@
 //! * `ProcurementPortalInstanceEndpoint` (BasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The endpoint URL where e-invoices will be delivered to the procurement portal.
 //!   Must be a valid HTTPS URL.
-//! * `ProcurementPortalName` (ProcurementPortalName, one of: COUPA | JAGGAER |
+//! * `ProcurementPortalName` (ProcurementPortalName, one of: COUPA | CUSTOM | JAGGAER |
 //!   SAP_BUSINESS_NETWORK | ZIP) **required** — The name of the procurement portal.
 //! * `ProcurementPortalSharedSecret` (SensitiveBasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The shared secret or authentication credential used to establish secure
@@ -209,7 +209,7 @@ impl<Eng> CreateProcurementPortalPreference<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateProcurementPortalPreference<Eng>
 {
-    type Input = crate::service::types_local::BoundaryCreateProcurementPortalPreferenceInput;
+    type Input = crate::ops::types::BoundaryCreateProcurementPortalPreferenceInput;
     type Output = CreateProcurementPortalPreferenceOutput;
     type Error = CreateProcurementPortalPreferenceError;
 
@@ -217,9 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// This request as the boundary reads it: the modelled shape with the whole
     /// `ProcurementPortalName` value set on its portal member, which the model SNAPSHOT
     /// declares narrower than the service serves. See
-    /// `crate::service::types_local::procurement_portal_value_set`.
+    /// `crate::ops::types::procurement_portal_value_set`.
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        crate::service::types_local::BOUNDARY_CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA;
+        crate::ops::types::BOUNDARY_CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROCUREMENT_PORTAL_PREFERENCE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -309,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &mut parts,
                 marketplace_punch_out.preference.as_ref(),
             );
-            crate::state::push_contacts_digest(&mut parts, &input.contacts);
+            crate::state::push_contacts_digest(&mut parts, input.contacts.as_deref());
             crate::state::push_resource_tags_digest(&mut parts, input.resource_tags.as_deref());
             crate::state::idempotent_request_digest(&parts)
         };
@@ -432,7 +432,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // create that leaves Marketplace PunchOut disabled stores no configuration for
             // it.
             marketplace_punch_out_preference: marketplace_punch_out.preference,
-            contacts: Some(input.contacts),
+            // `Contacts` is an optional member of this request
+            // (`smithy_query(query="operation",
+            // operation="CreateProcurementPortalPreference")`), so the preference reports
+            // the list the request stated and nothing when it stated none.
+            contacts: input.contacts,
             // The verification state of each plane is what
             // `crate::state::apply_plane_verification_statuses` applies below, from the
             // configuration this create states — the same rule the configuration update

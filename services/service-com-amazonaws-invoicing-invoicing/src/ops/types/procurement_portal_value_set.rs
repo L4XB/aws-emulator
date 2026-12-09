@@ -19,8 +19,8 @@
 //! under `types/` that carries `@generated` is rewritten from the snapshot by a model
 //! update, which takes the overlay declaration back off; this module is hand-written, so
 //! an update neither overwrites nor deletes it. Its `mod` line lives in
-//! `src/ops/types_local/mod.rs` for the same reason — `types/mod.rs` carries
-//! `@generated`.
+//! `src/ops/types_local/mod.rs`, which is the module the generated `types/mod.rs` loads
+//! the crate's hand-written types from.
 //!
 //! The request converts into the modelled input every other layer of this crate speaks
 //! ([`BoundaryCreateProcurementPortalPreferenceInput::into_modelled`]), so the handler
@@ -30,8 +30,8 @@
 // The shapes this request's members target are the MODELLED ones, rendered from the
 // snapshot beside the other generated types, so they read and write exactly the types
 // every other shape of this crate does. Reached by their absolute path rather than
-// through `super`, because this module is declared from `crate::service::types_local` —
-// the module a model update does not rewrite — rather than from the generated
+// through `super`, because this module is loaded through `src/ops/types_local/mod.rs` —
+// the module a model update does not rewrite — rather than as a child of the generated
 // `types/mod.rs`.
 use crate::ops::types::*;
 
@@ -60,7 +60,7 @@ pub struct BoundaryCreateProcurementPortalPreferenceInput {
     pub purchase_order_retrieval_enabled: bool,
     pub marketplace_punch_out_enabled: Option<bool>,
     pub marketplace_punch_out_preference: Option<MarketplacePunchOutPreference>,
-    pub contacts: Vec<Contact>,
+    pub contacts: Option<Vec<Contact>>,
     pub resource_tags: Option<Vec<ResourceTag>>,
     pub client_token: Option<String>,
 }

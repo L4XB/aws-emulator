@@ -19,6 +19,7 @@ pub mod create_invoice_unit_types;
 pub mod create_procurement_portal_preference_types;
 pub mod delete_invoice_unit_types;
 pub mod delete_procurement_portal_preference_types;
+pub mod get_einvoice_document_types;
 pub mod get_invoice_pdf_types;
 pub mod get_invoice_unit_types;
 pub mod get_procurement_portal_preference_types;
@@ -47,6 +48,8 @@ pub use create_procurement_portal_preference_types::*;
 pub use delete_invoice_unit_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_procurement_portal_preference_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_einvoice_document_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_invoice_pdf_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -82,3 +85,10 @@ pub use update_procurement_portal_preference_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use verify_procurement_portal_validation_types::*;
 
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. Re-exported here like every generated module.
+#[path = "../types_local/mod.rs"]
+mod local;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use local::*;

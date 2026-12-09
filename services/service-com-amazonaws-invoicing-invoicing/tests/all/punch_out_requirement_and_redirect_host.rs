@@ -157,9 +157,11 @@ const REQUIREMENT_REDIRECT_URL: &str = "https://portal.example.com/approve";
 /// whenever the flag is true.
 #[tokio::test]
 async fn an_enabled_punch_out_needs_the_configuration_its_own_member_requires() {
-    let (router, _engine) = emulator_with_engine();
-
     for (index, row) in requirement_rows().iter().enumerate() {
+        // One emulator per row: each row creates two preferences of its own and the table
+        // spans every portal the model declares, so one shared account would run into its
+        // preference quota rather than into the rule under test.
+        let (router, _engine) = emulator_with_engine();
         let case = &row.case;
 
         // The preference the UPDATE acts on: one identity per row, so a conflicting create

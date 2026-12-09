@@ -76,14 +76,6 @@ pub(crate) mod error_body_members;
 pub(crate) mod invoice_document;
 pub(crate) mod validation;
 
-/// The type modules this crate writes by hand rather than rendering from the model.
-///
-/// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update
-/// rewrites it with only the modules the generator rendered, dropping a hand-written
-/// module's `mod` line. See `src/ops/types_local/mod.rs`.
-#[path = "ops/types_local/mod.rs"]
-pub mod types_local;
-
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, Refusal, Refused,
     ServerHttpProtocol, Service, Violation,
@@ -225,7 +217,7 @@ impl<Eng: Send + Sync + 'static> FrontDoor<Eng> {
     /// every operation this service's model binds. Each entry names the
     /// operation through its own `Operation` impl, so the routing key and the input schema
     /// come from the model.
-    fn operations() -> [ServedOperation; 21] {
+    fn operations() -> [ServedOperation; 22] {
         use crate::ops;
         [
             // The invoice-unit plane.
@@ -236,6 +228,7 @@ impl<Eng: Send + Sync + 'static> FrontDoor<Eng> {
             Self::served::<ops::delete_invoice_unit::DeleteInvoiceUnit<Eng>>(INVOICE_PLANE),
             Self::served::<ops::list_invoice_summaries::ListInvoiceSummaries<Eng>>(INVOICE_PLANE),
             Self::served::<ops::get_invoice_pdf::GetInvoicePDF<Eng>>(INVOICE_PLANE),
+            Self::served::<ops::get_einvoice_document::GetEinvoiceDocument<Eng>>(INVOICE_PLANE),
             // The invoice-profile plane.
             Self::served::<ops::batch_get_invoice_profile::BatchGetInvoiceProfile<Eng>>(
                 INVOICE_PLANE,

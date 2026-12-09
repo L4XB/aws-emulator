@@ -43,6 +43,9 @@ rand = "0.9"
 # `GetInvoicePDF` URL leads to is produced by a PDF writer rather than hand-assembled
 # bytes.
 pdf-writer = "0.13"
+# Writes the UBL 2.1 and cXML 1.2 e-invoice documents `GetEinvoiceDocument` returns, so
+# the XML comes from a maintained writer rather than from text assembled here.
+quick-xml = "0.41"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

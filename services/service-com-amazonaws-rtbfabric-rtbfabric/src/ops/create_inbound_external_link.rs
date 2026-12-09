@@ -311,9 +311,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             connectivity_type: crate::state::CONNECTIVITY_TYPE_EXTERNAL_INBOUND.to_string(),
             attributes: input.attributes,
             log_settings: input.log_settings,
-            // No module flow is configured until UpdateLinkModuleFlow runs.
-            flow_modules: Vec::new(),
-            pending_flow_modules: Vec::new(),
+            // No module flow is configured until UpdateLinkModuleFlow runs, and
+            // none is awaiting the link either.
+            module_flow: crate::state::ModuleFlow::default(),
             // No flow configuration is in service on a fresh link either, and
             // nothing is awaiting it: `PutLinkFlows` is what puts one there.
             flows: crate::state::Flows::default(),

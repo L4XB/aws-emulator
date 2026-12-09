@@ -4,16 +4,19 @@
 //!
 //! Configures the module flow a link runs: the modules the call states are the
 //! whole flow, replacing whatever flow the link had taken before, in the order
-//! stated. A flow reaches service exactly when the link carrying it does, so the
-//! stated modules are held as the link's PENDING flow and become the flow in
-//! service at the instant the clock makes the link's way to `ACTIVE` due — a
-//! link that is up is answered `PENDING_UPDATE` and the clock owes it `ACTIVE`
-//! again, and a link still moving through its own lifecycle keeps the status
-//! that lifecycle owes it and takes the flow into service when it comes up. A
-//! flow of no modules is a change of its own: it clears the flow in service. A
-//! retry under the same `clientToken` is answered from the record rather than
-//! applied again, and that token restating different modules is refused. A link
-//! in a status nothing moves it out of cannot be configured ->
+//! stated. The link is addressed through the gateway it is on, which is how every
+//! kind of link this service holds is addressed — a link between two gateways and
+//! a link with one end outside the fabric, of either direction — so each of them
+//! takes a module flow the same way. A flow reaches service exactly when the link
+//! carrying it does, so the stated modules are held as the link's PENDING flow
+//! and become the flow in service at the instant the clock makes the link's way
+//! to `ACTIVE` due — a link that is up is answered `PENDING_UPDATE` and the clock
+//! owes it `ACTIVE` again, and a link still moving through its own lifecycle
+//! keeps the status that lifecycle owes it and takes the flow into service when
+//! it comes up. A flow of no modules is a change of its own: it clears the flow
+//! in service. A retry under the same `clientToken` is answered from the record
+//! rather than applied again, and that token restating different modules is
+//! refused. A link in a status nothing moves it out of cannot be configured ->
 //! `ConflictException` (409), a flow past the modules one link holds ->
 //! `ServiceQuotaExceededException` (402), and an id that names no link on the
 //! addressed gateway -> `ResourceNotFoundException` (404).
@@ -216,8 +219,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::UpdateRetry::Replay(update_id) => {
                 // The same flow under the same token: report the record that
                 // change left, and the update it started, rather than applying it
-                // a second time.
-                let Some(link) = store.find_link(&input.gateway_id, &input.link_id) else {
+                // a second time. The status is read through the one resolution
+                // every link of this store is addressed by, so a retry on a link
+                // with one end outside the fabric is answered exactly as one on a
+                // link between two gateways is.
+                let Some(status) = store.link_status(&input.gateway_id, &input.link_id) else {
                     return Err(UpdateLinkModuleFlowErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
                             message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
@@ -227,74 +233,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
                 return Ok(UpdateLinkModuleFlowOutput {
                     gateway_id: input.gateway_id.clone(),
-                    link_id: link.link_id.clone(),
-                    status: link.status.clone(),
+                    link_id: input.link_id.clone(),
+                    status,
                     update_id,
                 });
             }
             crate::state::UpdateRetry::Fresh => {}
         }
 
-        let Some(link) = store.find_link_mut(&input.gateway_id, &input.link_id) else {
-            return Err(UpdateLinkModuleFlowErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    // Fixed text: this service's not-found names no id, so the
-                    // refusal says the same thing whichever link was addressed.
-                    message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        };
-
-        if link.terminal() {
-            // Nothing moves a link out of these statuses, so it has no flow left
-            // to configure.
-            return Err(UpdateLinkModuleFlowErrorModeled::ConflictException(
-                ConflictException {
-                    message: link.status_conflict_message(&input.gateway_id, "configured"),
-                },
-            )
-            .into());
-        }
-
-        // The store's own bound on one link's flow, checked BEFORE the flow is
-        // stored, and after the token, so a retry of this call replays its own
-        // change rather than being measured again.
-        if input.modules.len() > crate::state::FLOW_MODULES_PER_LINK_QUOTA {
-            return Err(
-                UpdateLinkModuleFlowErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: format!(
-                            "this emulator holds a limit of {} modules in a link's module flow",
-                            crate::state::FLOW_MODULES_PER_LINK_QUOTA
-                        ),
+        // The change, applied to whichever kind of link the addressed gateway
+        // holds under this id, since a link is addressed through the gateway it is
+        // on. This is the ONE resolution of the link, so the refusals below are
+        // the store's own answers about the record it resolved, in the order it
+        // measures them. Nothing is written unless the change is accepted.
+        let accepted = match store.accept_link_module_flow(
+            &input.gateway_id,
+            &input.link_id,
+            input.modules,
+            now,
+        ) {
+            Ok(accepted) => accepted,
+            Err(crate::state::ModuleFlowRefused::NotFound) => {
+                return Err(UpdateLinkModuleFlowErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // Fixed text: this service's not-found names no id, so the
+                        // refusal says the same thing whichever link was addressed.
+                        message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
                     },
                 )
-                .into(),
-            );
-        }
-
-        // `modules` is required and states the whole flow, so what it carries
-        // replaces whatever flow the link had taken — an empty list included,
-        // which is the flow of no modules. The flow is held as the one awaiting
-        // the link and put in service when the link is, so a reader sees the flow
-        // actually running beside the one coming.
-        link.pending_module_flow = Some(input.modules);
-        link.updated_at = now;
-        // A change to the link has been accepted, so the concurrency precondition
-        // a caller read before this call goes stale.
-        link.accept_change();
-        if link.is_up() {
-            // The link is carrying traffic, so the flow is being changed under
-            // live traffic: this call reports the update as pending, and the clock
-            // owes the link its way back up with the new flow in service.
-            link.status = crate::state::LINK_STATUS_PENDING_UPDATE.to_string();
-            link.settles_at = Some(now + crate::state::PROVISIONING_DELAY);
-        }
-        // A link that is not up yet keeps the status its own lifecycle owes it;
-        // the flow it has just taken comes into service with the link.
-        let link_id = link.link_id.clone();
-        let status = link.status.clone();
+                .into())
+            }
+            // Nothing moves a link out of these statuses, so it has no flow left
+            // to configure.
+            Err(crate::state::ModuleFlowRefused::Status(message)) => {
+                return Err(UpdateLinkModuleFlowErrorModeled::ConflictException(
+                    ConflictException { message },
+                )
+                .into())
+            }
+            // The flow states more modules than one link holds, in the same words
+            // the sibling flow-configuration write refuses it with.
+            Err(crate::state::ModuleFlowRefused::Quota(bound)) => {
+                return Err(
+                    UpdateLinkModuleFlowErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: format!(
+                                "this emulator holds a limit of {bound} modules in a link's \
+                                 module flow"
+                            ),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        };
 
         // The change is recorded in the gateway's ledger, which is what mints the
         // update id this call answers with and what a retry under the same token
@@ -305,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.gateway_id,
             crate::state::UPDATE_TYPE_LINK_FLOW,
             crate::state::Change {
-                link_id: Some(link_id.clone()),
+                link_id: Some(accepted.link_id.clone()),
                 token: Some(key),
                 fingerprint: Some(fingerprint),
                 ..crate::state::Change::default()
@@ -316,8 +308,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(UpdateLinkModuleFlowOutput {
             gateway_id: input.gateway_id.clone(),
-            link_id,
-            status,
+            link_id: accepted.link_id,
+            status: accepted.status,
             update_id,
         })
     }

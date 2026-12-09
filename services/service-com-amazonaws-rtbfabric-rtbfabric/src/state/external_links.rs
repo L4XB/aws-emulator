@@ -21,9 +21,9 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use crate::ops::types::{LinkAttributes, LinkLogSettings, ModuleConfiguration};
+use crate::ops::types::{LinkAttributes, LinkLogSettings};
 
-use super::Flows;
+use super::{Flows, ModuleFlow};
 
 /// `ConnectivityType` member: the traffic leaves the fabric for a public endpoint,
 /// which is what an OUTBOUND external link carries
@@ -79,12 +79,13 @@ pub fn inbound_external_link_domain_name(
 /// configuration the link has taken commits as the link reaches service, exactly
 /// as it does on a link between two gateways
 /// ([`Link::settle`](super::Link::settle)): a link serves its prior flows until
-/// the change commits.
+/// the change commits, and runs its prior module flow until that change does.
 fn settle_pending_creation(
     status: &mut String,
     settles_at: &mut Option<SystemTime>,
     updated_at: &mut SystemTime,
     flows: &mut Flows,
+    module_flow: &mut ModuleFlow,
     now: SystemTime,
 ) {
     if let Some(due) = settles_at.filter(|due| *due <= now) {
@@ -96,6 +97,7 @@ fn settle_pending_creation(
         }
         if super::link_status_is_up(status) {
             flows.commit();
+            module_flow.commit();
         }
         *settles_at = None;
     }
@@ -124,8 +126,10 @@ pub struct InboundExternalLink {
     pub connectivity_type: String,
     pub attributes: Option<LinkAttributes>,
     pub log_settings: LinkLogSettings,
-    pub flow_modules: Vec<ModuleConfiguration>,
-    pub pending_flow_modules: Vec<ModuleConfiguration>,
+    /// The module flow this link runs, and the one it has taken and not yet put
+    /// in service — held exactly as a link between two gateways holds them
+    /// ([`ModuleFlow`]).
+    pub module_flow: ModuleFlow,
     /// The flows this link runs, and the one it has taken and not yet put in
     /// service.
     pub flows: Flows,
@@ -145,6 +149,7 @@ impl InboundExternalLink {
             &mut self.settles_at,
             &mut self.updated_at,
             &mut self.flows,
+            &mut self.module_flow,
             now,
         );
     }
@@ -184,8 +189,10 @@ pub struct OutboundExternalLink {
     pub connectivity_type: String,
     pub attributes: Option<LinkAttributes>,
     pub log_settings: LinkLogSettings,
-    pub flow_modules: Vec<ModuleConfiguration>,
-    pub pending_flow_modules: Vec<ModuleConfiguration>,
+    /// The module flow this link runs, and the one it has taken and not yet put
+    /// in service — held exactly as a link between two gateways holds them
+    /// ([`ModuleFlow`]).
+    pub module_flow: ModuleFlow,
     /// The flows this link runs, and the one it has taken and not yet put in
     /// service.
     pub flows: Flows,
@@ -205,6 +212,7 @@ impl OutboundExternalLink {
             &mut self.settles_at,
             &mut self.updated_at,
             &mut self.flows,
+            &mut self.module_flow,
             now,
         );
     }

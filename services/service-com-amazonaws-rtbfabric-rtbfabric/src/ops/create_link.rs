@@ -278,8 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             timeout_in_millis: input.timeout_in_millis,
             // No module flow is configured until UpdateLinkModuleFlow runs, and
             // none is awaiting the link either.
-            flow_modules: Vec::new(),
-            pending_module_flow: None,
+            module_flow: crate::state::ModuleFlow::default(),
             // No flow configuration is in service on a fresh link either, and
             // nothing is awaiting it: `PutLinkFlows` is what puts one there.
             flows: crate::state::Flows::default(),
@@ -299,8 +298,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: crate::state::timestamp(link.created_at),
             updated_at: crate::state::timestamp(link.updated_at),
             direction: Some(link.direction.clone()),
-            flow_modules: Some(link.flow_modules.clone()),
-            pending_flow_modules: Some(link.pending_flow_modules()),
+            flow_modules: Some(link.module_flow.flow_modules()),
+            pending_flow_modules: Some(link.module_flow.pending_flow_modules()),
             attributes: link.attributes.clone(),
             log_settings: Some(link.log_settings.clone()),
             connectivity_type: Some(link.connectivity_type.clone()),

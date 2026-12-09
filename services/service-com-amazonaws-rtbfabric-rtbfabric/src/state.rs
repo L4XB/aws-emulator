@@ -16,6 +16,9 @@ use std::time::{Duration, SystemTime};
 /// The `@idempotencyToken`s a stored resource's accepted changes were presented
 /// under, which is what a retried update is answered from.
 mod accepted_updates;
+/// The one resolution of a link through the gateway it is on, and the rules every
+/// change to a link follows.
+mod addressed_link;
 /// The `/responder-gateway/{gatewayId}/certificate` surface's record.
 mod certificates;
 /// The two external-link surfaces' records: the outbound links a requester gateway
@@ -32,6 +35,9 @@ mod link_flows;
 /// The concurrency precondition a link read hands out and a conditional write
 /// presents back.
 mod lock_tokens;
+/// The module flow a link runs, and the one application of a change to it,
+/// whichever kind of link it is addressed to.
+mod module_flow;
 /// The catalog of modules a flow can attach, which the four module reads answer
 /// from.
 mod modules;
@@ -69,6 +75,7 @@ pub use idempotent_creates::{
 };
 pub use link_flows::{FlowsAccepted, FlowsRefused};
 pub use lock_tokens::lock_token;
+pub use module_flow::{ModuleFlow, ModuleFlowAccepted, ModuleFlowRefused};
 pub use modules::{
     find_available_module, listed_modules, AvailableModule, AvailableModuleVersion,
     MODULE_VERSION_STATUS_ACTIVE, MODULE_VERSION_STATUS_DEPRECATED, SUBSCRIPTION_STATUS_ACTIVE,
@@ -99,7 +106,7 @@ pub use tagging::{
 
 use crate::ops::types::{
     LinkAttributes, LinkLogSettings, ListenerConfig, ManagedEndpointConfiguration,
-    ModuleConfiguration, TrustStoreConfiguration,
+    TrustStoreConfiguration,
 };
 
 /// How long after the creating call a resource this service reports in a
@@ -433,17 +440,11 @@ pub struct Link {
     pub log_settings: LinkLogSettings,
     pub http_responder_allowed: Option<bool>,
     pub timeout_in_millis: Option<i64>,
-    /// The module flow in service on this link: what the flow this link runs
-    /// holds, in the order the call that configured it stated the modules.
-    pub flow_modules: Vec<ModuleConfiguration>,
-    /// The module flow this link has taken and not yet put in service, `None`
-    /// when no flow is awaiting it. It becomes [`flow_modules`](Self::flow_modules)
-    /// at the instant the clock makes the link's way to `ACTIVE` due, so a flow
-    /// reaches service exactly when the link carrying it does — which is why the
-    /// change is held here rather than written straight over the flow in
-    /// service. `Some(Vec::new())` is a flow of no modules, a change of its own:
-    /// it is what clears the flow in service.
-    pub pending_module_flow: Option<Vec<ModuleConfiguration>>,
+    /// The module flow in service on this link, and the one it has taken and not
+    /// yet put in service — held exactly as a link with one end outside the
+    /// fabric holds them ([`ModuleFlow`]), since a flow reaches service exactly
+    /// when the link carrying it does, whichever kind of link that is.
+    pub module_flow: ModuleFlow,
     /// The flows this link runs, and the configuration it has taken and not yet
     /// put in service — held exactly as a link with one end outside the fabric
     /// holds them ([`Flows`]).
@@ -491,9 +492,7 @@ impl Link {
                 if next == LINK_STATUS_ACTIVE {
                     // The link is in service now, so the module flow awaiting it
                     // is the flow it runs, and nothing is awaiting it any more.
-                    if let Some(taken) = self.pending_module_flow.take() {
-                        self.flow_modules = taken;
-                    }
+                    self.module_flow.commit();
                     // The flow configuration awaiting the link commits with it,
                     // at the same instant and for the same reason.
                     self.flows.commit();
@@ -501,13 +500,6 @@ impl Link {
             }
             self.settles_at = None;
         }
-    }
-
-    /// The module flow this link has taken and not yet put in service, as a
-    /// reader reports it: the modules awaiting the link, and no module at all
-    /// when nothing is awaiting it.
-    pub fn pending_flow_modules(&self) -> Vec<ModuleConfiguration> {
-        self.pending_module_flow.clone().unwrap_or_default()
     }
 
     /// This link's concurrency precondition, as every read of it hands the token

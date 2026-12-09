@@ -70,6 +70,14 @@ fn names(modules: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The module names a stored `ModuleConfigurationList` holds, in the order the
+/// record holds them.
+fn stored_names(
+    modules: &[service_com_amazonaws_rtbfabric_rtbfabric::ops::types::ModuleConfiguration],
+) -> Vec<String> {
+    modules.iter().map(|module| module.name.clone()).collect()
+}
+
 /// The one emulated service, behind the same `MultiServiceRouter` the production
 /// router assembles, so these calls take the real deserialize -> validate ->
 /// handle -> serialize path.
@@ -221,20 +229,67 @@ impl Fabric {
         body
     }
 
-    /// Read the link through `GetLink` until it reports `expected`, and answer
+    /// A requester gateway and a responder gateway that takes links from outside
+    /// the fabric — the `EXTERNAL` type the inbound-external-link surface
+    /// requires — both over the wire, as `(the requester's id, the responder's
+    /// id)`.
+    async fn external_gateway_pair(&self, token: &str) -> (String, String) {
+        let (status, requester) = self
+            .send(
+                "POST",
+                "/requester-gateway",
+                Some(json!({
+                    "vpcId": "vpc-0123456789abcdef0",
+                    "subnetIds": ["subnet-0123456789abcdef0"],
+                    "securityGroupIds": ["sg-0123456789abcdef0"],
+                    "clientToken": format!("{token}-requester"),
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "CreateRequesterGateway: {status} {requester:?}");
+        let (status, responder) = self
+            .send(
+                "POST",
+                "/responder-gateway",
+                Some(json!({
+                    "vpcId": "vpc-0123456789abcdef0",
+                    "subnetIds": ["subnet-0123456789abcdef0"],
+                    "securityGroupIds": ["sg-0123456789abcdef0"],
+                    "port": 443,
+                    "protocol": "HTTPS",
+                    "domainName": "responder.example.com",
+                    "gatewayType": "EXTERNAL",
+                    "clientToken": format!("{token}-responder"),
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "CreateResponderGateway: {status} {responder:?}");
+        (text(&requester, "gatewayId"), text(&responder, "gatewayId"))
+    }
+
+    /// Read a link through its own reader, asserting the read itself answered.
+    async fn read(&self, case: &str, path: &str) -> Value {
+        let (status, body) = self.send("GET", path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a read of {path:?} to answer 200, got {status} {body:?}"
+        );
+        body
+    }
+
+    /// Read a link through its own reader until it reports `expected`, and answer
     /// with that reading.
     ///
     /// A settled status is owed by the clock, so the test waits for the
     /// CONDITION rather than for a span: it looks again until the status holds,
     /// giving up only once [`POLL_DEADLINE`] has passed.
-    async fn poll_link_status(&self, gateway_id: &str, link_id: &str, expected: &str) -> Value {
-        let path = format!("/gateway/{gateway_id}/link/{link_id}");
+    async fn poll_status(&self, path: &str, expected: &str) -> Value {
         let deadline = Instant::now() + POLL_DEADLINE;
         loop {
-            let (status, body) = self.send("GET", &path, None).await;
+            let (status, body) = self.send("GET", path, None).await;
             assert_eq!(
                 status, 200,
-                "expected GetLink on {path:?} to answer 200, got {status} {body:?}"
+                "expected a read of {path:?} to answer 200, got {status} {body:?}"
             );
             if text(&body, "status") == expected {
                 return body;
@@ -246,6 +301,50 @@ impl Fabric {
             );
             tokio::time::sleep(POLL_INTERVAL).await;
         }
+    }
+
+    /// Read the link through `GetLink` until it reports `expected`, and answer
+    /// with that reading.
+    async fn poll_link_status(&self, gateway_id: &str, link_id: &str, expected: &str) -> Value {
+        self.poll_status(&format!("/gateway/{gateway_id}/link/{link_id}"), expected)
+            .await
+    }
+
+    /// The module flow the store holds for the link `link_id`, whichever kind of
+    /// link holds it, as `(the module names of the flow in service, the module
+    /// names of the flow awaiting the link)`.
+    ///
+    /// Read straight out of the store rather than over the wire: nothing but a
+    /// call moves a record on, so what the store holds the instant after a call
+    /// is exactly what that call left, whatever the host's speed.
+    fn stored_module_flow(&self, link_id: &str) -> (Vec<String>, Option<Vec<String>>) {
+        let state = self.engine.state::<ComAmazonawsRtbfabricRtbfabricState>();
+        let store = state.lock();
+        let flow = store
+            .links
+            .values()
+            .filter(|link| link.link_id == link_id)
+            .map(|link| &link.module_flow)
+            .chain(
+                store
+                    .inbound_external_links
+                    .values()
+                    .filter(|link| link.link_id == link_id)
+                    .map(|link| &link.module_flow),
+            )
+            .chain(
+                store
+                    .outbound_external_links
+                    .values()
+                    .filter(|link| link.link_id == link_id)
+                    .map(|link| &link.module_flow),
+            )
+            .next()
+            .expect("the store holds the link");
+        (
+            stored_names(&flow.flow_modules()),
+            flow.pending().map(stored_names),
+        )
     }
 
     /// Call `UpdateLinkModuleFlow` over the wire.
@@ -266,10 +365,6 @@ impl Fabric {
 
     /// The stored record of the one link, as `(its status, the module names of
     /// the flow in service, the module names of the flow awaiting it)`.
-    ///
-    /// Read straight out of the store rather than over the wire: nothing but a
-    /// call moves a record on, so what the store holds the instant after a call
-    /// is exactly what that call left, whatever the host's speed.
     fn stored_flow(&self) -> (String, Vec<String>, Option<Vec<String>>) {
         let state = self.engine.state::<ComAmazonawsRtbfabricRtbfabricState>();
         let store = state.lock();
@@ -282,8 +377,8 @@ impl Fabric {
         };
         (
             link.status.clone(),
-            stated(&link.flow_modules),
-            link.pending_module_flow.as_deref().map(stated),
+            stated(&link.module_flow.flow_modules()),
+            link.module_flow.pending().map(stated),
         )
     }
 
@@ -844,6 +939,280 @@ async fn a_flow_is_taken_up_to_the_bound_on_one_links_modules_and_refused_past_i
             held["pendingFlowModules"], modules,
             "case {case:?}: expected the whole flow to be stored, got {:?}",
             held["pendingFlowModules"]
+        );
+    }
+}
+
+/// Every kind of link this service holds takes a module flow the same way, since
+/// a link is addressed through the gateway it is on — and each kind's own reader
+/// reports the flow it runs and the flow awaiting it.
+#[tokio::test]
+async fn every_kind_of_link_takes_a_module_flow() {
+    let fabric = Fabric::new();
+    let (requester_id, responder_id) = fabric.external_gateway_pair("flow-kinds").await;
+
+    // A link between two gateways, brought up by the peer answering the request.
+    let (status, link) = fabric
+        .send(
+            "POST",
+            &format!("/gateway/{requester_id}/create-link"),
+            Some(json!({ "peerGatewayId": responder_id, "logSettings": log_settings() })),
+        )
+        .await;
+    assert_eq!(status, 200, "CreateLink: {status} {link:?}");
+    let between_id = text(&link, "linkId");
+    let (status, accepted) = fabric
+        .send(
+            "POST",
+            &format!("/gateway/{responder_id}/link/{between_id}/accept"),
+            Some(json!({ "logSettings": log_settings() })),
+        )
+        .await;
+    assert_eq!(status, 200, "AcceptLink: {status} {accepted:?}");
+
+    // A link with one end outside the fabric, in each direction. Nothing accepts
+    // or rejects either, so the clock alone brings them up.
+    let (status, inbound) = fabric
+        .send(
+            "POST",
+            &format!("/responder-gateway/{responder_id}/inbound-external-link"),
+            Some(json!({ "logSettings": log_settings(), "clientToken": "flow-kinds-inbound" })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateInboundExternalLink: {status} {inbound:?}"
+    );
+    let inbound_id = text(&inbound, "linkId");
+    let (status, outbound) = fabric
+        .send(
+            "POST",
+            &format!("/requester-gateway/{requester_id}/outbound-external-link"),
+            Some(json!({
+                "publicEndpoint": "https://exchange.example.com",
+                "logSettings": log_settings(),
+                "clientToken": "flow-kinds-outbound",
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateOutboundExternalLink: {status} {outbound:?}"
+    );
+    let outbound_id = text(&outbound, "linkId");
+
+    // Each row is a kind of link: the gateway the call addresses it through, its
+    // id, the path its own reader answers on, and the flow the call states — the
+    // rows differ in how many modules the flow holds, which of a module's
+    // optional members it states and the order the modules are stated in.
+    let rows: Vec<(&str, &str, &str, String, Value)> = vec![
+        (
+            "a link between two gateways",
+            requester_id.as_str(),
+            between_id.as_str(),
+            format!("/gateway/{requester_id}/link/{between_id}"),
+            json!([{ "name": "Ingest" }]),
+        ),
+        (
+            "a link whose traffic arrives from outside the fabric",
+            responder_id.as_str(),
+            inbound_id.as_str(),
+            format!("/responder-gateway/{responder_id}/inbound-external-link/{inbound_id}"),
+            json!([
+                { "name": "Filter", "version": "2" },
+                {
+                    "name": "Rate Limiter",
+                    "dependsOn": ["Filter"],
+                    "moduleParameters": { "rateLimiter": { "tps": 1500.0 } },
+                },
+            ]),
+        ),
+        (
+            "a link whose traffic leaves the fabric",
+            requester_id.as_str(),
+            outbound_id.as_str(),
+            format!("/requester-gateway/{requester_id}/outbound-external-link/{outbound_id}"),
+            json!([
+                {
+                    "name": "No Bid",
+                    "moduleParameters": {
+                        "noBid": { "reason": "budget", "reasonCode": 3, "passThroughPercentage": 25.0 },
+                    },
+                },
+                { "name": "Ingest" },
+                { "name": "Filter", "dependsOn": ["Ingest"] },
+            ]),
+        ),
+    ];
+
+    for (case, gateway_id, link_id, read_path, modules) in rows {
+        // The link is up, so a change to its module flow is a change under live
+        // traffic, and nothing has configured a flow on it yet.
+        let up = fabric.poll_status(&read_path, LINK_STATUS_ACTIVE).await;
+        for member in ["flowModules", "pendingFlowModules"] {
+            assert_eq!(
+                up[member],
+                json!([]),
+                "case {case:?}: expected no {member} before the flow is configured, got {:?}",
+                up[member]
+            );
+        }
+
+        let (status, code, answered) = fabric
+            .configure_flow(gateway_id, link_id, &format!("{case}-flow"), &modules)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateLinkModuleFlow to answer 200, got {status} {code:?} {answered:?}"
+        );
+        assert_eq!(
+            text(&answered, "linkId"),
+            link_id,
+            "case {case:?}: expected the answer to name the link addressed, got {answered:?}"
+        );
+        assert_eq!(
+            text(&answered, "gatewayId"),
+            gateway_id,
+            "case {case:?}: expected the answer to name the gateway addressed, got {answered:?}"
+        );
+        assert_eq!(
+            text(&answered, "status"),
+            LINK_STATUS_PENDING_UPDATE,
+            "case {case:?}: expected the live link's update to be PENDING_UPDATE, got {:?}",
+            answered["status"]
+        );
+
+        // The flow has been taken and is not in service yet: the record holds it
+        // as the flow awaiting the link, and the flow in service is untouched.
+        let (in_service, awaiting) = fabric.stored_module_flow(link_id);
+        assert!(
+            in_service.is_empty(),
+            "case {case:?}: expected the flow in service to be untouched, got {in_service:?}"
+        );
+        assert_eq!(
+            awaiting.as_deref(),
+            Some(names(&modules).as_slice()),
+            "case {case:?}: expected the stated flow to await the link, got {awaiting:?}"
+        );
+
+        // The clock owes the link its way back up, and the flow reaches service
+        // with it: the link's own reader then reports the stated flow, in the
+        // stated order, with nothing awaiting the link any more.
+        let settled = fabric.poll_status(&read_path, LINK_STATUS_ACTIVE).await;
+        assert_eq!(
+            settled["flowModules"], modules,
+            "case {case:?}: expected {read_path:?} to report the stated flow in service, got {:?}",
+            settled["flowModules"]
+        );
+        assert_eq!(
+            settled["pendingFlowModules"],
+            json!([]),
+            "case {case:?}: expected nothing awaiting the link, got {:?}",
+            settled["pendingFlowModules"]
+        );
+
+        // The modules a later call states are the whole flow, so a flow of no
+        // modules clears the one in service — on every kind of link.
+        let (status, code, cleared) = fabric
+            .configure_flow(gateway_id, link_id, &format!("{case}-cleared"), &json!([]))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the empty flow to answer 200, got {status} {code:?} {cleared:?}"
+        );
+        let settled = fabric.poll_status(&read_path, LINK_STATUS_ACTIVE).await;
+        for member in ["flowModules", "pendingFlowModules"] {
+            assert_eq!(
+                settled[member],
+                json!([]),
+                "case {case:?}: expected the empty flow to clear {member}, got {:?}",
+                settled[member]
+            );
+        }
+    }
+}
+
+/// Every kind of link this service holds reports the flow it runs through the
+/// listing as well as through its own reader, so one link is not two readings of
+/// one record.
+#[tokio::test]
+async fn the_listing_reports_the_module_flow_of_every_kind_of_link() {
+    let fabric = Fabric::new();
+    let (requester_id, responder_id) = fabric.external_gateway_pair("listed-flow").await;
+    let (status, inbound) = fabric
+        .send(
+            "POST",
+            &format!("/responder-gateway/{responder_id}/inbound-external-link"),
+            Some(json!({ "logSettings": log_settings(), "clientToken": "listed-inbound" })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateInboundExternalLink: {status} {inbound:?}"
+    );
+    let inbound_id = text(&inbound, "linkId");
+    let (status, outbound) = fabric
+        .send(
+            "POST",
+            &format!("/requester-gateway/{requester_id}/outbound-external-link"),
+            Some(json!({
+                "publicEndpoint": "https://exchange.example.com",
+                "logSettings": log_settings(),
+                "clientToken": "listed-outbound",
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateOutboundExternalLink: {status} {outbound:?}"
+    );
+    let outbound_id = text(&outbound, "linkId");
+
+    let modules = json!([{ "name": "Ingest" }, { "name": "Filter", "dependsOn": ["Ingest"] }]);
+    for (case, gateway_id, link_id, read_path) in [
+        (
+            "a link whose traffic arrives from outside the fabric",
+            responder_id.as_str(),
+            inbound_id.as_str(),
+            format!("/responder-gateway/{responder_id}/inbound-external-link/{inbound_id}"),
+        ),
+        (
+            "a link whose traffic leaves the fabric",
+            requester_id.as_str(),
+            outbound_id.as_str(),
+            format!("/requester-gateway/{requester_id}/outbound-external-link/{outbound_id}"),
+        ),
+    ] {
+        fabric.poll_status(&read_path, LINK_STATUS_ACTIVE).await;
+        let (status, code, answered) = fabric
+            .configure_flow(gateway_id, link_id, &format!("{case}-listed"), &modules)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateLinkModuleFlow to answer 200, got {status} {code:?} {answered:?}"
+        );
+        fabric.poll_status(&read_path, LINK_STATUS_ACTIVE).await;
+
+        let listing = fabric
+            .read(case, &format!("/gateway/{gateway_id}/links/"))
+            .await;
+        let listed = listing["links"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|entry| text(entry, "linkId") == link_id)
+            .unwrap_or_else(|| panic!("case {case:?}: the listing reports the link, got {listing:?}"));
+        assert_eq!(
+            listed["flowModules"], modules,
+            "case {case:?}: expected the listing to report the flow in service, got {:?}",
+            listed["flowModules"]
+        );
+        assert_eq!(
+            listed["pendingFlowModules"],
+            json!([]),
+            "case {case:?}: expected the listing to report nothing awaiting the link, got {:?}",
+            listed["pendingFlowModules"]
         );
     }
 }

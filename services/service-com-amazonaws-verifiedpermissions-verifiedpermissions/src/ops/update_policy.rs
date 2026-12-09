@@ -352,35 +352,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If you specify a name that is already associated with another policy
         // in the policy store, you receive a ConflictException error" — another
-        // policy: a request repeating this policy's own name changes nothing, and
-        // one assigning no name ([`crate::state::assigned_name`]) collides with
-        // nothing.
-        if let Some(name) = crate::state::assigned_name(input.name.as_deref()) {
-            if let Some(clash) = store
-                .policies
-                .values()
-                .find(|p| p.name.as_deref() == Some(name) && p.policy_id != policy_id)
-            {
-                return Err(UpdatePolicyErrorModeled::ConflictException(crate::ops::conflict(
-                    [crate::ops::resource_conflict(
-                        &clash.policy_id,
-                        crate::state::RESOURCE_TYPE_POLICY,
-                    )],
-                ))
-                .into());
-            }
-        }
+        // policy: this policy is excluded from the comparison, as a request
+        // repeating its own name changes nothing. Decided in the one place every
+        // named-resource writer of this service decides it
+        // ([`crate::ops::name_already_taken`]), which this update lifts into its
+        // own modelled error.
+        crate::ops::name_already_taken(
+            store.policies.values(),
+            input.name.as_deref(),
+            Some(policy_id.as_str()),
+        )
+        .map_err(UpdatePolicyErrorModeled::ConflictException)?;
 
         // The store's Cedar-text budget, which a replacement can grow: the bytes
         // this policy already contributes come out and the replacement's go in,
         // so an update is held to the same bound `CreatePolicy` holds a create to
         // — the bound every later authorization request parses within.
         //
-        // Decided AFTER the name conflict above, as it is in every writer of this
-        // service that takes a unique name: the name a request asks for is
-        // already taken whatever room the store has left, so the caller is told
-        // the name is taken rather than being told the store is full and left to
-        // discover the collision after making room.
+        // Decided AFTER the name conflict above, which is the ordering stated
+        // once in [`crate::ops::name_already_taken`].
         if let Some((def, _)) = replacement.as_ref() {
             let without_this_policy = store
                 .cedar_bytes()

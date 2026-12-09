@@ -1014,6 +1014,99 @@ pub fn conflict(
     }
 }
 
+/// A record of this service that a `name` request member can ASSIGN a name to,
+/// as the unique-name rule reads it: the id a collision with the record reports,
+/// the name it currently holds, and the `ResourceType` its kind is reported as.
+///
+/// The impls below are the only per-record code there is: each one exposes the
+/// three parts that vary between the records a name is unique among and decides
+/// nothing, so the rule itself lives once, in [`name_already_taken`].
+pub trait UniquelyNamed {
+    /// The `ResourceType` a collision with this kind of record reports
+    /// ([`crate::ops::types::RESOURCE_TYPE_VALUES`]).
+    const RESOURCE_TYPE: &'static str;
+
+    /// The id a collision with this record reports, which is the identity this
+    /// service reports the record by everywhere else.
+    fn resource_id(&self) -> &str;
+
+    /// The name this record was assigned, or `None` when it holds none.
+    fn assigned_name(&self) -> Option<&str>;
+}
+
+impl UniquelyNamed for crate::state::Policy {
+    const RESOURCE_TYPE: &'static str = crate::state::RESOURCE_TYPE_POLICY;
+
+    fn resource_id(&self) -> &str {
+        &self.policy_id
+    }
+
+    fn assigned_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
+impl UniquelyNamed for crate::state::PolicyTemplate {
+    const RESOURCE_TYPE: &'static str = crate::state::RESOURCE_TYPE_POLICY_TEMPLATE;
+
+    fn resource_id(&self) -> &str {
+        &self.policy_template_id
+    }
+
+    fn assigned_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
+/// The unique-name DECISION every writer of this crate that takes a `name`
+/// member reaches: the name a request assigns is unique within its policy store
+/// among the records of that kind which were ASSIGNED a name, and a collision is
+/// the documented `ConflictException` naming the record that already holds it.
+///
+/// It is decided HERE once, and each writer lifts the outcome into its own
+/// modelled error enum — the same describe-once/lift-per-operation split
+/// [`token_replay`] makes for the idempotency replay — so whether an empty
+/// `name` collides, whether a record is excluded from its own comparison, and
+/// what the conflict reports cannot drift from one writer to the next.
+///
+/// `records` are the records the name must be unique among (one policy store's
+/// own map), `requested_name` the request's `name` member exactly as it arrived
+/// — read through [`crate::state::assigned_name`] here, so a member assigning no
+/// name collides with nothing — and `this_resource` the id of the record the
+/// request is UPDATING, which is excluded from the comparison because a request
+/// repeating a record's own name changes nothing; a create supplies `None`,
+/// having no record yet.
+///
+/// Callers decide this BEFORE the store's capacity: the name a request asks for
+/// is already taken whatever room the store has left, so the caller is told the
+/// name is taken rather than being told the store is full and left to discover
+/// the collision after making room.
+///
+/// The refusal is built through [`conflict`]/[`resource_conflict`], so it
+/// carries the exception's one fixed message and reports the collision in the
+/// required `resources` list. Deciding reads state and changes nothing a later
+/// caller sees.
+pub fn name_already_taken<'records, Record: UniquelyNamed + 'records>(
+    records: impl IntoIterator<Item = &'records Record>,
+    requested_name: Option<&str>,
+    this_resource: Option<&str>,
+) -> Result<(), self::types::ConflictException> {
+    let Some(name) = crate::state::assigned_name(requested_name) else {
+        return Ok(());
+    };
+    let clash = records.into_iter().find(|record| {
+        record.assigned_name() == Some(name)
+            && this_resource.is_none_or(|id| record.resource_id() != id)
+    });
+    match clash {
+        Some(clash) => Err(conflict([resource_conflict(
+            clash.resource_id(),
+            Record::RESOURCE_TYPE,
+        )])),
+        None => Ok(()),
+    }
+}
+
 /// What a create's `@idempotencyToken` branch decided, DESCRIBED for the
 /// operation that carried the token: the shape of the answer, with the modelled
 /// error enum left to the caller to name.

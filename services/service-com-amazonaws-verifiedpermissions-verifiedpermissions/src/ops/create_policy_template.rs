@@ -279,26 +279,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Specifies a name for the policy template that is unique among all
         // policy templates within the policy store. ... If you specify a name that
         // is already associated with another policy template in the policy store,
-        // you receive a ConflictException error." Checked BEFORE the quota, so a
-        // name that already exists is the documented conflict whether or not the
-        // store is also at its bound. A request that assigns no name — which an
-        // empty member does ([`crate::state::assigned_name`]) — collides with
-        // nothing.
-        if let Some(name) = crate::state::assigned_name(input.name.as_deref()) {
-            if let Some(clash) = store
-                .policy_templates
-                .values()
-                .find(|template| template.name.as_deref() == Some(name))
-            {
-                return Err(CreatePolicyTemplateErrorModeled::ConflictException(
-                    crate::ops::conflict([crate::ops::resource_conflict(
-                        &clash.policy_template_id,
-                        crate::state::RESOURCE_TYPE_POLICY_TEMPLATE,
-                    )]),
-                )
-                .into());
-            }
-        }
+        // you receive a ConflictException error." Decided — BEFORE the quota
+        // below — in the one place every named-resource writer of this service
+        // decides it ([`crate::ops::name_already_taken`]), which this create
+        // lifts into its own modelled error; a create excludes no record, having
+        // none yet.
+        crate::ops::name_already_taken(
+            store.policy_templates.values(),
+            input.name.as_deref(),
+            None,
+        )
+        .map_err(CreatePolicyTemplateErrorModeled::ConflictException)?;
 
         if store.policy_templates.len() >= crate::state::MAX_POLICY_TEMPLATES_PER_STORE
             || store.cedar_bytes() + input.statement.len()

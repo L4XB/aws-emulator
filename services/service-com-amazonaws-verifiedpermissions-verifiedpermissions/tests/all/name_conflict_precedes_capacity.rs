@@ -20,6 +20,11 @@
 //!
 //! Every assertion goes over the wire through the same router the emulator binary
 //! serves, reusing the harness in `tests/all/harness.rs`.
+//!
+//! The last test in this file pins the rest of that one decision over the same
+//! four writers: which name a request assigns (an empty member assigns none, so
+//! it collides with nothing), that a record is excluded from its own comparison,
+//! and that a collision reports the record holding the name.
 
 use std::sync::Arc;
 
@@ -33,7 +38,9 @@ use service::state::{
     RESOURCE_TYPE_POLICY, RESOURCE_TYPE_POLICY_TEMPLATE,
 };
 
-use crate::harness::{call, error_code, ok, router_with_engine, store_with_validation_off};
+use crate::harness::{
+    call, error_code, ok, router, router_with_engine, store_with_validation_off,
+};
 
 /// The scope every static policy this suite writes carries. The store validates
 /// nothing (`validationSettings.mode` `OFF`), so these entity types need no
@@ -602,6 +609,261 @@ async fn an_update_reports_the_taken_name_before_the_store_runs_out_of_room() {
             id_named(&router, *resource, &store_id, free).await,
             None,
             "case {case:?}: a refused update must assign no name"
+        );
+    }
+}
+
+/// The response member each writer reports its record's own id in.
+fn id_member(resource: Resource) -> &'static str {
+    match resource {
+        Resource::Policy => "policyId",
+        Resource::Template => "policyTemplateId",
+    }
+}
+
+/// What a row's `name` member asks the writer for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// The name ANOTHER record of the same kind in the store already holds.
+    Taken,
+    /// The record's OWN name, which only an update can repeat.
+    Own,
+    /// A name no record in the store holds.
+    Free,
+    /// The EMPTY member, which assigns no name at all.
+    Empty,
+}
+
+/// Drive one writer: the create for `resource` when `subject` is `None`, and the
+/// update of `subject` otherwise, carrying `name` exactly as the row spells it
+/// and the smallest statement this suite writes — so what a row varies is the
+/// name alone, in a store with room to spare.
+async fn write_named(
+    router: &MultiServiceRouter,
+    resource: Resource,
+    store_id: &str,
+    subject: Option<&str>,
+    name: &str,
+) -> (u16, Value) {
+    let statement = resource.smallest();
+    let (operation, request) = match (resource, subject) {
+        (Resource::Policy, None) => (
+            "CreatePolicy",
+            json!({
+                "policyStoreId": store_id,
+                "name": name,
+                "definition": { "static": { "statement": statement } },
+            }),
+        ),
+        (Resource::Policy, Some(id)) => (
+            "UpdatePolicy",
+            json!({
+                "policyStoreId": store_id,
+                "policyId": id,
+                "name": name,
+                "definition": { "static": { "statement": statement } },
+            }),
+        ),
+        (Resource::Template, None) => (
+            "CreatePolicyTemplate",
+            json!({ "policyStoreId": store_id, "name": name, "statement": statement }),
+        ),
+        (Resource::Template, Some(id)) => (
+            "UpdatePolicyTemplate",
+            json!({
+                "policyStoreId": store_id,
+                "policyTemplateId": id,
+                "name": name,
+                "statement": statement,
+            }),
+        ),
+    };
+    call(router, operation, &request).await
+}
+
+/// All four writers that take a name unique within the policy store decide that
+/// one rule the same way, whatever the request's `name` member says: a name
+/// another record of the same kind holds is the 409 `ConflictException` naming
+/// that record and changes nothing; a record's own name is not a collision with
+/// itself; a free name is assigned; and an empty member assigns no name, so it
+/// collides with nothing and leaves the record nameless.
+///
+/// The rows cross the two kinds of named record (`Policy`, `PolicyTemplate`) with
+/// the two writers of each (create, update) and the forms the member can take,
+/// which is every combination the one decision is reached through. The store has
+/// room to spare in every row, so what a row varies is the name.
+#[tokio::test]
+async fn every_named_resource_writer_decides_a_unique_name_the_same_way() {
+    let router = router();
+    // The name the OTHER record in the store holds, the name the updated record
+    // starts out with, and a name nothing holds.
+    let taken = "held-by-another";
+    let own = "my-own-name";
+    let free = "free-name";
+
+    // (case, kind of record, whether the row updates a record, the member's form)
+    let cases: &[(&str, Resource, bool, Named)] = &[
+        ("CreatePolicy / taken", Resource::Policy, false, Named::Taken),
+        ("CreatePolicy / free", Resource::Policy, false, Named::Free),
+        ("CreatePolicy / empty", Resource::Policy, false, Named::Empty),
+        (
+            "CreatePolicyTemplate / taken",
+            Resource::Template,
+            false,
+            Named::Taken,
+        ),
+        (
+            "CreatePolicyTemplate / free",
+            Resource::Template,
+            false,
+            Named::Free,
+        ),
+        (
+            "CreatePolicyTemplate / empty",
+            Resource::Template,
+            false,
+            Named::Empty,
+        ),
+        ("UpdatePolicy / taken", Resource::Policy, true, Named::Taken),
+        ("UpdatePolicy / own", Resource::Policy, true, Named::Own),
+        ("UpdatePolicy / free", Resource::Policy, true, Named::Free),
+        ("UpdatePolicy / empty", Resource::Policy, true, Named::Empty),
+        (
+            "UpdatePolicyTemplate / taken",
+            Resource::Template,
+            true,
+            Named::Taken,
+        ),
+        (
+            "UpdatePolicyTemplate / own",
+            Resource::Template,
+            true,
+            Named::Own,
+        ),
+        (
+            "UpdatePolicyTemplate / free",
+            Resource::Template,
+            true,
+            Named::Free,
+        ),
+        (
+            "UpdatePolicyTemplate / empty",
+            Resource::Template,
+            true,
+            Named::Empty,
+        ),
+    ];
+
+    for (case, resource, updates, named) in cases {
+        let store_id = store_with_validation_off(&router).await;
+        // The record that already holds the taken name, created through the API.
+        let holder = create_one(
+            &router,
+            *resource,
+            &store_id,
+            &resource.smallest(),
+            Some(taken),
+        )
+        .await;
+        // The record an update row writes to, carrying a name of its own.
+        let subject = if *updates {
+            Some(
+                create_one(
+                    &router,
+                    *resource,
+                    &store_id,
+                    &resource.smallest(),
+                    Some(own),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+
+        let requested = match named {
+            Named::Taken => taken,
+            Named::Own => own,
+            Named::Free => free,
+            Named::Empty => "",
+        };
+        let (status, body) =
+            write_named(&router, *resource, &store_id, subject.as_deref(), requested).await;
+
+        if *named == Named::Taken {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: a name another record holds must be the documented conflict, got \
+                 {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {body}"
+            );
+            assert_eq!(
+                body["resources"],
+                json!([{ "resourceId": holder, "resourceType": resource.modelled_type() }]),
+                "case {case:?}: the conflict must name the record that holds the name, got {body}"
+            );
+            assert_eq!(
+                id_named(&router, *resource, &store_id, taken)
+                    .await
+                    .as_deref(),
+                Some(holder.as_str()),
+                "case {case:?}: the refusal must leave the name with {holder}"
+            );
+            assert_eq!(
+                id_named(&router, *resource, &store_id, own).await.as_deref(),
+                subject.as_deref(),
+                "case {case:?}: the refusal must leave the written record's own name alone"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a name nothing else holds must be accepted, got {status} {body}"
+        );
+        let written = body[id_member(*resource)]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a record id, got {body}"))
+            .to_string();
+        if let Some(subject) = subject.as_deref() {
+            assert_eq!(
+                written, subject,
+                "case {case:?}: the update must answer for the record it named"
+            );
+        }
+
+        // Which name now resolves to which record, read back through the
+        // `name/<name>` reference: the taken name never moves, the own name
+        // survives only a request that repeats it, a free name is assigned to the
+        // record that asked for it, and an empty member assigns neither.
+        assert_eq!(
+            id_named(&router, *resource, &store_id, taken)
+                .await
+                .as_deref(),
+            Some(holder.as_str()),
+            "case {case:?}: the other record must keep its name"
+        );
+        let holds_own = match (subject.as_deref(), named) {
+            (Some(subject), Named::Own) => Some(subject),
+            _ => None,
+        };
+        assert_eq!(
+            id_named(&router, *resource, &store_id, own).await.as_deref(),
+            holds_own,
+            "case {case:?}: expected {holds_own:?} to hold {own:?}"
+        );
+        let holds_free = match named {
+            Named::Free => Some(written.as_str()),
+            _ => None,
+        };
+        assert_eq!(
+            id_named(&router, *resource, &store_id, free).await.as_deref(),
+            holds_free,
+            "case {case:?}: expected {holds_free:?} to hold {free:?}"
         );
     }
 }

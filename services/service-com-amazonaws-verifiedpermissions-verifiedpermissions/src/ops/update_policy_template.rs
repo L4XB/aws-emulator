@@ -274,28 +274,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If you specify a name that is already associated with another policy
         // template in the policy store, you receive a ConflictException error" —
-        // another template: a request repeating this template's own name changes
-        // nothing, and one assigning no name ([`crate::state::assigned_name`])
-        // collides with nothing.
-        //
-        // Decided BEFORE the store's capacity below, as it is in every writer of
-        // this service that takes a unique name: the name a request asks for is
-        // already taken whatever room the store has left, so the caller is told
-        // the name is taken rather than being told the store is full and left to
-        // discover the collision after making room.
-        if let Some(name) = crate::state::assigned_name(input.name.as_deref()) {
-            if let Some(clash) = store.policy_templates.values().find(|other| {
-                other.name.as_deref() == Some(name) && other.policy_template_id != template_id
-            }) {
-                return Err(UpdatePolicyTemplateErrorModeled::ConflictException(
-                    crate::ops::conflict([crate::ops::resource_conflict(
-                        &clash.policy_template_id,
-                        crate::state::RESOURCE_TYPE_POLICY_TEMPLATE,
-                    )]),
-                )
-                .into());
-            }
-        }
+        // another template: this template is excluded from the comparison, as a
+        // request repeating its own name changes nothing. Decided — BEFORE the
+        // store's capacity below — in the one place every named-resource writer
+        // of this service decides it ([`crate::ops::name_already_taken`]), which
+        // this update lifts into its own modelled error.
+        crate::ops::name_already_taken(
+            store.policy_templates.values(),
+            input.name.as_deref(),
+            Some(template_id.as_str()),
+        )
+        .map_err(UpdatePolicyTemplateErrorModeled::ConflictException)?;
 
         // The store's Cedar-text budget, which a replacement can grow: the bytes
         // this template already contributes come out and the replacement's go in,

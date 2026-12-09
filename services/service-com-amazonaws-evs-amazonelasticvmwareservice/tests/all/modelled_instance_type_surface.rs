@@ -43,8 +43,11 @@
 //! with it instead of leaving it behind: each row differs in which instance type is asked
 //! for and, with it, which VCF version the environment runs.
 //! The negative rows differ along the FORM a string outside the set takes: hardware Amazon
-//! EC2 offers but Amazon EVS does not, another case of a declared value, and a near-miss
-//! spelling of one.
+//! EC2 offers but Amazon EVS does not, another case of a declared value, a near-miss
+//! spelling of one and a declared value with its separator swapped — and each is held to
+//! the whole declared set, named in the order the model declares it, because this service
+//! publishes an order of its own only for the enumerated types it holds a row for and this
+//! is not one of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,11 +59,17 @@ use service_com_amazonaws_evs_amazonelasticvmwareservice::ops::types as evs_type
 use crate::environment_lifecycle::{
     call, emulator, error_type, settle, vlans_with_prefix, Emulator, HOST_KEY_PAIR_NAME,
 };
+// The clause a refusal by a MODELLED value set carries, and the model's own declared
+// sequence for the type, both read from the suite that owns the value sets of every
+// enumerated type of this service.
+use crate::modelled_enum_value_sets::{declared_instance_types, stated_enum_value_set};
 
 /// Strings that name no declared `InstanceType`, one per form such a string takes: an EC2
-/// instance type Amazon EVS does not provide, the upper-case spelling of a declared value,
-/// and a size of a declared family that the model does not declare.
-const UNDECLARED_INSTANCE_TYPES: [&str; 3] = ["m5.large", "I4I.METAL", "i4i.metal-24xl"];
+/// instance type Amazon EVS does not provide, the upper-case spelling of a declared value, a
+/// size of a declared family that the model does not declare, and a declared value with its
+/// separator swapped.
+const UNDECLARED_INSTANCE_TYPES: [&str; 4] =
+    ["m5.large", "I4I.METAL", "i4i.metal-24xl", "i4i-metal"];
 
 /// A `hostName` holds letters, digits and hyphens only (`smithy_query(query="shape",
 /// shape="HostName")` reports the pattern `^([a-zA-Z0-9\-]*)$`), so an instance type worked
@@ -359,8 +368,10 @@ async fn a_string_outside_the_modelled_value_set_is_refused_and_stores_no_host()
         deployed_environment(&router, &case, &vcf_version, "undeclared-types").await;
 
     // The whole declared set is what a refusal reports, so it is read from the enum this
-    // crate generates from the model rather than written out here.
-    let declared = evs_types::INSTANCE_TYPE_VALUES.join(", ");
+    // crate generates from the model rather than written out here, and the order it reports
+    // them in is the model's own declared sequence.
+    let declared: BTreeSet<&str> = evs_types::INSTANCE_TYPE_VALUES.iter().copied().collect();
+    let declared_sequence = declared_instance_types();
     for undeclared in UNDECLARED_INSTANCE_TYPES {
         let case = format!("the instanceType {undeclared}");
         let request = json!({
@@ -387,10 +398,31 @@ async fn a_string_outside_the_modelled_value_set_is_refused_and_stores_no_host()
             message.contains("host.instanceType"),
             "case {case:?}: the refusal must name the member that carried it, got {message:?}"
         );
-        assert!(
-            message.contains(&declared),
+        let listed = stated_enum_value_set(message).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the refusal must state the value set the model declares \
+                 ({declared:?}), got {message:?}"
+            )
+        });
+        let stated: BTreeSet<&str> = listed.iter().copied().collect();
+        assert_eq!(
+            stated.len(),
+            listed.len(),
+            "case {case:?}: the stated value set names no value twice, got {listed:?}"
+        );
+        assert_eq!(
+            stated, declared,
             "case {case:?}: the refusal must state the value set the model declares \
-             ({declared}), got {message:?}"
+             ({declared:?}), got {stated:?} in {message:?}"
+        );
+        // And it names them AS THE MODEL DECLARES THEM: this service publishes an order of
+        // its own only for the enumerated types it holds a row for, and `InstanceType` is
+        // not one, so the order the violation carries — the model's — is the order the
+        // clause states.
+        assert_eq!(
+            listed, declared_sequence,
+            "case {case:?}: the refusal must state the declared values in the order the model \
+             declares them, expected {declared_sequence:?}, got {listed:?} in {message:?}"
         );
     }
 

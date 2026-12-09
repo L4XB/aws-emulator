@@ -41,15 +41,18 @@ use crate::environment_lifecycle::{
 /// the service, so this suite cannot drift along with the catalogue it checks.
 ///
 /// Source: `smithy_query(query="shape", shape="InstanceType")` — `i4i.metal`,
-/// `i7i.metal-24xl`, `i7i.metal-48xl`, `r7i.metal-24xl`, `r7i.metal-48xl`.
+/// `i7i.metal-24xl`, `i7i.metal-48xl`, `r7i.metal-24xl`, `r7i.metal-48xl`,
+/// `i7ie.metal-24xl`, as that call reports them.
 /// [`the_rows_are_the_modelled_instance_types`] holds this list to the enum values this
-/// crate generates FROM that model.
-const INSTANCE_TYPES: [&str; 5] = [
+/// crate generates FROM that model, as a SET: the order a value set is STATED in belongs to
+/// `tests/all/validation_message_rendering.rs`.
+const INSTANCE_TYPES: [&str; 6] = [
     "i4i.metal",
     "i7i.metal-24xl",
     "i7i.metal-48xl",
     "r7i.metal-24xl",
     "r7i.metal-48xl",
+    "i7ie.metal-24xl",
 ];
 
 /// A `hostName` holds letters, digits and hyphens only (`smithy_query(query="shape",

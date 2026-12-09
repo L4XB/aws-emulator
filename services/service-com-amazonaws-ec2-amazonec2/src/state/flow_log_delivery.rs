@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The DELIVERY of a flow log's records: which interfaces it captures, when a window closes,
-//! and the write into the CloudWatch Logs group the flow log names.
+//! and the writes into the destinations the flow log names.
 //!
 //! # The rule this module implements
 //!
@@ -28,17 +28,15 @@
 //! # What the records report
 //!
 //! Each window reports the flows this emulator OBSERVED on that interface
-//! ([`ComAmazonawsEc2Amazonec2State::observed_interface_flows`]). Nothing in this emulator
-//! sends a packet between two instances: a guest's own transfer program reaches servers of
-//! the machine it runs on through that machine's loopback interface and nothing else
-//! ([`super::guest_http_client`]), and no other component here opens a socket, so no flow is
-//! ever accounted to an elastic network interface. An interval with no traffic is not an
-//! interval with no RECORD, though: AWS publishes one for it — "NODATA — There was no network
-//! traffic to or from the network interface during the aggregation interval" (Amazon VPC User
-//! Guide, "Flow log records", the `log-status` field), whose own documented example writes
-//! the fields of the flow as `-`. That is what each window of each captured interface
-//! therefore carries, rather than a flow nothing observed: the record AWS publishes for the
-//! traffic there was.
+//! ([`ComAmazonawsEc2Amazonec2State::observed_interface_flows`]) — the connections a program
+//! inside one of the account's guests opened to another of them, accounted to the interfaces
+//! their packets crossed and carrying what the security groups there did with them
+//! ([`super::flow_log_capture`]). An interval with no traffic is not an interval with no
+//! RECORD, though: AWS publishes one for it — "NODATA — There was no network traffic to or
+//! from the network interface during the aggregation interval" (Amazon VPC User Guide, "Flow
+//! log records", the `log-status` field), whose own documented example writes the fields of the
+//! flow as `-`. That is what a window no flow crossed the interface in carries, rather than a
+//! flow nothing observed: the record AWS publishes for the traffic there was.
 //!
 //! # The clock a window closes on
 //!
@@ -66,9 +64,13 @@
 //! into existence by the delivery — "The name of a NEW or existing CloudWatch Logs log group"
 //! (`CreateFlowLogsRequest$LogGroupName`).
 //!
-//! Only the CloudWatch Logs destination type is published here. The Amazon S3 and Firehose
-//! destinations deliver OBJECTS and RECORDS to resources of other services, which is a
-//! different write; this module is the one path for the group destination.
+//! The records of a flow log publishing to Amazon S3 are the SAME records, closed on the same
+//! windows: "flow log records for all of the monitored network interfaces are published to a
+//! single log file object that is stored in the specified bucket" (`CreateFlowLogs`), so what
+//! that destination differs in is the WRITE alone, which is where the object's own layout lives
+//! ([`super::flow_log_s3_objects`]). Both are driven by the one clock here, so a store holding
+//! either kind of flow log keeps publishing. The Firehose destination puts its records on a
+//! delivery stream, which is a write no path of this crate makes yet.
 //!
 //! Split out of the [`crate::state`] module root so each file holds one concern, and
 //! re-exported from it, so a handler reaches these as `crate::state::<item>` like every other
@@ -141,7 +143,7 @@ const MAX_WINDOWS_PER_PASS: u32 = 4;
 /// than back-filling an arbitrary span nobody was capturing.
 const MAX_BACKFILL_WINDOWS: u32 = 4;
 
-/// Where the delivery of every CloudWatch Logs flow log of this store has got to, and the one
+/// Where the delivery of every publishing flow log of this store has got to, and the one
 /// in-process clock that advances them.
 ///
 /// Held on the store, so the schedule is the store's own: a flow log publishes while it is
@@ -149,8 +151,8 @@ const MAX_BACKFILL_WINDOWS: u32 = 4;
 #[derive(Debug, Default)]
 pub struct FlowLogDeliveryPublisher {
     /// The end of the last window published for each flow log, by `FlowLogId` — which is also
-    /// where its capture starts: a flow log seen for the first time captures from that
-    /// instant. A flow log this store no longer holds has no entry.
+    /// where its capture starts: a flow log opens its capture at the instant it was created
+    /// ([`Self::open_capture`]). A flow log this store no longer holds has no entry.
     published_through: BTreeMap<String, SystemTime>,
     /// Whether a clock is running for this store.
     clock_running: bool,
@@ -159,6 +161,20 @@ pub struct FlowLogDeliveryPublisher {
     clock_generation: u64,
     /// The running clock's task, held so the task a request started stays stoppable.
     clock: Option<::tokio::task::JoinHandle<()>>,
+}
+
+impl FlowLogDeliveryPublisher {
+    /// Open the capture of the flow log `flow_log_id` at `at`, which is where its first window
+    /// starts.
+    ///
+    /// Taken by the write that STORES a flow log
+    /// ([`ComAmazonawsEc2Amazonec2State::insert_flow_log`]): "Creates one or more flow logs to
+    /// capture information about IP traffic" (`CreateFlowLogs`), so what the flow log captures
+    /// is the traffic from its own creation onwards rather than from whenever the clock next
+    /// looks at it.
+    pub(super) fn open_capture(&mut self, flow_log_id: &str, at: SystemTime) {
+        self.published_through.insert(flow_log_id.to_string(), at);
+    }
 }
 
 /// ONE network interface a flow log captures, as the fields of its records report it.
@@ -373,7 +389,7 @@ fn next_wait_or_release(store: &mut Ec2State, generation: u64) -> Option<Duratio
     let now = SystemTime::now();
     let mut soonest: Option<Duration> = None;
     for (flow_log_id, record) in &store.flow_logs {
-        if !publishes_into_log_group(&record.view) {
+        if !publishes_records(&record.view) {
             continue;
         }
         let window = capture_window_of(&record.view);
@@ -399,9 +415,13 @@ fn next_wait_or_release(store: &mut Ec2State, generation: u64) -> Option<Duratio
 /// Deliver the records every flow log of this store owes at this instant — the ONE call the
 /// clock makes for it, and the one a write makes to publish what is already due.
 ///
+/// Both destinations this crate publishes to are settled here, because both read the SAME due
+/// windows: the log events of a CloudWatch Logs flow log and the log file objects of an Amazon
+/// S3 one ([`super::flow_log_s3_objects`]).
+///
 /// Called with NO guard of this store held: it takes that lock itself to read what is due (and
 /// to stamp the windows it read), releases it, and only then asks IAM about the delivery role
-/// and writes into CloudWatch Logs — the guard-free discipline every cross-service access of
+/// and writes into the destinations — the guard-free discipline every cross-service access of
 /// this crate follows.
 pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -411,7 +431,7 @@ pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(engine) else {
         return;
     };
-    let due = {
+    let (due, objects) = {
         let mut store = state.lock();
         // A resource whose own move has already fallen due IS in that state, whether or not
         // anybody called — materialising it is this store's own owed write, and the interfaces
@@ -419,6 +439,7 @@ pub async fn settle_flow_log_delivery<Eng: Send + Sync + 'static>(
         store.materialize_due_transitions();
         due_deliveries(&mut store, SystemTime::now(), region)
     };
+    super::flow_log_s3_objects::deliver_objects(callback, region, objects).await;
     for delivery in due {
         if let Some(role_arn) = delivery.deliver_logs_permission_arn.as_deref() {
             // The write the records are put in the group with is made UNDER this role, so a
@@ -540,6 +561,16 @@ fn record_delivery_outcome(
     }
 }
 
+/// Whether this flow log publishes RECORDS at all right now — into the log group it names
+/// ([`publishes_into_log_group`]) or as the log file objects of its destination bucket
+/// ([`super::flow_log_s3_objects::publishes_into_bucket`]).
+///
+/// What the clock and the due-window bookkeeping are scoped by, so a store holding either kind
+/// of flow log keeps capturing windows for it.
+fn publishes_records(view: &FlowLog) -> bool {
+    publishes_into_log_group(view) || super::flow_log_s3_objects::publishes_into_bucket(view)
+}
+
 /// Whether this flow log publishes into a CloudWatch Logs log group right now: an ACTIVE flow
 /// log whose destination type is that one and which names the group its records go to.
 fn publishes_into_log_group(view: &FlowLog) -> bool {
@@ -562,22 +593,32 @@ fn capture_window_of(view: &FlowLog) -> Duration {
 }
 
 /// What every flow log of this store owes at `now`, advancing each past the windows it
-/// publishes.
-fn due_deliveries(store: &mut Ec2State, now: SystemTime, region: &str) -> Vec<DueDelivery> {
+/// publishes: the log events its destination GROUP is owed, and the log file OBJECTS its
+/// destination BUCKET is.
+///
+/// One pass over the windows for both, because both carry the same records: a flow log's
+/// records are what its `LogFormat` and its `TrafficType` make of the flows its interfaces
+/// carried, and nothing about them depends on which kind of destination reads them.
+fn due_deliveries(
+    store: &mut Ec2State,
+    now: SystemTime,
+    region: &str,
+) -> (Vec<DueDelivery>, Vec<super::flow_log_s3_objects::DueObject>) {
     let publishing: BTreeSet<String> = store
         .flow_logs
         .iter()
-        .filter(|(_, record)| publishes_into_log_group(&record.view))
+        .filter(|(_, record)| publishes_records(&record.view))
         .map(|(flow_log_id, _)| flow_log_id.clone())
         .collect();
-    // A flow log that is gone, or no longer publishing into a group, owes nothing more; a
-    // later one of the same id would open a capture of its own.
+    // A flow log that is gone, or no longer publishing at all, owes nothing more; a later one
+    // of the same id would open a capture of its own.
     store
         .flow_log_delivery
         .published_through
         .retain(|flow_log_id, _| publishing.contains(flow_log_id));
     let account_id = ::engine::emulator_account_id();
     let mut due: Vec<DueDelivery> = Vec::new();
+    let mut objects: Vec<super::flow_log_s3_objects::DueObject> = Vec::new();
     for flow_log_id in publishing {
         let windows = due_windows(store, &flow_log_id, now);
         if windows.is_empty() {
@@ -590,9 +631,6 @@ fn due_deliveries(store: &mut Ec2State, now: SystemTime, region: &str) -> Vec<Du
         else {
             continue;
         };
-        let Some(log_group) = view.log_group_name.clone() else {
-            continue;
-        };
         let log_format = view
             .log_format
             .clone()
@@ -600,52 +638,29 @@ fn due_deliveries(store: &mut Ec2State, now: SystemTime, region: &str) -> Vec<Du
         let version = flow_log_format_version(&log_format);
         let interfaces = store.flow_log_monitored_interfaces(view.resource_id.as_deref());
         let mut streams: Vec<DueStream> = Vec::with_capacity(interfaces.len());
+        // The records of each window, in the order the windows closed: what ONE log file
+        // object of that window holds, whichever interface each record is about — "flow log
+        // records for all of the monitored network interfaces are published to a single log
+        // file object" (`CreateFlowLogs`).
+        let mut of_window: Vec<Vec<String>> = vec![Vec::new(); windows.len()];
         for interface in interfaces {
             let mut events: Vec<(i64, String)> = Vec::new();
-            for (window_start, window_end) in &windows {
-                let observed = store.observed_interface_flows(
-                    &interface.network_interface_id,
-                    *window_start,
-                    *window_end,
-                );
-                let captured: Vec<&ObservedFlow> = observed
-                    .iter()
-                    .filter(|flow| {
-                        traffic_type_captures(view.traffic_type.as_deref(), &flow.action)
-                    })
-                    .collect();
+            for (at, (window_start, window_end)) in windows.iter().enumerate() {
                 let stamp = epoch_millis(*window_end);
-                let window = (epoch_secs(*window_start), epoch_secs(*window_end));
-                if captured.is_empty() {
-                    // The record AWS publishes for a window the interface carried no traffic
-                    // in ([`FLOW_LOG_STATUS_NODATA`]).
-                    events.push((
-                        stamp,
-                        window_record_line(
-                            &log_format,
-                            version,
-                            account_id,
-                            region,
-                            &interface,
-                            window,
-                            None,
-                        ),
-                    ));
-                    continue;
-                }
-                for flow in captured {
-                    events.push((
-                        stamp,
-                        window_record_line(
-                            &log_format,
-                            version,
-                            account_id,
-                            region,
-                            &interface,
-                            window,
-                            Some(flow),
-                        ),
-                    ));
+                for line in window_lines(
+                    store,
+                    &view,
+                    &log_format,
+                    version,
+                    account_id,
+                    region,
+                    &interface,
+                    (*window_start, *window_end),
+                ) {
+                    events.push((stamp, line.clone()));
+                    if let Some(held) = of_window.get_mut(at) {
+                        held.push(line);
+                    }
                 }
             }
             streams.push(DueStream {
@@ -656,14 +671,75 @@ fn due_deliveries(store: &mut Ec2State, now: SystemTime, region: &str) -> Vec<Du
                 events,
             });
         }
-        due.push(DueDelivery {
-            flow_log_id,
-            log_group,
-            deliver_logs_permission_arn: view.deliver_logs_permission_arn.clone(),
-            streams,
-        });
+        if publishes_into_log_group(&view) {
+            if let Some(log_group) = view.log_group_name.clone() {
+                due.push(DueDelivery {
+                    flow_log_id: flow_log_id.clone(),
+                    log_group,
+                    deliver_logs_permission_arn: view.deliver_logs_permission_arn.clone(),
+                    streams,
+                });
+            }
+        }
+        for (records, (_, window_end)) in of_window.into_iter().zip(windows) {
+            if let Some(object) = super::flow_log_s3_objects::due_object(
+                &view,
+                &flow_log_id,
+                region,
+                window_end,
+                records,
+            ) {
+                objects.push(object);
+            }
+        }
     }
-    due
+    (due, objects)
+}
+
+/// The record LINES one window of one captured interface is published as: one per flow the
+/// window carried and the flow log captures, and the one record AWS publishes for a window
+/// with no traffic in it ([`FLOW_LOG_STATUS_NODATA`]) when it carried none.
+///
+/// The same lines whichever destination writes them, which is what makes one reading of a
+/// window serve both.
+#[allow(clippy::too_many_arguments)]
+fn window_lines(
+    store: &Ec2State,
+    view: &FlowLog,
+    log_format: &str,
+    version: u32,
+    account_id: &str,
+    region: &str,
+    interface: &MonitoredInterface,
+    window: (SystemTime, SystemTime),
+) -> Vec<String> {
+    let (window_start, window_end) = window;
+    let observed =
+        store.observed_interface_flows(&interface.network_interface_id, window_start, window_end);
+    let captured: Vec<&ObservedFlow> = observed
+        .iter()
+        .filter(|flow| traffic_type_captures(view.traffic_type.as_deref(), &flow.action))
+        .collect();
+    let span = (epoch_secs(window_start), epoch_secs(window_end));
+    if captured.is_empty() {
+        return vec![window_record_line(
+            log_format, version, account_id, region, interface, span, None,
+        )];
+    }
+    captured
+        .into_iter()
+        .map(|flow| {
+            window_record_line(
+                log_format,
+                version,
+                account_id,
+                region,
+                interface,
+                span,
+                Some(flow),
+            )
+        })
+        .collect()
 }
 
 /// The LINE one window's record is published as, for `interface` in the window
@@ -847,36 +923,6 @@ impl Ec2State {
                 })
             })
             .collect()
-    }
-
-    /// The flows this emulator OBSERVED on the interface `network_interface_id` between
-    /// `from` and `to` — the flows the records of that window report.
-    ///
-    /// NONE, for every interface and every window, and that is a fact about this emulator
-    /// rather than a value it declines to compute: a flow is a packet that crossed the
-    /// interface, and nothing here sends one. A guest's own transfer program reaches servers
-    /// of the machine it runs on through that machine's LOOPBACK interface and nothing else
-    /// ([`super::guest_http_client`]) — loopback traffic crosses no elastic network interface
-    /// — and no other component of this emulator opens a socket between two instances. So
-    /// every window of every captured interface is a window with no traffic in it, which AWS
-    /// publishes a record for all the same ([`FLOW_LOG_STATUS_NODATA`]).
-    ///
-    /// It is a method of the store, and takes the window, because that is what the answer
-    /// depends on the moment this emulator DOES move a packet across an interface: the flows
-    /// it observed there, in that span. Nothing else about the delivery changes then — the
-    /// records, their `TrafficType` filter and their delivery already read whatever this
-    /// answers.
-    ///
-    /// A READ: it answers from what the store holds and writes nothing.
-    #[must_use]
-    pub fn observed_interface_flows(
-        &self,
-        network_interface_id: &str,
-        from: SystemTime,
-        to: SystemTime,
-    ) -> Vec<ObservedFlow> {
-        let _ = (network_interface_id, from, to);
-        Vec::new()
     }
 }
 

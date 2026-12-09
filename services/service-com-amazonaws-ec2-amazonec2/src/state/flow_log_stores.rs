@@ -140,6 +140,13 @@ impl ComAmazonawsEc2Amazonec2State {
                 client_token,
             },
         );
+        // A flow log captures from the moment it EXISTS — "Creates one or more flow logs to
+        // capture information about IP traffic" (`CreateFlowLogs`) — so its first window opens
+        // at its own creation instant rather than whenever the delivery clock next looks: a
+        // flow the account's network carries straight after the create is a flow this flow log
+        // captured ([`super::flow_log_delivery`]).
+        self.flow_log_delivery
+            .open_capture(&flow_log_id, spec.created_at);
         flow_log_id
     }
 

@@ -171,6 +171,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // ... and the tags it asked to put on resources of the account go on those resources,
         // which is the write `CreateTags` performs ([`super::guest_aws_cli`]).
         self.apply_guest_tag_writes(&tag_writes.taken());
+        // ... and the connections its own program OPENED over the account's own network are
+        // accounted to the interfaces their packets crossed, which is what a flow log of either
+        // of their resources reports ([`super::flow_log_capture`]).
+        self.record_guest_connection_flows(&network.taken_attempts(), at);
         // ... and a machine this boot's own program asked to POWER OFF or RESTART goes where
         // its instance's own `InstanceInitiatedShutdownBehavior` takes it
         // ([`super::guest_power`]): the request is on the init record the boot just left, so it

@@ -201,6 +201,11 @@ pub struct PreparedGuestRun {
     services: super::guest_services::GuestServices,
     /// The devices the run may read and write through.
     services_disks: super::guest_disk_io::GuestDisks,
+    /// What this machine can reach over the account's own network, which is also where the
+    /// connections a command of the run OPENS are recorded, for the store to account to the
+    /// interfaces they crossed once the run is over
+    /// ([`super::guest_network_paths::GuestNetworkView::taken_attempts`]).
+    network: super::guest_network_paths::GuestNetworkView,
 }
 
 /// What one run LEFT, as the store takes it back
@@ -217,6 +222,9 @@ pub struct PerformedGuestRun {
     services: super::GuestRuntime,
     /// What it wrote through a device, for the volume behind that device.
     disks: super::guest_disk_io::GuestDiskWrites,
+    /// The connections it OPENED over the account's own network, for the interfaces they
+    /// crossed ([`super::flow_log_capture`]).
+    attempts: Vec<super::guest_network_paths::GuestConnectionAttempt>,
 }
 
 impl PreparedGuestRun {
@@ -235,6 +243,7 @@ impl PreparedGuestRun {
             session,
             services,
             services_disks,
+            network,
         } = self;
         let script = commands.join("\n");
         let Performed { run, volume } = performed(session, &script)?;
@@ -247,6 +256,7 @@ impl PreparedGuestRun {
                 .collect(),
             services: services.taken(),
             disks: services_disks.taken(),
+            attempts: network.taken_attempts(),
         })
     }
 }
@@ -321,14 +331,16 @@ impl GuestShell {
     /// What this session LEFT on the machine, as the store takes it back.
     ///
     /// The lines the session wrote have already been answered line by line, so what is left is
-    /// the TREE and what the session left running and wrote through a device — the same three
-    /// writes a delivered script's run leaves ([`PreparedGuestRun::performed`]).
+    /// the TREE, what the session left running, what it wrote through a device and the
+    /// connections it opened — the same writes a delivered script's run leaves
+    /// ([`PreparedGuestRun::performed`]).
     fn taken(self) -> PerformedGuestRun {
         let PreparedGuestRun {
             instance_id,
             session,
             services,
             services_disks,
+            network,
         } = self.prepared;
         PerformedGuestRun {
             instance_id,
@@ -341,6 +353,7 @@ impl GuestShell {
                 .collect(),
             services: services.taken(),
             disks: services_disks.taken(),
+            attempts: network.taken_attempts(),
         }
     }
 }
@@ -614,6 +627,7 @@ impl ComAmazonawsEc2Amazonec2State {
             session,
             services,
             services_disks: disks,
+            network,
         })
     }
 
@@ -658,6 +672,7 @@ impl ComAmazonawsEc2Amazonec2State {
             files,
             services,
             disks,
+            attempts,
         } = performed;
         if let Some(instance) = self.instances.get_mut(&instance_id) {
             let mut runtime = services;
@@ -672,6 +687,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // on the init record this call just kept, so it is carried out here, once.
         self.apply_guest_power_request(&instance_id, ::std::time::SystemTime::now());
         self.apply_guest_disk_writes(disks, ::std::time::SystemTime::now());
+        // ... and the connections the run OPENED over the account's own network are accounted to
+        // the interfaces its packets crossed, which is what a flow log of either of their
+        // resources reports ([`super::flow_log_capture`]).
+        self.record_guest_connection_flows(&attempts, ::std::time::SystemTime::now());
         run
     }
 

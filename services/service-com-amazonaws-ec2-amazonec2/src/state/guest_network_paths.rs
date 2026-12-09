@@ -57,7 +57,7 @@
 //! held.
 
 use ::std::collections::BTreeMap;
-use ::std::sync::Arc;
+use ::std::sync::{Arc, Mutex};
 
 use ::service_common::firewall_endpoint_packets::{
     EndpointPacketFilters, InspectedPacket, PacketVerdict,
@@ -83,6 +83,13 @@ const EPHEMERAL_SOURCE_PORT: u16 = 49_152;
 /// endpoint rather than a gateway (`com.amazonaws.ec2#CreateRouteRequest$VpcEndpointId` is
 /// reported on the route as its `GatewayId`).
 const VPC_ENDPOINT_ID_PREFIX: &str = "vpce-";
+
+/// How many connection attempts of ONE program are kept for the store to account.
+///
+/// A bound on what one run may leave behind, the way every other guest bound is: a program
+/// opening connections without end carries the first [`MAX_RECORDED_ATTEMPTS`] of them into the
+/// store's own capture ([`super::flow_log_capture`]) and nothing more.
+const MAX_RECORDED_ATTEMPTS: usize = 256;
 
 /// What one attempt to open a connection from inside a guest came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,8 +120,17 @@ impl GuestConnection {
 /// One machine of the account as a connection from another one reaches it.
 #[derive(Debug, Clone)]
 struct ReachableHost {
+    /// The interface a packet arriving at it crosses — the `interface-id` a flow log record of
+    /// that arrival names ([`super::flow_log_capture`]), and `None` for a machine this store
+    /// holds no attached interface of.
+    network_interface_id: Option<String>,
     /// The addresses its own interfaces answer at.
     addresses: Vec<String>,
+    /// The DNS names the account's own resolver answers for it — the private DNS name its
+    /// launch gave it, which is what a program inside another guest of the VPC reaches it by
+    /// when it names the machine rather than its address (the Amazon-provided DNS server
+    /// resolves those names inside the VPC).
+    dns_names: Vec<String>,
     /// The ports its guest is listening on ([`super::guest_services`]).
     listening: Vec<i32>,
     /// Whether what it is listening on is KNOWN at all
@@ -144,6 +160,10 @@ struct ReachableHost {
 /// store before that machine's program runs.
 #[derive(Debug, Clone, Default)]
 pub struct GuestNetworkView {
+    /// The interface the machine's own packets LEAVE — the `interface-id` a flow log record of
+    /// what it sent names ([`super::flow_log_capture`]), and `None` for a view of no machine
+    /// or of one this store holds no attached interface of.
+    source_interface_id: Option<String>,
     /// The address the machine's own interface sends from, and the empty string for a view of
     /// no machine at all.
     source_address: String,
@@ -160,6 +180,56 @@ pub struct GuestNetworkView {
     /// ([`::service_common::firewall_endpoint_packets`]), and `None` on an engine that vends
     /// none — where no endpoint decides anything.
     filters: Option<EndpointPacketFilters>,
+    /// The attempts a program of this machine MADE, in the order it made them — the flows the
+    /// account's own network carried for it, kept here because the program runs with the
+    /// store's guard given up and accounted to the interfaces they crossed once it is over
+    /// ([`ComAmazonawsEc2Amazonec2State::record_guest_connection_flows`]).
+    ///
+    /// Shared by every clone of this view, so the attempts of a program reaching the network
+    /// through any of them are the one machine's.
+    attempts: Arc<Mutex<Vec<GuestConnectionAttempt>>>,
+}
+
+/// ONE connection a program inside a guest opened, as the network between the two machines
+/// decided it — what a flow log record of that traffic reports
+/// ([`super::flow_log_capture`]).
+#[derive(Debug, Clone)]
+pub struct GuestConnectionAttempt {
+    /// The interface the packets LEFT.
+    pub source_interface_id: String,
+    /// The address they left from, and the port the machine's own stack sent them from
+    /// ([`EPHEMERAL_SOURCE_PORT`]).
+    pub source_address: String,
+    pub source_port: u16,
+    /// The interface they ARRIVED at, and `None` when nothing carried them to one: an address
+    /// no interface of the account answers at, a path with no route, or a packet a firewall
+    /// endpoint on the way dropped.
+    pub destination_interface_id: Option<String>,
+    /// The address they were sent to, and the port they were sent to it on.
+    pub destination_address: String,
+    pub destination_port: u16,
+    /// Whether the security groups on the SOURCE interface admitted them out of it.
+    pub egress_admitted: bool,
+    /// Whether the groups on the DESTINATION interface admitted them in, and `None` when the
+    /// packets never got there.
+    pub ingress_admitted: Option<bool>,
+}
+
+/// What the network did with ONE connection's packets, decision by decision — what the
+/// connection came to, and what each interface on the way saw of it.
+#[derive(Debug, Clone, Copy)]
+struct PathOutcome {
+    /// What the attempt came to, as the program that made it reads the answer.
+    connection: GuestConnection,
+    /// Whether the network CARRIED the packets off the source interface at all: a path with no
+    /// route between the two subnets carries none, and an interface no packet crossed observes
+    /// no flow.
+    carried: bool,
+    /// Whether the groups on the source interface admitted them out of it.
+    egress_admitted: bool,
+    /// Whether the groups on the destination interface admitted them in, and `None` when they
+    /// never reached it.
+    ingress_admitted: Option<bool>,
 }
 
 impl GuestNetworkView {
@@ -179,30 +249,143 @@ impl GuestNetworkView {
             return listening_answer(&self.own_listening, true, port);
         }
         let Some(reached) = self.reached(host) else {
+            // Nothing of this account's own network has that address, so no packet of this
+            // emulator reaches an interface of it. The packets still LEFT this machine's own
+            // interface, or its groups stopped them there, which is the flow that interface
+            // observed ([`Self::record_attempt`]).
+            self.record_attempt(host, port, None, self.left_the_interface(port));
             return GuestConnection::Unreachable;
         };
         self.reaches(reached, host, port)
     }
 
-    /// The machine of this view that answers at `host`, or `None` for an address none of them
-    /// has.
+    /// What one attempt to `port` did at the interface it LEFT, for a destination this view
+    /// resolves no machine of the account for: the groups on that interface decide whether the
+    /// packets went out at all, and nothing of the account received them.
+    fn left_the_interface(&self, port: u16) -> PathOutcome {
+        let egress_admitted = self.egress_admitted(port);
+        PathOutcome {
+            connection: GuestConnection::Unreachable,
+            carried: true,
+            egress_admitted,
+            ingress_admitted: None,
+        }
+    }
+
+    /// Whether the security groups on the interface the packets leave admit a connection to
+    /// `port` out of it.
+    fn egress_admitted(&self, port: u16) -> bool {
+        self.source_groups
+            .iter()
+            .any(|group| group_admits_outbound(group, CONNECTION_PROTOCOL, port))
+    }
+
+    /// The machine of this view that answers at `host`, or `None` for an address and name none
+    /// of them has.
     ///
     /// The ONE resolution of an address in this view, so a connection and the request made over
-    /// it reach the same machine.
+    /// it reach the same machine. A `host` is one of that machine's own addresses, or a DNS name
+    /// the account's resolver answers for it ([`ReachableHost::dns_names`]).
     fn reached(&self, host: &str) -> Option<&ReachableHost> {
-        self.hosts
+        self.hosts.iter().find(|reached| {
+            reached.addresses.iter().any(|address| address == host)
+                || reached.dns_names.iter().any(|name| name == host)
+        })
+    }
+
+    /// The ADDRESS of `reached` a flow to `host` is about: the address `host` names, and that
+    /// machine's own first address for a `host` that named it by DNS name — a record's `dstaddr`
+    /// is "the destination address for outgoing traffic" (the field's own documentation), which
+    /// is an address whatever the program typed.
+    fn addressed(reached: &ReachableHost, host: &str) -> String {
+        reached
+            .addresses
             .iter()
-            .find(|reached| reached.addresses.iter().any(|address| address == host))
+            .find(|address| *address == host)
+            .or_else(|| reached.addresses.first())
+            .map_or_else(|| host.to_string(), String::clone)
     }
 
     /// What an attempt to open a connection to `port` at the already-resolved machine `reached`
-    /// comes to.
+    /// comes to, RECORDING the flow the account's network carried for it.
+    ///
+    /// The one place an attempt of this machine is accounted to the interfaces it crossed, so a
+    /// connection and a request made over one are observed alike
+    /// ([`Self::record_attempt`]).
+    fn reaches(&self, reached: &ReachableHost, host: &str, port: u16) -> GuestConnection {
+        let outcome = self.path_of(reached, host, port);
+        self.record_attempt(
+            &Self::addressed(reached, host),
+            port,
+            outcome
+                .ingress_admitted
+                .and(reached.network_interface_id.clone()),
+            outcome,
+        );
+        outcome.connection
+    }
+
+    /// Record the flow one attempt to `port` at `host` carried, as `outcome` decided it, with
+    /// `destination_interface_id` the interface of the account its packets ARRIVED at.
+    ///
+    /// Nothing is recorded for an attempt whose packets never left the interface's own machine,
+    /// nor for a view of no machine at all: an interface no packet crossed observes no flow. The
+    /// ledger is BOUNDED ([`MAX_RECORDED_ATTEMPTS`]), so a program opening connections without
+    /// end is held to what one run of it may leave behind.
+    fn record_attempt(
+        &self,
+        host: &str,
+        port: u16,
+        destination_interface_id: Option<String>,
+        outcome: PathOutcome,
+    ) {
+        let Some(source_interface_id) = self.source_interface_id.clone() else {
+            return;
+        };
+        // A record's addresses are ADDRESSES ("the destination address for outgoing traffic"),
+        // so a destination this emulator resolved no address for is a flow it cannot report.
+        if host.parse::<::std::net::IpAddr>().is_err() {
+            return;
+        }
+        if !outcome.carried {
+            return;
+        }
+        let Ok(mut attempts) = self.attempts.lock() else {
+            return;
+        };
+        if attempts.len() >= MAX_RECORDED_ATTEMPTS {
+            return;
+        }
+        attempts.push(GuestConnectionAttempt {
+            source_interface_id,
+            source_address: self.source_address.clone(),
+            source_port: EPHEMERAL_SOURCE_PORT,
+            destination_interface_id,
+            destination_address: host.to_string(),
+            destination_port: port,
+            egress_admitted: outcome.egress_admitted,
+            ingress_admitted: outcome.ingress_admitted,
+        });
+    }
+
+    /// The attempts a program of this machine made, taken out of the view — what the store
+    /// accounts to the interfaces they crossed once that program is over.
+    #[must_use]
+    pub fn taken_attempts(&self) -> Vec<GuestConnectionAttempt> {
+        self.attempts
+            .lock()
+            .map(|mut attempts| ::std::mem::take(&mut *attempts))
+            .unwrap_or_default()
+    }
+
+    /// What the network does with an attempt to open a connection to `port` at the
+    /// already-resolved machine `reached`.
     ///
     /// The decisions are taken in the order the packet meets them: what the network between the
     /// two carries, then the groups on the interface it leaves, then the firewall endpoints the
     /// route sends it through, then the groups on the interface it arrives at, and last what is
     /// listening there.
-    fn reaches(&self, reached: &ReachableHost, host: &str, port: u16) -> GuestConnection {
+    fn path_of(&self, reached: &ReachableHost, host: &str, port: u16) -> PathOutcome {
         // What the NETWORK between the two does with the packets, before any security group of
         // either machine is asked: a packet is carried only where each side's subnet holds a
         // route to the other's address — "when determining how to route traffic, we use the
@@ -213,14 +396,22 @@ impl GuestNetworkView {
         // route on one side only carries nothing either way. Nothing came back, which is a
         // DROPPED packet rather than a refusal.
         if !reached.carries_packets {
-            return GuestConnection::Dropped;
+            return PathOutcome {
+                connection: GuestConnection::Dropped,
+                carried: false,
+                egress_admitted: false,
+                ingress_admitted: None,
+            };
         }
-        if !self
-            .source_groups
-            .iter()
-            .any(|group| group_admits_outbound(group, CONNECTION_PROTOCOL, port))
-        {
-            return GuestConnection::Dropped;
+        if !self.egress_admitted(port) {
+            // The groups on the interface the packets would leave do not admit them, so
+            // nothing left it: a flow that interface observes, and one no other does.
+            return PathOutcome {
+                connection: GuestConnection::Dropped,
+                carried: true,
+                egress_admitted: false,
+                ingress_admitted: None,
+            };
         }
         let packet = InspectedPacket {
             protocol: CONNECTION_PROTOCOL.to_string(),
@@ -232,11 +423,18 @@ impl GuestNetworkView {
         if let Some(filters) = self.filters.as_ref() {
             for endpoint_id in &reached.endpoints_on_path {
                 if filters.verdict(endpoint_id, &packet) == Some(PacketVerdict::Drop) {
-                    return GuestConnection::Dropped;
+                    // The packets left the source interface and got no further, so no group of
+                    // the other machine decided anything about them.
+                    return PathOutcome {
+                        connection: GuestConnection::Dropped,
+                        carried: true,
+                        egress_admitted: true,
+                        ingress_admitted: None,
+                    };
                 }
             }
         }
-        if !reached.groups.iter().any(|group| {
+        let ingress_admitted = reached.groups.iter().any(|group| {
             group_admits_ingress(
                 group,
                 CONNECTION_PROTOCOL,
@@ -244,10 +442,17 @@ impl GuestNetworkView {
                 &self.source_address,
                 &self.source_group_ids,
             )
-        }) {
-            return GuestConnection::Dropped;
+        });
+        PathOutcome {
+            connection: if ingress_admitted {
+                listening_answer(&reached.listening, reached.listening_is_known, port)
+            } else {
+                GuestConnection::Dropped
+            },
+            carried: true,
+            egress_admitted: true,
+            ingress_admitted: Some(ingress_admitted),
         }
-        listening_answer(&reached.listening, reached.listening_is_known, port)
     }
 
     /// What ONE HTTP request this machine makes to `port` at `host` comes to.
@@ -268,7 +473,10 @@ impl GuestNetworkView {
         let host = host.trim();
         let Some(reached) = self.reached(host) else {
             // Nothing of this account's own network has that address, so this view carries no
-            // request to it at all.
+            // request to it at all — and the request's own packets are the flow the interface
+            // they left observed, as they are for a connection to such an address
+            // ([`Self::connect`]).
+            self.record_attempt(host, port, None, self.left_the_interface(port));
             return GuestFetch::NotServed(GuestConnection::Unreachable);
         };
         match self.reaches(reached, host, port) {
@@ -369,8 +577,18 @@ impl ComAmazonawsEc2Amazonec2State {
             .instances
             .values()
             .filter(|instance| instance.instance_id != source.instance_id)
+            // Every machine the account has brought up or is bringing up, whether or not its
+            // operating system has come up yet: its interface is attached from the launch
+            // onwards, so the groups on that interface decide a packet sent to its address
+            // either way — which is the flow that interface observes
+            // ([`super::flow_log_capture`]). What such a machine is LISTENING on is not known at
+            // all until its guest is up, so nothing of it is reported closed
+            // ([`ComAmazonawsEc2Amazonec2State::instance_guest_listening_is_known`]).
             .filter(|instance| {
-                instance.state == InstanceStateName::Running && !instance.boots.is_empty()
+                matches!(
+                    instance.state,
+                    InstanceStateName::Running | InstanceStateName::Pending
+                )
             })
             .map(|instance| {
                 let subnet = instance.subnet_id.clone().unwrap_or_default();
@@ -396,7 +614,14 @@ impl ComAmazonawsEc2Amazonec2State {
                         .route_delivering_to_address(&subnet, &vpc, &source.private_ip)
                         .is_some();
                 ReachableHost {
+                    network_interface_id: self
+                        .primary_network_interface_of_instance(&instance.instance_id)
+                        .and_then(|interface| interface.network_interface_id.clone()),
                     addresses,
+                    dns_names: [instance.private_dns_name.clone()]
+                        .into_iter()
+                        .filter(|name| !name.is_empty())
+                        .collect(),
                     listening: self.instance_guest_server_ports(&instance.instance_id),
                     listening_is_known: self
                         .instance_guest_listening_is_known(&instance.instance_id),
@@ -413,12 +638,16 @@ impl ComAmazonawsEc2Amazonec2State {
             })
             .collect();
         GuestNetworkView {
+            source_interface_id: self
+                .primary_network_interface_of_instance(instance_id)
+                .and_then(|interface| interface.network_interface_id.clone()),
             source_address: source.private_ip.clone(),
             source_groups: self.interface_groups(source),
             source_group_ids,
             own_listening: self.instance_guest_server_ports(instance_id),
             hosts,
             filters: self.endpoint_packet_filters.clone(),
+            attempts: Arc::default(),
         }
     }
 

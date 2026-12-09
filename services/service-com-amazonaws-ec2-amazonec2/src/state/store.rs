@@ -2390,6 +2390,13 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// through. The records themselves are never held here — they live in the CloudWatch Logs
     /// group the flow log names, which is their one home.
     pub flow_log_delivery: FlowLogDeliveryPublisher,
+    /// The flows this emulator has OBSERVED crossing the interfaces of this account, which is
+    /// what every flow log's records report ([`FlowLogCapture`]).
+    ///
+    /// Beside the flow logs rather than in them, for the reason [`Self::flow_log_delivery`]
+    /// sits beside them: a flow crosses an interface whether or not anything is capturing it,
+    /// and every flow log whose scope contains that interface reports the same flow.
+    pub flow_log_capture: FlowLogCapture,
     /// The claim on the one in-process clock that brings this account's launched guests UP, and
     /// the task holding it ([`crate::state::GuestBootClock`]).
     ///
@@ -4461,6 +4468,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // A fresh account monitors nothing, so it holds no flow log.
             flow_logs: BTreeMap::new(),
             flow_log_delivery: FlowLogDeliveryPublisher::default(),
+            flow_log_capture: FlowLogCapture::default(),
             // No clock drives this store's guest boots until a path that makes one owed starts
             // it, and no store a guest's programs call is attached until then either.
             guest_boot_clock: crate::state::instance_boots::clock::GuestBootClock::default(),

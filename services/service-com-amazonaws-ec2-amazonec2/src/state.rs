@@ -3616,6 +3616,16 @@ mod flow_log_records;
 /// it declares is re-exported below, so a handler reaches it as
 /// `crate::state::drive_flow_log_delivery` like any other primitive of this module.
 mod flow_log_delivery;
+/// The LOG FILE a flow log publishing to Amazon S3 delivers: where in the destination bucket
+/// one window's object lands, what it is named, and the write that puts it there — the write
+/// the shared delivery clock above makes for that destination type.
+mod flow_log_s3_objects;
+/// What this emulator OBSERVED crossing an elastic network interface — the flows a flow log's
+/// records report — and the one place they are recorded. Everything it declares is re-exported
+/// below, so a handler reaches it as `crate::state::FlowLogCapture` like any other primitive of
+/// this module.
+mod flow_log_capture;
+pub use flow_log_capture::*;
 /// What this store HOLDS of those flow logs: how many more it has room for, which monitored
 /// resource each one is of, and the insert and removal that change what it holds — kept beside
 /// this root rather than in it, so the root stays inside the length a file of this workspace is

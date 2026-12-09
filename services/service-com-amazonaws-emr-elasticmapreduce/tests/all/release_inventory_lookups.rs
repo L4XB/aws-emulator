@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use crate::step_and_cluster_read_projections::release_date_and_revision;
 use crate::supported_instance_types::{at, row_for, types, Emr};
 
 /// One row of the published-figure table: the memory, in GiB, the catalog publishes for
@@ -205,25 +206,12 @@ const OS_GENERATIONS: &[(&str, Option<&str>)] = &[
     ("emr-7.5.0", Some("2023.")),
 ];
 
-/// The `YYYYMMDD` stamp of an Amazon Linux release label: the THIRD dot-separated part of
-/// both generations' forms (`2.0.<YYYYMMDD>.<n>`, `2023.<minor>.<YYYYMMDD>.<n>`).
-fn datestamp(case: &str, label: &str) -> u32 {
-    let stamp = label
-        .split('.')
-        .nth(2)
-        .unwrap_or_else(|| panic!("case {case:?}: {label:?} must carry a dated third part"));
-    assert_eq!(
-        stamp.len(),
-        8,
-        "case {case:?}: expected an 8-digit YYYYMMDD in {label:?}, got {stamp:?}"
-    );
-    stamp
-        .parse()
-        .unwrap_or_else(|_| panic!("case {case:?}: expected YYYYMMDD digits in {label:?}"))
-}
-
 /// Every `AvailableOSReleases` label `release` reports.
-async fn os_releases(emr: &Emr, release: &str) -> Vec<String> {
+///
+/// `pub(crate)` so a sibling suite reads the answer through the SAME reader — the one that
+/// asserts the described release is reported back and that the reserved `NextToken` is
+/// null — rather than growing a copy of it.
+pub(crate) async fn os_releases(emr: &Emr, release: &str) -> Vec<String> {
     let payload = emr
         .ok("DescribeReleaseLabel", json!({ "ReleaseLabel": release }))
         .await;
@@ -254,7 +242,9 @@ async fn os_releases(emr: &Emr, release: &str) -> Vec<String> {
 }
 
 /// THE RULE: `AvailableOSReleases` is the Amazon Linux generation the REQUESTED release is
-/// built on, newest first, every label in the documented release-note form.
+/// built on, newest first — by the release each label names, the date it was built and the
+/// revision of that day, so two releases of one day are ordered too — every label in the
+/// documented release-note form, and the first of them the newest release of the generation.
 #[tokio::test]
 async fn available_os_releases_are_the_requested_releases_own_generation_newest_first() {
     let emr = Emr::new();
@@ -273,22 +263,34 @@ async fn available_os_releases_are_the_requested_releases_own_generation_newest_
             "case {release:?}: expected the Amazon Linux releases of the {prefix} generation, got \
              none"
         );
-        let mut previous: Option<u32> = None;
+        let mut previous: Option<(u32, u32)> = None;
         for label in &labels {
             assert!(
                 label.starts_with(*prefix),
                 "case {release:?}: expected a {prefix} generation label, got {label:?}"
             );
-            let stamp = datestamp(release, label);
+            let published = release_date_and_revision(release, label);
             if let Some(previous) = previous {
                 assert!(
-                    stamp < previous,
-                    "case {release:?}: expected newest first, got {stamp} after {previous} in \
-                     {labels:?}"
+                    published < previous,
+                    "case {release:?}: expected newest first, got {published:?} after \
+                     {previous:?} in {labels:?}"
                 );
             }
-            previous = Some(stamp);
+            previous = Some(published);
         }
+        // Newest first means the FIRST entry is the generation's newest release — what a
+        // client reads off the top of the answer — and not merely that the list descends.
+        let newest = labels
+            .iter()
+            .map(|label| release_date_and_revision(release, label))
+            .max()
+            .expect("a non-empty list has a newest release");
+        assert_eq!(
+            labels.first().map(|label| release_date_and_revision(release, label)),
+            Some(newest),
+            "case {release:?}: expected the newest release {newest:?} first, got {labels:?}"
+        );
         let distinct: BTreeSet<&String> = labels.iter().collect();
         assert_eq!(
             distinct.len(),

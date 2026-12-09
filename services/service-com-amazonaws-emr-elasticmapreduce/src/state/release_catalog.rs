@@ -619,19 +619,39 @@ pub fn release_application_version(release_label: &str, name: &str) -> Option<&'
 }
 
 /// The Amazon Linux 2 releases offered for an Amazon EMR release built on it (Amazon
-/// EMR 5.30.0 through 6.x), NEWEST FIRST.
+/// EMR 5.30.0 through 6.x).
 ///
 /// CATALOG DATA, from the Amazon Linux 2 release notes, whose release labels
 /// `OSRelease$Label` documents the form of: "as shown in Amazon Linux 2 Release Notes. For
 /// example, 2.0.20220218.1." — the last entry here is the release that doc names, and the
 /// ones above it are the later Amazon Linux 2 release-note labels, each in that dotted form.
 ///
-/// Amazon Linux keeps publishing to this catalog, so what the list pins is the rule — EVERY
-/// release of the generation the Amazon EMR release is built on, newest first, which is the
-/// order `DescribeReleaseLabel` serves them in and the order a client reads the current
-/// release off the top of — and not a count. The newest is also the release a cluster of that
-/// generation runs when its launch names none ([`effective_os_release_label`]).
+/// Amazon Linux keeps publishing to this generation, so this table is a table of RELEASES and
+/// not a snapshot of one moment: it runs from the release the member's doc names up to the
+/// generation's current release, and a release published after it was last read is one more
+/// entry here. The ORDER it is served in is NOT this table's order — the answer is sorted on
+/// the build each label encodes ([`os_releases_for`]), so an entry appended anywhere still
+/// reaches a caller in the newest-first position its own release date gives it.
+///
+/// The newest release of the generation is the one `DescribeReleaseLabel` reports first, the
+/// one a client reads off the top to pin the current Amazon Linux release, and the one a
+/// cluster of that generation runs when its launch names none
+/// ([`effective_os_release_label`]). Between the newest entries and the ones below them the
+/// table holds no label for the releases of one stretch of the generation's history, so the
+/// list is current at its head and SPARSE across that stretch; a release read out of the
+/// notes can be added anywhere, since the order served is derived rather than written.
 pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
+    // The releases published since this table was last read, newest first.
+    "2.0.20260629.0",
+    "2.0.20260615.0",
+    "2.0.20260515.0",
+    "2.0.20260508.0",
+    "2.0.20260406.1",
+    "2.0.20260302.0",
+    "2.0.20260216.0",
+    "2.0.20260120.1",
+    "2.0.20251208.0",
+    "2.0.20251121.0",
     "2.0.20241217.0",
     "2.0.20241113.0",
     "2.0.20241031.0",
@@ -689,10 +709,19 @@ pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
 ];
 
 /// The Amazon Linux 2023 releases offered for an Amazon EMR release built on it (Amazon
-/// EMR 7.x), newest first and in the same dotted release-note form.
+/// EMR 7.x), in the same dotted release-note form.
 ///
 /// CATALOG DATA, from the Amazon Linux 2023 release notes, read the same way as the
-/// generation above.
+/// generation above: the releases of the generation this emulator holds a release-note
+/// label for, the newest of them the one an Amazon EMR 7.x release reports first and
+/// launches a cluster on.
+///
+/// This table stops at a release the generation published some time ago, where the Amazon
+/// Linux 2 one above runs to its current release: the releases this generation published
+/// after the newest entry here are not among the labels this emulator has, so the list is
+/// known to be SHORT at the head rather than complete. Adding them is a matter of reading
+/// the generation's release notes — in any order, since the answer's order is derived
+/// ([`os_releases_for`]).
 pub(super) const AMAZON_LINUX_2023_OS_RELEASES: &[&str] = &[
     "2023.6.20241121.0",
     "2023.6.20241010.0",
@@ -749,16 +778,62 @@ pub(super) const FIRST_AMAZON_LINUX_2023_EMR_MAJOR: u32 = 7;
 /// documented form does not name.
 pub const FIRST_AMAZON_LINUX_2_RELEASE: (u32, u32, u32) = (5, 30, 0);
 
+/// The `(build date, build)` an Amazon Linux release label encodes, or `None` for a label
+/// not in the documented form.
+///
+/// A label of either generation ends in the day the release was built and the build made
+/// that day — `2.0.<YYYYMMDD>.<build>`, `2023.<minor>.<YYYYMMDD>.<build>` — so those last
+/// two parts are the release date every reader of this catalog orders releases by, and the
+/// parts before them (the generation, and the generation's own minor version) never decide
+/// which of two releases is the later one.
+fn os_release_build(label: &str) -> Option<(u32, u32)> {
+    let (before_build, build) = label.rsplit_once('.')?;
+    let (_, build_date) = before_build.rsplit_once('.')?;
+    if build_date.len() != 8 {
+        return None;
+    }
+    Some((build_date.parse().ok()?, build.parse().ok()?))
+}
+
+/// One generation's releases in the order they are served: newest release first, by the
+/// release each label names, and each release once.
+fn newest_first(generation: &'static [&'static str]) -> Vec<&'static str> {
+    let mut offered = generation.to_vec();
+    offered.sort_unstable_by(|left, right| {
+        os_release_build(right)
+            .cmp(&os_release_build(left))
+            .then_with(|| right.cmp(left))
+    });
+    offered.dedup();
+    offered
+}
+
+/// [`AMAZON_LINUX_2_OS_RELEASES`] in the order it is served, ordered once: the tables are
+/// constant, so the releases a generation offers are sorted on first use and every later
+/// reader is handed that same list.
+static AMAZON_LINUX_2_OFFERED: ::std::sync::LazyLock<Vec<&'static str>> =
+    ::std::sync::LazyLock::new(|| newest_first(AMAZON_LINUX_2_OS_RELEASES));
+
+/// [`AMAZON_LINUX_2023_OS_RELEASES`] in the order it is served (see
+/// [`AMAZON_LINUX_2_OFFERED`]).
+static AMAZON_LINUX_2023_OFFERED: ::std::sync::LazyLock<Vec<&'static str>> =
+    ::std::sync::LazyLock::new(|| newest_first(AMAZON_LINUX_2023_OS_RELEASES));
+
 /// The Amazon Linux releases available for an Amazon EMR release, NEWEST FIRST — by the
 /// generation it is built on, and NONE for a release published before the Amazon Linux 2
 /// generation, which offers no Amazon Linux release to choose between.
+///
+/// The order is DERIVED from the release each label names ([`os_release_build`]) rather than
+/// read off the generation's table, so the newest release of the generation is the one every
+/// caller is served first however the table grew, and a release the generation published
+/// twice over is offered once.
 pub(super) fn os_releases_for(release: (u32, u32, u32)) -> &'static [&'static str] {
     if release < FIRST_AMAZON_LINUX_2_RELEASE {
         &[]
     } else if release.0 >= FIRST_AMAZON_LINUX_2023_EMR_MAJOR {
-        AMAZON_LINUX_2023_OS_RELEASES
+        AMAZON_LINUX_2023_OFFERED.as_slice()
     } else {
-        AMAZON_LINUX_2_OS_RELEASES
+        AMAZON_LINUX_2_OFFERED.as_slice()
     }
 }
 

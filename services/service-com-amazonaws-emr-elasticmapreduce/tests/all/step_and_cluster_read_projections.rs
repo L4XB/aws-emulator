@@ -597,7 +597,10 @@ async fn a_cluster_read_reports_its_requested_placement_and_the_members_every_cl
 /// `(release date, revision)` of an Amazon Linux release label, which is what orders the
 /// catalog: the 8-digit date part and the revision after it, both of the dotted release-note
 /// form `OSRelease$Label` documents.
-fn release_date_and_revision(case: &str, label: &str) -> (u32, u32) {
+///
+/// `pub(crate)` so every suite that reads the order of an `AvailableOSReleases` answer reads
+/// the release off a label the SAME way, rather than keeping a copy of this parse.
+pub(crate) fn release_date_and_revision(case: &str, label: &str) -> (u32, u32) {
     let parts: Vec<&str> = label.split('.').collect();
     let date = parts
         .iter()

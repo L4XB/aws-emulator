@@ -185,8 +185,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: _,
         } = input;
 
-        let now = crate::state::now();
+        // The guard first, the clock inside it: taking the mutex can suspend this call, so
+        // an instant read before it was held is one the call has already left behind. The
+        // instant the store is brought up to and the instant the write below is dated by
+        // are therefore one and the same, and both name the state the write lands in — a
+        // change the clock made due while this call waited is materialised before the
+        // record is weighed, which is what lets the processing-window refusal below see a
+        // change the service had already dated.
         let mut store = state.lock();
+        let now = crate::state::now();
         store.apply_due_changes(now);
         // 404 for an ARN the store does not hold, 409 for a request weighed against a
         // version of the record that is no longer the current one: the same two classes

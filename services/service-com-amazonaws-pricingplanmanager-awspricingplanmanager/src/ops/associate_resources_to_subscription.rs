@@ -195,7 +195,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_token: _,
         } = input;
 
-        let now = crate::state::now();
         let region = crate::state::request_region(ctx);
 
         // What the subscription would be left covering decides the request: its status and
@@ -205,7 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // may be held across that call.
         let (plan_family, plan_tier, covering) = {
             let mut store = state.lock();
-            store.apply_due_changes(now);
+            // Inside this guard, like the one the write lands in below: the store is
+            // brought up to an instant read while it is held, so the record the gate is
+            // about to weigh carries every change the clock had already made due.
+            store.apply_due_changes(crate::state::now());
             let record = resolve(&mut store, &arn, &if_match)?;
 
             // The resources this request would add have to be the same kind of set

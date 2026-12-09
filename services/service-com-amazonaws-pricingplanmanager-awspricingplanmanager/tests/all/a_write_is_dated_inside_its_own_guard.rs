@@ -20,6 +20,11 @@
 //! writers runs, the plan family (the one whose gate asks another service and the one whose
 //! asks nobody), the plan tier, the approval mode — so whether the mint is followed by the
 //! activation write or held for approval — and the number and kinds of resources named.
+//!
+//! The rule is about every write of this store, so the mutators that take the guard and
+//! write under it without suspending are held to it too, by
+//! `every_mutator_dates_its_write_inside_its_guard`, which drives the contention helper
+//! below over each of them.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -91,7 +96,7 @@ fn poll_until<T>(case: &str, what: &str, mut condition: impl FnMut() -> Option<T
 ///
 /// The call cannot reach the store until the guard is let go, so that instant precedes
 /// every instant the call's write can legitimately carry.
-async fn write_while_the_store_is_held(
+pub(crate) async fn write_while_the_store_is_held(
     engine: &Arc<engine::InMemoryEngine>,
     router: &Arc<MultiServiceRouter>,
     operation: &'static str,
@@ -99,31 +104,59 @@ async fn write_while_the_store_is_held(
     if_match: Option<String>,
     case: &str,
 ) -> (Answer, i64) {
+    write_while_the_store_is_held_and_then(engine, router, operation, body, if_match, case, |_| {})
+        .await
+}
+
+/// The same, with one last write of the test's OWN made under the guard the fired call is
+/// still waiting for.
+///
+/// What that buys a row is an instant the handler cannot have read yet: a store written here
+/// is the store the call finds when the guard is let go, so a row can place an instant
+/// between the clock read a handler takes before the guard and the one it takes inside it.
+///
+/// Visible to the sibling suites of this test crate, so the contention driver is written
+/// once.
+pub(crate) async fn write_while_the_store_is_held_and_then(
+    engine: &Arc<engine::InMemoryEngine>,
+    router: &Arc<MultiServiceRouter>,
+    operation: &'static str,
+    body: Value,
+    if_match: Option<String>,
+    case: &str,
+    under_the_guard: impl FnOnce(&mut ServiceState),
+) -> (Answer, i64) {
     let state = engine.state::<ServiceState>();
     let started = Arc::new(AtomicI64::new(NOT_STARTED_YET));
 
-    // Taken BEFORE the call is fired, so the call blocks on it rather than racing it.
-    let guard = state.lock();
-    let answering = {
-        let router = Arc::clone(router);
-        let started = Arc::clone(&started);
-        tokio::spawn(async move {
-            started.store(epoch_millis(state_now()), Ordering::SeqCst);
-            call(&router, operation, body, if_match.as_deref()).await
-        })
-    };
+    // The guard lives in this block and no further: it is let go at the end of it, which is
+    // before the answer below is awaited.
+    let (answering, released_at) = {
+        // Taken BEFORE the call is fired, so the call blocks on it rather than racing it.
+        let mut guard = state.lock();
+        let answering = {
+            let router = Arc::clone(router);
+            let started = Arc::clone(&started);
+            tokio::spawn(async move {
+                started.store(epoch_millis(state_now()), Ordering::SeqCst);
+                call(&router, operation, body, if_match.as_deref()).await
+            })
+        };
 
-    // The call is under way...
-    let started_at = poll_until(case, "the write was fired", || {
-        let started = started.load(Ordering::SeqCst);
-        (started != NOT_STARTED_YET).then_some(started)
-    });
-    // ...and the clock has moved on since, all while the store is still this caller's.
-    let released_at = poll_until(case, "the clock moved on", || {
-        let instant = epoch_millis(state_now());
-        (instant >= started_at.saturating_add(CLOCK_GAP_MILLIS)).then_some(instant)
-    });
-    drop(guard);
+        // The call is under way...
+        let started_at = poll_until(case, "the write was fired", || {
+            let started = started.load(Ordering::SeqCst);
+            (started != NOT_STARTED_YET).then_some(started)
+        });
+        // ...and the clock has moved on since, all while the store is still this caller's.
+        let released_at = poll_until(case, "the clock moved on", || {
+            let instant = epoch_millis(state_now());
+            (instant >= started_at.saturating_add(CLOCK_GAP_MILLIS)).then_some(instant)
+        });
+        // The row's own write, last, under the guard the call has not had yet.
+        under_the_guard(&mut guard);
+        (answering, released_at)
+    };
 
     let answer = answering.await.expect("the write completed");
     (answer, released_at)

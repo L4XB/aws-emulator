@@ -286,6 +286,15 @@ use std::time::{Duration, Instant};
 use ::service_common::posix_shell_files::{
     AppliedRedirect, FileRefusal, HereInput, Redirections, ShellFiles, FILE_COMMANDS,
 };
+// The workspace's ONE reading of the `cd` utility's operand, variables and sentences
+// ([`ContainerShell::run_change_directory`]), shared with every other session of this workspace
+// that performs caller-supplied shell text, so a program that changes directory is answered the
+// same way wherever it runs.
+use ::service_common::posix_shell_session::{
+    change_directory_no_previous, change_directory_not_a_directory, change_directory_not_found,
+    change_directory_operand, CHANGE_DIRECTORY, HOME_VARIABLE, PREVIOUS_DIRECTORY_OPERAND,
+    PREVIOUS_DIRECTORY_VARIABLE, WORKING_DIRECTORY_VARIABLE,
+};
 
 use super::*;
 
@@ -584,7 +593,8 @@ const EXEC_COMMAND: &str = "exec";
 pub const BUILT_IN_COMMANDS: &[&str] = &[
     "echo", PRINTF_COMMAND, "true", "false", ":", "exit", "export", "unset", "trap",
     SLEEP_COMMAND,
-    "wait", "test", "[", "set", "exec", "hostname", "pwd", "id", "ulimit", "df", CLOCK_COMMAND,
+    "wait", "test", "[", "set", "exec", "hostname", "pwd", CHANGE_DIRECTORY, "id", "ulimit",
+    "df", CLOCK_COMMAND,
     PROCESS_LISTING_COMMAND,
     SEQUENCE_COMMAND,
     EXPRESSION_COMMAND,
@@ -611,7 +621,7 @@ const PROCESS_LISTING_COMMAND: &str = "ps";
 /// container's namespace for as long as it runs ([`super::container_pid_namespace`]): that is
 /// what makes a program that reads the process table find the utility reading it, and a
 /// container's `sleep` visible to a sibling sharing its namespace.
-const SHELL_BUILT_IN_COMMANDS: [&str; 19] = [
+const SHELL_BUILT_IN_COMMANDS: [&str; 20] = [
     "echo",
     PRINTF_COMMAND,
     "true",
@@ -627,6 +637,7 @@ const SHELL_BUILT_IN_COMMANDS: [&str; 19] = [
     "set",
     EXEC_COMMAND,
     "pwd",
+    CHANGE_DIRECTORY,
     "ulimit",
     BREAK_COMMAND,
     CONTINUE_COMMAND,
@@ -3499,6 +3510,10 @@ impl ContainerShell {
                 }
                 "trap" => self.run_trap(arguments),
                 "set" => self.run_set(arguments),
+                // "cd — change the working directory": the directory this session resolves a
+                // relative path against from here on, and the one a server started after it
+                // serves ([`Self::run_change_directory`]).
+                CHANGE_DIRECTORY => self.run_change_directory(arguments, redirections).await,
                 // The commands of the LOOPS this walk performs: each leaves the enclosing
                 // loops its argument names ([`Self::run_loop_control`]).
                 BREAK_COMMAND => self.run_loop_control(false, arguments),
@@ -3589,6 +3604,83 @@ impl ContainerShell {
         self.pid_entry
             .as_ref()
             .map_or(OUTSIDE_PARENT_PID, ProcessEntry::pid)
+    }
+
+    /// Perform `cd`: change the directory this session resolves a relative path against —
+    /// "cd — change the working directory" — which is also the directory a server the program
+    /// starts after it serves when the invocation names none ([`super::container_servers`]).
+    ///
+    /// The OPERAND, the variables it publishes and the sentences it writes are the workspace's
+    /// one reading of that utility (`::service_common::posix_shell_session`), shared with every
+    /// other session that performs caller-supplied shell text: the first word that is no option
+    /// names the directory, `-` changes back to the directory before this one and writes it, and
+    /// an invocation naming none changes to the one `HOME` names — "if no directory operand is
+    /// given and the HOME environment variable is set to a non-empty value, the cd utility shall
+    /// behave as if the directory named in the HOME variable was specified" — and changes
+    /// nothing where the environment publishes none.
+    ///
+    /// WHETHER the container has that directory is decided the way every other path of its
+    /// filesystem is: a path it holds a FILE at is no directory, and inside a MOUNTED volume —
+    /// whose namespace is wholly known — a path it holds nothing at is not there. On the
+    /// container's own layer it is not refused: that layer sits over the filesystem the
+    /// container's IMAGE provides, which this emulator holds none of, so a directory that image
+    /// ships is one this session changes into rather than one it reports missing — the same
+    /// reading a write whose directory the layer does not hold takes
+    /// ([`super::container_filesystem`]).
+    async fn run_change_directory(
+        &mut self,
+        arguments: &[String],
+        redirections: &Redirections,
+    ) -> i32 {
+        let operand = change_directory_operand(arguments);
+        let previous = operand == Some(PREVIOUS_DIRECTORY_OPERAND);
+        let named = match operand {
+            Some(PREVIOUS_DIRECTORY_OPERAND) => {
+                match self.named_value(PREVIOUS_DIRECTORY_VARIABLE) {
+                    Some(held) => held,
+                    None => {
+                        self.write_stderr(&change_directory_no_previous(), redirections)
+                            .await;
+                        return EXIT_FAILURE;
+                    }
+                }
+            }
+            Some(named) => named.to_string(),
+            None => match self
+                .named_value(HOME_VARIABLE)
+                .filter(|held| !held.is_empty())
+            {
+                Some(home) => home,
+                None => return EXIT_SUCCESS,
+            },
+        };
+        let Some(target) = self.filesystem.resolved(&named) else {
+            self.write_stderr(&change_directory_not_found(&named), redirections)
+                .await;
+            return EXIT_FAILURE;
+        };
+        if self.filesystem.is_file(&target) {
+            self.write_stderr(&change_directory_not_a_directory(&named), redirections)
+                .await;
+            return EXIT_FAILURE;
+        }
+        if !self.filesystem.is_directory(&target) && self.filesystem.is_in_a_mount(&target) {
+            self.write_stderr(&change_directory_not_found(&named), redirections)
+                .await;
+            return EXIT_FAILURE;
+        }
+        let left = self.filesystem.working_in().to_string();
+        self.filesystem.work_in(target.clone());
+        // What a shell publishes about where it is: "PWD … shall be set by the cd utility",
+        // beside the directory it LEFT, which is what a later `cd -` changes back to. A session
+        // holding no room for another name still changed directory: the move is the utility's
+        // effect, and these names are its report of it.
+        let _ = self.set_variable(PREVIOUS_DIRECTORY_VARIABLE.to_string(), left);
+        let _ = self.set_variable(WORKING_DIRECTORY_VARIABLE.to_string(), target.clone());
+        if previous && !self.write_stdout(&format!("{target}\n"), redirections).await {
+            return EXIT_FAILURE;
+        }
+        EXIT_SUCCESS
     }
 
     /// Perform one of the commands that REPORT a fact about the process this session is

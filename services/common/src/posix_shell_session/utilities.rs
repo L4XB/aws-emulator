@@ -165,10 +165,7 @@ impl ShellSession {
         if self.volume.is_none() {
             return self.config.statuses.could_not_run;
         }
-        let operand = arguments
-            .iter()
-            .map(String::as_str)
-            .find(|word| *word == PREVIOUS_DIRECTORY_OPERAND || !word.starts_with('-'));
+        let operand = change_directory_operand(arguments);
         let previous = operand == Some(PREVIOUS_DIRECTORY_OPERAND);
         let named = match operand {
             Some(PREVIOUS_DIRECTORY_OPERAND) => match self
@@ -177,10 +174,7 @@ impl ShellSession {
             {
                 Some(held) => held,
                 None => {
-                    let _ = self.write_stderr(
-                        &format!("{CHANGE_DIRECTORY}: {PREVIOUS_DIRECTORY_VARIABLE} not set\n"),
-                        redirections,
-                    );
+                    let _ = self.write_stderr(&change_directory_no_previous(), redirections);
                     return self.config.statuses.failure;
                 }
             },
@@ -196,17 +190,11 @@ impl ShellSession {
         };
         let target = self.at(&named);
         if self.tree_holds_file(&target) {
-            let _ = self.write_stderr(
-                &format!("{CHANGE_DIRECTORY}: {named}: Not a directory\n"),
-                redirections,
-            );
+            let _ = self.write_stderr(&change_directory_not_a_directory(&named), redirections);
             return self.config.statuses.failure;
         }
         if !self.tree_holds_directory(&target) {
-            let _ = self.write_stderr(
-                &format!("{CHANGE_DIRECTORY}: {named}: No such file or directory\n"),
-                redirections,
-            );
+            let _ = self.write_stderr(&change_directory_not_found(&named), redirections);
             return self.config.statuses.failure;
         }
         let left = ::std::mem::replace(&mut self.working_directory, target.clone());

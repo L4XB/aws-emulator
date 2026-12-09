@@ -571,6 +571,33 @@ impl ContainerFilesystem {
         &self.working_directory
     }
 
+    /// `path` as a process of this container resolves it — a relative path against the
+    /// directory the container is working in, with `.` and `..` segments resolved — and `None`
+    /// for a path no filesystem here accepts.
+    ///
+    /// The one resolution this filesystem makes ([`Self::resolve`]), published for the command
+    /// that CHANGES that directory ([`Self::work_in`]): `cd` resolves its operand the way every
+    /// other path of the program is resolved, so a relative operand walks from where the
+    /// session is now.
+    #[must_use]
+    pub fn resolved(&self, path: &str) -> Option<String> {
+        self.resolve(path)
+    }
+
+    /// Work in `directory` from now on: the directory a relative path is resolved against, and
+    /// the one a server started with no directory of its own serves
+    /// ([`super::container_servers`]).
+    ///
+    /// What `cd` does — "cd: change the working directory" — so a program that changes
+    /// directory and then starts a server is serving the directory it changed to. The path is
+    /// taken as the caller resolved it ([`Self::resolved`]); whether the container HAS such a
+    /// directory is the caller's question, because what the container's image provides under a
+    /// path this layer holds nothing at is not something this emulator can answer (see
+    /// [`ShellFiles::write`]'s note on a missing directory).
+    pub fn work_in(&mut self, directory: String) {
+        self.working_directory = directory;
+    }
+
     /// Whether this container has any volume mounted into it at all.
     pub fn has_mounts(&self) -> bool {
         !self.mounts.is_empty()

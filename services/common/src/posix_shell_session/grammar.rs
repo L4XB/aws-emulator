@@ -622,22 +622,57 @@ pub const MACHINE_TREE_COMMANDS: &[&str] = &[CHANGE_DIRECTORY, PRINT_DIRECTORY];
 
 /// The command of [`MACHINE_TREE_COMMANDS`] that changes the working directory, and the one
 /// that writes it.
-pub(super) const CHANGE_DIRECTORY: &str = "cd";
+///
+/// `pub` because a session OUTSIDE this module performs the same utility over a tree of its own
+/// — the one an Amazon ECS container's program runs in — and the names, the variables and the
+/// sentences below are the ONE reading of that utility this workspace keeps, so two sessions
+/// cannot come to word it differently.
+pub const CHANGE_DIRECTORY: &str = "cd";
 pub(super) const PRINT_DIRECTORY: &str = "pwd";
 
 /// The variable a shell publishes the working directory in: "PWD … shall be set by the cd
 /// utility", beside the one it publishes the directory before it in, which is what `cd -`
 /// changes back to.
-pub(super) const WORKING_DIRECTORY_VARIABLE: &str = "PWD";
-pub(super) const PREVIOUS_DIRECTORY_VARIABLE: &str = "OLDPWD";
+pub const WORKING_DIRECTORY_VARIABLE: &str = "PWD";
+pub const PREVIOUS_DIRECTORY_VARIABLE: &str = "OLDPWD";
 
 /// The variable `cd` with no operand changes to: "if no directory operand is given and the
 /// HOME environment variable is set to a non-empty value, the cd utility shall behave as if
 /// the directory named in the HOME variable was specified".
-pub(super) const HOME_VARIABLE: &str = "HOME";
+pub const HOME_VARIABLE: &str = "HOME";
 
 /// The operand `cd` takes for the directory the session was in BEFORE the last one.
-pub(super) const PREVIOUS_DIRECTORY_OPERAND: &str = "-";
+pub const PREVIOUS_DIRECTORY_OPERAND: &str = "-";
+
+/// The OPERAND one `cd` invocation names: the first word that is the previous-directory operand
+/// ([`PREVIOUS_DIRECTORY_OPERAND`]) or is no option at all, and `None` for an invocation naming
+/// none — which changes to the directory [`HOME_VARIABLE`] names.
+#[must_use]
+pub fn change_directory_operand(arguments: &[String]) -> Option<&str> {
+    arguments
+        .iter()
+        .map(String::as_str)
+        .find(|word| *word == PREVIOUS_DIRECTORY_OPERAND || !word.starts_with('-'))
+}
+
+/// What `cd` writes for an operand naming a path the tree holds a FILE at.
+#[must_use]
+pub fn change_directory_not_a_directory(named: &str) -> String {
+    format!("{CHANGE_DIRECTORY}: {named}: Not a directory\n")
+}
+
+/// What it writes for an operand naming a path the tree holds nothing at.
+#[must_use]
+pub fn change_directory_not_found(named: &str) -> String {
+    format!("{CHANGE_DIRECTORY}: {named}: No such file or directory\n")
+}
+
+/// What it writes for `cd -` in a session whose [`PREVIOUS_DIRECTORY_VARIABLE`] is unset: there
+/// is no directory to change back to.
+#[must_use]
+pub fn change_directory_no_previous() -> String {
+    format!("{CHANGE_DIRECTORY}: {PREVIOUS_DIRECTORY_VARIABLE} not set\n")
+}
 
 /// The command of [`VOLUME_COMMANDS`] that writes what it READS into the files it names: a
 /// program's own way of putting a document somewhere, beside a redirection.

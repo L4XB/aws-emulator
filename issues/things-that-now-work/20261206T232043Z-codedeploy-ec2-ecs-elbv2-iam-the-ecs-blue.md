@@ -7,6 +7,20 @@ Issue-Commit: 218b7cc94d822c7e3dcca44975848e243a26449c
 
 # codedeploy__ec2__ecs__elbv2__iam: the ECS blue/green ALB never serves the origin revision's body at the address it publishes, so the all-at-once primary-task-set cutover reaches no verdict
 
+> _Resolution: the container shell an Amazon ECS task's program runs in performed no `cd` at
+> all, so a program of the form `… && cd <dir> && exec <server>` ended at that command: nothing
+> after it ran, no server was started, and the load balancer's forward to the task's registered
+> `ip` target was answered `502` instead of the document the program wrote. `cd` is now the
+> built-in POSIX words it as — the directory the session resolves a relative path against from
+> then on, and the one a server started with no directory of its own serves
+> (`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/container_shell.rs`
+> over `ContainerFilesystem::work_in`, with the operand, the variables and the sentences taken
+> from the workspace's one reading of that utility in
+> `services/common/src/posix_shell_session/grammar.rs`). The semantics are pinned by
+> `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/container_changed_directory.rs`
+> and the published address serving such a task end to end by
+> `core/router/tests/all/alb_serves_its_ecs_task_across_topologies.rs`._
+
 > _Note: this issue was identified against the code base at commit `218b7cc94d822c7e3dcca44975848e243a26449c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -2,28 +2,32 @@
 
 //! @op StartJobRun
 //!
-//! Performs the run — reads the dataset's object, then applies the referenced recipe
-//! version's steps and writes the result to each of the job's outputs, or computes the
-//! dataset's data profile and writes it to the job's output location — then mints a run
-//! id, persists a run under it carrying what the work answered, and returns that same id,
-//! so the `DescribeJobRun`/`ListJobRuns` that follow resolve it.
+//! Admits the run — mints a run id and records a run under it, so the job has a run in
+//! flight — then performs it: reads the dataset's object and applies the referenced recipe
+//! version's steps, writing the result to each of the job's outputs, or computes the
+//! dataset's data profile and writes it to the job's output location. The state that work
+//! reached is recorded against the run before the id is answered, so the
+//! `DescribeJobRun`/`ListJobRuns` that follow resolve the id AND report the state the run
+//! has actually got to.
 //!
 //! A job runs at most ONE run at a time, so a start while a run of the job is still in a
 //! non-terminal state is refused `ConflictException` before anything is minted or
 //! recorded.
 //!
-//! The work is awaited BEFORE the id is answered, which is what lets the run's terminal
+//! The work is performed BEFORE the id is answered, which is what lets the run's terminal
 //! state be the one its work reached (a `SUCCEEDED` run's objects are written, a `FAILED`
-//! run's are not) rather than one the clock assumed. Two consequences, both deliberate:
-//! this call's latency is the dataset's, and the written objects are observable while the
-//! run still reports the non-terminal state the clock owes it — the terminal state is
-//! revealed when its span falls due ([`crate::state::JobRunRecord::advance_to`]), and
-//! nothing sleeps on the request path.
+//! run's are not) rather than one a clock assumed. Two consequences, both deliberate:
+//! this call's latency is the dataset's, and a client that reads the run ONCE, as soon as
+//! the start answers, sees the state the run reached — there is no span after which a read
+//! invents a transition, and nothing sleeps on the request path. While the work is in
+//! flight the run is reported in the non-terminal state it is in
+//! ([`crate::state::JobRunRecord::advance_to`]), which is what another caller's read, and
+//! a `StopJobRun`, see.
 //!
 //! The run's WORK is decided here too: the referenced recipe version's steps are applied
 //! to the columns of the job's dataset, so a run whose recipe names a column its dataset
-//! does not have is owed the terminal `FAILED` state and the diagnosis of the step that
-//! stopped it (`crate::state::job_execution`). The run is still ADMITTED — a schema
+//! does not have ends in the terminal `FAILED` state carrying the diagnosis of the step
+//! that stopped it (`crate::state::job_execution`). The run is still ADMITTED — a schema
 //! mismatch is a failure of the run, not a refusal of the start.
 //!
 //! ## Shape of an operation
@@ -182,6 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The run's ID is minted here too, before the work is done: it IDENTIFIES this run
         // to everything the run touches — the objects it writes record it — so it cannot be
         // settled after the writes that carry it.
+        //
+        // The run is RECORDED here as well, before its work begins, so the run a client
+        // polls exists for as long as the emulator is performing it: a read while the work
+        // is in flight reports the non-terminal state the run is actually in, and a second
+        // `StartJobRun` on the job meanwhile is refused — a DataBrew job runs at most one
+        // run at a time, and that is now decided against work that is really in flight.
         let (job, plan, run_id) = {
             let mut store = state.lock();
             let Some(job) = store.jobs.get(&input.name).cloned() else {
@@ -204,28 +214,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let plan = crate::state::job_execution::plan(&store, &job);
             let run_id = store.mint_run_id();
+            // Stored through `record_run`, which evicts the oldest runs past the retained
+            // ceiling, so repeated starts grow the store to a fixed bound and no further.
+            store.record_run(admitted_run(&job, run_id.clone(), started_on, started_by));
             (job, plan, run_id)
         };
 
-        // The run is PERFORMED here, before the record exists: the outcome is what the
-        // reading, the recipe or the profiling, and the writing answered, so the state the
-        // clock later reveals is backed by the objects this wrote. The store holds no lock
-        // across these calls.
+        // The run is PERFORMED here, against the record that is already in flight: the
+        // outcome is what the reading, the recipe or the profiling, and the writing
+        // answered, so the state recorded below is backed by the objects this wrote. The
+        // store holds no lock across these calls.
         //
         // A run whose job allows it less time than a run takes is cut off by its `Timeout`
         // before it can finish, so its work is NOT performed and nothing is written: the
-        // run is owed the terminal `TIMEOUT` the clock reveals
-        // (`crate::state::JobRunRecord::advance_to`), and there is no artifact to report
-        // for work that did not complete.
+        // run reports the terminal `TIMEOUT` ([`crate::state::JobRunRecord::finish`]), and
+        // there is no artifact to report for work that did not complete.
         let result = if crate::state::run_cut_off_by_timeout(job.timeout) {
             crate::state::job_execution::RunResult::timed_out()
         } else {
             crate::state::job_execution::perform(ctx, &region, &plan, &run_id).await
         };
+        let finished = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
-        // The job is re-read under the lock the run is recorded under: a delete that
-        // landed while the dataset was being read leaves nothing to run.
+        // The job is re-read under the lock the outcome is recorded under: a delete that
+        // landed while the dataset was being read took the job's runs with it, so there is
+        // no run left to report an outcome against.
         if !store.jobs.contains_key(&job.name) {
             return Err(StartJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -234,51 +248,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The run is stored under the id minted above, so the id handed back is the one a
-        // later describe resolves.
-        let record = crate::state::JobRunRecord {
-            run_id: run_id.clone(),
-            job_name: job.name.clone(),
-            dataset_name: job.dataset_name.clone(),
-            // A DataBrew run starts non-terminal and reaches a terminal state on its
-            // own; WHEN that transition happens is owed to the clock, while WHICH state
-            // it reaches is the outcome recorded below.
-            state: "STARTING".to_string(),
-            attempt: 0,
-            execution_time: 0,
-            started_on,
-            started_by,
-            completed_on: None,
-            error_message: None,
+        // The state the work reached is recorded against the run the start admitted, so
+        // the id handed back resolves to a run whose state is the one it has got to — the
+        // first read after this call answers it, without a second read to reveal it.
+        if let Some(run) = store.job_runs.get_mut(&(job.name.clone(), run_id.clone())) {
             // The outputs the run reports: the ones the run WROTE where it mints their
             // keys itself (a profile job's one document), else the output configuration
-            // the job is written with.
-            outputs: result.outputs.unwrap_or_else(|| job.outputs.clone()),
-            data_catalog_outputs: job.data_catalog_outputs.clone(),
-            database_outputs: job.database_outputs.clone(),
-            recipe_reference: job.recipe_reference.clone(),
-            log_subscription: job.log_subscription.clone(),
-            log_group_name: job
-                .log_subscription
-                .as_deref()
-                .filter(|subscription| *subscription == "ENABLE")
-                .map(|_| crate::state::log_group_name(&job.name)),
-            // The period the job allows the run to run for, copied onto the run like
-            // every other member of the job's shape.
-            timeout: job.timeout,
-            // Nobody has asked for this run to be stopped yet.
-            stop_requested_on: None,
-            // The profile-only members of the job, copied onto the run like every other
-            // member of the job's shape, so the run reports what it ran with.
-            job_sample: job.job_sample.clone(),
-            profile_configuration: job.profile_configuration.clone(),
-            validation_configurations: job.validation_configurations.clone(),
-            terminal_outcome: Some(result.outcome),
-        };
-        // Stored through `record_run`, which evicts the oldest runs past the retained
-        // ceiling, so repeated starts grow the store to a fixed bound and no further.
-        store.record_run(record);
+            // the job is written with, which the admitted run already carries. These are
+            // recorded even for a run a caller stopped while the work was in flight —
+            // where `finish` deliberately records no state — because the object really
+            // was written, and the run is what wrote it.
+            if let Some(written) = result.outputs {
+                run.outputs = written;
+            }
+            run.finish(result.outcome, finished);
+        }
 
         Ok(StartJobRunOutput { run_id })
+    }
+}
+
+/// The run a `StartJobRun` admits, before its work is performed: the minted id, the job's
+/// own shape copied at start time, and the non-terminal state a run that has just been
+/// admitted is in.
+///
+/// The job's members are copied onto the run rather than looked up later, so the run still
+/// reports what it RAN with after the job is updated or deleted (model:
+/// `DescribeJobRunResponse` carries the job's `Outputs`, `RecipeReference`,
+/// `LogSubscription`, `JobSample`, `ProfileConfiguration` and `ValidationConfigurations`).
+fn admitted_run(
+    job: &crate::state::JobRecord,
+    run_id: String,
+    started_on: ::std::time::SystemTime,
+    started_by: String,
+) -> crate::state::JobRunRecord {
+    crate::state::JobRunRecord {
+        run_id,
+        job_name: job.name.clone(),
+        dataset_name: job.dataset_name.clone(),
+        // A DataBrew run is admitted in a non-terminal state and reports the terminal one
+        // its work reaches ([`crate::state::JobRunRecord::finish`]).
+        state: "STARTING".to_string(),
+        attempt: 0,
+        execution_time: 0,
+        started_on,
+        started_by,
+        completed_on: None,
+        error_message: None,
+        // Where the job writes: a run that mints a key of its own records the object it
+        // actually wrote once its work answers.
+        outputs: job.outputs.clone(),
+        data_catalog_outputs: job.data_catalog_outputs.clone(),
+        database_outputs: job.database_outputs.clone(),
+        recipe_reference: job.recipe_reference.clone(),
+        log_subscription: job.log_subscription.clone(),
+        log_group_name: job
+            .log_subscription
+            .as_deref()
+            .filter(|subscription| *subscription == "ENABLE")
+            .map(|_| crate::state::log_group_name(&job.name)),
+        // The period the job allows the run to run for, copied onto the run like
+        // every other member of the job's shape.
+        timeout: job.timeout,
+        // Nobody has asked for this run to be stopped yet.
+        stop_requested_on: None,
+        // The profile-only members of the job, copied onto the run like every other
+        // member of the job's shape, so the run reports what it ran with.
+        job_sample: job.job_sample.clone(),
+        profile_configuration: job.profile_configuration.clone(),
+        validation_configurations: job.validation_configurations.clone(),
     }
 }

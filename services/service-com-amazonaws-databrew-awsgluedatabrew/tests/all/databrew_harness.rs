@@ -279,8 +279,8 @@ impl Emulator {
     /// The run is recorded through the same `record_run` `StartJobRun` records one
     /// through, so the retention window and every read resolve it exactly as they resolve
     /// a started run. For a case that needs MORE runs of one job than can be STARTED (a
-    /// job runs at most one run at a time) or a run whose clock-owed transitions are not
-    /// yet due ([`Emulator::given_run_in_flight`]).
+    /// job runs at most one run at a time) or a run that is still IN FLIGHT — one whose
+    /// work nothing has finished ([`Emulator::given_run_in_flight`]).
     pub fn given_run(&self, job: &str, started_on: std::time::SystemTime) -> String {
         let state = self
             .engine
@@ -292,7 +292,7 @@ impl Emulator {
                 run_id: run_id.clone(),
                 job_name: job.to_string(),
                 dataset_name: None,
-                // The non-terminal state a run is returned in.
+                // The non-terminal state a run is admitted in.
                 state: "STARTING".to_string(),
                 attempt: 0,
                 execution_time: 0,
@@ -311,21 +311,18 @@ impl Emulator {
                 job_sample: None,
                 profile_configuration: None,
                 validation_configurations: Vec::new(),
-                terminal_outcome: Some(
-                    service_com_amazonaws_databrew_awsgluedatabrew::state::RunOutcome::succeeded(),
-                ),
             },
         );
         run_id
     }
 
-    /// Record one run of `job` that is still IN FLIGHT, and answer its id: its `StartedOn`
-    /// is far enough ahead that none of the transitions the clock owes it has fallen due.
+    /// Record one run of `job` that is still IN FLIGHT, and answer its id: nothing has
+    /// performed it, and its `StartedOn` is far enough ahead that the clock does not give
+    /// up on it either.
     ///
     /// For a case about what holds while a job has a run in flight — a start refused, a
-    /// stop that has something to stop. A run STARTED over the wire reaches a terminal
-    /// state a fraction of a second later, so a case racing that span would pass or fail
-    /// by how fast the host ran.
+    /// stop that has something to stop. A run STARTED over the wire is performed by the
+    /// start itself, so it is already finished by the time the start answers.
     pub fn given_run_in_flight(&self, job: &str) -> String {
         self.given_run(
             job,
@@ -412,11 +409,11 @@ pub fn label(name: &str) -> String {
 pub const TERMINAL_RUN_STATES: [&str; 4] = ["SUCCEEDED", "FAILED", "TIMEOUT", "STOPPED"];
 
 /// `DescribeJobRun` at `run_uri` until the run reports a terminal state, or until a
-/// deadline far larger than the transition's own span passes.
+/// deadline far larger than any transition's own span passes.
 ///
-/// The CONDITION is what is waited for — a run is returned non-terminal and reaches a
-/// terminal state on the clock — so nothing here asserts on elapsed time and no case
-/// depends on how fast the host runs.
+/// The CONDITION is what is waited for — a started run is performed by the start itself,
+/// while a run a caller stopped reaches `STOPPED` on the clock — so nothing here asserts
+/// on elapsed time and no case depends on how fast the host runs.
 pub async fn poll_until_terminal(emulator: &Emulator, run_uri: &str) -> Reply {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {

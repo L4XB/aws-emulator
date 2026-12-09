@@ -641,24 +641,26 @@ pub const MAX_RUNS_PER_JOB: usize = 100;
 /// the reason [`MAX_RUNS_PER_JOB`] gives.
 pub const MAX_JOB_RUNS: usize = 10_000;
 
-/// How long after `StartJobRun` a run's `STARTING -> RUNNING` transition falls due.
+/// How long into a run's work it is reported `RUNNING` rather than `STARTING`.
 ///
-/// A DataBrew run is returned in a non-terminal state and reaches a terminal one on
-/// its own, so the emulator owes the transition to the clock rather than to a later
-/// call. The span is chosen (AWS publishes no duration for it) and deliberately
-/// non-zero, so a caller that describes the run straight after starting it still
-/// observes `STARTING`.
+/// A run is non-terminal for exactly as long as its WORK is in flight: `StartJobRun`
+/// records the run before it performs it and records the state the work reached as soon
+/// as the work answers ([`JobRunRecord::finish`]), so the state a read reports is the one
+/// the run has actually got to. This span is what splits that window into the two
+/// non-terminal states a run moves through before it finishes (model: `JobRunState`
+/// carries `STARTING` and `RUNNING`); it is CHOSEN, as AWS publishes no duration for it.
+///
+/// A single caller over the wire does not reach it: a run started through `StartJobRun` is
+/// already finished when that call answers, so `RUNNING` is what a CONCURRENT reader sees
+/// while the work is in flight.
 const RUN_RUNNING_DUE_AFTER: Duration = Duration::from_millis(300);
 
-/// How long after `StartJobRun` a run's terminal transition falls due.
-/// Chosen for the same reason as [`RUN_RUNNING_DUE_AFTER`].
-const RUN_TERMINAL_DUE_AFTER: Duration = Duration::from_millis(600);
-
 /// How long after `StopJobRun` a stopped run's `STOPPING -> STOPPED` transition falls
-/// due. Chosen for the same reason as [`RUN_RUNNING_DUE_AFTER`]: a stop is reported as
-/// the run "stopping" and reaches `STOPPED` on its own (model: `JobRunState` carries
-/// both), so a caller that reads the run straight after stopping it still observes
-/// `STOPPING`.
+/// due. CHOSEN, as AWS publishes no duration for it, and deliberately non-zero: a stop is
+/// reported as the run "stopping" and reaches `STOPPED` on its own (model: `JobRunState`
+/// carries both), so a caller that reads the run straight after stopping it still
+/// observes `STOPPING`. Unlike a run's own work, a stop has nothing the emulator performs
+/// for it, so there is no work whose end could settle it.
 const RUN_STOPPED_DUE_AFTER: Duration = Duration::from_millis(600);
 
 /// How long a DataBrew job run ATTEMPTS to run: the time a run spends acquiring the nodes
@@ -671,8 +673,9 @@ const RUN_STOPPED_DUE_AFTER: Duration = Duration::from_millis(600);
 /// ([`JobRunRecord::advance_to`]). The duration is CHOSEN for this emulator (AWS publishes
 /// none for a run) and longer than one minute, the shortest non-zero timeout a client can
 /// ask for, so such a job's run reaches `TIMEOUT` rather than its work's outcome. It is
-/// not how long anything SLEEPS: the clock span above decides when a run's terminal state
-/// is reported.
+/// not how long anything SLEEPS: a run's terminal state is reported as soon as its work
+/// reaches one, and this is also the bound after which a run whose work never reported an
+/// outcome at all is given up on ([`JobRunRecord::advance_to`]).
 const RUN_ATTEMPT_DURATION: Duration = Duration::from_secs(2 * 60);
 
 /// The `Timeout` value that imposes no timeout on a run: the modelled wire default of
@@ -718,9 +721,9 @@ fn timeout_period(timeout: i32) -> Option<Duration> {
 /// ([`RUN_ATTEMPT_DURATION`]).
 ///
 /// One rule, asked in two places: `StartJobRun` asks it before it performs the run, so a
-/// run that the timeout cuts off writes nothing at all, and [`JobRunRecord::advance_to`]
-/// asks it when the run's terminal state falls due, so such a run reports `TIMEOUT` and
-/// the period it was given rather than the outcome of work that was never finished.
+/// run that the timeout cuts off writes nothing at all, and [`JobRunRecord::finish`] asks
+/// it when the run's terminal state is recorded, so such a run reports `TIMEOUT` and the
+/// period it was given rather than the outcome of work that was never finished.
 pub fn run_cut_off_by_timeout(timeout: i32) -> bool {
     timeout_period(timeout).is_some_and(|period| RUN_ATTEMPT_DURATION > period)
 }
@@ -1107,15 +1110,6 @@ pub struct JobRunRecord {
     /// on the clock, so the instant the stop was asked for is what that transition is
     /// owed from ([`JobRunRecord::advance_to`]).
     pub stop_requested_on: Option<SystemTime>,
-    /// What the run's WORK answered, recorded when the run was performed and revealed
-    /// by [`JobRunRecord::advance_to`] once the terminal transition falls due.
-    ///
-    /// A run is reported non-terminal first and reaches its terminal state on the clock,
-    /// but the state it reaches is not the clock's to choose: it is whatever reading the
-    /// dataset, applying the recipe and writing the outputs answered
-    /// ([`job_execution::perform`]). Holding the two apart is what keeps a `SUCCEEDED`
-    /// run backed by the objects the run wrote.
-    pub terminal_outcome: Option<RunOutcome>,
 }
 
 /// What performing a job run answered: the terminal `JobRunState` it reached and, for a
@@ -1883,47 +1877,71 @@ impl ScheduleRecord {
 }
 
 impl JobRunRecord {
-    /// Materialise the transitions the clock owes this run by `now`.
+    /// Record the state this run's WORK reached, as of `finished`.
     ///
-    /// The terminal transition takes the state the run's EXECUTION is owed
-    /// ([`RunOutcome`], decided when the run was admitted): a run whose recipe applies to
-    /// its data ends `SUCCEEDED` reporting no `ErrorMessage`, and one whose recipe could
-    /// not be applied ends `FAILED` reporting the diagnosis of the step that stopped it.
+    /// A run reaches a terminal state because its work got there — reading the dataset,
+    /// applying the recipe or computing the profile, and writing what it produced
+    /// ([`job_execution::perform`]) — so the state a run reports is settled HERE, by
+    /// whoever performed it, rather than guessed later by a clock. That is what keeps a
+    /// `SUCCEEDED` run backed by the objects the run wrote, and what lets a client that
+    /// reads the run once, as soon as the start answers, see the state it is in.
     ///
-    /// `ExecutionTime` is the whole seconds the run consumed (model:
-    /// "The amount of time, in seconds, during which the job run consumed
-    /// resources"), measured from `StartedOn` to the instant the run completed.
-    ///
-    /// The terminal state is the one the run's WORK reached
-    /// ([`JobRunRecord::terminal_outcome`]) — the clock decides WHEN it is reported, not
-    /// WHICH it is. A run whose work never reported an outcome reaches `FAILED` carrying
-    /// [`UNPERFORMED_RUN_MESSAGE`]: nothing performed it, so there is no success to
-    /// report for it.
+    /// `ExecutionTime` is the whole seconds the run consumed (model: "The amount of time,
+    /// in seconds, during which the job run consumed resources"), measured from
+    /// `StartedOn` to the instant the run completed ([`JobRunRecord::complete`]).
     ///
     /// A run whose job gave it a `Timeout` period shorter than a run attempts to run
-    /// ([`RUN_ATTEMPT_DURATION`]) never gets that far: "a job that attempts to run longer
-    /// than this timeout period ends with a status of `TIMEOUT`" (model:
-    /// `CreateProfileJobRequest$Timeout`), so it ends `TIMEOUT`, having consumed exactly
-    /// the period it was given — which is the duration the job documents, so it is
-    /// reported as the job stated it rather than as the span this emulator took to answer.
+    /// ([`RUN_ATTEMPT_DURATION`]) reports that cut-off instead of its work's outcome: "a
+    /// job that attempts to run longer than this timeout period ends with a status of
+    /// `TIMEOUT`" (model: `CreateProfileJobRequest$Timeout`), so it ends `TIMEOUT`, having
+    /// consumed exactly the period it was given — which is the duration the job documents,
+    /// so it is reported as the job stated it rather than as the span this emulator took.
+    ///
+    /// Nothing is recorded for a run that is no longer the work's to settle: a run a
+    /// caller asked to stop keeps the stop's outcome ([`JobRunRecord::request_stop`]), and
+    /// a run already in a terminal state keeps the one it reached.
+    pub fn finish(&mut self, outcome: RunOutcome, finished: SystemTime) {
+        if self.stop_requested_on.is_some() || run_state_is_terminal(&self.state) {
+            return;
+        }
+        let (outcome, completed_on) = match timeout_period(self.timeout) {
+            Some(period) if run_cut_off_by_timeout(self.timeout) => {
+                (RunOutcome::timed_out(), self.started_on + period)
+            }
+            _ => (outcome, finished),
+        };
+        self.complete(outcome, completed_on);
+    }
+
+    /// Materialise the transitions the clock owes this run by `now`.
+    ///
+    /// Two of them are the clock's, and no others: a run whose work is still in flight is
+    /// reported `RUNNING` rather than `STARTING` once that span has passed
+    /// ([`RUN_RUNNING_DUE_AFTER`]), and a run a caller asked to stop reaches the terminal
+    /// `STOPPED` ([`RUN_STOPPED_DUE_AFTER`]). WHICH terminal state a run that was
+    /// performed reaches is its work's to settle ([`JobRunRecord::finish`]), so there is
+    /// no span after which a read invents one.
+    ///
+    /// The exception is a run nothing finished: a run still non-terminal after the period
+    /// a run attempts to run ([`RUN_ATTEMPT_DURATION`]) is one whose work never reported
+    /// an outcome — the handler performing it did not get to the end — so it is given up
+    /// on as `FAILED` carrying [`UNPERFORMED_RUN_MESSAGE`], rather than being reported as
+    /// in flight for ever and holding every later start of its job off
+    /// ([`ComAmazonawsDatabrewAwsgluedatabrewState::run_in_flight`]). Nothing may be
+    /// reported as succeeded for work that did not finish.
     pub fn advance_to(&mut self, now: SystemTime) {
         if self.state == "STARTING" && now >= self.started_on + RUN_RUNNING_DUE_AFTER {
             self.state = "RUNNING".to_string();
         }
-        if self.state == "RUNNING" && now >= self.started_on + RUN_TERMINAL_DUE_AFTER {
-            let (outcome, consumed) = match timeout_period(self.timeout) {
-                Some(period) if run_cut_off_by_timeout(self.timeout) => {
-                    (RunOutcome::timed_out(), period)
-                }
-                _ => (
-                    self.terminal_outcome
-                        .clone()
-                        .unwrap_or_else(|| RunOutcome::failed(UNPERFORMED_RUN_MESSAGE.to_string())),
-                    RUN_TERMINAL_DUE_AFTER,
-                ),
-            };
-            let completed_on = self.started_on + consumed;
-            self.complete(outcome, completed_on);
+        if !run_state_is_terminal(&self.state)
+            && self.stop_requested_on.is_none()
+            && now >= self.started_on + RUN_ATTEMPT_DURATION
+        {
+            let given_up_at = self.started_on + RUN_ATTEMPT_DURATION;
+            self.finish(
+                RunOutcome::failed(UNPERFORMED_RUN_MESSAGE.to_string()),
+                given_up_at,
+            );
         }
         // A run a caller asked to stop reaches the terminal `STOPPED` on the clock too,
         // owed from the instant the stop was asked for rather than from the start.

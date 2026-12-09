@@ -37,7 +37,9 @@
 //!
 //! RULE SIX: `StopJobRun` stops a particular run — a run still in flight is moved to
 //! `STOPPING` and reaches `STOPPED`, while the stop of a run that has already finished
-//! changes nothing and still answers the run id it addressed.
+//! changes nothing and still answers the run id it addressed. The answer is the `RunId`
+//! the request carried, so an id the job holds no run under is answered too, recording no
+//! run for it; the job the request names is what has to resolve.
 //!
 //! The tables span what each rule generalises over: the dataset's format (CSV and JSON),
 //! the types its columns hold (whole numbers, fractional numbers, text, a column with no
@@ -1011,18 +1013,46 @@ async fn stopping_a_run_stops_one_in_flight_and_leaves_a_finished_one_alone() {
         );
     }
 
-    // Case 3: the pair has to resolve.
+    // Case 3: a run id nothing minted is answered with that id, and adds no run: a stop
+    // ASKS for a run to be stopped, so there is simply nothing to move.
+    let unknown_id = format!("db_{}", "b".repeat(64));
+    let runs_before = emulator
+        .call("GET", "/jobs/stop-job/jobRuns", None)
+        .await
+        .member("JobRuns");
     let absent_run = emulator
         .call(
             "POST",
-            &format!("/jobs/stop-job/jobRun/db_{}/stopJobRun", "b".repeat(64)),
+            &format!("/jobs/stop-job/jobRun/{unknown_id}/stopJobRun"),
             None,
         )
         .await;
     assert_eq!(
-        absent_run.status, 404,
-        "case \"an id nothing minted\": expected 404, got {} {:?}",
+        absent_run.status, 200,
+        "case \"an id nothing minted\": expected 200, got {} {:?}",
         absent_run.status, absent_run.body
+    );
+    assert_eq!(
+        absent_run.text("RunId"),
+        unknown_id,
+        "case \"an id nothing minted\": the stop must answer the id it addressed, got {:?}",
+        absent_run.body
+    );
+    assert_eq!(
+        emulator
+            .call("GET", "/jobs/stop-job/jobRuns", None)
+            .await
+            .member("JobRuns"),
+        runs_before,
+        "case \"an id nothing minted\": the stop must record no run"
+    );
+    let described = emulator
+        .call("GET", &format!("/jobs/stop-job/jobRun/{unknown_id}"), None)
+        .await;
+    assert_eq!(
+        described.status, 404,
+        "case \"an id nothing minted\": no run exists to describe, got {} {:?}",
+        described.status, described.body
     );
     let absent_job = emulator
         .call(

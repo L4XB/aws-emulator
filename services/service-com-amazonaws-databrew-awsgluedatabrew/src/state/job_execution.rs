@@ -8,12 +8,12 @@
 //! `StartJobRun` "runs a DataBrew job" (model: `StartJobRun`), and a job's purpose
 //! is the objects it writes: once a run reports `SUCCEEDED`, the transformed dataset, or
 //! the profile of it, is in the output's Amazon S3 location. A run is admitted FIRST and executes afterwards —
-//! `StartJobRun` answers a `RunId` and the run reaches a terminal state on its own — so a
+//! `StartJobRun` records the run, performs it and answers a `RunId` — so a
 //! recipe that does not fit its dataset is never a refusal at the door: the run is
 //! admitted, runs, and ends `FAILED` carrying the diagnosis of the step that could not be
-//! applied. The clock decides WHEN the terminal state is reported
-//! ([`super::JobRunRecord::advance_to`]); this module decides WHICH state it is, by doing
-//! the work and answering the [`super::RunOutcome`] that was reached. A run whose dataset
+//! applied. This module decides WHICH state a run reaches, by doing the work and answering
+//! the [`super::RunOutcome`] that was reached; the run records it when the work finishes
+//! ([`super::JobRunRecord::finish`]). A run whose dataset
 //! could not be read, whose recipe could not be applied, or whose output could not be
 //! written reports `FAILED` with the reason as its modelled `ErrorMessage`: there is no
 //! success to report for work that produced no object.

@@ -770,16 +770,17 @@ async fn the_stores_a_caller_can_grow_are_bounded() {
     );
 }
 
-/// A run is returned non-terminal and reaches a terminal state on its own: the
-/// transition is owed to the clock, so a caller that describes the run immediately
-/// still sees `STARTING`, and one that waits sees the terminal `SUCCEEDED` with the
-/// `CompletedOn`/`ExecutionTime` that go with it. Once terminal it stays put.
+/// A run reports the state its WORK reached, and reports it on the FIRST read after
+/// `StartJobRun` answers: the start performs the run, so a client that describes the run
+/// once — with no window left to poll again — sees the terminal `SUCCEEDED` with the
+/// `CompletedOn`/`ExecutionTime` and the output that go with it. Once terminal it stays
+/// put, and `ListJobRuns` reports the same.
 ///
 /// The `SUCCEEDED` it reaches is backed by the object the run wrote, so the emulator is
 /// assembled with its own Amazon S3 beside it and the dataset's object is staged there;
 /// what the run writes is the subject of `crate::recipe_job_execution`.
 #[tokio::test]
-async fn a_job_run_progresses_to_a_terminal_state_on_its_own() {
+async fn a_job_run_reports_the_state_its_work_reached_on_the_first_read() {
     let emulator = Emulator::with_object_store_and_iam();
     emulator.given_bucket("brew-bucket").await;
     emulator
@@ -816,28 +817,12 @@ async fn a_job_run_progresses_to_a_terminal_state_on_its_own() {
         .text("RunId");
     let run_uri = format!("/jobs/demo-job/jobRun/{run_id}");
 
-    let fresh = emulator.call("GET", &run_uri, None).await;
-    assert_eq!(
-        fresh.text("State"),
-        "STARTING",
-        "case \"read straight after StartJobRun\": expected STARTING, got {:?}",
-        fresh.body
-    );
-    assert!(
-        fresh.body.get("CompletedOn").is_none(),
-        "case \"read straight after StartJobRun\": a non-terminal run has no CompletedOn, got {:?}",
-        fresh.body["CompletedOn"]
-    );
-
-    // The transition is due a sub-second span after the start; nothing sleeps on the
-    // request path, so the wait belongs here.
-    std::thread::sleep(Duration::from_millis(900));
-
+    // ONE read, straight after the start answered: no second read, and no waiting.
     let settled = emulator.call("GET", &run_uri, None).await;
     assert_eq!(
         settled.text("State"),
         "SUCCEEDED",
-        "case \"read after the transition fell due\": expected SUCCEEDED, got {:?}",
+        "case \"one read straight after StartJobRun\": expected SUCCEEDED, got {:?}",
         settled.body
     );
     let completed_on = settled.body["CompletedOn"].as_f64().unwrap_or_default();
@@ -851,11 +836,6 @@ async fn a_job_run_progresses_to_a_terminal_state_on_its_own() {
         "case \"terminal run\": expected the seconds the run consumed, got {:?}",
         settled.body["ExecutionTime"]
     );
-    assert_eq!(
-        settled.text("StartedBy"),
-        fresh.text("StartedBy"),
-        "case \"terminal run\": StartedBy must not change as the run progresses"
-    );
 
     let again = emulator.call("GET", &run_uri, None).await;
     assert_eq!(
@@ -868,6 +848,12 @@ async fn a_job_run_progresses_to_a_terminal_state_on_its_own() {
         again.body["CompletedOn"], settled.body["CompletedOn"],
         "case \"re-read a terminal run\": CompletedOn must be stable across reads, got {:?}",
         again.body["CompletedOn"]
+    );
+    assert_eq!(
+        again.text("StartedBy"),
+        settled.text("StartedBy"),
+        "case \"re-read a terminal run\": StartedBy must not change, got {:?}",
+        again.body["StartedBy"]
     );
 
     let listed = emulator.call("GET", "/jobs/demo-job/jobRuns", None).await;

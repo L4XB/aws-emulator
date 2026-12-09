@@ -2,12 +2,20 @@
 
 //! @op StopJobRun
 //!
-//! Stops a particular run of a job: the run the request addresses is resolved, and a run
-//! that is still in flight is moved to `STOPPING` — reaching the terminal `STOPPED` on
-//! the clock, like every other transition a run is owed
-//! ([`crate::state::JobRunRecord::advance_to`]). A run that has already finished is left
-//! exactly as it is: the stop of a finished run changes nothing and still answers the run
-//! id it addressed.
+//! Stops a particular run of a job: the JOB the request names is resolved, and the run it
+//! holds under the addressed id is moved to `STOPPING` while it is still in flight —
+//! reaching the terminal `STOPPED` on the clock
+//! ([`crate::state::JobRunRecord::advance_to`]), since a stop is not work the emulator
+//! performs and so has no end of its own to settle it. A run that has already finished is
+//! left exactly as it is: the stop of a finished run changes nothing and still answers the
+//! run id it addressed, and the work of a run stopped while it was in flight does not take
+//! the stop back.
+//!
+//! A stop ASKS for a run to be stopped, and the answer is the `RunId` the request carried
+//! (model: `StopJobRunResponse$RunId` against the operation's `RunId` `httpLabel`), so an
+//! id the job holds no run under is answered too: there is nothing to move, nothing is
+//! recorded for it, and the job keeps exactly the runs it had. The modelled
+//! `ResourceNotFoundException` is what a job this account does not hold is answered with.
 //!
 //! ## Shape of an operation
 //!
@@ -151,9 +159,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // A run is addressed by its job's name AND the minted run id, so the lookup
-        // resolves that pair in order and the refusal names the FIRST identifier that
-        // failed to resolve, exactly as `DescribeJobRun`'s does.
+        // The JOB has to resolve: a job this account does not hold has no run of its own
+        // to stop, and the refusal names the identifier that failed to resolve exactly as
+        // `DescribeJobRun`'s does.
         if !store.jobs.contains_key(&input.name) {
             return Err(StopJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -166,33 +174,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let Some(run) = store
+        // The RUN is whatever the job holds under the id the request addressed. A stop ASKS
+        // for a run to be stopped, so an id the job holds no run under leaves nothing to
+        // move and records nothing — the job keeps exactly the runs it had — and an id a
+        // run resolves to is moved only while that run is still in flight.
+        if let Some(run) = store
             .job_runs
             .get_mut(&(input.name.clone(), input.run_id.clone()))
-        else {
-            return Err(StopJobRunErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::job_run_not_found_message(
-                        &input.name,
-                        &input.run_id,
-                    )),
-                },
-            )
-            .into());
-        };
-        // The transitions the clock already owed this run are materialised first, so the
-        // stop is decided against the state the run is IN at this instant rather than
-        // against the one it was last reported in.
-        run.advance_to(now);
-        // A run that has already finished has nothing to stop: the request is answered
-        // with the run id it addressed, and the run keeps the terminal state, the
-        // `CompletedOn` and the `ExecutionTime` its own work reached.
-        if !crate::state::run_state_is_terminal(&run.state) {
-            run.request_stop(now);
+        {
+            // The transitions the clock already owed this run are materialised first, so
+            // the stop is decided against the state the run is IN at this instant rather
+            // than against the one it was last reported in.
+            run.advance_to(now);
+            // A run that has already finished has nothing to stop: the run keeps the
+            // terminal state, the `CompletedOn` and the `ExecutionTime` its own work
+            // reached.
+            if !crate::state::run_state_is_terminal(&run.state) {
+                run.request_stop(now);
+            }
         }
 
+        // `StopJobRunResponse$RunId` is the run the request addressed (model: `RunId` is
+        // the operation's own `httpLabel`), so the answer is that id whether the stop had a
+        // run to move or not.
         Ok(StopJobRunOutput {
-            run_id: run.run_id.clone(),
+            run_id: input.run_id,
         })
     }
 }
+

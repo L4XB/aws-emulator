@@ -867,16 +867,33 @@ async fn a_lambda_action_performs_its_work_by_invoking_the_function_it_names() {
             deploy["output"].is_null(),
             "case {case:?}: an action that has reported nothing has no output, got {deploy}"
         );
-        let state = emulator
-            .cp_ok("GetPipelineState", &json!({"name": pipeline}))
-            .await;
-        let invoking = state["stageStates"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|stage| stage["stageName"] == json!("Deploy"))
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: the invoking stage is reported, got {state}"));
+        // The invocation itself is performed by a step of the engine, so the run
+        // performing the action appears on the state once that step has run: the state is
+        // read AGAIN until it carries that run, never after a fixed wait.
+        let deadline = Instant::now() + WAIT;
+        let invoking = loop {
+            let state = emulator
+                .cp_ok("GetPipelineState", &json!({"name": pipeline}))
+                .await;
+            let invoking = state["stageStates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|stage| stage["stageName"] == json!("Deploy"))
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the invoking stage is reported, got {state}")
+                });
+            if !invoking["actionStates"][0]["latestExecution"]["externalExecutionId"].is_null() {
+                break invoking;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the invoking action never reported the run performing it \
+                 within {WAIT:?}, last {invoking}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         assert_eq!(
             invoking["actionStates"][0]["latestExecution"]["externalExecutionId"],
             json!(function),

@@ -74,8 +74,20 @@
 //! sends is matched to that set without regard to case and a value naming no mode is
 //! refused in a modelled shape. That rule, and the wrapper those operations are served
 //! through, live in [`graph_summary_mode`].
+//!
+//! ## A BOOLEAN a request binds to the query string
+//!
+//! Several operations bind a `Boolean` member to the query string, and a value spelling no
+//! boolean is refused in a modelled shape naming the member it was required for, rather than
+//! with the deserialization layer's own parse diagnostic. That rule, and the wrapper those
+//! operations are served through, live in [`boolean_query_values`].
+//! A refusal either of those wrappers answers is rendered in one of the operation's own
+//! modelled error shapes, by the one function that does that for every wrapper of this
+//! service ([`modelled_refusal`]).
 
+mod boolean_query_values;
 mod graph_summary_mode;
+mod modelled_refusal;
 mod text_report_media_type;
 
 pub use graph_summary_mode::GRAPH_SUMMARY_OPERATIONS;
@@ -117,6 +129,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// the request asks for to a modelled spelling before the walk reads it, and refuses a
     /// value naming no mode in a modelled shape (see [`graph_summary_mode`]).
     graph_summary: graph_summary_mode::GraphSummaryMode,
+    /// The wrapper the operations that bind a `Boolean` to the query string are served
+    /// through: it judges that value before the walk reads it and refuses text spelling no
+    /// boolean in a modelled shape (see [`boolean_query_values`]).
+    boolean_query: boolean_query_values::BooleanQueryValues,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -130,6 +146,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
             ),
             graph_summary: graph_summary_mode::GraphSummaryMode::new(
+                ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
+            ),
+            boolean_query: boolean_query_values::BooleanQueryValues::new(
                 ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
             ),
         }
@@ -176,6 +195,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match self.entry.protocol().routing_key(req).ok() {
             Some(key) if GRAPH_SUMMARY_OPERATIONS.contains(&key) => {
                 Some(&self.graph_summary as _)
+            }
+            // An operation binding a `Boolean` to the query string is served through the
+            // wrapper that judges it, so text spelling no boolean is refused in one of that
+            // operation's own modelled error classes.
+            Some(key) if boolean_query_values::boolean_query_members(key).is_some() => {
+                Some(&self.boolean_query as _)
             }
             _ => Some(&self.media_type as _),
         }

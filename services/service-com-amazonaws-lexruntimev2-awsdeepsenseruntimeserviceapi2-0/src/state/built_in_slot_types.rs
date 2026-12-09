@@ -49,7 +49,7 @@ const AMAZON_NUMBER: &str = "AMAZON.Number";
 const MAX_SAID_CHARS: usize = 64;
 
 /// What a built-in slot type made of what was said: the value Amazon Lex V2
-/// determined, where it determined one, and the readings it was determined from.
+/// determined, and the readings it was determined from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interpretation {
     /// `Value$interpretedValue`, which is `resolved`'s FIRST entry: "the first
@@ -188,8 +188,8 @@ const RANGE_FILLERS: [&str; 7] = ["in", "at", "on", "for", "during", "the", "thi
 /// [`NAMED_TIMES`] — is the one time it names, and so the value determined for
 /// the slot. A clock reading that does not is ambiguous wherever the clock face
 /// allows two times, and then both are the resolutions it answers with — the
-/// morning one first, as the type's own example lists them — with no one value
-/// determined.
+/// morning one first, as the type's own example lists them — the first of which
+/// is the value determined for the slot.
 ///
 /// The reading itself is read as a user says a time: the hour and the minutes in
 /// digits or as the English words for them, with the `o'clock` that names an hour

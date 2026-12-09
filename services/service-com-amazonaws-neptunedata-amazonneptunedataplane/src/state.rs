@@ -760,6 +760,20 @@ pub fn invalid_parameter_range(
     }
 }
 
+/// The `InvalidParameterException` payload for a request member the model types as a
+/// BOOLEAN whose supplied text spells no boolean — a value the member cannot take, so the
+/// request is refused rather than read as one of the two values it could have meant.
+///
+/// `member` is the modelled member's wire name and the message's one variable part. The
+/// supplied text is NOT echoed: this message class states what the member requires, not
+/// what arrived.
+pub fn boolean_value_required(member: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        detailed_message: format!("Boolean value required for: {member}"),
+        request_id: new_request_id(),
+    }
+}
+
 /// The `MissingParameterException` payload for a parameter this request had to carry and
 /// did not. `member` is the modelled member's wire name, so the caller can fix the
 /// request from the message alone.

@@ -23,6 +23,10 @@
 //! other query parameters and every header and body byte are passed on byte for byte, and
 //! an operation this wrapper does not front is served exactly as before.
 //!
+//! The refusal itself is answered in the modelled shape by the one function every wrapper
+//! of this service renders a modelled refusal with
+//! ([`super::modelled_refusal::modelled_refusal_response`]).
+//!
 //! # The gap this closes
 //!
 //! The framework's walk validates a member against the modelled enum as case-SENSITIVE
@@ -90,11 +94,16 @@ impl ErasedOperation for GraphSummaryMode {
                 // Refused here rather than by the walk, so the caller gets one of the
                 // operation's own modelled error classes; the answer is announced like
                 // every other response of this service.
-                Mode::Unaccepted(value) => self.announced.announce(unsupported_mode_response(
-                    svc,
-                    req,
-                    &crate::state::unsupported_graph_summary_mode(&value),
-                )),
+                Mode::Unaccepted(value) => self.announced.announce(
+                    super::modelled_refusal::modelled_refusal_response(
+                        svc,
+                        req,
+                        &crate::state::unsupported_graph_summary_mode(&value),
+                        &SCHEMA_ILLEGAL_ARGUMENT_EXCEPTION,
+                        IllegalArgumentException::shape_name(),
+                        ILLEGAL_ARGUMENT_STATUS,
+                    ),
+                ),
             }
         })
     }
@@ -178,30 +187,5 @@ fn read_mode(req: &RtRequest) -> Mode {
             );
             Mode::AsSent
         }
-    }
-}
-
-/// The answer a request naming no mode gets: the modelled `IllegalArgumentException`
-/// (HTTP 400), rendered in this service's own protocol envelope.
-///
-/// Rendered from the SAME four facts the framework's own error tail renders a modelled
-/// failure from — the error shape, its schema, its wire code and its modelled HTTP status —
-/// so this is the answer the handler itself would have given for a value it could not
-/// serve. `req` is the request being refused: the framework's own renderer, the fallback
-/// when the modelled shape cannot be serialized, reads the protocol it is served in off it.
-fn unsupported_mode_response(
-    svc: &dyn Service,
-    req: &RtRequest,
-    refusal: &IllegalArgumentException,
-) -> RtResponse {
-    let definition = svc.definition();
-    match definition.protocol().serialize_error(
-        refusal,
-        &SCHEMA_ILLEGAL_ARGUMENT_EXCEPTION,
-        IllegalArgumentException::shape_name(),
-        ILLEGAL_ARGUMENT_STATUS,
-    ) {
-        Ok(response) => response,
-        Err(unserializable) => definition.framework_error_response(unserializable, req),
     }
 }

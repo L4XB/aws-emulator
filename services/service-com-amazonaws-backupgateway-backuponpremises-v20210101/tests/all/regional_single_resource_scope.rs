@@ -25,8 +25,18 @@
 //! sharing the owning Region's prefix, and in being the Region an unsigned request falls
 //! back to. The host a configuration test resolves a hypervisor by, which is not an ARN at
 //! all, is a row of its own.
+//!
+//! `cases()` is this crate's census of the operations that resolve a single ARN, and the
+//! last test below is what makes "every" true of it rather than claimed: it derives the
+//! census from the MODEL on disk — every input member whose target shape is constrained to
+//! this service's ARN namespace — and compares it with the members the table really drives,
+//! so an operation or an ARN member the model gains fails here until this table grows. A
+//! sibling suite whose table is narrower than this one says so and points here (see
+//! `single_arn_scope_has_one_gate`, which crosses the three operations the shared gate alone
+//! scopes with the ways an ARN can be out of scope).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -142,7 +152,9 @@ fn rate_limit_intervals() -> Value {
     }])
 }
 
-/// Every operation of this service that resolves a single ARN.
+/// Every operation of this service that resolves a single ARN — the crate's census of them,
+/// which `the_census_spans_every_arn_member_the_model_declares_and_scopes_each_one` holds
+/// against the model, so this is the table that grows when the service gains one.
 ///
 /// `TagResource` and `UntagResource` spell the member `ResourceARN` and
 /// `ListTagsForResource` spells it `ResourceArn`, as this service's model does; the three
@@ -819,4 +831,220 @@ async fn a_read_resolves_a_record_in_exactly_the_regions_whose_listing_reports_i
             }
         }
     }
+}
+
+/// This service's ARN namespace: the segment that tells an ARN of its OWN resources from an
+/// ARN of another service a request body may carry (`arnNamespace`,
+/// `smithy_query(query="service_info")`).
+const ARN_NAMESPACE: &str = "backup-gateway";
+
+/// The ONE member the model declares that is a listing's optional FILTER and not a resource
+/// a call resolves: `ListVirtualMachines` narrows the listing of the Region it was addressed
+/// to by hypervisor, so its scope is a listing's and `regional_listing_scope` is where it is
+/// pinned.
+const FILTERS_A_LISTING: [(&str, &str); 1] = [("ListVirtualMachines", "HypervisorArn")];
+
+/// The shapes this service's resource ARNs are modelled as, and so the shapes the census is
+/// read off: `GatewayArn`, `ServerArn` (the hypervisor end, as this model spells it) and
+/// `ResourceArn` (`smithy_query(query="operation", operation="AssociateGatewayToServer,
+/// TagResource,GetVirtualMachine")`). Each must still be constrained to the ARN namespace
+/// above, and no other shape may be, or a member carrying one of this service's ARNs would
+/// drop out of the census unnoticed — which is the very thing this suite is here to catch.
+const ARN_SHAPES: [&str; 3] = ["GatewayArn", "ResourceArn", "ServerArn"];
+
+/// The Smithy model this crate ships, found by extension rather than by name so renaming the
+/// model does not quietly leave the census unchecked.
+fn model_path() -> PathBuf {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("smithy-model");
+    std::fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("the model directory {directory:?} must be read: {error}"))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .unwrap_or_else(|| panic!("the crate must ship a Smithy model under {directory:?}"))
+}
+
+/// The short name of a Smithy shape id: everything after the namespace separator.
+fn short_name(id: &str) -> String {
+    id.split('#').next_back().unwrap_or(id).to_string()
+}
+
+/// Every input member this service's MODEL declares to carry one of its own resource ARNs:
+/// the member's target shape is constrained to this service's ARN namespace. Read off the
+/// model rather than listed beside the table, so the census under test is the service's own
+/// and not a second copy of it.
+fn arn_members_of_the_model() -> BTreeSet<(String, String)> {
+    let path = model_path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the model {path:?} must be read: {error}"));
+    let model: Value = serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("the model {path:?} must be JSON: {error}"));
+    let shapes = model
+        .get("shapes")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("the model {path:?} must hold a shape map"));
+
+    // What makes a string shape one of this service's resource ARNs: its pattern is
+    // constrained to this service's ARN namespace.
+    let namespace = format!(":{ARN_NAMESPACE}");
+    let is_own_arn_shape = |shape: &Value| {
+        shape
+            .pointer("/traits/smithy.api#pattern")
+            .and_then(Value::as_str)
+            .is_some_and(|pattern| pattern.contains(&namespace))
+    };
+
+    // The shapes the census is read off are exactly the ones named: a shape that lost its
+    // pattern in a model refresh, and a new one that gained it, both fail here rather than
+    // quietly narrowing or widening what the table below has to span.
+    let arn_shapes: BTreeSet<String> = shapes
+        .iter()
+        .filter(|(_, shape)| is_own_arn_shape(shape))
+        .map(|(id, _)| short_name(id))
+        .collect();
+    assert_eq!(
+        arn_shapes,
+        ARN_SHAPES.iter().map(|name| (*name).to_string()).collect(),
+        "case the model's ARN shapes: {path:?} must constrain exactly {ARN_SHAPES:?} to this \
+         service's ARN namespace, got {arn_shapes:?}"
+    );
+
+    let mut members = BTreeSet::new();
+    for (id, shape) in shapes {
+        if shape.get("type").and_then(Value::as_str) != Some("operation") {
+            continue;
+        }
+        let Some(input) = shape
+            .pointer("/input/target")
+            .and_then(Value::as_str)
+            .and_then(|target| shapes.get(target))
+        else {
+            continue;
+        };
+        let Some(input_members) = input.get("members").and_then(Value::as_object) else {
+            continue;
+        };
+        for (member, definition) in input_members {
+            let carries_own_arn = definition
+                .get("target")
+                .and_then(Value::as_str)
+                .and_then(|target| shapes.get(target))
+                .is_some_and(is_own_arn_shape);
+            if carries_own_arn {
+                members.insert((short_name(id), member.clone()));
+            }
+        }
+    }
+    assert!(
+        !members.is_empty(),
+        "case the model: {path:?} must declare members carrying this service's ARNs"
+    );
+    members
+}
+
+/// The members of one request body that name an ARN of THIS service — an ARN of another
+/// service a body carries (an IAM role, a log group, a KMS key) is not one of them.
+///
+/// Read the same way the model's own constraint reads it: the service segment of the ARN is
+/// this service's ARN namespace, whichever partition the row spelled it in.
+fn own_arn_members(body: &Value) -> Vec<String> {
+    let names_own_resource = |value: &str| {
+        let mut segments = value.split(':');
+        segments.next() == Some("arn")
+            && segments.next().is_some()
+            && segments.next() == Some(ARN_NAMESPACE)
+    };
+    body.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| value.as_str().is_some_and(names_own_resource))
+        .map(|(member, _)| member.clone())
+        .collect()
+}
+
+/// The ARN members the census table really drives, read off the bodies it builds rather than
+/// written out a second time: whatever a row sends is what it covers.
+fn arn_members_of_the_census() -> BTreeSet<(String, String)> {
+    let arns = absent_arns(OWNER);
+    let mut members = BTreeSet::new();
+    for case in cases() {
+        for member in own_arn_members(&(case.body)(&arns)) {
+            members.insert((case.operation.to_string(), member));
+        }
+    }
+    members
+}
+
+/// The rule: the census above spans exactly the input members this service's MODEL declares
+/// to carry one of its resource ARNs — the one that only filters a listing excepted — and
+/// the Region scope holds for every one of them, whichever member of whichever operation
+/// carried the ARN and whatever else that request names, with nothing written.
+#[tokio::test]
+async fn the_census_spans_every_arn_member_the_model_declares_and_scopes_each_one() {
+    let declared = arn_members_of_the_model();
+    let filters: BTreeSet<(String, String)> = FILTERS_A_LISTING
+        .iter()
+        .map(|(operation, member)| ((*operation).to_string(), (*member).to_string()))
+        .collect();
+    assert!(
+        filters.is_subset(&declared),
+        "case the listing filter: {filters:?} must be members the model declares, got \
+         {declared:?}"
+    );
+
+    let resolved: BTreeSet<(String, String)> = declared.difference(&filters).cloned().collect();
+    let covered = arn_members_of_the_census();
+    assert_eq!(
+        covered, resolved,
+        "case the census: the table must span exactly the ARN members the model declares \
+         beside the listing filter, got {covered:?} against {resolved:?}"
+    );
+
+    let fixture = fixture().await;
+    let before = persisted(&fixture);
+    let rows = cases();
+
+    for (operation, member) in &resolved {
+        let case = rows
+            .iter()
+            .find(|case| {
+                case.operation == operation
+                    && own_arn_members(&(case.body)(&fixture.owner)).contains(member)
+            })
+            .unwrap_or_else(|| {
+                panic!("case {operation}/{member}: the census must carry a row for this member")
+            });
+
+        // The very same request, with the ONE segment the scope is read from moved to the
+        // region that holds records of its own: every other member still names a record this
+        // endpoint really holds, so the only thing left for the service to decide is the
+        // region of the ARN in THIS member.
+        let mut body = (case.body)(&fixture.owner);
+        let own = body[member.as_str()]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {operation}/{member}: the row must name an ARN"))
+            .to_string();
+        let crossed = own.replace(&format!(":{OWNER}:"), &format!(":{NEIGHBOUR}:"));
+        assert_ne!(
+            crossed, own,
+            "case {operation}/{member}: the seeded ARN must carry the owning region's segment, \
+             got {own:?}"
+        );
+        body[member.as_str()] = json!(crossed);
+
+        let refused = refusal_of(&call_in_region(&fixture.router, OWNER, operation, &body).await);
+        assert_eq!(
+            refused,
+            out_of_region_refusal(),
+            "case {operation}/{member}: an ARN of another region in this member must be refused \
+             as the invalid resource ARN it is, got {refused:?}"
+        );
+    }
+
+    let after = persisted(&fixture);
+    assert_eq!(
+        after, before,
+        "case the census: a call refused for the region of one member must leave every record \
+         as it was, got {after:?} against {before:?}"
+    );
 }

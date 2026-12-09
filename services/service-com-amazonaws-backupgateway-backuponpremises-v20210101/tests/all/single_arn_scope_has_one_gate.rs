@@ -25,6 +25,13 @@
 //! four Regions differing in whether they hold records of their own, in continent prefix,
 //! in sharing the owning Region's prefix and in being the Region an unsigned request falls
 //! back to, plus a resource type the member does not name.
+//!
+//! Those three operations are a NAMED SUBSET and not this service's census of the operations
+//! that resolve a single ARN: that census is `regional_single_resource_scope`'s `cases()`,
+//! which spans every input member the model declares to carry one of this service's resource
+//! ARNs and is checked against the model there, so it is the one table a new single-ARN
+//! operation has to be added to. What every one of them answers an out-of-scope ARN,
+//! operation by operation and kind by kind, is `region_scope_is_an_arn_validation_fault`'s.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -108,9 +115,12 @@ struct Case {
     body: fn(&Arns, &str) -> Value,
 }
 
-/// Every operation of this service that resolves a single ARN through the shared gate,
-/// plus BOTH ARN members of the one operation that resolves two: the rule is about the
-/// member that carried the ARN, not about how many a request carries.
+/// The three operations whose single ARN the shared gate alone scopes, plus BOTH ARN members
+/// of the one operation that resolves two: the rule is about the member that carried the ARN,
+/// not about how many a request carries.
+///
+/// A named subset of this service's single-ARN operations, not a census of them — the census
+/// is `regional_single_resource_scope`'s `cases()`, checked against the model there.
 const CASES: [Case; 5] = [
     Case {
         operation: "GetGateway",

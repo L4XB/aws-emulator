@@ -87,3 +87,27 @@ The rule both censuses are about, stated once in the store — `src/state.rs:364
 3. Open `tests/all/regional_single_resource_scope.rs:145` and read the identical sentence "Every operation of this service that resolves a single ARN." over `fn cases()`, whose rows (`:155`-`:312`) name 19 operations including `DeleteGateway`, `GetVirtualMachine`, `UpdateHypervisor` and the three tagging operations once per resource kind.
 4. Confirm the omitted operations really pass through the same gate: `src/ops/delete_gateway.rs:151-156` and `src/ops/get_virtual_machine.rs:157-162` both call `crate::state::resolve_resource_arn(..)` exactly as the three census members do.
 5. Note that `single_arn_scope_has_one_gate.rs:21-27` already states the narrower truth about its own table, contradicting the sentence at `:111-113`, so the crate holds one sentence over two tables of different width and a reader cannot tell which census must grow when a single-ARN operation is added.
+
+## Resolution
+
+The crate now has ONE census of the operations that resolve a single ARN, and it is held against
+the model rather than claimed in prose.
+
+- `tests/all/regional_single_resource_scope.rs` is that census. Its new test,
+  `the_census_spans_every_arn_member_the_model_declares_and_scopes_each_one`, derives the census
+  from the Smithy model this crate ships — every operation input member whose target shape is
+  constrained to this service's ARN namespace, with the shapes so constrained asserted to be
+  exactly `GatewayArn`, `ResourceArn` and `ServerArn` — reads the members the table really drives
+  off the bodies it builds, and asserts the two sets are equal. The only member it excepts is
+  `ListVirtualMachines`'s optional hypervisor filter, which resolves no resource and belongs to
+  `regional_listing_scope`. It then drives every declared member end to end, moving that one
+  member's ARN out of the endpoint's Region and asserting the single
+  `ValidationException`/`InvalidResourceARN` refusal and that nothing was written. An operation or
+  an ARN member the model gains now fails this test until the census grows.
+- `tests/all/single_arn_scope_has_one_gate.rs` no longer claims to span the class: its table is
+  described as the named subset it is (the three operations the shared gate alone scopes, crossed
+  with both ARN members of the two-ended `AssociateGatewayToServer`) and points at the census
+  above, and at `region_scope_is_an_arn_validation_fault` for the answer operation by operation
+  and resource kind by resource kind.
+
+The handlers and `crate::state::resolve_resource_arn` were already correct and are unchanged.

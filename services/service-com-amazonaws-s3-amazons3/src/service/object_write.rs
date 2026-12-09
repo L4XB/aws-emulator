@@ -765,6 +765,63 @@ pub fn disabled_acl_refusal<E>(
     })
 }
 
+/// The refusal an object write that names a PUBLIC access control list earns where the Block
+/// Public Access setting that prevents one is in force, or `None` when the ACL it names reaches
+/// nobody outside the bucket owner's account — and `None` for every write that names no ACL at
+/// all.
+///
+/// "With `BlockPublicAcls` on, PUT Object calls fail if the request includes a public ACL"
+/// (Amazon S3 User Guide, *Blocking public access to your Amazon S3 storage*): a request
+/// describing an ACL that grants to one of the predefined groups standing for people outside
+/// the account ([`state::acl_grants_public_access`]) is refused `AccessDenied`. `in_force` is
+/// the setting in force on the bucket the write is addressed to, which is the union of the
+/// bucket's own configuration and its account's ([`state::settings_in_force`]).
+///
+/// `message` is the SENTENCE the calling operation is refused with, built only when the
+/// guardrail refuses: S3 words this refusal per operation — the writes into an existing bucket
+/// carry the IAM-shaped sentence naming the caller, the action and the resource
+/// ([`state::block_public_acls_denial`]), a multipart initiation the guardrail's own clause, and
+/// a create the sentence that names the ACL it could not be created with — so the WORDING stays
+/// with the operation while the DECISION lives here.
+///
+/// The ACL the request DESCRIBES decides it, whichever of the member's two forms it was spelled
+/// in — a canned value, expanded through the same table a write stores its grants from
+/// ([`state::object_canned_acl_grants`]), or the explicit grant headers — so the ONE place this
+/// gate lives serves every write that can carry the member, and `PutObject`, `CopyObject`,
+/// `CreateMultipartUpload` and `CreateBucket` admit and refuse exactly the same ACLs. Each asks
+/// it before anything is stored, so a write S3 would not serve leaves behind neither an object
+/// nor an upload nor a bucket.
+///
+/// It is asked AFTER [`disabled_acl_refusal`], because the bucket's Object Ownership setting
+/// outranks this guardrail: a bucket that admits no ACL at all answers for the ACL it does not
+/// take rather than for the public access that ACL would have granted.
+pub fn public_acl_refusal<E>(
+    in_force: state::BucketPublicAccessBlock,
+    canned: Option<&str>,
+    grants: Option<&[state::AclGrant]>,
+    message: impl FnOnce() -> String,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    if !in_force.block_public_acls || !describes_a_public_acl(canned, grants) {
+        return None;
+    }
+    Some(crate::scaffolded::Scaffolded::unmodeled(
+        state::ACCESS_DENIED_CODE,
+        state::ACCESS_DENIED_STATUS,
+        message(),
+    ))
+}
+
+/// Whether the ACL a request describes — a canned value, the explicit grants, or neither —
+/// grants to anyone outside the bucket owner's account; see [`public_acl_refusal`].
+#[must_use]
+pub fn describes_a_public_acl(canned: Option<&str>, grants: Option<&[state::AclGrant]>) -> bool {
+    let canned_is_public = canned.is_some_and(|canned| {
+        state::object_canned_acl_grants(canned)
+            .is_some_and(|expanded| state::acl_grants_public_access(&expanded))
+    });
+    canned_is_public || grants.is_some_and(state::acl_grants_public_access)
+}
+
 /// How S3 names a server-side encryption type in that sentence: the published SHORT NAME of
 /// each KMS form — "server-side encryption with KMS keys (SSE-KMS) (`aws:kms`)" and its
 /// dual-layer sibling (`PutObjectRequest$ServerSideEncryption`) — and the model's own

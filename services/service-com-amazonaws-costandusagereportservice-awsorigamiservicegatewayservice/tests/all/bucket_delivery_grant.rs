@@ -489,10 +489,32 @@ fn rows() -> Vec<Row> {
             region: REGION,
             served: false,
         },
-        // The published grant written for ANOTHER bucket's resources.
+        // The published grant written for ONE object of this bucket that is not the one the
+        // delivery writes. (The grant names this bucket: a bucket policy governs the bucket it
+        // is attached to, so a document naming another bucket's resources is one S3 refuses
+        // outright — `MalformedPolicy`, "Policy has invalid resource".)
         Row {
-            case: "the delivery granted on another bucket",
-            policy: |_| Some(account_grant("cur-grant-somebody-elses-bucket")),
+            case: "the delivery granted on another object of this bucket",
+            policy: |bucket| {
+                Some(document(vec![
+                    statement(
+                        "Allow",
+                        json!({ "Service": [DELIVERY_PRINCIPAL] }),
+                        json!(cur::state::BUCKET_DELIVERY_ACTIONS),
+                        json!(bucket_arn(bucket)),
+                        None,
+                    ),
+                    statement(
+                        "Allow",
+                        json!({ "Service": [DELIVERY_PRINCIPAL] }),
+                        json!(cur::state::OBJECT_DELIVERY_ACTION),
+                        json!(format!(
+                            "arn:aws:s3:::{bucket}/{PREFIX}/somebody-elses-object.gz"
+                        )),
+                        None,
+                    ),
+                ]))
+            },
             prefix: PREFIX,
             region: REGION,
             served: false,

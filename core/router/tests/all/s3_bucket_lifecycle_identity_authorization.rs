@@ -351,13 +351,19 @@ const CREATE_ROWS: &[CreateRow] = &[
         served: false,
     },
     CreateRow {
-        case: "a public-read ACL with the ACL permission",
+        // The ACL the create names here grants the log delivery group, which is an S3 service
+        // principal rather than the public: a create naming a PUBLIC ACL is refused by Block
+        // Public Access whatever the identity allows (the posture every new bucket is minted
+        // with), which `service-com-amazonaws-s3-amazons3`'s own
+        // `public_acl_write_guardrail` suite pins — so what this row is about, the ACL
+        // PERMISSION, is asked with an ACL that reaches beyond the owner and nobody public.
+        case: "a log-delivery-write ACL with the ACL permission",
         allowed: &[CREATE, PUT_OWNERSHIP, PUT_ACL],
         resource: Resource::Everything,
         denied: &[],
         condition: None,
         headers: &[
-            ("x-amz-acl", "public-read"),
+            ("x-amz-acl", "log-delivery-write"),
             ("x-amz-object-ownership", "ObjectWriter"),
         ],
         served: true,
@@ -409,14 +415,15 @@ const CREATE_ROWS: &[CreateRow] = &[
     },
     CreateRow {
         // `s3:x-amz-acl` is a published S3 request-header condition key, so a grant scoped
-        // by the ACL the create names is decided by the ACL the create names.
+        // by the ACL the create names is decided by the ACL the create names. The value is
+        // the non-public ACL for the reason the row above gives.
         case: "a grant scoped to the ACL the create names",
         allowed: &[CREATE, PUT_OWNERSHIP, PUT_ACL],
         resource: Resource::Everything,
         denied: &[],
-        condition: Some(r#"{"StringEquals":{"s3:x-amz-acl":"public-read"}}"#),
+        condition: Some(r#"{"StringEquals":{"s3:x-amz-acl":"log-delivery-write"}}"#),
         headers: &[
-            ("x-amz-acl", "public-read"),
+            ("x-amz-acl", "log-delivery-write"),
             ("x-amz-object-ownership", "ObjectWriter"),
         ],
         served: true,
@@ -428,7 +435,7 @@ const CREATE_ROWS: &[CreateRow] = &[
         denied: &[],
         condition: Some(r#"{"StringEquals":{"s3:x-amz-acl":"authenticated-read"}}"#),
         headers: &[
-            ("x-amz-acl", "public-read"),
+            ("x-amz-acl", "log-delivery-write"),
             ("x-amz-object-ownership", "ObjectWriter"),
         ],
         served: false,

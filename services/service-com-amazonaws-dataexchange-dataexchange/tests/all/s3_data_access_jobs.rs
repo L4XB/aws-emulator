@@ -351,15 +351,22 @@ fn rows() -> Vec<Row> {
             expected: Expected::NotGranted,
         },
         Row {
-            case: "a grant over another bucket",
+            // The grant names THIS bucket — a bucket policy governs the bucket it is
+            // attached to, so a document naming another bucket's resources is one S3
+            // refuses outright — but the objects it covers sit under a prefix the shared
+            // keys do not, so the object read is not granted.
+            case: "a grant over another prefix of this bucket",
             bucket_exists: true,
             objects: &["reports/q1.csv"],
-            policy: Some(|_| {
+            policy: Some(|bucket| {
                 policy(vec![statement(
                     "Allow",
                     DATA_EXCHANGE,
                     json!([GET_OBJECT, LIST_BUCKET]),
-                    json!(["arn:aws:s3:::another-provider-bucket", "arn:aws:s3:::another-provider-bucket/*"]),
+                    json!([
+                        format!("arn:aws:s3:::{bucket}"),
+                        format!("arn:aws:s3:::{bucket}/archive/*"),
+                    ]),
                 )])
             }),
             keys: &["reports/q1.csv"],

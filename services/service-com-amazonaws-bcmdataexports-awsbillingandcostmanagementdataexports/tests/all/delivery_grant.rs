@@ -520,14 +520,18 @@ fn rows() -> Vec<Row> {
             signed_for: PINNED_REGION,
             served: false,
         },
-        // The write granted on another bucket's objects.
+        // The write granted on ONE object of this bucket that is not the one delivered. (The
+        // grant names this bucket: a bucket policy governs the bucket it is attached to, so a
+        // document naming another bucket's objects is one S3 refuses outright.)
         Row {
-            label: "the write granted on another bucket",
-            policy: |_| {
+            label: "the write granted on another object of this bucket",
+            policy: |bucket| {
                 Some(policy(grant(
                     json!({ "Service": [DELIVERY_SERVICE_PRINCIPAL] }),
                     json!([DELIVERY_ACTION]),
-                    json!([objects_of("somebody-elses-bucket")]),
+                    json!([format!(
+                        "arn:aws:s3:::{bucket}/exports/daily/somebody-elses-object.gz"
+                    )]),
                     None,
                 )))
             },

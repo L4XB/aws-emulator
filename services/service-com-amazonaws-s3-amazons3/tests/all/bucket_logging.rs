@@ -58,6 +58,7 @@ use service_com_amazonaws_s3_amazons3::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
+use super::bucket_ownership_controls::put_ownership_controls;
 
 /// The XML namespace botocore puts on an S3 request payload.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -314,7 +315,15 @@ fn reported_logging(answer: &Answer) -> Option<Logging> {
 }
 
 /// Create the bucket named `name` in the Region named by `location_constraint` (the
-/// account's default Region when `None`), asserting it was created.
+/// account's default Region when `None`), asserting it was created, and enable ACLs on it.
+///
+/// Every bucket is created with the Object Ownership setting that DISABLES ACLs, and a target
+/// bucket that allows no ACL takes no `TargetGrants` at all — "Amazon S3 doesn't support
+/// TargetGrants if the target bucket has Object Ownership set to bucket owner enforced"
+/// (Amazon S3 User Guide, *Enabling Amazon S3 server access logging*), which this crate's
+/// `bucket_logging_acl_disabled_target` suite pins. This suite is about the logging status
+/// itself, so the setting that lets a target carry grants is applied here, the way the ACL
+/// suites beside it do.
 async fn bucket_in(
     router: &MultiServiceRouter,
     name: &str,
@@ -326,6 +335,13 @@ async fn bucket_in(
         "the bucket {name:?} must be created, got {} ({})",
         created.status,
         String::from_utf8_lossy(&created.body)
+    );
+    let enabled = put_ownership_controls(router, name, &["ObjectWriter"]).await;
+    assert_eq!(
+        enabled.status, 200,
+        "the bucket {name:?} must take the ownership setting that enables ACLs, got {} ({})",
+        enabled.status,
+        String::from_utf8_lossy(&enabled.body)
     );
 }
 

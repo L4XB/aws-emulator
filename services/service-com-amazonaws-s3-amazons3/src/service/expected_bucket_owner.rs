@@ -22,13 +22,13 @@
 //! sends an operator into a cross-account permissions investigation — and a retry layer
 //! treats the two statuses differently.
 //!
-//! Every operation of this service that carries the header is refused the same way, so the
-//! rule lives in ONE place: this operation, which
+//! Every operation of this service that carries the header is refused the same way, so each
+//! rule lives in ONE place: the two operations of this module, which
 //! [`super::EmulatedService::override_operation`] routes such a request to instead of the
 //! operation its address names — the same way the bucket-name refusal stands in front of
-//! every operation that addresses a bucket ([`super::invalid_bucket_name`]). It is reached
-//! before any handler, and so before the store, which is why the answer names nothing of the
-//! bucket.
+//! every operation that addresses a bucket ([`super::invalid_bucket_name`]). Both are reached
+//! before any handler, and so before the request's own DOCUMENT is validated, which is the
+//! order AWS judges the guard in: a confused deputy's body is never read.
 //!
 //! It is the REQUEST that is judged, not the matched operation: the form of an account id is
 //! one rule for the parameter, and almost every bucket and object operation of this model
@@ -133,6 +133,104 @@ impl ErasedOperation for RefuseExpectedBucketOwner {
             // that carries no malformed value cannot be routed here; if one ever were, it
             // keeps the framework's own answer rather than claiming a refusal of nothing.
             match malformed_value(req).and_then(|supplied| self.refusal(supplied)) {
+                Some(response) => response,
+                None => svc.definition().routing_error_response(req),
+            }
+        })
+    }
+}
+
+/// The routing key the OWNERSHIP refusal is held under — the second half of the guard this
+/// module carries, for a WELL-FORMED account id that is not the owner of the bucket the
+/// request addressed. A key of the same kind as the one above: the model's protocol never
+/// resolves it.
+pub const REFUSE_FOREIGN_BUCKET_OWNER: &str = "@refuse-foreign-bucket-owner";
+
+/// Whether `req` names an expected bucket owner that is an account id OTHER than the one this
+/// emulator serves — the comparison the confused-deputy guard makes, read off the request.
+///
+/// The header the bucket a request ADDRESSES is guarded by, and only that one: the copy's
+/// `x-amz-source-expected-bucket-owner` is about the bucket the request reads FROM, which this
+/// seam does not resolve, so a copy's source guard stays the handler's
+/// ([`super::authorization::names_another_owner_of_a_resolved_bucket`]).
+///
+/// A value that is no account id at all is NOT one ([`malformed_value`] refuses that one
+/// first, with the class a malformed parameter earns), and whether the bucket the request
+/// addressed EXISTS is the caller's half of the question — a bucket there is none of has no
+/// owner to compare, so [`super::EmulatedService::override_operation`] asks that before
+/// routing a request here.
+#[must_use]
+pub fn names_a_foreign_owner(req: &RtRequest) -> bool {
+    req.headers()
+        .get(EXPECTED_OWNER_HEADERS[0])
+        .is_some_and(|value| {
+            crate::state::is_account_id(value)
+                && super::authorization::names_another_owner_of_a_resolved_bucket(Some(value))
+        })
+}
+
+/// The operation that answers THAT refusal: the `AccessDenied` every operation of this service
+/// answers an expected owner the bucket does not have with, which this emulator's own
+/// single-account rule decides ([`super::authorization::expected_bucket_owner_refusal`] is the
+/// one reading, and this is the same answer it builds).
+///
+/// It is answered HERE, in front of the operation the request addressed, because the guard is
+/// judged BEFORE the request's own document: "if the account ID that you provide does not match
+/// the actual owner of the bucket, the request fails with the HTTP status code 403 Forbidden
+/// (access denied)" is a statement about the request's HEAD, and the body a confused deputy
+/// was tricked into sending is never read — so a request whose owner is wrong and whose
+/// document is also wrong is refused for the owner, and the subresource it addressed is left
+/// exactly as it was. A handler cannot make that order: the framework validates the document
+/// against the published schema before any handler runs.
+pub struct RefuseForeignBucketOwner {
+    /// This service's own protocol, built ONCE, exactly as the sibling refusal above holds it.
+    protocol: UnwrappedXmlRestXml,
+}
+
+impl RefuseForeignBucketOwner {
+    /// Build the refusal operation. INFALLIBLE, and it holds no state: what it answers is one
+    /// fixed code, status and sentence.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            protocol: UnwrappedXmlRestXml::new(),
+        }
+    }
+
+    /// The envelope: the code, status and sentence S3 answers a bucket-owner mismatch with.
+    fn refusal(&self) -> Option<RtResponse> {
+        let refusal = crate::scaffolded::Unmodeled {
+            code: crate::state::ACCESS_DENIED_CODE,
+            status: crate::state::ACCESS_DENIED_STATUS,
+            message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+        };
+        self.protocol
+            .serialize_error(
+                &refusal,
+                &crate::scaffolded::UNMODELED_SCHEMA,
+                refusal.code,
+                refusal.status,
+            )
+            .ok()
+    }
+}
+
+impl Default for RefuseForeignBucketOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ErasedOperation for RefuseForeignBucketOwner {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            let _ = ctx;
+            match self.refusal() {
                 Some(response) => response,
                 None => svc.definition().routing_error_response(req),
             }

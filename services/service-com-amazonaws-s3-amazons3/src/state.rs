@@ -1098,7 +1098,7 @@ pub const EMAIL_GRANTEE_DISCONTINUED_REGIONS: [&str; 8] = [
 
 /// How many grants one ACL may carry.
 ///
-/// Published, unlike [`MAX_OWNERSHIP_CONTROLS_RULES`]: "An ACL can have up to 100 grants"
+/// Published, unlike this crate's own emulator ceilings: "An ACL can have up to 100 grants"
 /// (Amazon S3 User Guide, *Access control list (ACL) overview*). Nothing in the model
 /// bounds `Grants` (`smithy_query(query="shape",shape="Grants")` carries no `@length`), so
 /// this is also what bounds the grants one bucket can park in this process's memory; an
@@ -1898,6 +1898,18 @@ pub fn block_public_acls_denial(principal: &str, action: &str, resource: &str) -
         "public ACLs are prevented by the BlockPublicAcls",
     )
 }
+
+/// The message S3 words the same `AccessDenied` with when the refused call is a MULTIPART
+/// INITIATION carrying an access control list.
+///
+/// Fixed text naming the setting that prevented the call and nothing of the request — the
+/// clause the IAM-shaped sentence ends in, which is the whole message S3 answers that call
+/// with (recorded behaviour: the initiation of an upload whose finished object would carry a
+/// public ACL). The ACL and policy WRITES, whose subject is the ACL itself, carry the
+/// IAM-shaped sentence ([`block_public_acls_denial`]) instead; the clause reads identically in
+/// both, so the setting a caller has to change is named the same way.
+pub const BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE: &str =
+    "public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access.";
 
 /// The message S3 words an `AccessDenied` the Block Public Access `BlockPublicPolicy`
 /// setting caused — the policy half of the guardrail [`block_public_acls_denial`] states
@@ -4481,6 +4493,9 @@ mod object;
 mod bucket_policy_grammar;
 // Which resources the actions a bucket-policy statement names can be performed on at all.
 mod policy_action_scope;
+// Whether the condition keys a bucket-policy statement holds its grant under are keys this
+// service publishes at all.
+mod policy_condition_key;
 // Whether the resources a bucket-policy statement targets are resources this service names
 // at all.
 mod policy_resource_target;
@@ -4551,6 +4566,7 @@ pub use notification_document::*;
 pub use object::*;
 pub use bucket_policy_grammar::*;
 pub use policy_action_scope::*;
+pub use policy_condition_key::*;
 pub use policy_document::*;
 pub use policy_document_detail::*;
 pub use policy_principal_form::*;

@@ -244,17 +244,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  one ObjectOwnership rule",
             ));
         }
-        if rules.len() > crate::state::MAX_OWNERSHIP_CONTROLS_RULES {
-            // The emulator's own ceiling on what one bucket's record may hold (the model
-            // bounds the list at neither end), so it is a refusal rather than a modelled
-            // failure: 400 `ValidationException`, the channel `CreateBucket` answers its
-            // unmodelled bucket-quota refusal through.
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "OwnershipControls.Rules carries {} rules, more than the {} this emulator \
-                 records for one bucket",
-                rules.len(),
-                crate::state::MAX_OWNERSHIP_CONTROLS_RULES
-            )));
+        if rules.len() > MAX_OWNERSHIP_CONTROLS_RULES_PER_BUCKET {
+            // "The container element for an ownership control rule" is ONE rule:
+            // `OwnershipControls` carries a single `Rule` naming the bucket's Object Ownership
+            // setting, and a bucket has exactly one such setting — so a payload naming two
+            // describes no state this subresource can hold and does not validate against the
+            // schema S3 publishes for it, which is what `MalformedXML` (HTTP 400) reports,
+            // carried with that code's own FIXED published sentence
+            // ([`crate::state::MALFORMED_XML_MESSAGE`]) the way every other schema refusal of
+            // this service is. Decided before anything is written, so the rule the bucket
+            // already carries is left exactly as it was.
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
         }
 
         // "Creates or modifies OwnershipControls for an Amazon S3 bucket" (this
@@ -293,3 +297,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The HTTP status AWS answers `MalformedXML` with: 400, the status S3's error-responses
 /// list carries for it.
 const MALFORMED_XML_STATUS: u16 = 400;
+
+/// How many `Rule` elements one `OwnershipControls` payload may name: ONE.
+///
+/// `OwnershipControls$Rules` is a list in the model
+/// (`smithy_query(query="shape",shape="OwnershipControls")`), which bounds it at neither end,
+/// but what the container describes is the bucket's Object Ownership SETTING — "the
+/// `OwnershipControls` (BucketOwnerEnforced, BucketOwnerPreferred, or ObjectWriter) that you
+/// want to apply to this Amazon S3 bucket" (`PutBucketOwnershipControlsRequest$
+/// OwnershipControls`), of which a bucket has exactly one, and `GetBucketOwnershipControls`
+/// reports the one rule back. So a payload naming more describes no state the subresource can
+/// hold, and AWS refuses it for the schema rather than keeping the last rule it read.
+const MAX_OWNERSHIP_CONTROLS_RULES_PER_BUCKET: usize = 1;

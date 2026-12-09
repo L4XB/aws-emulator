@@ -422,13 +422,17 @@ async fn a_source_the_bucket_policy_does_not_grant_amplify_is_refused() {
             json!({ "sourceUrl": "s3://deploy-refusal-2/src/", "sourceUrlType": "BUCKET_PREFIX" }),
         ),
         (
-            "a policy granting Amplify the objects of another bucket",
+            // The grant names THIS bucket (a bucket policy governs the bucket it is attached
+            // to, so a document naming another bucket's resources is one S3 refuses outright),
+            // but the objects it covers sit under a prefix the source does not: the listing is
+            // granted and the object read is not.
+            "a policy granting Amplify the objects of another prefix of this bucket",
             Some(bucket_policy(
                 AMPLIFY,
                 &["s3:GetObject", "s3:ListBucket"],
                 &[
-                    "arn:aws:s3:::some-other-bucket".to_string(),
-                    "arn:aws:s3:::some-other-bucket/*".to_string(),
+                    "arn:aws:s3:::deploy-refusal-3".to_string(),
+                    "arn:aws:s3:::deploy-refusal-3/elsewhere/*".to_string(),
                 ],
                 ACCOUNT_ID,
             )),

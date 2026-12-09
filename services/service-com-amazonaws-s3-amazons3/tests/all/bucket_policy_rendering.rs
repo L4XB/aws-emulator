@@ -34,10 +34,12 @@ use smithy_server_runtime::MultiServiceRouter;
 const PUT_STATUS: u16 =
     service_com_amazonaws_s3_amazons3::ops::put_bucket_policy::PUT_BUCKET_POLICY_SUCCESS_STATUS;
 
-/// The object ARN every document below grants over. Fixed, because WHICH resource a
-/// statement names is not what the rendering rule is about — only how the element carrying
-/// it is written.
-const RESOURCE: &str = "arn:aws:s3:::ledger/obj/*";
+/// The object ARN every document below grants over. One pattern, because WHICH resource a
+/// statement names is not what the rendering rule is about — only how the element carrying it
+/// is written — and a bucket policy's resources are the addressed bucket's own
+/// (`super::bucket_policy_resource_form`), so the pattern names the objects of whichever
+/// bucket a row is put on.
+const RESOURCE: &str = "arn:aws:s3:::*/obj/*";
 
 /// Another account, for the row whose principal list names two: a 12-digit account id is an
 /// account principal whichever account it is.

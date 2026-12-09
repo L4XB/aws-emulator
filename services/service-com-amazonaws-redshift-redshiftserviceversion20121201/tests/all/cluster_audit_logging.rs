@@ -52,9 +52,14 @@ const DELIVERABLE_BUCKET: &str = "redshift-audit-logs";
 const PUT_ONLY_BUCKET: &str = "redshift-audit-logs-put-only";
 /// A bucket the account has that carries no policy at all.
 const UNPOLICED_BUCKET: &str = "redshift-audit-logs-no-policy";
-/// A bucket the account has whose policy grants both permissions on ANOTHER
-/// bucket's resources, so it grants this delivery nothing.
-const OTHER_RESOURCE_BUCKET: &str = "redshift-audit-logs-other-resource";
+/// A bucket the account has whose policy grants both permissions under a condition
+/// naming ANOTHER account, which no delivery of this account satisfies, so it grants
+/// this delivery nothing.
+///
+/// The condition is what this row varies rather than the RESOURCE: a bucket policy
+/// governs the bucket it is attached to, so a document naming another bucket's
+/// resources is one Amazon S3 refuses outright (`MalformedPolicy`).
+const UNSATISFIED_CONDITION_BUCKET: &str = "redshift-audit-logs-other-condition";
 /// A bucket the account has whose policy grants both permissions to another
 /// service's principal, so it grants this delivery nothing.
 const OTHER_PRINCIPAL_BUCKET: &str = "redshift-audit-logs-other-principal";
@@ -216,17 +221,27 @@ async fn harness() -> Emulator {
     )
     .await;
     create_bucket(&emulator, UNPOLICED_BUCKET, None).await;
-    // A grant on ANOTHER bucket's resources, a grant to ANOTHER service's
-    // principal, and a grant the same document explicitly denies: each is a
-    // policy that admits this delivery nothing, and each is what the shared IAM
-    // evaluator decides rather than this suite.
+    // A grant under a CONDITION no delivery of this account satisfies, a grant to
+    // ANOTHER service's principal, and a grant the same document explicitly denies:
+    // each is a policy that admits this delivery nothing, and each is what the shared
+    // IAM evaluator decides rather than this suite.
     create_bucket(
         &emulator,
-        OTHER_RESOURCE_BUCKET,
-        Some(delivery_policy(
-            "some-other-bucket",
-            &DOCUMENTED_ACTIONS,
-            false,
+        UNSATISFIED_CONDITION_BUCKET,
+        Some(policy(
+            &DOCUMENTED_ACTIONS
+                .iter()
+                .map(|action| {
+                    statement(
+                        &format!("RedshiftLogDelivery{}", action.replace(':', "")),
+                        "Allow",
+                        DELIVERY_PRINCIPAL,
+                        action,
+                        &granted_resource(UNSATISFIED_CONDITION_BUCKET, action),
+                        r#","Condition":{"StringEquals":{"aws:SourceAccount":"210987654321"}}"#,
+                    )
+                })
+                .collect::<Vec<String>>(),
         )),
     )
     .await;
@@ -481,9 +496,9 @@ const REFUSALS: &[Refusal] = &[
         code: "InsufficientS3BucketPolicyFault",
     },
     Refusal {
-        case: "a policy granting the delivery another bucket's resources",
+        case: "a policy granting the delivery under a condition it cannot satisfy",
         cluster: CLUSTER,
-        bucket: Some(OTHER_RESOURCE_BUCKET),
+        bucket: Some(UNSATISFIED_CONDITION_BUCKET),
         status: 400,
         code: "InsufficientS3BucketPolicyFault",
     },

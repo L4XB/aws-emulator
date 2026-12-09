@@ -19,7 +19,8 @@
 //! The rows span what the rule generalises over: WHICH canned ACL (all five, each with the
 //! grantees and permissions its row names — a row the issue did not cite, `authenticated-read`,
 //! included), WHICH operation names it (the `PutBucketAcl` subresource and the `CreateBucket`
-//! that sets the bucket's first ACL), and HOW a value misses the set (a row of the OBJECT
+//! that sets the bucket's first ACL, where a PUBLIC row is denied by the Block Public Access
+//! posture every new bucket starts on), and HOW a value misses the set (a row of the OBJECT
 //! half of the table, a value no row names, an accepted value in another case).
 //!
 //! Every call goes over the wire through the harness the other bucket suites own, so what is
@@ -181,8 +182,19 @@ async fn every_bucket_canned_acl_is_accepted_and_expands_to_its_documented_grant
     }
 }
 
+/// Whether `expected` grants to one of the predefined groups that stand for people outside
+/// the bucket owner's account — which is what makes the ACL a PUBLIC one, and so one Block
+/// Public Access refuses while it blocks public ACLs.
+fn names_a_public_group(expected: &[ReportedGrant]) -> bool {
+    expected.iter().any(|grant| {
+        grant.identity == ALL_USERS_GROUP_URI || grant.identity == AUTHENTICATED_USERS_GROUP_URI
+    })
+}
+
 /// RULE, on the other operation that names one: the canned ACL a `CreateBucket` carries is
-/// the bucket's first ACL, expanded the same way.
+/// the bucket's first ACL, expanded the same way — unless it is a PUBLIC ACL, which the Block
+/// Public Access posture every new bucket comes into being with denies, since the ACL a create
+/// carries is the one the bucket would exist with.
 #[tokio::test]
 async fn the_canned_acl_a_create_names_is_the_buckets_first_acl() {
     let router = router();
@@ -190,6 +202,25 @@ async fn the_canned_acl_a_create_names_is_the_buckets_first_acl() {
     for (index, (canned, expected)) in canned_rows().into_iter().enumerate() {
         let bucket = format!("canned-acl-create-{index}");
         let created = create_bucket_with_acl(&router, &bucket, canned).await;
+        if names_a_public_group(&expected) {
+            // A create naming a public ACL is denied by the guardrail every new bucket starts
+            // with, and leaves no bucket behind.
+            assert_eq!(
+                (created.status, created.error_code()),
+                (403, "AccessDenied".to_string()),
+                "case {canned:?}: a create naming a public ACL must be denied, got {} with \
+                 body {:?}",
+                created.status,
+                String::from_utf8_lossy(&created.body)
+            );
+            let absent = send(&router, "HEAD", &format!("/{bucket}"), &[], "").await;
+            assert_eq!(
+                absent.status, 404,
+                "case {canned:?}: a refused create must not have recorded the bucket, got {}",
+                absent.status
+            );
+            continue;
+        }
         assert_eq!(
             created.status,
             200,
@@ -208,6 +239,30 @@ async fn the_canned_acl_a_create_names_is_the_buckets_first_acl() {
             grants, expected,
             "case {canned:?}: the created bucket must report the grants its row documents, got \
              {grants:?}"
+        );
+    }
+
+    // And the public rows are not refused for their VALUE: the same canned ACL is accepted on
+    // the ACL subresource once the guardrail is lifted, which is where the public grant the
+    // create could not carry is written.
+    for (canned, expected) in canned_rows()
+        .into_iter()
+        .filter(|(_, expected)| names_a_public_group(expected))
+    {
+        let bucket = format!("canned-acl-create-after-{canned}");
+        bucket_with_acls_enabled(&router, &bucket).await;
+        let put = put_acl(&router, &bucket, &[("x-amz-acl", canned)], "").await;
+        assert_eq!(
+            put.status, 200,
+            "case {canned:?}: the same canned ACL must be accepted with the guardrail off, got \
+             {} with body {:?}",
+            put.status,
+            String::from_utf8_lossy(&put.body)
+        );
+        let grants = reported_grants(&get_acl(&router, &bucket).await);
+        assert_eq!(
+            grants, expected,
+            "case {canned:?}: the bucket must report the grants its row documents, got {grants:?}"
         );
     }
 }

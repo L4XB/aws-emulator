@@ -11,10 +11,13 @@
 //! grant on, so `PutBucketPolicy` refuses the whole document (`MalformedPolicy`, HTTP 400,
 //! "Policy has invalid resource") and the bucket's own policy is left exactly as it was.
 //!
-//! WHICH bucket's resources a well-formed ARN names is NOT this rule's question — a grant
-//! covering another bucket's objects is still written in the published form; whether the
-//! statement's action can be performed on the resources it names is
-//! `crate::bucket_policy_action_applicability`'s.
+//! WHICH bucket's resources a well-formed ARN names is the SECOND half of the rule: a bucket
+//! policy governs the bucket it is attached to, so a general purpose bucket or object ARN of
+//! ANOTHER bucket grants nothing on the bucket being configured and earns the same refusal —
+//! while the forms that reach a bucket through an access point, and a pattern that reaches the
+//! addressed bucket among others, are admitted. Whether the statement's action can be
+//! performed on the resources it names is `crate::bucket_policy_action_applicability`'s
+//! question.
 //!
 //! What the rule generalises over, and what the rows below therefore differ along: which way
 //! the value is no ARN (a bare name, a key path, an ARN of another service, a truncated ARN),
@@ -206,6 +209,13 @@ async fn a_resource_named_in_a_published_form_is_stored() {
             document(serde_json::json!("arn:aws:s3:::*")),
         ),
         (
+            "a pattern that reaches the addressed bucket among others",
+            document(serde_json::json!(format!(
+                "arn:aws:s3:::{}*/*",
+                &BUCKET[..BUCKET.len() - 3]
+            ))),
+        ),
+        (
             "an ARN of another partition",
             document(serde_json::json!(format!("arn:aws-us-gov:s3:::{BUCKET}/*"))),
         ),
@@ -214,12 +224,6 @@ async fn a_resource_named_in_a_published_form_is_stored() {
             document(serde_json::json!(
                 "arn:aws:s3:us-east-1:000000000000:accesspoint/reports/object/*"
             )),
-        ),
-        (
-            // WHICH bucket a grant covers is not this rule's question: the form is published,
-            // so the document is stored.
-            "another bucket's objects",
-            document(serde_json::json!("arn:aws:s3:::another-bucket-entirely/*")),
         ),
         (
             "a list naming both resource types",
@@ -253,6 +257,130 @@ async fn a_resource_named_in_a_published_form_is_stored() {
             document.as_str(),
             "case {case:?}: the stored policy must read back byte for byte, got {} with body \
              {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+    }
+}
+
+/// A bucket policy governs the bucket it is attached to, so a general purpose bucket or object
+/// ARN naming ANOTHER bucket is refused and the stored policy is left as it was.
+///
+/// The rows differ along what that half of the rule generalises over: whether the named
+/// resource is the other bucket itself or its objects, how the other name relates to the
+/// addressed one (a different name, a prefix of it, an extension of it, one differing only in
+/// case), whether the value stands alone or in a list, and which element and which statement
+/// carries it.
+#[tokio::test]
+async fn a_resource_of_another_bucket_refuses_the_document() {
+    let router = bucket_with_baseline().await;
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "another bucket's objects",
+            document(serde_json::json!("arn:aws:s3:::another-bucket-entirely/*")),
+        ),
+        (
+            "another bucket itself",
+            serde_json::json!({
+                "Statement": [{
+                    "Sid": "ListAnother",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:ListBucket",
+                    "Resource": "arn:aws:s3:::another-bucket-entirely",
+                }],
+            })
+            .to_string(),
+        ),
+        (
+            "a name that is a prefix of the addressed bucket",
+            document(serde_json::json!(format!(
+                "arn:aws:s3:::{}/*",
+                &BUCKET[..BUCKET.len() - 1]
+            ))),
+        ),
+        (
+            "a name that extends the addressed bucket",
+            document(serde_json::json!(format!("arn:aws:s3:::{BUCKET}-archive/*"))),
+        ),
+        (
+            "a name differing from the addressed bucket only in case",
+            document(serde_json::json!(format!(
+                "arn:aws:s3:::{}/*",
+                BUCKET.to_uppercase()
+            ))),
+        ),
+        (
+            "a pattern that cannot reach the addressed bucket",
+            document(serde_json::json!("arn:aws:s3:::other-*/*")),
+        ),
+        (
+            // One value of a list, the others this bucket's own.
+            "one value of a list naming another bucket",
+            document(serde_json::json!([
+                format!("arn:aws:s3:::{BUCKET}"),
+                format!("arn:aws:s3:::{BUCKET}/*"),
+                "arn:aws:s3:::another-bucket-entirely/*",
+            ])),
+        ),
+        (
+            // The fault is in the SECOND statement.
+            "the second statement names another bucket",
+            serde_json::json!({
+                "Statement": [
+                    {
+                        "Sid": "First",
+                        "Effect": "Allow",
+                        "Principal": "*",
+                        "Action": "s3:GetObject",
+                        "Resource": format!("arn:aws:s3:::{BUCKET}/*"),
+                    },
+                    {
+                        "Sid": "Second",
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "s3:GetObject",
+                        "Resource": "arn:aws:s3:::another-bucket-entirely/*",
+                    },
+                ],
+            })
+            .to_string(),
+        ),
+        (
+            // The complement element names resources too, and is read the same way.
+            "a NotResource naming another bucket",
+            serde_json::json!({
+                "Statement": [{
+                    "Sid": "EverythingElse",
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "NotResource": "arn:aws:s3:::another-bucket-entirely/*",
+                }],
+            })
+            .to_string(),
+        ),
+    ];
+    for (case, document) in rows {
+        let answer = put_bucket_policy(&router, BUCKET, &document).await;
+        let body = String::from_utf8_lossy(&answer.body).to_string();
+        assert_eq!(
+            (answer.status, answer.error_code(), answer.error_message()),
+            (
+                400,
+                MALFORMED_POLICY_CODE.to_string(),
+                INVALID_RESOURCE_MESSAGE.to_string()
+            ),
+            "case {case:?}: expected HTTP 400 {MALFORMED_POLICY_CODE} \
+             {INVALID_RESOURCE_MESSAGE:?}, got {} with body {body:?}",
+            answer.status
+        );
+        let read = get_bucket_policy(&router, BUCKET).await;
+        assert_eq!(
+            String::from_utf8_lossy(&read.body),
+            baseline(),
+            "case {case:?}: a refused put must leave the stored policy as it was, got {} with \
+             body {:?}",
             read.status,
             String::from_utf8_lossy(&read.body)
         );

@@ -20,9 +20,10 @@
 //!   ownership controls with no rule).
 //! * An ownership-controls call naming a bucket this emulator does not hold answers the
 //!   service's `NoSuchBucket` (HTTP 404), the shape both handlers widen in.
-//! * A payload AWS would refuse — an `ObjectOwnership` outside the published value set, or
-//!   an `OwnershipControls` naming no `Rule` — is refused with HTTP 400 and leaves the
-//!   stored ownership controls untouched.
+//! * A payload AWS would refuse — an `ObjectOwnership` outside the published value set, an
+//!   `OwnershipControls` naming no `Rule`, or one naming more than the single `Rule` the
+//!   container describes a bucket's one Object Ownership setting with — is refused with HTTP
+//!   400 and leaves the stored ownership controls untouched.
 //! * `DeleteBucketOwnershipControls` "removes OwnershipControls for an Amazon S3 bucket"
 //!   (the operation's own documentation): the named bucket's controls are withdrawn in
 //!   full, so a later `GetBucketOwnershipControls` reports none again, the call answers the
@@ -35,7 +36,6 @@
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use service_com_amazonaws_s3_amazons3::state::MAX_OWNERSHIP_CONTROLS_RULES;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
@@ -157,38 +157,17 @@ fn reported_rules(answer: &Answer) -> Vec<String> {
 /// The table of rule lists every row of which must round-trip unchanged.
 ///
 /// The rows differ along what the store-and-report rule generalises over: WHICH
-/// `ObjectOwnership` value a rule names (every one the enum publishes, including the two
-/// the issue's recorded call never sent), how MANY rules the container carries, and the
-/// ORDER they arrive in (which is not the enum's order and not sorted).
+/// `ObjectOwnership` value the rule names — every one the enum publishes, including the two
+/// the issue's recorded call never sent. Each row names ONE rule, because that is what an
+/// `OwnershipControls` container holds: a bucket has one Object Ownership setting, and a
+/// payload naming two is refused (see `a_refused_ownership_controls_payload_changes_nothing`).
 fn round_trip_rows() -> Vec<(&'static str, Vec<&'static str>)> {
-    let mut rows: Vec<(&'static str, Vec<&'static str>)> = vec![
-        (
-            "every published value at once, in the model's order",
-            OBJECT_OWNERSHIP_VALUES.to_vec(),
-        ),
-        (
-            "the published values in an order that is neither the model's nor sorted",
-            vec!["ObjectWriter", "BucketOwnerEnforced", "BucketOwnerPreferred"],
-        ),
-        (
-            "the same value twice keeps both rules",
-            vec!["ObjectWriter", "ObjectWriter"],
-        ),
-        (
-            "exactly as many rules as this emulator records for one bucket",
-            std::iter::repeat_n(
-                OBJECT_OWNERSHIP_VALUES[2],
-                MAX_OWNERSHIP_CONTROLS_RULES,
-            )
-            .collect(),
-        ),
-    ];
-    // One row per published value on its own — the single-rule shape every real client
-    // sends, over the whole catalog rather than the one value the issue recorded.
-    for value in OBJECT_OWNERSHIP_VALUES {
-        rows.push(("a single rule naming one published value", vec![value]));
-    }
-    rows
+    // One row per published value — the single-rule shape every real client sends, over the
+    // whole catalog rather than the one value the issue recorded.
+    OBJECT_OWNERSHIP_VALUES
+        .iter()
+        .map(|value| ("a single rule naming one published value", vec![*value]))
+        .collect()
 }
 
 #[tokio::test]
@@ -338,7 +317,7 @@ async fn a_refused_ownership_controls_payload_changes_nothing() {
 
     // The controls the bucket holds throughout: every refusal below must leave them
     // exactly as they are.
-    let stored = vec!["BucketOwnerPreferred", "ObjectWriter"];
+    let stored = vec!["BucketOwnerPreferred"];
     let put = put_ownership_controls(&router, bucket, &stored).await;
     assert_eq!(
         put.status, 200,
@@ -348,11 +327,10 @@ async fn a_refused_ownership_controls_payload_changes_nothing() {
     );
 
     // (case, the refused rule list). One row per way a payload can fall outside what the
-    // API accepts: a value one step past the published `ObjectOwnership` set (including
-    // one differing only in case, since the set is case-sensitive), a container naming no
-    // rule at all, and one rule past the ceiling this emulator records.
-    let past_the_ceiling: Vec<&str> =
-        std::iter::repeat_n("ObjectWriter", MAX_OWNERSHIP_CONTROLS_RULES + 1).collect();
+    // API accepts: a value one step past the published `ObjectOwnership` set (including one
+    // differing only in case, since the set is case-sensitive), a container naming no rule at
+    // all, and the containers naming more than the one `Rule` a bucket's single Object
+    // Ownership setting is described by.
     let rows: Vec<(&str, Vec<&str>)> = vec![
         ("a value outside the published set", vec!["BucketOwner"]),
         (
@@ -365,7 +343,18 @@ async fn a_refused_ownership_controls_payload_changes_nothing() {
             vec!["ObjectWriter", "OwnerPreferred"],
         ),
         ("a container naming no Rule", vec![]),
-        ("one rule past the recorded ceiling", past_the_ceiling),
+        (
+            "two rules, where the container describes one setting",
+            vec!["ObjectWriter", "BucketOwnerPreferred"],
+        ),
+        (
+            "the same value twice is still two rules",
+            vec!["ObjectWriter", "ObjectWriter"],
+        ),
+        (
+            "every published value at once",
+            OBJECT_OWNERSHIP_VALUES.to_vec(),
+        ),
     ];
 
     for (case, rules) in rows {
@@ -476,9 +465,9 @@ async fn ownership_controls_on_a_bucket_this_emulator_does_not_hold_is_no_such_b
 async fn deleting_ownership_controls_withdraws_them_and_repeats_the_same_answer() {
     let router = router();
 
-    // Every row of the round-trip table: whatever container the bucket carries — one rule
-    // or many, any published value, any order — the delete withdraws it in full, and the
-    // bucket reads back as one that never had ownership controls.
+    // Every row of the round-trip table: whatever rule the bucket carries — any published
+    // value — the delete withdraws its container in full, and the bucket reads back as one
+    // that never had ownership controls.
     for (index, (case, rules)) in round_trip_rows().into_iter().enumerate() {
         let bucket = format!("ownership-delete-{index}");
         let created = create_bucket(&router, &bucket, None, None).await;
@@ -605,19 +594,15 @@ async fn deleting_ownership_controls_a_bucket_never_carried_still_succeeds() {
 async fn deleting_ownership_controls_is_scoped_to_the_named_bucket() {
     let router = router();
 
-    // (bucket, the controls it carries). Three buckets, each with a container of a
-    // different size and naming different values, so what survives the delete below is
-    // distinguishable per bucket.
+    // (bucket, the controls it carries). Three buckets, each naming a different published
+    // value, so what survives the delete below is distinguishable per bucket.
     let buckets: [(&str, Vec<&str>); 3] = [
         ("ownership-scope-target", vec!["ObjectWriter"]),
         (
             "ownership-scope-neighbour",
-            vec!["BucketOwnerPreferred", "BucketOwnerEnforced"],
+            vec!["BucketOwnerPreferred"],
         ),
-        (
-            "ownership-scope-other",
-            vec!["BucketOwnerEnforced", "ObjectWriter", "ObjectWriter"],
-        ),
+        ("ownership-scope-other", vec!["BucketOwnerEnforced"]),
     ];
 
     for (bucket, rules) in &buckets {
@@ -739,7 +724,7 @@ async fn deleting_ownership_controls_as_an_account_that_is_not_the_owner_is_acce
     create_bucket(&router, bucket, None, None).await;
 
     let owner = engine::emulator_account_id();
-    let stored = vec!["BucketOwnerPreferred", "ObjectWriter"];
+    let stored = vec!["BucketOwnerPreferred"];
     let put = put_ownership_controls(&router, bucket, &stored).await;
     assert_eq!(
         put.status, 200,

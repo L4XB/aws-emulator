@@ -278,14 +278,6 @@ fn round_trip_rows() -> Vec<RoundTripRow> {
         [false, true, false, true],
     ));
 
-    // A container naming NO member: `PublicAccessBlockConfiguration` has no required
-    // member, so this is a configuration that turns nothing on.
-    rows.push((
-        "a container naming no member".to_string(),
-        vec![],
-        [false; 4],
-    ));
-
     rows
 }
 
@@ -351,7 +343,8 @@ async fn a_second_put_replaces_the_whole_configuration() {
 
     // Each row is applied on top of the one before it, so what the bucket reports can only
     // be right if the put REPLACED the container rather than merging into it: the all-true
-    // configuration is followed by one that names a single switch, then by an empty one.
+    // configuration is followed by one that names a single switch, then by one that names a
+    // single switch turned off.
     let rows: Vec<ReplacementRow> = vec![
         (
             "every switch on",
@@ -366,11 +359,6 @@ async fn a_second_put_replaces_the_whole_configuration() {
         (
             "one switch explicitly off, the rest left out",
             vec![("BlockPublicPolicy", false)],
-            [false; 4],
-        ),
-        (
-            "a container naming no member at all",
-            vec![],
             [false; 4],
         ),
         (

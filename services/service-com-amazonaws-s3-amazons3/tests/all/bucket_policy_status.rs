@@ -190,7 +190,7 @@ fn status_rows() -> Vec<StatusRow> {
                     "Effect": "Allow",
                     "Principal": "*",
                     "Action": "s3:GetObject",
-                    "Resource": "arn:aws:s3:::any-bucket/*",
+                    "Resource": "arn:aws:s3:::*/*",
                 }],
             })
             .to_string(),

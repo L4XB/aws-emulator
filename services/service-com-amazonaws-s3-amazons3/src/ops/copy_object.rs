@@ -767,6 +767,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         ) {
             return Err(refusal);
         }
+        // And the Block Public Access setting that prevents a PUBLIC ACL, the guardrail beside
+        // the ownership one: with `BlockPublicAcls` in force on the destination bucket, a write
+        // that includes a public ACL is refused `AccessDenied`, through the one gate every
+        // object write of this service shares
+        // ([`crate::service::object_write::public_acl_refusal`]) and under the sentence a write
+        // of this object answers it with — so a copy cannot make an object world-readable where
+        // a `PutObject` of the same object could not. Asked after the ownership gate, which
+        // outranks it, and before anything is written.
+        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+            store.public_access_block_in_force(destination),
+            input.acl.as_deref(),
+            requested_acl_grants(&input).as_deref(),
+            || {
+                crate::state::block_public_acls_denial(
+                    &caller.arn,
+                    PUT_OBJECT_ACTION,
+                    &crate::state::object_arn(&input.bucket, &input.key),
+                )
+            },
+        ) {
+            return Err(refusal);
+        }
 
         // A retention and a legal hold are the two halves of S3 Object Lock, which a bucket
         // has only once an Object Lock configuration is on it: the configuration's rule "will

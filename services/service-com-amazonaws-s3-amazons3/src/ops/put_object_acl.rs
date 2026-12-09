@@ -332,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         let acls_disabled = bucket.acls_disabled();
         // In force when the setting is on in the BUCKET's own configuration or in the one the
         // owning ACCOUNT carries ([`crate::state::settings_in_force`]).
-        let blocks_public_acls = store.public_access_block_in_force(bucket).block_public_acls;
+        let in_force = store.public_access_block_in_force(bucket);
 
         // Both the ACL the request names and the published rules it is judged against are
         // decided BEFORE anything is written, so a refused put leaves the object's current
@@ -345,19 +345,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // public" (`PublicAccessBlockConfiguration$BlockPublicAcls`). It is a GUARDRAIL
         // over the ACL the request names, judged ahead of the bucket's Object Ownership
         // precondition: a public ACL is denied for being public whether or not ACLs are
-        // disabled on the bucket, and the refusal names the principal, the action, the
-        // resource and the setting that prevented it. The stored ACL is left exactly as it
-        // was.
-        if blocks_public_acls && crate::state::acl_grants_public_access(&grants) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                ACCESS_DENIED_CODE,
-                ACCESS_DENIED_STATUS,
+        // disabled on the bucket, through the one gate every ACL-bearing call of this service
+        // shares ([`crate::service::object_write::public_acl_refusal`]), and the refusal names
+        // the principal, the action, the resource and the setting that prevented it. The
+        // stored ACL is left exactly as it was.
+        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+            in_force,
+            None,
+            Some(&grants),
+            || {
                 crate::state::block_public_acls_denial(
                     &caller.arn,
                     PUT_OBJECT_ACL_ACTION,
                     &crate::state::object_arn(&input.bucket, &input.key),
-                ),
-            ));
+                )
+            },
+        ) {
+            return Err(refusal);
         }
 
         // "If your bucket uses the bucket owner enforced setting for S3 Object Ownership,

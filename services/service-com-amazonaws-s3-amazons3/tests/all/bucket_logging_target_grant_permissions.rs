@@ -38,6 +38,7 @@ use service_com_amazonaws_s3_amazons3::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
+use super::bucket_ownership_controls::put_ownership_controls;
 
 /// The published model snapshot this crate is generated from, embedded at compile time so the
 /// local declaration is checked against the model rather than against a copy of it.
@@ -325,7 +326,12 @@ async fn get_logging(router: &MultiServiceRouter, bucket: &str) -> Answer {
     send(router, "GET", &format!("/{bucket}?logging"), &[], "").await
 }
 
-/// Create the bucket named `name`, asserting it was created.
+/// Create the bucket named `name`, asserting it was created, and enable ACLs on it.
+///
+/// A target bucket whose Object Ownership setting disables ACLs — the setting every bucket is
+/// created with — takes no `TargetGrants` at all, which `crate::bucket_logging_acl_disabled_target`
+/// pins; this suite is about which PERMISSION a grant may name, so the setting that lets a
+/// target carry grants is applied here.
 async fn bucket(router: &MultiServiceRouter, name: &str) {
     let created = create_bucket(router, name, None, None).await;
     assert_eq!(
@@ -334,6 +340,15 @@ async fn bucket(router: &MultiServiceRouter, name: &str) {
         "the bucket {name:?} must be created, got {} with body {:?}",
         created.status,
         String::from_utf8_lossy(&created.body)
+    );
+    let enabled = put_ownership_controls(router, name, &["ObjectWriter"]).await;
+    assert_eq!(
+        enabled.status,
+        200,
+        "the bucket {name:?} must take the ownership setting that enables ACLs, got {} with \
+         body {:?}",
+        enabled.status,
+        String::from_utf8_lossy(&enabled.body)
     );
 }
 

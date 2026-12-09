@@ -27,7 +27,12 @@
 //!   ([`crate::state::policy_action_fault`]) — the `<Detail>` of that refusal names the
 //!   action and the statement;
 //! * a `Resource` it names is no resource of this service
-//!   ([`crate::state::policy_resource_fault`]);
+//!   ([`crate::state::policy_resource_fault`]), or is a general purpose bucket or object
+//!   resource of a bucket OTHER than the one the document is being attached to
+//!   ([`crate::state::policy_resource_outside_bucket`]);
+//! * a `Condition` it holds the grant under names a condition key written in this service's
+//!   own namespace that the service publishes no such key in
+//!   ([`crate::state::policy_condition_key_fault`]);
 //! * a `Principal` it names is written in no form its principal type defines, or names an
 //!   identity the account does not hold
 //!   ([`crate::service::policy_principals::ungrantable_principal`]).
@@ -357,6 +362,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 crate::state::INVALID_RESOURCE_MESSAGE,
+            ));
+        }
+
+        // And a bucket policy governs the BUCKET it is attached to, so those resources are
+        // that bucket's: a statement naming another general purpose bucket's bucket or object
+        // ARN grants nothing on the bucket being configured, which is the same condition and
+        // the same sentence as above ([`crate::state::policy_resource_outside_bucket`] carries
+        // which values are judged — the forms that address a bucket through an access point or
+        // an Outposts bucket are not among them). Judged before the store is read, so the
+        // policy the bucket already carries is left exactly as it was.
+        if crate::state::policy_resource_outside_bucket(&input.policy, &input.bucket).is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_POLICY_CODE,
+                400,
+                crate::state::INVALID_RESOURCE_MESSAGE,
+            ));
+        }
+
+        // A statement holds its grant under CONDITION KEYS, and a key of this service's own
+        // namespace names one the service publishes
+        // ([`crate::state::policy_condition_key_fault`] is that reading, over every statement
+        // of the document): a clause written over a key S3 has none of is a clause no request
+        // can ever satisfy, so the statement grants — or refuses — nothing, and S3 refuses the
+        // document rather than storing a condition that cannot work. A key of another
+        // namespace is not this reading's question.
+        if crate::state::policy_condition_key_fault(&input.policy).is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_POLICY_CODE,
+                400,
+                crate::state::INVALID_CONDITION_KEY_MESSAGE,
             ));
         }
 

@@ -273,11 +273,6 @@ async fn a_public_access_block_document_the_schema_admits_is_stored_in_full() {
             [false, false, true, true],
         ),
         (
-            "a container naming no switch at all, which turns none of them on",
-            format!("<PublicAccessBlockConfiguration xmlns=\"{XMLNS}\"></PublicAccessBlockConfiguration>"),
-            [false, false, false, false],
-        ),
-        (
             "each switch in a different spelling of the boolean it states",
             format!(
                 "<PublicAccessBlockConfiguration xmlns=\"{XMLNS}\">\
@@ -329,6 +324,89 @@ async fn a_public_access_block_document_the_schema_admits_is_stored_in_full() {
             "case {case:?}: the document's own switches must be what the bucket reports"
         );
     }
+}
+
+/// A `PublicAccessBlockConfiguration` that names NONE of its elements asks for no posture at
+/// all, so the put is refused and the bucket keeps the configuration it had.
+///
+/// The rows differ along the way an EMPTY container can be spelled — the open/close pair, the
+/// self-closing form, one carrying only whitespace, and each of those with and without the
+/// namespace a client puts on the container — because the rule is about the elements the
+/// container names rather than about how the empty one is written.
+#[tokio::test]
+async fn a_public_access_block_configuration_naming_no_switch_is_refused() {
+    let router = router();
+    let bucket = "pab-document-empty";
+    create_bucket(&router, bucket, None, None).await;
+    assert_eq!(
+        posture(&router, "the created bucket", bucket).await,
+        ALL_ON,
+        "a bucket is created with every switch on, which is what each refused row must leave"
+    );
+
+    for (case, document) in [
+        (
+            "the open/close pair with the namespace",
+            format!("<PublicAccessBlockConfiguration xmlns=\"{XMLNS}\"></PublicAccessBlockConfiguration>"),
+        ),
+        (
+            "the open/close pair with no namespace",
+            "<PublicAccessBlockConfiguration></PublicAccessBlockConfiguration>".to_string(),
+        ),
+        (
+            "the self-closing form",
+            format!("<PublicAccessBlockConfiguration xmlns=\"{XMLNS}\"/>"),
+        ),
+        (
+            "a container carrying only whitespace",
+            format!("<PublicAccessBlockConfiguration xmlns=\"{XMLNS}\">\n  \n</PublicAccessBlockConfiguration>"),
+        ),
+    ] {
+        let refused = put_document(&router, bucket, &document).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400 for a configuration naming no switch, got {} \
+             with body {:?}",
+            refused.status,
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert_eq!(
+            refused.error_code(),
+            "InvalidRequest",
+            "case {case:?}: expected InvalidRequest, got {:?} with body {:?}",
+            refused.error_code(),
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert_eq!(
+            posture(&router, case, bucket).await,
+            ALL_ON,
+            "case {case:?}: a refused put must leave the stored configuration untouched"
+        );
+    }
+
+    // And one switch named is enough, so the rows above were refused for naming NONE rather
+    // than for the shape of the container they were written in.
+    let accepted = put_document(
+        &router,
+        bucket,
+        &format!(
+            "<PublicAccessBlockConfiguration xmlns=\"{XMLNS}\">\
+             <BlockPublicAcls>true</BlockPublicAcls>\
+             </PublicAccessBlockConfiguration>"
+        ),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "a configuration naming one switch must be stored, got {} with body {:?}",
+        accepted.status,
+        String::from_utf8_lossy(&accepted.body)
+    );
+    assert_eq!(
+        posture(&router, "one switch named", bucket).await,
+        [true, false, false, false],
+        "the accepted configuration must be what the bucket reports"
+    );
 }
 
 /// The grantee a grant header names the AllUsers group by, in the `type=value` form such a

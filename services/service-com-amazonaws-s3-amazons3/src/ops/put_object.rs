@@ -1149,21 +1149,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             // request includes a public ACL" (Amazon S3 User Guide, Block Public Access) —
             // the same guardrail `PutObjectAcl` answers for a later ACL write, refused with
             // the same `AccessDenied` naming the principal, the action, the resource and
-            // the setting that prevented it. In force when the setting is on in the BUCKET's
-            // own configuration or in the one the owning ACCOUNT carries
+            // the setting that prevented it, through the one gate every object write of this
+            // service shares ([`crate::service::object_write::public_acl_refusal`], which
+            // takes this operation's own wording). In force when the setting is on in the
+            // BUCKET's own configuration or in the one the owning ACCOUNT carries
             // ([`crate::state::settings_in_force`]).
-            if store.public_access_block_in_force(bucket_record).block_public_acls
-                && crate::state::acl_grants_public_access(grants)
-            {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    ACCESS_DENIED_CODE,
-                    ACCESS_DENIED_STATUS,
+            if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+                store.public_access_block_in_force(bucket_record),
+                None,
+                Some(grants),
+                || {
                     crate::state::block_public_acls_denial(
                         &caller.arn,
                         PUT_OBJECT_ACTION,
                         &crate::state::object_arn(&input.bucket, &input.key),
-                    ),
-                ));
+                    )
+                },
+            ) {
+                return Err(refusal);
             }
         }
 

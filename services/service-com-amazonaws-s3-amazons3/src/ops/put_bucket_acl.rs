@@ -324,23 +324,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Object Ownership precondition, so the caller is told what really prevented the call
         // rather than that the bucket takes no ACLs. The setting is in force
         // when it is on in the BUCKET's own configuration or in the one the owning ACCOUNT
-        // carries ([`crate::state::settings_in_force`]). The refusal is
+        // carries ([`crate::state::settings_in_force`]). The decision is the one gate every
+        // ACL-bearing call of this service shares
+        // ([`crate::service::object_write::public_acl_refusal`]) and the refusal is
         // `AccessDenied` — the guardrail denies the call, naming the principal, the action,
         // the resource and the setting that prevented it, the way the object half of the
         // same guardrail words it — and the stored ACL is left exactly as it was.
-        if crate::state::settings_in_force(bucket.public_access_block(), account_block)
-            .block_public_acls
-            && crate::state::acl_grants_public_access(&grants)
-        {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                ACCESS_DENIED_CODE,
-                ACCESS_DENIED_STATUS,
+        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+            crate::state::settings_in_force(bucket.public_access_block(), account_block),
+            None,
+            Some(&grants),
+            || {
                 crate::state::block_public_acls_denial(
                     &caller.arn,
                     PUT_BUCKET_ACL_ACTION,
                     &crate::state::bucket_arn(&input.bucket),
-                ),
-            ));
+                )
+            },
+        ) {
+            return Err(refusal);
         }
 
         if acls_disabled {

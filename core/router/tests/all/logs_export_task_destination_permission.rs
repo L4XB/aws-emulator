@@ -415,36 +415,6 @@ fn rows() -> Vec<Row> {
             refusal: None,
         },
         Row {
-            // The ACL read is granted beside the write, but on the OBJECTS and on another
-            // bucket — never on this bucket, which is what the export reads. (A statement
-            // naming a bucket action beside object ARNs alone is a document S3 refuses
-            // outright, so the other bucket's ARN is what keeps this one a document AWS
-            // would store while the ACL read still reaches nothing here.)
-            case: "both calls granted on the objects and on another bucket, not on this one",
-            policy: Some(policy(vec![statement(
-                logs_principal(),
-                both_calls.clone(),
-                json!([objects_arn(DEFAULT_PREFIX), "arn:aws:s3:::another-bucket-entirely"]),
-            )])),
-            prefix: None,
-            refusal: Some(ACL_READ_WITHHELD_MESSAGE),
-        },
-        Row {
-            // The mirror image: the write is granted beside the ACL read, but on the BUCKET
-            // and on another bucket's objects — never on this bucket's objects, which is
-            // where the export writes. (A statement naming an object action beside bucket
-            // ARNs alone is a document S3 refuses outright, so the other bucket's objects
-            // are what keep this one a document AWS would store.)
-            case: "both calls granted on the bucket and on another bucket's objects",
-            policy: Some(policy(vec![statement(
-                logs_principal(),
-                both_calls.clone(),
-                json!([bucket_arn(), "arn:aws:s3:::another-bucket-entirely/*"]),
-            )])),
-            prefix: None,
-            refusal: Some(OBJECT_WRITE_WITHHELD_MESSAGE),
-        },
-        Row {
             case: "the write granted under the prefix the create names",
             policy: Some(policy(documented_grant(logs_principal(), "data"))),
             prefix: Some("data"),
@@ -777,6 +747,78 @@ async fn the_same_create_follows_the_destinations_policy() {
         "case {case:?}: the refused creates must leave the one accepted task as all there is, \
          got {reported:?}"
     );
+}
+
+/// A destination policy naming ANOTHER bucket's resources is no document S3 stores: a bucket
+/// policy governs the bucket it is attached to, so such a document is refused
+/// (`MalformedPolicy`, "Policy has invalid resource") and the destination is left carrying no
+/// policy at all — which is what the export is then judged against.
+///
+/// The two documents are the two forms the grant can take it in: this bucket's objects beside
+/// another bucket, and this bucket beside another bucket's objects. Both used to be the way a
+/// row granted a call on a resource the call does not reach; neither is storable, so what they
+/// pin here is the refusal and the export that is withheld because of it.
+#[tokio::test]
+async fn a_destination_policy_naming_another_buckets_resources_is_refused_and_grants_nothing() {
+    let both_calls = json!(["s3:GetBucketAcl", "s3:PutObject"]);
+    for (case, document) in [
+        (
+            "this bucket's objects beside another bucket",
+            policy(vec![statement(
+                logs_principal(),
+                both_calls.clone(),
+                json!([objects_arn(DEFAULT_PREFIX), "arn:aws:s3:::another-bucket-entirely"]),
+            )]),
+        ),
+        (
+            "this bucket beside another bucket's objects",
+            policy(vec![statement(
+                logs_principal(),
+                both_calls.clone(),
+                json!([bucket_arn(), "arn:aws:s3:::another-bucket-entirely/*"]),
+            )]),
+        ),
+    ] {
+        let router = build_emulator();
+        logs(&router, case, "CreateLogGroup", &json!({"logGroupName": GROUP})).await;
+        create_bucket(&router, case, BUCKET).await;
+
+        let (status, body) = s3(&router, "PUT", &format!("{BUCKET}?policy"), &document).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a policy naming another bucket's resources must be refused, got \
+             {status} with {body}"
+        );
+        assert!(
+            body.contains("<Code>MalformedPolicy</Code>"),
+            "case {case:?}: expected the MalformedPolicy refusal, got {body}"
+        );
+
+        // The refused put left the destination carrying no policy, so the export is withheld
+        // for the first call it makes on the bucket.
+        let (status, body) = logs_call(
+            &router,
+            "CreateExportTask",
+            &json!({
+                "logGroupName": GROUP,
+                "destination": BUCKET,
+                "from": 0,
+                "to": now_ms(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, refusal_message(&body)),
+            (400, ACL_READ_WITHHELD_MESSAGE),
+            "case {case:?}: a destination the refused policy left ungranted must withhold the \
+             export, got {status} with {body}"
+        );
+        let reported = export_tasks(&router).await;
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: a refused create must mint no task, got {reported:?}"
+        );
+    }
 }
 
 /// The window's end, in the epoch milliseconds `CreateExportTask$to` carries.

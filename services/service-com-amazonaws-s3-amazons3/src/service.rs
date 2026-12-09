@@ -2156,6 +2156,15 @@ fn front_door<Eng: Send + Sync + 'static>(
         expected_bucket_owner::REFUSE_EXPECTED_BUCKET_OWNER,
         Box::new(expected_bucket_owner::RefuseExpectedBucketOwner::new()),
     );
+    // And the refusal it earns when that value is a well-formed account id that is not the
+    // owner of the bucket it addressed ([`expected_bucket_owner::RefuseForeignBucketOwner`]):
+    // held here for the same reason and under a key of the same kind, because the guard stands
+    // in front of every operation that carries the header and is judged before the request's
+    // own document.
+    table.add_operation(
+        expected_bucket_owner::REFUSE_FOREIGN_BUCKET_OWNER,
+        Box::new(expected_bucket_owner::RefuseForeignBucketOwner::new()),
+    );
     // And the WEBSITE ENDPOINT, the one surface of this service that is not the REST API at
     // all: a request addressed to a bucket's website host is served from here
     // ([`website_endpoint`]), under a key of the same kind as the refusals above, because no
@@ -2871,6 +2880,43 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             .get(invalid_bucket_name::REFUSE_INVALID_BUCKET_NAME)
     }
 
+    /// The refusal a request earns for naming an EXPECTED BUCKET OWNER that is not the owner
+    /// of the bucket it addressed — else `None`, which is every request naming the owner,
+    /// naming no owner at all, or addressing a bucket this emulator does not hold.
+    ///
+    /// The three questions, in the order they are asked: WHICH bucket the request addressed
+    /// (read in the PATH-STYLE form every route of this service is bound in, so the two
+    /// address forms are judged alike), whether the header names another account
+    /// ([`expected_bucket_owner::names_a_foreign_owner`]), and whether this emulator HOLDS
+    /// that bucket — a bucket there is none of has no owner, so such a request keeps the
+    /// bucket-absent refusal the operation it addressed words.
+    ///
+    /// Two requests keep the answer they would otherwise get, for the reasons
+    /// [`Self::refuses_the_bucket_name`] gives: one whose address names no MODELLED operation
+    /// of this service, and a `CreateBucket`, which binds no expected-owner member at all.
+    ///
+    /// See [`expected_bucket_owner`] for what the refusal is, and why it stands in FRONT of
+    /// the operation rather than inside it.
+    fn refuses_the_expected_bucket_owner(&self, req: &RtRequest) -> Option<&dyn ErasedOperation> {
+        use smithy_server_runtime::Operation;
+
+        if !expected_bucket_owner::names_a_foreign_owner(req) {
+            return None;
+        }
+        let addressed = addressed_bucket_name(&self.path_style_path(req))?;
+        if !holds_addressed_bucket(&*self.engine, &addressed) {
+            return None;
+        }
+        let operation = self.entry.protocol().routing_key(req).ok()?.to_string();
+        if operation == crate::ops::create_bucket::CreateBucket::<Eng>::NAME
+            || self.entry.routing_table().get(&operation).is_none()
+        {
+            return None;
+        }
+        self.door
+            .get(expected_bucket_owner::REFUSE_FOREIGN_BUCKET_OWNER)
+    }
+
     /// `refused` rendered with the DETAIL members S3's document carries for it
     /// ([`refused_argument`]), in the same envelope as every other answer of this service and
     /// at the status S3 publishes for the chosen code ([`refusal_status`]) — the same reading
@@ -3307,6 +3353,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // [`Self::refuses_the_addressed_operation`] for how the bucket and the operation are
         // resolved.
         if let Some(refusal) = self.refuses_the_addressed_operation(req) {
+            return Some(refusal);
+        }
+        // A request naming an EXPECTED BUCKET OWNER that is an account OTHER than the owner of
+        // the bucket it addressed is refused for that owner, whichever operation its address
+        // names and BEFORE its own document is validated: the confused-deputy guard is a
+        // statement about the request's head, so the body a deputy was tricked into sending is
+        // never read and the subresource it addressed is left as it was. After the bucket's
+        // EXISTENCE is settled ([`holds_addressed_bucket`]), because a bucket there is none of
+        // has no owner to compare and the operation's own bucket-absent refusal answers such a
+        // request. See [`expected_bucket_owner`].
+        if let Some(refusal) = self.refuses_the_expected_bucket_owner(req) {
             return Some(refusal);
         }
         // A `?session` request against a bucket that HAS no session subresource — a general

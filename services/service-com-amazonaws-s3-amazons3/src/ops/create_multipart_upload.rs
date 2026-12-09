@@ -819,6 +819,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the Block Public Access setting that prevents a PUBLIC ACL, which is the
+        // guardrail beside the ownership one above: with `BlockPublicAcls` in force, a write
+        // that includes a public ACL is refused `AccessDenied` — "when you initiate a
+        // multipart upload, you specify the options you want on the finished object", so the
+        // ACL this initiation asks that object to be stored with is judged exactly as a
+        // one-shot write of it is, through the one gate every object write of this service
+        // shares ([`crate::service::object_write::public_acl_refusal`]), under the sentence S3
+        // answers an initiation with — the guardrail's own clause, naming the setting that
+        // prevented it ([`crate::state::BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE`]). Asked
+        // after the ownership gate, because a bucket that admits no ACL at all answers for that
+        // first, and before the upload is registered, so an initiation S3 would not serve
+        // leaves no upload behind. A bucket this emulator does not hold is answered by the
+        // initiation below.
+        {
+            let store = state.lock();
+            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::public_acl_refusal(
+                    store.public_access_block_in_force(bucket),
+                    input.acl.as_deref(),
+                    crate::service::object_write::grants_from_headers(
+                        input.grant_full_control.as_deref(),
+                        input.grant_read.as_deref(),
+                        input.grant_read_acp.as_deref(),
+                        input.grant_write_acp.as_deref(),
+                    )
+                    .as_deref(),
+                    || crate::state::BLOCK_PUBLIC_ACLS_ON_AN_INITIATION_MESSAGE.to_string(),
+                )
+            }) {
+                return Err(refusal);
+            }
+        }
+
         // And whether the bucket SERVES the encryption type this initiation asks for at all: a
         // bucket whose default encryption configuration blocks uploads that supply their own
         // key refuses this one — "prevent[s] the upload of new objects encrypted with the

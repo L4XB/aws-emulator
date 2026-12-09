@@ -438,25 +438,57 @@ async fn a_create_naming_both_an_acl_and_the_enforced_setting_is_refused() {
         );
     }
 
-    // And a create that names an ACL beside a setting under which ACLs affect permissions
-    // is served, with the ACL applied: the refusal above is about the combination.
-    let created =
+    // And a create that names a PUBLIC ACL beside a setting under which ACLs affect
+    // permissions is refused too, by the other guardrail: every new bucket comes into being
+    // with Block Public Access fully on, and with `BlockPublicAcls` in force a request that
+    // includes a public ACL is denied — so the ACL has to be put once that switch is off
+    // rather than at the create.
+    let refused =
         create_bucket_with(&router, "ownership-acl-ok", Some("ObjectWriter"), Some("public-read"))
             .await;
     assert_eq!(
+        (refused.status, refused.error_code()),
+        (403, "AccessDenied".to_string()),
+        "a create naming a public ACL must be denied by Block Public Access, got {} {:?} \
+         with body {:?}",
+        refused.status,
+        refused.error_code(),
+        String::from_utf8_lossy(&refused.body)
+    );
+    let absent = send(&router, "HEAD", "/ownership-acl-ok", &[], "").await;
+    assert_eq!(
+        absent.status, 404,
+        "a refused create must not have recorded the bucket, got {}",
+        absent.status
+    );
+
+    // The same create without the public ACL is served, and the ACL is accepted afterwards
+    // once the switch that blocks public ACLs is off: the refusal above is about the ACL the
+    // create carried, not about the ownership setting.
+    let created =
+        create_bucket_with(&router, "ownership-acl-ok", Some("ObjectWriter"), None).await;
+    assert_eq!(
         created.status, 200,
-        "a create naming an ACL beside ObjectWriter must succeed, got {} with body {:?}",
+        "a create naming ObjectWriter and no ACL must succeed, got {} with body {:?}",
         created.status,
         String::from_utf8_lossy(&created.body)
     );
-    // The bucket is created with `IgnorePublicAcls` on, under which S3 keeps a public grant
-    // out of every ACL read, so the guardrail is lifted before the stored ACL is read back.
+    // The bucket is created with `BlockPublicAcls` and `IgnorePublicAcls` on, under which S3
+    // refuses a public grant and keeps one out of every ACL read, so the guardrail is lifted
+    // before the ACL is written and read back.
     allow_public_access(&router, "ownership-acl-ok").await;
+    let put = put_acl(&router, "ownership-acl-ok", &[("x-amz-acl", "public-read")], "").await;
+    assert_eq!(
+        put.status, 200,
+        "with the guardrail off the public canned ACL must be accepted, got {} with body {:?}",
+        put.status,
+        String::from_utf8_lossy(&put.body)
+    );
     let read = send(&router, "GET", "/ownership-acl-ok?acl", &[], "").await;
     let body = String::from_utf8_lossy(&read.body);
     assert!(
         body.contains(ALL_USERS),
-        "the canned ACL the create named must be the bucket's ACL, got {body:?}"
+        "the canned ACL that was put must be the bucket's ACL, got {body:?}"
     );
 
     // The `private` canned ACL grants nothing beyond the bucket owner, so it is served

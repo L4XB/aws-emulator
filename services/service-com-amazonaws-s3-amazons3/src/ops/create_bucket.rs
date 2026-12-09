@@ -629,6 +629,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Block Public Access: "PUT Bucket calls fail if the request includes a public ACL"
+        // (Amazon S3 User Guide, *Blocking public access to your Amazon S3 storage*,
+        // `BlockPublicAcls`) — the ACL a create carries is the one the bucket comes into being
+        // with, so a public one would make the bucket world-readable the moment it exists. The
+        // setting in force on the bucket being minted is the all-on posture every new bucket
+        // starts on ([`crate::state::BucketPublicAccessBlock::all_enabled`], which is what the
+        // recorded create is refused BY: it carries no account-level configuration at all),
+        // joined with whatever the owning ACCOUNT carries — S3 Control's `PutPublicAccessBlock`
+        // writes that one and [`crate::state::settings_in_force`] joins the two levels, so a
+        // create is refused under either. The refusal is the `AccessDenied` the guardrail
+        // answers every ACL it prevents with, through the one gate every ACL-bearing write of
+        // this service shares ([`crate::service::object_write::public_acl_refusal`]) and under
+        // the sentence that guardrail is worded in
+        // ([`crate::state::block_public_acls_denial`]): the caller, the ACL action this create
+        // needs for the ACL it names ([`authorized_actions`]), the bucket it addressed, and the
+        // setting that prevented the call. Judged BEFORE the bucket is recorded, so a refused
+        // create leaves nothing behind.
+        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+            crate::state::settings_in_force(
+                Some(crate::state::BucketPublicAccessBlock::all_enabled()),
+                crate::state::account_public_access_block_in(
+                    &*self.engine,
+                    ::engine::emulator_account_id(),
+                ),
+            ),
+            // The ACL a create names arrives expanded into the grants the bucket will carry
+            // (`requested_grants` reads the canned value through the BUCKET canned-ACL table
+            // and the explicit grant headers alike), so the grants are what this gate judges.
+            None,
+            grants.as_deref(),
+            || {
+                crate::state::block_public_acls_denial(
+                    &caller.arn,
+                    PUT_BUCKET_ACL_ACTION,
+                    &resource,
+                )
+            },
+        ) {
+            return Err(refusal);
+        }
+
         let mut store = state.lock();
         match store.create_bucket(&input.bucket, &region) {
             crate::state::BucketCreation::Created => {

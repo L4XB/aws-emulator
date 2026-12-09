@@ -251,6 +251,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state it leaves the switch in before the codec reads the document). The
         // configuration the bucket carries afterwards names all four.
         let configuration = &input.public_access_block_configuration;
+
+        // A configuration that names NONE of the four switches configures nothing: the
+        // payload IS the configuration, and "you can enable the configuration options in any
+        // combination" (`PublicAccessBlockConfiguration`) is a choice among the elements it
+        // declares, so a container naming no element at all asks for no Block Public Access
+        // posture. S3 refuses such a request — `InvalidRequest` (400), the code it answers a
+        // request it cannot carry out as given with — rather than recording the posture with
+        // every switch off, which is the state a bucket with NO configuration is already in
+        // and which `DeletePublicAccessBlock` is the way back to. Judged before the bucket
+        // lookup, with the document's own schema refusal above: both are statements about the
+        // request alone.
+        if [
+            configuration.block_public_acls,
+            configuration.ignore_public_acls,
+            configuration.block_public_policy,
+            configuration.restrict_public_buckets,
+        ]
+        .iter()
+        .all(Option::is_none)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                EMPTY_CONFIGURATION_MESSAGE,
+            ));
+        }
+
         let stored = crate::state::BucketPublicAccessBlock {
             block_public_acls: configuration.block_public_acls.unwrap_or(false),
             ignore_public_acls: configuration.ignore_public_acls.unwrap_or(false),
@@ -281,3 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `PutPublicAccessBlockRequest$ExpectedBucketOwner` documents ("the request fails with
 /// the HTTP status code 403 Forbidden (access denied)").
 const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The `<Message>` S3 sends for a `PublicAccessBlockConfiguration` that names none of its
+/// elements — fixed text stating the condition and nothing of the request.
+const EMPTY_CONFIGURATION_MESSAGE: &str = "Must specify at least one configuration.";

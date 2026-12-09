@@ -49,9 +49,17 @@ const GRANTED_ROLE: &str = "firehose-bucket-policy-granted";
 /// write.
 const SILENT_ROLE: &str = "firehose-bucket-policy-silent";
 
-/// A bucket no row delivers into, so a row can deny the write on a bucket that is not its
-/// destination.
+/// A bucket no row delivers into, so what a row writes can be shown to have reached its own
+/// destination and nothing else.
 const OTHER_BUCKET: &str = "firehose-bucket-policy-elsewhere";
+
+/// A key prefix no row delivers under, so a row can deny the write on objects that are not the
+/// ones it delivers.
+///
+/// The deny is scoped by KEY rather than by BUCKET because a bucket policy governs the bucket it
+/// is attached to: a document naming another bucket's objects grants nothing on this one and S3
+/// refuses it (`MalformedPolicy`, "Policy has invalid resource").
+const DENIED_PREFIX: &str = "archive/";
 
 /// How long a row waits for the object or the event it expects: far longer than the emulator's
 /// own delivery span, so a loaded host never fails a row the clock would have served.
@@ -186,15 +194,15 @@ fn rows() -> Vec<Row> {
             reported: None,
         },
         Row {
-            case: "a deny scoped to another bucket's objects",
-            name: "denied-other-bucket",
+            case: "a deny scoped to another prefix of this bucket's objects",
+            name: "denied-other-prefix",
             role: Role::Granted,
-            policy: Some(|_row, granted, _silent| {
+            policy: Some(|row, granted, _silent| {
                 statement(
                     "Deny",
                     granted,
                     "s3:PutObject",
-                    &format!("arn:aws:s3:::{OTHER_BUCKET}/*"),
+                    &format!("arn:aws:s3:::{}/{DENIED_PREFIX}*", bucket_of(row)),
                 )
             }),
             delivers: true,
@@ -348,8 +356,8 @@ async fn a_bucket_policy_denying_another_action_withholds_nothing() {
 }
 
 #[tokio::test]
-async fn a_bucket_policy_denying_another_buckets_objects_withholds_nothing() {
-    drive(&row("denied-other-bucket")).await;
+async fn a_bucket_policy_denying_another_prefixes_objects_withholds_nothing() {
+    drive(&row("denied-other-prefix")).await;
 }
 
 #[tokio::test]

@@ -34,9 +34,14 @@ use super::bucket_lifecycle::{
 };
 use super::bucket_public_access_block::allow_public_access;
 
-/// Accepted policy documents, differing in statement count, action form, principal form,
-/// whitespace and byte size. Each is a row of the table the rule is asserted over.
-fn accepted_documents() -> Vec<(String, String)> {
+/// Accepted policy documents for a policy put on `bucket`, differing in statement count,
+/// action form, principal form, whitespace and byte size. Each is a row of the table the rule
+/// is asserted over.
+///
+/// A row that names a resource ARN names one of `bucket`'s own: a bucket policy governs the
+/// bucket it is attached to, so a document naming another bucket's resources is refused for
+/// that (`super::bucket_policy_resource_form`) and would say nothing about this rule.
+fn accepted_documents(bucket: &str) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = vec![
         (
             "one statement, a single action".to_string(),
@@ -46,7 +51,7 @@ fn accepted_documents() -> Vec<(String, String)> {
                     "Effect": "Allow",
                     "Principal": "*",
                     "Action": "s3:GetObject",
-                    "Resource": "arn:aws:s3:::any-bucket/*",
+                    "Resource": format!("arn:aws:s3:::{bucket}/*"),
                 }],
             })
             .to_string(),
@@ -139,11 +144,11 @@ async fn a_successful_put_bucket_policy_answers_204_with_an_empty_body() {
         allow_public_access(&router, bucket).await;
     }
 
-    let documents = accepted_documents();
     for (bucket, _) in buckets {
         // Every row is put on this bucket in order, so each bucket sees a FIRST put, then
         // a replacement for every later row, and finally an identical repeat of the last
         // one. The status must be 204 for all three situations.
+        let documents = accepted_documents(bucket);
         for (label, document) in &documents {
             let answer = put_bucket_policy(&router, bucket, document).await;
             assert_eq!(

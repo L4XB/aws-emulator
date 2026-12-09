@@ -1307,16 +1307,6 @@ pub const TAGGING_UNDER_ABAC_MESSAGE: &str =
      tags to this bucket, initiate a TagResource request. To delete tags from this bucket, \
      initiate an UntagResource request.";
 
-/// How many ownership control rules this emulator records for one bucket.
-///
-/// NOT a fidelity claim: `OwnershipControlsRules` carries no `@length` in the model
-/// (`smithy_query(query="shape",shape="OwnershipControlsRules")`), so nothing bounds the
-/// list a request may send, and a bucket's rules are kept in this process's memory — the
-/// same reason [`MAX_BUCKET_POLICY_BYTES`] bounds a policy. Each rule names one value of
-/// the three-value `ObjectOwnership` enum, so this ceiling is far above any list that says
-/// something new; a put past it is refused rather than recorded.
-pub const MAX_OWNERSHIP_CONTROLS_RULES: usize = 10;
-
 /// The `SSEAlgorithm` a general purpose bucket's default encryption uses until a
 /// `PutBucketEncryption` names another one.
 ///
@@ -2291,7 +2281,7 @@ pub const SERVICE_UNAVAILABLE_STATUS: u16 = 503;
 
 /// How many default-encryption rules this emulator records for one bucket.
 ///
-/// NOT a fidelity claim, for the same reason as [`MAX_OWNERSHIP_CONTROLS_RULES`]:
+/// NOT a fidelity claim, for the same reason as [`MAX_BUCKET_POLICY_BYTES`]:
 /// `ServerSideEncryptionRules` carries no `@length` in the model
 /// (`smithy_query(query="shape",shape="ServerSideEncryptionRules")`), so nothing bounds
 /// the list a request may send, and a bucket's rules live in this process's memory. A put

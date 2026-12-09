@@ -14,10 +14,12 @@
 //! The values are the ones the shared reading of that element reports
 //! (`::service_common::iam_policy::resource_element_values`, which walks the same statements
 //! the policy grammar does and covers `NotResource` too); what this module adds is the
-//! service's own half of the question — the ARN has to be one of ITS resources. The element
-//! that covers every resource (`::service_common::iam_policy::ANY_RESOURCE`) covers this
-//! service's among them, and WHICH bucket's resources a well-formed ARN names is not this
-//! reading's question: an action that applies to none of them is
+//! service's own half of the question — the ARN has to be one of ITS resources
+//! ([`policy_resource_fault`]), and, for a document being attached to one bucket, one of THAT
+//! bucket's ([`policy_resource_outside_bucket`], the reading the put applies because only the
+//! request knows which bucket it addressed). The element that covers every resource
+//! (`::service_common::iam_policy::ANY_RESOURCE`) covers this service's among them, and an
+//! action that applies to none of the resources beside it is
 //! [`super::policy_action_fault`]'s.
 
 #[allow(unused_imports)]
@@ -50,6 +52,50 @@ pub fn names_a_resource(resource: &str) -> bool {
         || ::service_common::arn::parse(resource).is_some_and(|arn| arn.vendor == S3_VENDOR)
 }
 
+/// The first resource value `policy`'s statements name that is a general purpose bucket or
+/// object resource of a bucket OTHER than `bucket`, or `None` when every one of them reaches
+/// the bucket the policy is being attached to.
+///
+/// A bucket policy governs the bucket it is attached to: "the resources that you want to allow
+/// or deny access to … for bucket policies, the bucket or object in the bucket"
+/// (`PutBucketPolicy`'s own documentation of the policy it takes), so a statement naming
+/// another bucket's bucket or object ARN grants nothing on the bucket being configured and S3
+/// refuses the document rather than storing it, under the same sentence a value that names no
+/// resource of this service earns ([`INVALID_RESOURCE_MESSAGE`]).
+///
+/// WHICH values are judged: a general purpose bucket is `arn:<partition>:s3:::<bucket>` and an
+/// object in one `arn:<partition>:s3:::<bucket>/<key>`, the two forms whose Region and account
+/// fields are empty, so the first part of the resource names the bucket. Everything else is
+/// admitted, because it is not a statement about one general purpose bucket: the element
+/// covering every resource, a value that is no ARN of this service at all
+/// ([`policy_resource_fault`] is what reports that one), and the ARN forms that address a
+/// bucket through an access point or an Outposts bucket, which carry a Region and an account.
+///
+/// The bucket part is read as the PATTERN it is — "the wildcards `*` and `?`" reach a class of
+/// names — so a value whose pattern matches the addressed bucket names that bucket's
+/// resources: `arn:aws:s3:::*` and `arn:aws:s3:::reports*` both reach `reports`, and only a
+/// pattern that cannot match it names another bucket's.
+#[must_use]
+pub fn policy_resource_outside_bucket(policy: &str, bucket: &str) -> Option<String> {
+    ::service_common::iam_policy::resource_element_values(policy)
+        .into_iter()
+        .find(|value| !names_a_resource_of_bucket(value, bucket))
+}
+
+/// Whether `resource` names resources of the bucket `bucket` — or a resource this reading does
+/// not place, which is admitted (see [`policy_resource_outside_bucket`]).
+#[must_use]
+pub fn names_a_resource_of_bucket(resource: &str, bucket: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse(resource) else {
+        return true;
+    };
+    if arn.vendor != S3_VENDOR || !arn.region.is_empty() || !arn.account.is_empty() {
+        return true;
+    }
+    let named = arn.resource.split('/').next().unwrap_or(arn.resource);
+    ::service_common::iam_authorization::wildcard_match(named, bucket, true)
+}
+
 /// The ARN vendor field of an Amazon S3 resource.
 const S3_VENDOR: &str = "s3";
 
@@ -68,7 +114,7 @@ mod tests {
             ("arn:aws-us-gov:s3:::reports", true),
             ("arn:aws:s3:::*", true),
             // Another bucket's resources are still this service's: WHICH bucket a grant
-            // covers is not a fault of the document's form.
+            // covers is `policy_resource_outside_bucket`'s question, not this one's.
             ("arn:aws:s3:::another-bucket/*", true),
             ("arn:aws:s3:us-east-1:000000000000:accesspoint/reports", true),
             // A bare name, a key and another service's resource name no S3 resource.
@@ -118,6 +164,85 @@ mod tests {
         ];
         for (document, expected) in rows {
             let reported = policy_resource_fault(document);
+            assert_eq!(
+                reported.as_deref(),
+                *expected,
+                "case {document:?}: expected {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a value names resources of the bucket the policy is attached to when it is that
+    /// bucket's own bucket or object ARN, or a form this reading does not place; a general
+    /// purpose ARN of another bucket names none of them.
+    #[test]
+    fn a_resource_of_the_addressed_bucket_is_named_by_its_own_arn() {
+        // Rows differ along what the rule generalises over: the resource form (bucket, object,
+        // key with slashes), the bucket named, the wildcard forms a pattern takes, and the ARN
+        // shapes that address a bucket through something else.
+        let rows: &[(&str, bool)] = &[
+            ("arn:aws:s3:::reports", true),
+            ("arn:aws:s3:::reports/*", true),
+            ("arn:aws:s3:::reports/quarter/1", true),
+            ("arn:aws-us-gov:s3:::reports/*", true),
+            ("arn:aws:s3:::*", true),
+            ("arn:aws:s3:::rep*/*", true),
+            ("arn:aws:s3:::report?", true),
+            // Another bucket, including one whose name only looks like a prefix of this one.
+            ("arn:aws:s3:::another-bucket", false),
+            ("arn:aws:s3:::another-bucket/*", false),
+            ("arn:aws:s3:::reports-archive/*", false),
+            ("arn:aws:s3:::report", false),
+            ("arn:aws:s3:::rep?/*", false),
+            // Not this reading's question: a value that is no ARN at all (which
+            // `policy_resource_fault` reports), another service's resource, and the ARN forms
+            // that carry a Region and an account because they address a bucket through an
+            // access point or an Outposts bucket.
+            ("*", true),
+            ("reports", true),
+            ("arn:aws:sqs:us-east-1:000000000000:reports", true),
+            ("arn:aws:s3:us-east-1:000000000000:accesspoint/other", true),
+        ];
+        for (resource, named) in rows {
+            assert_eq!(
+                names_a_resource_of_bucket(resource, "reports"),
+                *named,
+                "case {resource:?}: expected named={named}, got {}",
+                names_a_resource_of_bucket(resource, "reports")
+            );
+        }
+    }
+
+    /// RULE: the document reading reports the first value naming another bucket's resources,
+    /// over the forms the element and the statements are written in.
+    #[test]
+    fn the_first_resource_outside_the_addressed_bucket_is_reported() {
+        let rows: &[(&str, Option<&str>)] = &[
+            (
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":["arn:aws:s3:::reports","arn:aws:s3:::reports/*"]}]}"#,
+                None,
+            ),
+            (
+                r#"{"Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:GetObject","Resource":["arn:aws:s3:::reports/*","arn:aws:s3:::other/*"]}]}"#,
+                Some("arn:aws:s3:::other/*"),
+            ),
+            // The statement written as the object itself, and the complement element.
+            (
+                r#"{"Statement":{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::other"}}"#,
+                Some("arn:aws:s3:::other"),
+            ),
+            (
+                r#"{"Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:GetObject","NotResource":"arn:aws:s3:::other/*"}]}"#,
+                Some("arn:aws:s3:::other/*"),
+            ),
+            // A statement naming no resource has none to be wrong about.
+            (
+                r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject"}]}"#,
+                None,
+            ),
+        ];
+        for (document, expected) in rows {
+            let reported = policy_resource_outside_bucket(document, "reports");
             assert_eq!(
                 reported.as_deref(),
                 *expected,

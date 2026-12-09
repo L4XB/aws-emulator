@@ -14,7 +14,9 @@
 //! another Region `CrossLocationLoggingProhibited` (403). A bucket this emulator does not
 //! hold is `NoSuchBucket` (404). A `TargetGrant` is a grant on the delivered logs, so it is
 //! judged by the published rules for one grant — the same rules, codes and statuses
-//! `PutBucketAcl` answers the very same grant with ([`crate::state::validate_acl_grants`]).
+//! `PutBucketAcl` answers the very same grant with ([`crate::state::validate_acl_grants`]) —
+//! and a target bucket whose Object Ownership setting disables ACLs takes no such grant at
+//! all, which is `AccessControlListNotSupported` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -283,6 +285,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
+            // And a target bucket whose Object Ownership setting DISABLES ACLs takes no
+            // grants on the logs it receives: "Amazon S3 doesn't support TargetGrants if the
+            // target bucket has Object Ownership set to bucket owner enforced" (Amazon S3
+            // User Guide, *Enabling Amazon S3 server access logging*) — a target grant is a
+            // grant in an access control list, and such a bucket allows none, so the request
+            // is refused with the code and sentence every ACL-bearing request to an
+            // ACL-disabled bucket earns ([`crate::state::ACL_NOT_SUPPORTED_CODE`], the one
+            // `PutObject` and `PutBucketAcl` answer). Decided before anything is written, so
+            // the bucket's logging status is left exactly as it was, and asked only of a
+            // status that NAMES grants: a status carrying none configures logging on such a
+            // target normally.
+            if target.acls_disabled()
+                && logging
+                    .target_grants
+                    .as_deref()
+                    .is_some_and(|grants| !grants.is_empty())
+            {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::ACL_NOT_SUPPORTED_CODE,
+                    crate::state::ACL_REFUSAL_STATUS,
+                    TARGET_GRANTS_NOT_ALLOWED_MESSAGE,
+                ));
+            }
+
             // "You use the Grantee request element to grant access to other people. The
             // Permissions request element specifies the kind of access the grantee has to
             // the logs" (this operation's own documentation): a target grant is a grant on
@@ -399,3 +425,17 @@ const MALFORMED_ACL_STATUS: u16 = 400;
 /// The status `ExpectedBucketOwner` names for a mismatch: "the request fails with the HTTP
 /// status code 403 Forbidden (access denied)".
 const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The `<Message>` S3 answers a status naming `TargetGrants` for a target bucket whose Object
+/// Ownership setting disables ACLs with — fixed text stating the condition and naming neither
+/// the target nor the grants.
+///
+/// It is the condition's own sentence rather than the one every other ACL-bearing request to
+/// such a bucket carries ([`crate::state::ACL_NOT_SUPPORTED_MESSAGE`]), under the same code:
+/// what the caller has to change is the grants in this status, not an ACL on the bucket it
+/// addressed.
+///
+/// `pub` so the suite that pins this refusal reads the sentence from here rather than keeping a
+/// copy of it.
+pub const TARGET_GRANTS_NOT_ALLOWED_MESSAGE: &str =
+    "Target grants not allowed for bucket owner enforced buckets";

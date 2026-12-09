@@ -131,8 +131,8 @@ impl ::aws_smithy_schema::serde::SerializableStruct for Value {
         if let Some(original_value) = self.original_value.as_ref() {
             serializer.write_string(&Self::M_ORIGINAL_VALUE, original_value.as_str())?;
         }
-        // The member Amazon Lex V2 leaves out where it determined no single
-        // value for the slot.
+        // The member a value carries wherever this service determined one; a
+        // caller's own value is written back as it was sent.
         if let Some(interpreted_value) = self.interpreted_value.as_ref() {
             serializer.write_string(&Self::M_INTERPRETED_VALUE, interpreted_value.as_str())?;
         }

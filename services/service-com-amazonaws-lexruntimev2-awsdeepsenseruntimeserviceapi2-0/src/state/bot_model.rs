@@ -772,7 +772,7 @@ pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
         if let Some(reading) = built_in_slot_types::interpret(built_in, said) {
             return Some(Value {
                 original_value: Some(said.to_string()),
-                interpreted_value: reading.interpreted,
+                interpreted_value: Some(reading.interpreted),
                 resolved_values: Some(reading.resolved),
             });
         }

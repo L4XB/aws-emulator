@@ -94,6 +94,10 @@ mod certificate_lookup;
 mod directory_deletion;
 pub mod directory_network;
 pub mod directory_servers;
+/// The stage chain a directory create owes, and the clock that walks it: the one place the
+/// stages of a build, the instant each of them is reached and the steps the clock makes due
+/// are decided (the state struct's `advance_clock` materialises them).
+mod directory_stage_chain;
 /// The NetBIOS short-name rule a create's `ShortName` has to satisfy, and the sentence a
 /// create that breaks it is refused with. Re-exported below, so every create that names a
 /// short name reaches one decision as `crate::state::<name>`.
@@ -4022,28 +4026,20 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         for directory in self.directories.values_mut() {
             // The stage a create owes is a CHAIN — `Requested`, then `Creating` for the
             // build window, then `Active` — so every step the clock has already made due
-            // is materialised here, however long ago the create ran. Each step stores the
-            // next step's due instant, so the chain is driven by the create's own clock
-            // and not by this call, and ONLY the two stages of that chain are advanced: a
-            // directory in any other stage keeps it, so no future transient stage of the
-            // modelled enum can be taken for the end of this one.
-            while let Some(due) = directory.stage_due_at {
-                if now < due {
-                    break;
-                }
-                match directory.stage.as_str() {
-                    STAGE_REQUESTED => {
-                        directory.stage = STAGE_CREATING.to_string();
-                        directory.stage_last_updated = due;
-                        directory.stage_due_at = Some(due + DIRECTORY_BUILD_SPAN);
-                    }
-                    STAGE_CREATING => {
-                        directory.stage = STAGE_ACTIVE.to_string();
-                        directory.stage_last_updated = due;
-                        directory.stage_due_at = None;
-                    }
-                    _ => break,
-                }
+            // is materialised here, however long ago the create ran, and each stage is
+            // reported as reached at the instant its step fell DUE rather than at the
+            // instant of this call. The chain itself, and the fact that it walks ONLY its
+            // own two transient stages, is `directory_stage_chain`'s: a directory in any
+            // other stage keeps it, so no future transient stage of the modelled enum can
+            // be taken for the end of this one.
+            if let Some((reached, at, next_due)) = directory_stage_chain::walk(
+                &directory.stage,
+                directory.stage_due_at,
+                now,
+            ) {
+                directory.stage = reached.to_string();
+                directory.stage_last_updated = at;
+                directory.stage_due_at = next_due;
             }
             // The status transition an `AddRegion` owes: the replication it starts answers
             // while the Region is still being brought up, so the transient `Requested`

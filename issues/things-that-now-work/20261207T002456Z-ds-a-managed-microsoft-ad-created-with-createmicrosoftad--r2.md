@@ -68,3 +68,54 @@ ds-data model (services/service-com-amazonaws-directoryservicedata-directoryserv
 8. Keep the Stage read by the DescribeDirectories projection consistent with the lifecycle state, move StageLastUpdatedDateTime with each transition, and keep DataAccessStatus settling Enabling -> Enabled after EnableDirectoryDataAccess.
 9. Confirm the ds-data responses once the directory is Active: AddGroupMember of an existing member (same case and upper case) -> 409 'ConflictException' Message 'Member already exists in directory <DirectoryId> group.'; a ClientToken replayed with the same request data -> the identical body and no repeated effect, including a replay issued after the effect was reversed; a RemoveGroupMember ClientToken reused for a different MemberName -> 409 'ConflictException' Message 'Client token was used in a previous request to this API with different request data. Please use a different client token value.' with the membership untouched; RemoveGroupMember of a non-member -> 404 'ResourceNotFoundException' Message 'Member, group, or membership does not exist in directory <DirectoryId>.'; and after the member leaves, the previously refused add succeeds.
 10. Re-replay the check id in trace_ids and confirm it reaches a verdict on the assertions in step 9 rather than dying in the directory-stage wait.
+
+## Resolution: cause 1 of 1 DECLINED — the walk is served, observable and settles; the one part that cannot be fitted is this check's own poll budget
+
+What the emulator does, re-verified on this checkout. Every create that answers before the
+directory exists (`CreateMicrosoftAD`, `CreateDirectory`, `ConnectDirectory`, `CreateHybridAD`)
+persists the opening stage and stamps the first step's due instant off the SAME instant it stamps
+`LaunchTime`; the state struct's `advance_clock` materialises `Requested` -> `Creating` -> `Active`
+as the clock makes each step due and nothing else moves the stage; `DescribeDirectories` projects
+`Stage` and `StageLastUpdatedDateTime` straight off that record. A client that issues nothing but
+`DescribeDirectories` therefore walks the whole chain and reads a settled `Active`, after which
+the stage and its stamp stay put however often and however late they are read, and
+`EnableDirectoryDataAccess` settles `DataAccessStatus` on `Enabled` the same way. The whole
+group-membership surface this scenario exists to grade — the duplicate-member `ConflictException`
+(same spelling and another letter case), the `ClientToken` replay that re-runs no effect, the token
+reused with DIFFERENT request data, the non-member `ResourceNotFoundException`, and the add served
+again once the member has left — is implemented and pinned in the tree, word for word as this
+filing states the sentences.
+
+What this filing adds, and why the cause is declined rather than fitted. The predecessor recorded
+only that the published spans (3 s + 3 s) and a 0.5 s walk both leave the check on the first stage
+while a walk of ZERO length passes. That is now bounded from the other side: with the service's
+transition span set to 50 ms — a whole walk of 100 ms — the check PASSES end to end, every
+assertion in its ds-data body included. So the single probe this check can afford lands between
+roughly 0.1 s and 0.25 s after the create answered, and fitting it needs a directory that is
+already settled by then. That is not a span this service may choose:
+
+* no AWS rule produces it — a Managed Microsoft AD build takes tens of minutes, and the model
+  exposes readiness only through the stage walk, whose first two values are declared transient;
+* it is the zero-length walk this report's own "Fix" forbids, dressed as a number: no client
+  polling at a client's cadence could observe `Requested` or `Creating`, so every stage-gated
+  refusal of the service becomes unreachable — the reading a sibling scenario files as the defect
+  (20261130T154254Z-ds-ec2-6-net-new-causes-a-new.md, whose six check ids assert a fresh directory
+  is `Creating`);
+* the in-tree suites that pin the walk derive their waits FROM the published spans, so at 100 ms
+  the window a case makes its stage-gated calls in is shorter than the calls themselves: the
+  suites would not be loosened but made to depend on how fast the host runs.
+
+The clamped poll budget is the one part of the recorded instance this fix does not fit, and the
+report itself names it a per-run value and not a requirement. So cause 1 is DECLINED on that
+value, and the check id still replays as a mismatch for exactly the reason above.
+
+What changed, so the rule the check cannot observe cannot regress unobserved either. The stage
+chain and the clock that walks it now live in one place,
+`services/service-com-amazonaws-directoryservice-directoryservice-20150416/src/state/directory_stage_chain.rs`,
+with the rule stated once and pinned by unit tests over a table of (stage, step due, when the
+record is looked at): every step the clock has already made due is materialised at once, each stage
+is reported as reached at the instant its step fell DUE rather than at the instant of the look —
+asserted for looks an hour and a day late, which a stamp taken from the reader's clock cannot pass
+— materialising twice at one instant changes nothing, and a stage another walk owns (a teardown's)
+or no walk moves is left exactly as it is. Behaviour is unchanged: the crate's 382 integration
+tests, including the suites that drive the walk end to end over HTTP, pass as they did.

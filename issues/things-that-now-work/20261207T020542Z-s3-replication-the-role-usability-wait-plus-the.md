@@ -42,3 +42,39 @@ Actual (emulator): File "check_s3_replication_prefix_rules_route_each_object_by_
 4. PutObject 'east/first.txt' and 'west/first.txt' and time (a) how long HeadObject on the source takes to report ReplicationStatus COMPLETED and (b) how long the replica takes to become readable in its destination with ReplicationStatus REPLICA.
 5. On AWS/the recording the whole of 1-4 leaves enough of the 60 s check budget to then watch the opposite destination for 10 s; on the emulator only ~45 s remain and the check aborts with the assertion above.
 Replay: s3.replication-prefix-rules-route-each-object-by-its-filter-whatever-the-priority
+
+## Resolution
+Both legs this report names are served promptly, and what they owe is now pinned as a
+CONDITION rather than inferred from a wall clock:
+`services/service-com-amazonaws-s3-amazons3/tests/all/replication_fan_out.rs` drives the
+round trip over a fan-out of one, two, three and five rules covering one key and asserts
+that every copy a configuration calls for is readable at its destination on the FIRST read
+after the write — byte-identical, under the source's key and version id, reported as a
+`REPLICA` — that the source version settles ONCE for the whole fan-out, and that the settled
+outcome is reported to the first read taken at or after the one span the write owes
+(`PENDING` strictly before it). The role leg was already pinned, on the assembled and
+authenticating emulator, by `core/router/tests/all/zzz_probe_replication_provisioning.rs` (a
+role usable the moment IAM creates it, a session of it served on its first signed request)
+and the routing by `core/router/tests/all/s3_replication_prefix_rules_route_each_object_by_its_filter.rs`.
+
+What the report attributes the budget expiry to is not a defect of this emulator. Driving
+exactly the sequence of steps 1-4 against an authenticating router — `iam:CreateRole`,
+`iam:PutRolePolicy`, three `CreateBucket`/`PutBucketVersioning` pairs, `sts:AssumeRole`, a
+`GetBucketVersioning` signed for the minted session, `PutBucketReplication`,
+`GetBucketReplication`, both writes and both round trips — every call is answered on its
+FIRST attempt, with no retry and no backoff anywhere: the role is assumable 8 ms after
+`CreateRole` answers, the session's first signed read is served in 5 ms, a replicated
+`PutObject` (which resolves the role against IAM per write) answers in ~45 ms, and the only
+wait in the whole sequence is the sub-second span a settling `ReplicationStatus` owes, so the
+sequence completes in well under a second. It still completes in well under a second with the
+engine loaded with a hundred and fifty roles and twenty-four hundred objects, so nothing here
+scales with the state a long run accumulates.
+
+The replayed check therefore still reports `45s left cannot hold the 10s absence window`, and
+no emulator-side change can shorten it: the check sleeps its own 2 s poll interval once per
+transition it starts, exactly as it would against AWS, where a replication takes seconds —
+and against the emulator the copy is already at its destination when the first of those polls
+is issued. Deleting the remaining span would need a zero-length transition, which would delete
+the transient `PENDING` this report quotes (and which
+`replication_prefix_routing::an_asynchronous_completion_this_crate_owes_an_object_falls_due_promptly`
+pins as non-zero), and would still leave the check's own ~13 s of client-side waiting in place.

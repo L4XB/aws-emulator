@@ -33,8 +33,8 @@
 //! (the range word alone, with the words a user carries around it, and in another
 //! case), a clock reading that names one time rather than a range — which still
 //! reaches the same fulfilment — an hour whose clock face reads two ways, which fills
-//! the slot with the candidates and no value determined from them, and words that are
-//! no value of the type at all.
+//! the slot with both candidates and the first of them as the value determined, and
+//! words that are no value of the type at all.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,13 +124,14 @@ struct Row {
 
 /// What a row states for a filled slot whose value carries NO `interpretedValue`.
 ///
-/// `Value$interpretedValue` is "the value that Amazon Lex V2 determines for the slot",
-/// so words that name SEVERAL readings of a normalizing built-in type have none — the
-/// candidates alone are what that service answers, and the member is left out though the
-/// model marks it `@required`. That reading is the runtime crate's own
-/// (`state::built_in_slot_types`, whose `built_in_time_words` suite is the table for it),
-/// which this suite defers to for what a reading IS; what it adds is that such a value
-/// still fills the slot and so still reaches the fulfilment hook.
+/// `Value$interpretedValue` is "the value that Amazon Lex V2 determines for the slot" and
+/// `Value$resolvedValues` is the list of candidates whose "first value matches the
+/// `interpretedValue`", so a reading with candidates at all has one. What a reading IS is
+/// the runtime crate's own (`state::built_in_slot_types`, whose `built_in_time_words` suite
+/// is the table for it), which this suite defers to; what it adds is that the value the turn
+/// determined is what reaches the fulfilment hook. No row of this suite names this today:
+/// it is here so a row whose reading carries no determined value can state that, rather
+/// than asserting an empty member.
 const NO_INTERPRETED_VALUE: &str = "";
 
 /// The whole emulator over ONE engine, as `core/router/src/lib.rs` assembles it.
@@ -421,13 +422,12 @@ async fn a_time_answer_the_type_can_read_reaches_the_fulfilment_hook_with_its_re
             due: Some(("15:30", &["15:30"])),
         },
         Row {
-            // Two readings of one clock face, which is a value Amazon Lex V2 determined
-            // none of: the candidates fill the slot with no `interpretedValue` beside
-            // them ([`NO_INTERPRETED_VALUE`]), and the fulfilment pass follows all the
-            // same.
+            // Two readings of one clock face: both are candidates, and "the first value
+            // matches the `interpretedValue`" (`Value$resolvedValues`), so that is the
+            // value the turn determined and the fulfilment pass follows all the same.
             case: "an hour the clock face reads two ways",
             said: "7",
-            due: Some((NO_INTERPRETED_VALUE, &["07:00", "19:00"])),
+            due: Some(("07:00", &["07:00", "19:00"])),
         },
         Row {
             // No range the type publishes, and nothing on the clock either.

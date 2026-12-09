@@ -228,11 +228,23 @@ fn keyness(salience: f64) -> f64 {
 /// strongly the document's own material supports the words this span is built from,
 /// whatever its length.
 ///
-/// `phrases` carries each candidate's words, lowercased, in document order; the ONE
-/// salience measure of this extraction, so a noun-phrase document and a content-run
-/// document are read on one scale. The words are borrowed where the caller already holds
-/// them lowercased, so a document of many candidates allocates per phrase rather than
-/// per word.
+/// `phrases` carries each candidate's CONTENT words, lowercased, in document order: the
+/// words that carry what the document is about, and not the function words a phrase
+/// holds besides them ([`carries_subject_matter`] for a chunked noun phrase; a
+/// content-run candidate is cut AT the language's stop words, so it holds none to
+/// begin with). A word a document writes in front of phrase after phrase — the
+/// determiner opening one, the conjunction joining two — would otherwise accumulate
+/// degree and frequency like any other and pad the salience of every candidate holding
+/// one, which makes a span's salience, and the confidence read off it, a function of
+/// the function words it was written with rather than of the material the document
+/// gives its subject matter. RAKE's own word weights are stated over content words for
+/// that reason: its candidates are the runs BETWEEN a language's stop words.
+///
+/// This is the ONE salience measure of this extraction, so a noun-phrase document and a
+/// content-run document are read on one scale — which holds only because both are
+/// weighed over the same kind of word. The words are borrowed where the caller already
+/// holds them lowercased, so a document of many candidates allocates per phrase rather
+/// than per word.
 fn relative_saliences<Word: AsRef<str>>(phrases: &[Vec<Word>]) -> Vec<f64> {
     let mut frequency: HashMap<&str, f64> = HashMap::new();
     let mut degree: HashMap<&str, f64> = HashMap::new();
@@ -522,7 +534,10 @@ impl KeyPhraseAnalyser {
 /// key phrase of THIS document, so the tally carries both halves of what the document
 /// says about it: how much of the span's material the analysis settled, and how salient
 /// the span is among the document's own candidate phrases ([`relative_saliences`],
-/// [`keyness`]). It runs over the phrase's own characters as the analysis read them,
+/// [`keyness`]) — weighed over the words that carry the document's subject matter
+/// ([`carries_subject_matter`]), so what separates two spans is the material the document
+/// gives them and never the determiner or conjunction one of them was written with. It
+/// runs over the phrase's own characters as the analysis read them,
 /// counted in what they NARROW in the document ([`Characters::information_in`]): each
 /// word's characters carry the confidence that word's class was identified with, damped
 /// by the span's keyness, and leave the rest of their weight against the phrase, weighed
@@ -541,20 +556,45 @@ fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
     // document and read once per phrase.
     let document = Characters::of(text);
     let runs = coordinated(&tokens, noun_phrase_runs(&tokens));
-    // The words each phrase is built from, lowercased: what the document's candidate
-    // phrases are weighed by word over.
-    let phrase_words: Vec<Vec<String>> = runs
+    // The words each phrase is built from, lowercased, each with whether it carries what
+    // the document is ABOUT ([`carries_subject_matter`]) — read once, in one pass over
+    // the run, because both the phrase's own words and the subset weighed below are
+    // taken from it.
+    let phrase_words: Vec<Vec<(String, bool)>> = runs
         .iter()
         .map(|(first, head)| {
             tokens[*first..=*head]
                 .iter()
                 .filter(|token| token.text.chars().any(char::is_alphanumeric))
-                .map(|token| token.text.to_lowercase())
+                .map(|token| (token.text.to_lowercase(), carries_subject_matter(token)))
                 .collect()
         })
         .collect();
+    // The CONTENT words of each phrase: what the document's candidate phrases are
+    // weighed by word over ([`relative_saliences`]). A phrase's own function words are
+    // left out of the measure, not out of the phrase — the determiner and the
+    // conjunction stay part of the reported span and part of the material its
+    // confidence is tallied over.
+    let salience_words: Vec<Vec<&str>> = phrase_words
+        .iter()
+        .map(|words| {
+            let content: Vec<&str> = words
+                .iter()
+                .filter(|(_, carries)| *carries)
+                .map(|(word, _)| word.as_str())
+                .collect();
+            // A reported run is headed by a noun or a name, so it carries a content
+            // word; one that carries none is weighed by the words it does carry rather
+            // than left with no salience at all.
+            if content.is_empty() {
+                words.iter().map(|(word, _)| word.as_str()).collect()
+            } else {
+                content
+            }
+        })
+        .collect();
     runs.into_iter()
-        .zip(relative_saliences(&phrase_words))
+        .zip(relative_saliences(&salience_words))
         .enumerate()
         // A run carrying no word at all leaves the document nothing to support it as a
         // key phrase with, so it is no key phrase of the document — the same rule that
@@ -580,6 +620,33 @@ const COORDINATED_HEAD_TAG: &str = "NOUN";
 /// The tag a determiner is reported with: the word that OPENS a noun phrase, so the
 /// phrase it opens is one of its own.
 const DETERMINER_TAG: &str = "DET";
+
+/// Whether this word of a reported phrase carries what the document is ABOUT, so the
+/// phrase's salience in the document is weighed over it ([`relative_saliences`]).
+///
+/// Everything but the two FUNCTION words a reported noun phrase can hold: the
+/// determiner that opens it ([`DETERMINER_TAG`]) and the conjunction that joins two
+/// coordinated nominals into it ([`COORDINATION_TAG`]). Neither says anything about the
+/// subject matter the document gives the span — a document writes the same handful of
+/// them in front of and between phrase after phrase — so weighing them into the measure
+/// lets a word the document repeats for grammar's sake accumulate degree and frequency
+/// and pad the salience of every phrase holding one. The salience, and the confidence
+/// read off it, would then separate two spans the document supports alike by the
+/// grammar they were written with, and rank a document's phrases accordingly.
+///
+/// Every word the phrase is built from stays part of the phrase, of its reported span
+/// and of the material its confidence is tallied over ([`noun_phrase`]): this decides
+/// only what the span's salience is measured over. A reported run is headed by a noun or
+/// a name, so every phrase keeps at least one such word.
+///
+/// It reads the CLASS the analysis gave the word, which is what a chunked phrase carries.
+/// `crate::ops::detect_targeted_sentiment`'s own content-word test asks the same question
+/// of a word it has no analysis for, so it reads that crate's function-word list instead:
+/// one notion, decided from whatever the caller holds about the word.
+fn carries_subject_matter(token: &crate::ops::detect_syntax::AnalysedToken<'_>) -> bool {
+    let tag = token.tag();
+    tag != DETERMINER_TAG && tag != COORDINATION_TAG
+}
 
 /// Every run of `tokens` that holds a noun phrase, as `(the phrase's first word, the
 /// word heading it)`, in document order.
@@ -755,8 +822,10 @@ fn noun_phrase(
 /// document barely supports comes back measurably below it, and two phrases of different
 /// length or salience — or of the same length and salience, written with different words
 /// — are not reported with one value. The keyness and the tally are the ones the
-/// noun-phrase analyser above uses, so a document read by either analyser is reported on
-/// one scale. Nothing here is invented: a document with no content word produces no key
+/// noun-phrase analyser above uses, and a candidate here is cut AT the language's stop
+/// words, so the salience of either analyser's candidates is weighed over the words that
+/// carry the document's subject matter and a document read by either is reported on one
+/// scale. Nothing here is invented: a document with no content word produces no key
 /// phrase at all.
 fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
     let words = words(text);

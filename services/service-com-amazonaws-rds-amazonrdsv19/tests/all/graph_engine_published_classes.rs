@@ -159,19 +159,14 @@ async fn every_class_the_graph_engine_publishes_is_orderable_for_every_published
                 "case {case:?}: expected this engine's own licence model, got {}",
                 option.xml
             );
-            // "A list of Availability Zones for a DB instance": a family-and-size class is
-            // offered per zone, while the SERVERLESS capacity class is not placed per zone at
-            // all — the cluster places the capacity a serverless member runs on — so an option
-            // of that class names no zone.
-            let expected_zones = match option.db_instance_class.as_str() {
-                SERVERLESS_CLASS => Vec::new(),
-                _ => zones.clone(),
-            };
+            // "A list of Availability Zones for a DB instance": every class this engine is
+            // offered in — the serverless capacity class as much as a family-and-size one — is
+            // ordered in the zones the Region publishes, so each option names them.
             assert_eq!(
                 texts(&option.xml, "Name"),
-                expected_zones,
-                "case {case:?}: a family-and-size class is offered in the Region's own zones \
-                 and the serverless capacity class in none, got {}",
+                zones,
+                "case {case:?}: every class is offered in the Region's own published zones, \
+                 got {}",
                 option.xml
             );
             // The capability member a class could otherwise be read as changing: the member

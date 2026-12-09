@@ -43,8 +43,8 @@ const ENGINES: [&str; 7] = [
 ];
 
 /// The serverless CAPACITY class, which has no family-and-size form: a cluster member ordered
-/// with it takes capacity rather than a host of a published size, so it is not offered per
-/// Availability Zone.
+/// with it takes capacity rather than a host of a published size, and it is offered in the
+/// Region's published zones like every other class this report names.
 ///
 /// `pub(crate)` so every suite that reads an option's zones reads the same class name.
 pub(crate) const SERVERLESS_CLASS: &str = "db.serverless";
@@ -87,18 +87,15 @@ pub(crate) fn options(xml: &str) -> Vec<OrderableOption> {
         .collect()
 }
 
-/// The Availability Zones an option of `class` reports in `region`: the zones that Region
-/// publishes for a class ordered as a HOST in one of them, and NONE for the serverless
-/// capacity class, which the report offers no zone list for because nothing of it is ordered
-/// per zone.
+/// The Availability Zones an option reports in `region`: the zones that Region publishes,
+/// which are the ones an instance of the option can be placed in, for EVERY class the report
+/// names — the serverless capacity class as much as a family-and-size one, since this report is
+/// where a caller learns which zones a class may be ordered in.
 ///
 /// `pub(crate)` so the suite that spans this rule over several engines, classes and Regions
 /// ([`crate::orderable_option_cluster_engine_member_set`]) states it through this one reader.
-pub(crate) fn zones_of_an_option_in(class: &str, region: &str) -> Vec<String> {
-    match class.eq_ignore_ascii_case(SERVERLESS_CLASS) {
-        true => Vec::new(),
-        false => ::service_common::aws_availability_zones::availability_zones(region),
-    }
+pub(crate) fn zones_of_an_option_in(region: &str) -> Vec<String> {
+    ::service_common::aws_availability_zones::availability_zones(region)
 }
 
 /// `DescribeOrderableDBInstanceOptions` with `params`, asserted to answer 200.
@@ -211,28 +208,24 @@ async fn an_engines_options_are_its_available_versions_crossed_with_its_classes(
                  got {}",
                 option.xml
             );
-            // "A list of Availability Zones for a DB instance": a family-and-size class is
-            // offered per zone, and the SERVERLESS capacity class is not offered per zone at
-            // all — the cluster places the capacity a serverless member runs on — so an option
-            // of that class carries no zone list.
+            // "A list of Availability Zones for a DB instance": every option carries the
+            // zones its class may be ordered in, once, whatever form the class name takes —
+            // the serverless capacity class as much as a family-and-size one.
             let zones = subtrees(&option.xml, "AvailabilityZones");
-            let serverless = option.db_instance_class == SERVERLESS_CLASS;
             assert_eq!(
                 zones.len(),
-                usize::from(!serverless),
-                "case {engine:?}: the zones are reported once for a family-and-size class and \
-                 not at all for the serverless capacity class, got {}",
+                1,
+                "case {engine:?}: the zones an option may be ordered in are reported once on \
+                 every option, got {}",
                 option.xml
             );
-            if !serverless {
-                assert_eq!(
-                    texts(&zones[0], "Name"),
-                    ::service_common::aws_availability_zones::availability_zones(REGION),
-                    "case {engine:?}: an option's zones are the zones the region the \
-                     request was signed for publishes, got {}",
-                    option.xml
-                );
-            }
+            assert_eq!(
+                texts(&zones[0], "Name"),
+                zones_of_an_option_in(REGION),
+                "case {engine:?}: an option's zones are the zones the region the \
+                 request was signed for publishes, got {}",
+                option.xml
+            );
             // Aurora storage is cluster-managed, so an Aurora option reports no storage
             // bounds; a provisioned engine's option reports both.
             let is_aurora = engine.starts_with("aurora");

@@ -25,7 +25,7 @@
 //! The harness (`emulator`, `call`, `expect_ok` and the element readers) is the
 //! [`crate::db_instances`] suite's, reused rather than copied.
 
-use crate::db_instances::{call, emulator, expect_ok, subtrees, text, texts};
+use crate::db_instances::{call, emulator, expect_ok, subtrees, text, texts, REGION};
 
 /// The engine this suite is about: the graph engine of the Amazon Neptune control plane
 /// this front door serves. It is not a value this model's own `Engine` member lists, which
@@ -131,10 +131,6 @@ pub(crate) const STORAGE_TYPES: [&str; 2] = ["standard", "iopt1"];
 /// publishes for a DB cluster of this front door, in the order that value list names them
 /// ("IPV4 | DUAL"), which is the order an option reports them in.
 const NETWORK_TYPES: [&str; 2] = ["IPV4", "DUAL"];
-
-/// The serverless CAPACITY class a cluster member of this engine can be ordered with, which
-/// has no family-and-size form and is not offered per Availability Zone.
-const SERVERLESS_CLASS: &str = "db.serverless";
 
 /// Read one engine-version entry's scalar members, with the `<ValidUpgradeTarget>`
 /// subtrees removed: a target carries its own `<Engine>` and `<EngineVersion>`, so the
@@ -402,17 +398,15 @@ async fn the_graph_engine_is_orderable_for_every_version_it_publishes() {
                 "true",
                 "case {case:?}: every option is offered in a VPC, got {option}"
             );
-            // "A list of Availability Zones for a DB instance": a family-and-size class is
-            // offered per zone, while the SERVERLESS capacity class is not placed per zone at
-            // all — the cluster places the capacity a serverless member runs on — so an option
-            // of that class names no zone.
-            let class = text(option, "DBInstanceClass");
-            let zones = texts(option, "AvailabilityZone");
+            // "A list of Availability Zones for a DB instance": every class an option names —
+            // the serverless capacity class as much as a family-and-size one — is orderable in
+            // the zones the Region publishes, so each option names them.
+            let zones = texts(option, "Name");
             assert_eq!(
-                !zones.is_empty(),
-                class != SERVERLESS_CLASS,
-                "case {case:?}: an option of a family-and-size class names the zones it is \
-                 offered in and one of the serverless capacity class names none, got {option}"
+                zones,
+                ::service_common::aws_availability_zones::availability_zones(REGION),
+                "case {case:?}: an option names the zones of the Region the request was signed \
+                 for, got {option}"
             );
             let network_types = subtrees(option, "SupportedNetworkTypes");
             assert_eq!(

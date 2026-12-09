@@ -1844,13 +1844,12 @@ fn to_wire(
         db_instance_class: Some(class.name.clone()),
         license_model: Some(license_model.to_string()),
         // "A list of Availability Zones for a DB instance": the zones an instance of the
-        // option can be placed in. The SERVERLESS capacity class is not ordered per zone at
-        // all — a cluster places the capacity it runs a serverless member on — so an option
-        // of that class carries NO zone list rather than the Region's, which is what the
-        // recorded option of this door's serverless class shows; every family-and-size class
-        // is offered in the Region's published zones.
-        availability_zones: (!class.name.eq_ignore_ascii_case(SERVERLESS_CLASS))
-            .then(|| availability_zones(region)),
+        // option can be placed in. Every option an order can be placed for carries them —
+        // the class an option names is orderable in the Region's published zones whatever
+        // form the class takes, the serverless capacity class included — because this report
+        // is the only place a caller learns where the class may be placed before it chooses
+        // the subnets of a DB subnet group.
+        availability_zones: Some(availability_zones(region)),
         // Multi-AZ, a read replica and Enhanced Monitoring are INSTANCE-level
         // capabilities, so each is the engine's own rather than this front door's default:
         // a cluster engine's deployment and replication belong to its cluster, and the

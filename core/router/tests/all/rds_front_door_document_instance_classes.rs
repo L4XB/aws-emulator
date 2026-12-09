@@ -293,10 +293,20 @@ fn the_document_engines_own_instance_classes_are_published_by_every_view() {
                     "case {key:?}: a class is offered once per published storage type, got \
                      {reported_types:?}"
                 );
+                // The zones a HOST class of this engine is offered in, read off the report
+                // itself: the Region's own zone list, which is what the capacity class below
+                // must be offered in too.
+                let host_zones = texts(&one, "Name");
+                assert!(
+                    !host_zones.is_empty(),
+                    "case {key:?}: an option names the zones of the Region the request was \
+                     signed for, got {one}"
+                );
                 // The serverless capacity class IS one of this engine's: its control plane
                 // publishes serverless platform versions of its own, and the option of that
-                // class is offered per storage type like every other — with NO zone list,
-                // because the capacity it is ordered with is not placed per zone.
+                // class is offered per storage type like every other — and in the Region's
+                // zones, because which zones a class may be ordered in is the Region's fact
+                // rather than the form the class name takes.
                 let serverless = call(
                     &router,
                     &runtime,
@@ -315,10 +325,12 @@ fn the_document_engines_own_instance_classes_are_published_by_every_view() {
                     "case {key:?}: the engine publishes the serverless capacity class once per \
                      storage type, got {serverless}"
                 );
-                assert!(
-                    texts(&serverless, "Name").is_empty(),
-                    "case {key:?}: an option of the serverless capacity class names no \
-                     Availability Zone, got {serverless}"
+                assert_eq!(
+                    texts(&serverless, "Name"),
+                    host_zones,
+                    "case {key:?}: an option of the serverless capacity class names the same \
+                     Availability Zones of the Region as a host class of the engine, got \
+                     {serverless}"
                 );
             }
 

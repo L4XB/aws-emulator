@@ -2400,16 +2400,16 @@ pub fn orderable_option_to_shape(
         db_instance_class: Some(instance_class.to_string()),
         license_model: Some(DOCDB_LICENSE_MODEL.to_string()),
         // "A list of Availability Zones for a DB instance": the zones an instance of the
-        // option can be placed in. The SERVERLESS capacity class is not ordered per zone — the
-        // cluster places the capacity it runs a serverless member on — so an option of that
-        // class carries NO zone list rather than the Region's, which is what the front door
-        // this view belongs to answers for that class.
-        availability_zones: (!instance_class.eq_ignore_ascii_case(SERVERLESS_CLASS)).then(|| {
+        // option can be placed in. Which zones a class may be ordered in is the REGION's fact
+        // rather than the form the class name takes, so every option carries the Region's zone
+        // list — the serverless capacity class included — exactly as the front door this view
+        // belongs to answers for that class.
+        availability_zones: Some(
             ::service_common::aws_availability_zones::availability_zones(region)
                 .into_iter()
                 .map(|zone| AvailabilityZone { name: Some(zone) })
-                .collect()
-        }),
+                .collect(),
+        ),
         vpc: Some(true),
         storage_type: Some(storage_type.to_string()),
     }

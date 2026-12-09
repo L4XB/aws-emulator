@@ -607,6 +607,39 @@ async fn describe_orderable_db_instance_options_crosses_versions_classes_and_sto
          in the Region's zones, got {one}"
     );
 
+    // The SERVERLESS capacity class is one of the classes a cluster member is ordered in, and
+    // which zones a class may be ordered in is the REGION's fact rather than the form the class
+    // name takes: that class is offered once per storage type too, each option in the Region's
+    // own zones, so a caller planning a serverless member reads the zones it may place it in.
+    let capacity = docdb
+        .ok(
+            "the serverless capacity class",
+            "DescribeOrderableDBInstanceOptions",
+            &[
+                ("Engine", "docdb"),
+                ("DBInstanceClass", state::SERVERLESS_CLASS),
+                ("EngineVersion", state::DEFAULT_ENGINE_VERSION),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (
+            count(&capacity, "OrderableDBInstanceOption"),
+            texts(&capacity, "DBInstanceClass"),
+            texts(&capacity, "Name"),
+        ),
+        (
+            storage_types.len(),
+            vec![state::SERVERLESS_CLASS.to_string(); storage_types.len()],
+            storage_types
+                .iter()
+                .flat_map(|_| zones.clone())
+                .collect::<Vec<String>>(),
+        ),
+        "case \"the serverless capacity class\": expected one option per published storage \
+         type, each in the Region's zones, got {capacity}"
+    );
+
     // Each documented filter, including the values that select nothing. A filter narrows the
     // matrix rather than collapsing the storage-type dimension: a (version, class) pair is
     // still offered once per type.

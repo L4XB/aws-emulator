@@ -9,7 +9,8 @@
 //! every family-and-size class of its published table and the serverless CAPACITY class
 //! beside them — each carrying that control plane's own capability answers, narrowed by what
 //! the CLASS offers; a class the table does not name is published for no storage type at all,
-//! and the capacity class, which is not placed per zone, carries no Availability Zone list.
+//! and every class it does name, the capacity class included, carries the Region's Availability
+//! Zone list.
 //!
 //! The rows below drive the rule over what it generalises over rather than over one request:
 //! every family of the document engine's table crossed with the smallest and largest size
@@ -22,7 +23,7 @@
 //! Every call goes over the wire through the same harness the sibling suites use
 //! (`crate::db_instances::emulator`), so what is asserted is what a client reads.
 
-use crate::db_instances::{call, emulator, expect_ok, optional_text, subtrees, text, texts};
+use crate::db_instances::{call, emulator, expect_ok, optional_text, subtrees, text, texts, REGION};
 
 /// The engine whose own control plane publishes the class table under test, as its `Engine`
 /// member spells it ("Valid values: docdb").
@@ -213,18 +214,15 @@ async fn every_class_the_document_engines_table_publishes_is_offered_once_per_st
 }
 
 #[tokio::test]
-async fn the_serverless_capacity_class_is_offered_without_a_zone_list() {
+async fn the_serverless_capacity_class_is_offered_with_the_regions_zone_list() {
     let router = emulator();
     let expected_types = storage_types();
+    let expected_zones = ::service_common::aws_availability_zones::availability_zones(REGION);
 
     for version in released_versions() {
         // The capacity form of a class and the family-and-size form, read side by side: both
-        // are offered once per storage type, and only the family-and-size one is placed per
-        // Availability Zone.
-        for (class, placed_in_zones) in [
-            (SERVERLESS_CLASS.to_string(), false),
-            ("db.r8g.large".to_string(), true),
-        ] {
+        // are offered once per storage type, and both name the zones the Region publishes.
+        for class in [SERVERLESS_CLASS.to_string(), "db.r8g.large".to_string()] {
             let case = format!("{version} {class}");
             let found = options_for(&router, &case, &version, &class).await;
             let reported: Vec<String> = found
@@ -238,10 +236,9 @@ async fn the_serverless_capacity_class_is_offered_without_a_zone_list() {
             for option in &found {
                 let zones = texts(option, "Name");
                 assert_eq!(
-                    !zones.is_empty(),
-                    placed_in_zones,
-                    "case {case:?}: a family-and-size class is offered in the Region's zones \
-                     and the capacity class in none, got {zones:?}"
+                    zones, expected_zones,
+                    "case {case:?}: every class this engine offers is ordered in the Region's \
+                     published zones, got {zones:?}"
                 );
                 // The capacity the class is ordered with is the one mode this engine's own
                 // catalog publishes for a cluster member of it, whichever form the class takes.

@@ -3,14 +3,17 @@
 //! @op RegisterUsage
 //!
 //! Registers a running instance of a paid container product for metering: on the
-//! first call for a (`ProductCode`, `PublicKeyVersion`, `Nonce`) it checks the
-//! caller's entitlement, mints the JWT signature and persists the registration; on
-//! every later call with the same key it reads the STORED signature back, so the
-//! value is stable per registration and no entitlement check is repeated (the model:
-//! "Subsequent calls from the same Amazon ECS task instance … will not throw a
-//! CustomerNotSubscribedException"). `PublicKeyRotationTimestamp` is reported only
-//! once the registered key version's rotation instant has passed, because the member
-//! is "(Optional) Only included when public key version has expired".
+//! first call for a (`ProductCode`, `PublicKeyVersion`, `Nonce`) it judges where the
+//! caller is metering from and whether it is entitled, mints the JWT signature and
+//! persists the registration; on every later call with the same key it reads the
+//! STORED signature back, so the value is stable per registration and NEITHER startup
+//! check is repeated — the model puts both in one clause: "a
+//! CustomerNotSubscribedException or PlatformNotSupportedException will only be thrown
+//! on the initial call to RegisterUsage", because the software "is only required to
+//! guard against unauthorized use at container startup".
+//! `PublicKeyRotationTimestamp` is reported only once the registered key version's
+//! rotation instant has passed, because the member is "(Optional) Only included when
+//! public key version has expired".
 //!
 //! The token itself is built by [`crate::state::registration_signature`], which
 //! documents why it is an unsecured JWT (RFC 7519 §6) rather than a signed one: the
@@ -201,12 +204,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // WHERE the caller is metering from, before anything the request carries is read:
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            RegisterUsageErrorModeled::InternalServiceErrorException(
+                InternalServiceErrorException {
+                    message: Some("the metering store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut state = state.lock();
+
+        // The buyer's credentials sign this call, so the customer being registered is
+        // the caller's own account: the one canonical account this emulator vends.
+        let customer = ::engine::emulator_account_id().to_string();
+        let nonce = input.nonce.clone().unwrap_or_default();
+        let key = (input.product_code.clone(), input.public_key_version, nonce);
+
+        // Whether this is the INITIAL call for this running software instance, which is
+        // what the store answers: the registration key carries the `Nonce`, the member that
+        // scopes a registration "to a specific running software instance", so a key this
+        // store already holds is a call from an instance that already registered.
+        let stored = state.registrations.get(&key).cloned();
+
+        // WHERE the caller is metering from, judged only on that initial call:
         // `PlatformNotSupportedException` is this operation's modelled refusal for a platform
         // the service does not meter from, and the platforms it does meter from sign with
         // their own role credential, so a caller presenting any other credential is refused
-        // that — the call cannot be served from there whatever it names.
-        if !crate::service::caller_platform::signed_by_a_platform_role(ctx) {
+        // that — the call cannot be served from there whatever it names. The model scopes
+        // this refusal, like the subscription one beside it, to the first call for a running
+        // instance ("will only be thrown on the initial call to RegisterUsage"), because the
+        // software is only required to guard against unauthorized use at startup; a later
+        // call for a registration this store holds therefore replays what was minted then,
+        // whatever credential it now presents.
+        if stored.is_none() && !crate::service::caller_platform::signed_by_a_platform_role(ctx) {
             return Err(
                 RegisterUsageErrorModeled::PlatformNotSupportedException(
                     PlatformNotSupportedException {
@@ -223,28 +252,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Then what the REQUEST has to carry to be read at all: `ProductCode` is
         // `@required`, and the shape it targets admits the empty string (`@length` 0..255),
         // so a request that named no product is refused as the constraint violation it is
-        // rather than treated as naming a product nobody published.
+        // rather than treated as naming a product nobody published. Nothing can be stored
+        // under an empty product code — a registration is only minted for a published
+        // product — so this clause is reached by every request that breaks it.
         if let Some(clause) = crate::service::required_members::empty_required_member(
             crate::service::required_members::PRODUCT_CODE_MEMBER,
             &input.product_code,
         ) {
             return Err(RegisterUsageError::validation(clause));
         }
-
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            RegisterUsageErrorModeled::InternalServiceErrorException(
-                InternalServiceErrorException {
-                    message: Some("the metering store is unavailable".to_string()),
-                },
-            )
-        })?;
-        let mut state = state.lock();
-
-        // The buyer's credentials sign this call, so the customer being registered is
-        // the caller's own account: the one canonical account this emulator vends.
-        let customer = ::engine::emulator_account_id().to_string();
-        let nonce = input.nonce.clone().unwrap_or_default();
-        let key = (input.product_code.clone(), input.public_key_version, nonce);
 
         let product = state.products.get(&input.product_code).ok_or_else(|| {
             RegisterUsageErrorModeled::InvalidProductCodeException(InvalidProductCodeException {
@@ -269,7 +285,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         let entitled = product.entitled_customers.contains(&customer);
 
-        let stored = state.registrations.get(&key).cloned();
         let registration = match stored {
             // A subsequent call for the same registration: the stored signature, and no
             // fresh entitlement check.

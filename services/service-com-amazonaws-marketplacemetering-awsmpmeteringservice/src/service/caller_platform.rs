@@ -25,7 +25,9 @@
 //!
 //! The gate is judged BEFORE anything is resolved from the request: a caller metering from an
 //! unsupported platform learns that, rather than being told the product code it sent is
-//! unpublished.
+//! unpublished. For `RegisterUsage` it is judged only on the INITIAL call for a running
+//! software instance, which is the scope the model gives that refusal; the handler owns that
+//! decision, because only it knows whether the instance already registered.
 //!
 //! This is a FIDELITY judgement and not an access control: the emulator verifies every
 //! request's signature before a handler runs, so the caller behind this reading is already an

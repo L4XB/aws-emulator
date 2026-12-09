@@ -934,6 +934,181 @@ async fn register_usage_signature_is_stable_per_registration() {
     );
 }
 
+/// Whether the caller's own account is entitled to `PRODUCT` in the store the handlers
+/// read, so a test can take an entitlement away and put it back.
+///
+/// The seeded catalog is a fixture no request writes to, so a test that edits it is
+/// editing what the next call READS — which is the point: a later call for a stored
+/// registration must not consult it.
+fn set_caller_entitled(engine: &engine::InMemoryEngine, entitled: bool) {
+    let state = engine.state::<MeteringState>();
+    let mut state = state.lock();
+    let product = state
+        .products
+        .get_mut(PRODUCT)
+        .expect("the seeded catalog publishes PRODUCT");
+    if entitled {
+        product.entitled_customers.insert(caller_account());
+    } else {
+        product.entitled_customers.remove(&caller_account());
+    }
+}
+
+/// Both refusals the model scopes to the INITIAL call for a running software instance —
+/// the platform one and the subscription one — are judged only while no registration is
+/// stored for the instance the call names: once one is, every later call for it replays
+/// the stored registration, whatever credential it presents and whatever the catalog now
+/// says about the caller.
+///
+/// The rows differ along every member the registration key is built from (an absent
+/// `Nonce`, an empty one, a task-scoped one, one carrying punctuation and spaces) and
+/// along the public-key version, because the key — not the request's shape — is what
+/// says "the same running software instance".
+#[tokio::test]
+async fn the_startup_refusals_are_judged_only_on_the_initial_call_for_a_registration() {
+    let (router, engine) = seeded();
+    let unsupported = "This operation can only be called from within an ECS task or an EKS pod";
+
+    // (case, the Nonce the request carries, the public-key version it registers with)
+    let rows: &[(&str, Option<&str>, i32)] = &[
+        ("no nonce at all", None, KEY_VERSION_CURRENT),
+        ("empty nonce", Some(""), KEY_VERSION_CURRENT),
+        (
+            "task-scoped nonce",
+            Some("task/4b9f1e2d"),
+            KEY_VERSION_CURRENT,
+        ),
+        (
+            "nonce carrying punctuation and spaces",
+            Some("pod: default/metering-7f9 (replica 2)"),
+            KEY_VERSION_CURRENT,
+        ),
+        (
+            "task-scoped nonce on the rotated-out key version",
+            Some("task/4b9f1e2d"),
+            KEY_VERSION_EXPIRED,
+        ),
+    ];
+
+    // What each registration key seen so far was registered with, so a row naming a key an
+    // earlier row already registered (an absent `Nonce` and an empty one are ONE instance)
+    // is judged as the subsequent call it is.
+    let mut registered_keys: BTreeMap<(String, i32), String> = BTreeMap::new();
+
+    for (case, nonce, version) in rows {
+        let mut request = json!({"ProductCode": PRODUCT, "PublicKeyVersion": version});
+        if let Some(nonce) = nonce {
+            request["Nonce"] = json!(nonce);
+        }
+        let key = (nonce.unwrap_or_default().to_string(), *version);
+        let already_registered = registered_keys.get(&key).cloned();
+
+        // A call from a caller that is no platform role, before this row registers
+        // anything: refused while no registration is stored for the instance it names,
+        // served from the store once one is — whatever other instances are registered.
+        let (status, answered) = call_presenting(&router, "RegisterUsage", &request, None).await;
+        if let Some(stored) = &already_registered {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: an already-registered instance is served, got {status}: {answered}"
+            );
+            assert_eq!(
+                answered.get("Signature").and_then(Value::as_str),
+                Some(stored.as_str()),
+                "case {case:?}: expected the stored signature {stored:?}, got {answered}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: an instance with no stored registration is refused, got {status}: {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "PlatformNotSupportedException",
+                "case {case:?}: expected PlatformNotSupportedException, got {}",
+                error_code(&answered)
+            );
+            assert_eq!(
+                error_message(&answered),
+                unsupported,
+                "case {case:?}: expected {unsupported:?}, got {:?}",
+                error_message(&answered)
+            );
+        }
+
+        // The call that registers the instance, from the platform's own role.
+        let registered = ok_call(&router, "RegisterUsage", &request).await;
+        let signature = registered
+            .get("Signature")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a Signature, got {registered}"))
+            .to_string();
+
+        // A later call for the SAME registration presenting no platform credential: the
+        // stored registration, not the startup refusal.
+        let (status, replayed) = call_presenting(&router, "RegisterUsage", &request, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a stored registration is replayed, got {status}: {replayed}"
+        );
+        assert_eq!(
+            replayed.get("Signature").and_then(Value::as_str),
+            Some(signature.as_str()),
+            "case {case:?}: expected the stored signature {signature:?}, got {replayed}"
+        );
+        assert_eq!(
+            replayed.get("PublicKeyRotationTimestamp"),
+            registered.get("PublicKeyRotationTimestamp"),
+            "case {case:?}: expected the stored rotation instant {:?}, got {replayed}",
+            registered.get("PublicKeyRotationTimestamp")
+        );
+
+        // The other half of the same clause, on the same later call: the caller's
+        // entitlement is withdrawn while the instance runs, and the call is still served.
+        set_caller_entitled(&engine, false);
+        let (status, unsubscribed) = call_presenting(&router, "RegisterUsage", &request, None).await;
+        set_caller_entitled(&engine, true);
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a withdrawn entitlement does not refuse a later call, got {status}: {unsubscribed}"
+        );
+        assert_eq!(
+            unsubscribed.get("Signature").and_then(Value::as_str),
+            Some(signature.as_str()),
+            "case {case:?}: expected the stored signature {signature:?}, got {unsubscribed}"
+        );
+
+        if let Some(stored) = &already_registered {
+            assert_eq!(
+                &signature, stored,
+                "case {case:?}: the same instance keeps one signature, got {signature:?}"
+            );
+        }
+        registered_keys.insert(key, signature);
+    }
+
+    // The scope is the running instance and not the product: an instance of the same
+    // product that never registered takes the gate, even now that others have.
+    let (status, refused) = call_presenting(
+        &router,
+        "RegisterUsage",
+        &json!({"ProductCode": PRODUCT, "PublicKeyVersion": KEY_VERSION_CURRENT,
+                "Nonce": "task/never-registered"}),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"a nonce nobody registered\": expected HTTP 400, got {status}: {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "PlatformNotSupportedException",
+        "case \"a nonce nobody registered\": expected PlatformNotSupportedException, got {}",
+        error_code(&refused)
+    );
+}
+
 /// What `RegisterUsage` refuses, each decided from stored state.
 #[tokio::test]
 async fn register_usage_refuses_unknown_products_versions_and_customers() {

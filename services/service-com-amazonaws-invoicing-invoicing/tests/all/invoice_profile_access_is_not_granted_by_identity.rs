@@ -10,9 +10,9 @@
 //! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`) — so for an
 //! account id that is NOT the one the request is signed for, whether a stored configuration
 //! links it is the WHOLE of the decision: signing a request grants the caller no OTHER
-//! account, however that account is named in the request and whatever id it carries. (What the
-//! identity does admit — the caller's own account — is
-//! `invoice_profile_access_follows_identity_and_links.rs`.)
+//! account, however that account is named in the request and whatever id it carries. (The id
+//! the request IS signed for is decided the same way, which
+//! `profile_access_is_decided_by_stored_links.rs` drives alongside the ids here.)
 //!
 //! The assertion is an EQUIVALENCE one, which is what pins that no other account is granted by
 //! the identity: each row puts ONE subject account into a role in this service's state, and

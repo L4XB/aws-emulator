@@ -5,14 +5,14 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **the accounts this operation may be asked about are the account the request is
-//! SIGNED FOR, plus every account a stored configuration links into the requester's
+//! RULE: **the accounts this operation may be asked about are exactly those a stored
+//! configuration links into the requester's
 //! organization. The documented sentence "The accounts must be linked accounts under the
 //! requester management account organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`) states which OTHER accounts a requester may ask about;
-//! access to its own account's resources comes with being the authenticated principal, so the
-//! caller's own id is answered HTTP 200 with a profile whose `AccountId` is that id even
-//! against a service holding no configuration at all. Naming an account outside that union
+//! shape="BatchGetInvoiceProfile")`) makes that linkage the whole of the decision, so the
+//! caller's own id is answered HTTP 200 with a profile whose `AccountId` is that id only where
+//! a configuration links it, and against a service holding no configuration at all the self
+//! read is refused like any other. Naming an account outside that set
 //! refuses the request WHOLE with the modelled 403 `AccessDeniedException`, naming the
 //! requester and the first such id in request order.**
 //!
@@ -115,8 +115,8 @@ async fn create_unit(
         .to_string()
 }
 
-/// The state this service is in when the self read runs. None of them is a precondition of the
-/// self read: the rows are what the rule is asserted to be independent of.
+/// The state this service is in when the self read runs. The rows differ along whether the
+/// state LINKS the caller's own id, which is what decides the self read.
 #[derive(Debug, Clone, Copy)]
 enum Stored {
     /// Nothing at all — a freshly booted emulator, which is the state a client's first call
@@ -142,6 +142,16 @@ const STORED: [Stored; 5] = [
     Stored::AUnitThatLinkedItAndWasDeleted,
     Stored::OwnAccountAsBillSourceOnly,
 ];
+
+impl Stored {
+    /// Whether this state leaves the caller's own id a LINKED account of the organization,
+    /// which is the whole of what decides whether the self read is answered. A unit that was
+    /// deleted took its accounts with it, and a `BillSourceAccounts` entry links none: the
+    /// model documents those as accounts that "can be payer accounts from other organizations".
+    fn links_the_own_account(self) -> bool {
+        matches!(self, Stored::AUnitLinkingTheOwnAccount)
+    }
+}
 
 /// Put this service into `stored`, returning the accounts OTHER than the caller's own that it
 /// leaves linked into the organization.
@@ -258,10 +268,11 @@ async fn assert_refused(
 }
 
 /// RULE, the self-read half: the account the request is signed for is answered with its invoice
-/// profile whatever this service holds — no stored configuration is a precondition of it — in
-/// every batch shape the model admits.
+/// profile exactly where a stored configuration links it into the organization — a link is a
+/// precondition of it, as it is of every other account id — and refused with the modelled 403
+/// wherever none does, in every batch shape the model admits.
 #[tokio::test]
-async fn the_callers_own_account_is_answered_without_any_stored_configuration() {
+async fn the_callers_own_account_is_answered_only_where_a_configuration_links_it() {
     let own = own_account();
 
     for stored in STORED {
@@ -300,11 +311,18 @@ async fn the_callers_own_account_is_answered_without_any_stored_configuration() 
         }
 
         for (shape, requested) in shapes {
-            assert_reported(&router, &format!("{stored:?}, {shape}"), &requested).await;
+            let case = format!("{stored:?}, {shape}");
+            if stored.links_the_own_account() {
+                assert_reported(&router, &case, &requested).await;
+            } else {
+                // Every other id of these shapes is one the arrangement really linked, so the
+                // caller's own id is the first id in request order the requester may not read.
+                assert_refused(&router, &case, &requested, &own).await;
+            }
         }
 
-        // The accounts this arrangement links are answered beside it, so the self read is not
-        // what the organization's own membership rides on.
+        // The accounts this arrangement links are answered whatever the self read answers, so
+        // the organization's own membership does not ride on the caller's id.
         if !linked.is_empty() {
             assert_reported(
                 &router,
@@ -316,9 +334,9 @@ async fn the_callers_own_account_is_answered_without_any_stored_configuration() 
     }
 }
 
-/// RULE, the contrast half: the self read and a genuine cross-account denial are DISTINCT
-/// answers — adding an id the organization does not contain to the very same batch refuses it
-/// whole with the modelled 403 naming the requester and that id, wherever it sits in request
+/// RULE, the contrast half: a batch is refused for the FIRST id in request order the requester
+/// may not read — adding an id the organization does not contain to the very same batch refuses
+/// it whole with the modelled 403 naming the requester and that id, wherever it sits in request
 /// order and whatever well-formed value it takes.
 #[tokio::test]
 async fn an_account_outside_the_organization_refuses_the_batch_the_self_read_answers() {
@@ -336,18 +354,24 @@ async fn an_account_outside_the_organization_refuses_the_batch_the_self_read_ans
     for stored in STORED {
         let router = emulator();
         let linked = arrange(&router, stored).await;
+        // The readable set at this moment: the accounts the arrangement links, the caller's
+        // own id among them only where a configuration names it.
+        let mut readable = linked.clone();
+        if stored.links_the_own_account() {
+            readable.push(own.clone());
+        }
 
-        // The self read, which is answered.
-        assert_reported(
-            &router,
-            &format!("{stored:?}, the caller's own account alone"),
-            std::slice::from_ref(&own),
-        )
-        .await;
+        // The self read, answered or refused on the same terms as any other id.
+        let own_case = format!("{stored:?}, the caller's own account alone");
+        if stored.links_the_own_account() {
+            assert_reported(&router, &own_case, std::slice::from_ref(&own)).await;
+        } else {
+            assert_refused(&router, &own_case, std::slice::from_ref(&own), &own).await;
+        }
 
         for (outsider_label, outsider) in &outsiders {
             assert!(
-                *outsider != own && !linked.contains(outsider),
+                *outsider != own && !readable.contains(outsider),
                 "case {stored:?}, {outsider_label}: an outsider must be an id the requester may \
                  not read, got {outsider}"
             );
@@ -381,11 +405,19 @@ async fn an_account_outside_the_organization_refuses_the_batch_the_self_read_ans
             }
 
             for (shape, requested) in rows {
+                // The refusal names the first id of the batch the requester may not read,
+                // which is the outside id unless the caller's own id precedes it unlinked.
+                let refused = requested
+                    .iter()
+                    .find(|id| !readable.contains(id))
+                    .unwrap_or_else(|| panic!("case {stored:?}, {shape}: a row must name an id \
+                                               the requester may not read"))
+                    .clone();
                 assert_refused(
                     &router,
                     &format!("{stored:?}, {outsider_label}, {shape}"),
                     &requested,
-                    outsider,
+                    &refused,
                 )
                 .await;
             }
@@ -394,12 +426,12 @@ async fn an_account_outside_the_organization_refuses_the_batch_the_self_read_ans
         // Neither answer wrote: the invoice units are what they were, and the self read
         // answers exactly as it did before the refusals.
         let units = ok(&router, "ListInvoiceUnits", &json!({})).await;
-        assert_reported(
-            &router,
-            &format!("{stored:?}, the caller's own account after the refusals"),
-            std::slice::from_ref(&own),
-        )
-        .await;
+        let own_again = format!("{stored:?}, the caller's own account after the refusals");
+        if stored.links_the_own_account() {
+            assert_reported(&router, &own_again, std::slice::from_ref(&own)).await;
+        } else {
+            assert_refused(&router, &own_again, std::slice::from_ref(&own), &own).await;
+        }
         assert_eq!(
             units,
             ok(&router, "ListInvoiceUnits", &json!({})).await,

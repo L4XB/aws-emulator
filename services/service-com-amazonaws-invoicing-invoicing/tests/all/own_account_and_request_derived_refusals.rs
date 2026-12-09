@@ -6,8 +6,8 @@
 //! body), so what these tests see is exactly what an SDK client sees.
 //!
 //! 1. `BatchGetInvoiceProfile` answers a profile for every account the requester may be
-//!    answered for — the account the request is SIGNED FOR, which needs no stored
-//!    configuration, plus the accounts this service's state LINKS into its organization
+//!    answered for — the accounts this service's state LINKS into its organization, the
+//!    account the request is signed for included and admitted on those same terms
 //!    — and reserves the modelled 403 `AccessDeniedException` for any other well-formed
 //!    account id, refusing such a request WHOLE.
 //! 2. A `ResourceNotFoundException` of the PROCUREMENT-PORTAL-PREFERENCE plane states a
@@ -155,8 +155,8 @@ async fn create_unit(
 }
 
 /// RULE 1, the positive half: an account a rule names as a linked account resolves to its
-/// invoice profile — and so does the account the caller authenticates as, with or without a
-/// rule naming it — with every
+/// invoice profile — the account the caller authenticates as included, once a rule names it
+/// too — with every
 /// organization shape beside it: alone, repeated, and interleaved with other linked accounts,
 /// in which case the answer is one profile per account asked about in request order.
 #[tokio::test]
@@ -230,22 +230,33 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account, so the account the request is
-    // signed for is the only readable id and every other is refused.
+    // operation — the organization then links no account, so no id is readable at all and
+    // every one of them is refused.
     let router = emulator();
-    // The account the request is signed for, answered against a store holding no
-    // configuration whatsoever.
+    // The account the request is signed for, refused against a store holding no
+    // configuration whatsoever: the identity admits no account by itself.
     let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
     assert_eq!(
-        status, 200,
-        "case empty organization, the caller's own account ({own}): expected HTTP 200, got \
+        status, 403,
+        "case empty organization, the caller's own account ({own}): expected HTTP 403, got \
          {status} {body}"
     );
+    assert!(
+        error_code(&body).contains("AccessDeniedException"),
+        "case empty organization, the caller's own account ({own}): expected an \
+         AccessDeniedException, got {body}"
+    );
+    let refusal = format!("Account {own} is not authorized to access resources for account {own}");
     assert_eq!(
-        reported_accounts(&body),
-        vec![own.clone()],
-        "case empty organization, the caller's own account ({own}): expected one profile for \
-         that account, got {body}"
+        error_message(&body),
+        refusal,
+        "case empty organization, the caller's own account ({own}): expected message \
+         {refusal:?}, got {body}"
+    );
+    assert!(
+        body.get("Profiles").is_none(),
+        "case empty organization, the caller's own account ({own}): a refused batch reports no \
+         profiles, got {body}"
     );
     // Ids the organization does not contain, spanning the `AccountIdString` form.
     for (label, refused) in [

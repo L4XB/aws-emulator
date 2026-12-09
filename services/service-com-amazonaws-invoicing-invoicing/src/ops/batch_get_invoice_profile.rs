@@ -5,18 +5,17 @@
 //! Reports the invoice profile of each account the request names, for every account the
 //! requester holds access to:
 //! [`crate::state::ComAmazonawsInvoicingInvoicingState::accounts_the_requester_may_read`]
-//! — the account the request is SIGNED FOR, plus every account this service's state links
-//! into that requester's organization. The operation is documented "the accounts must be
-//! linked accounts under the requester management account organization", so an account id
-//! outside that set is one the requester holds no access to, and naming it refuses the
-//! request WHOLE with the modelled `AccessDeniedException` (HTTP 403) — none of the
-//! requested profiles is reported, because the request itself is what the service refuses.
+//! — every account this service's state LINKS into the requester's organization, and no
+//! other. The operation is documented "the accounts must be linked accounts under the
+//! requester management account organization", so an account id outside that set is one
+//! the requester holds no access to, and naming it refuses the request WHOLE with the
+//! modelled `AccessDeniedException` (HTTP 403) — none of the requested profiles is
+//! reported, because the request itself is what the service refuses.
 //!
-//! The caller's OWN account needs no stored configuration to be answerable: an
-//! authenticated principal always holds access to its own account's resources, so the
-//! first call of any client — its own invoice profile, against a service holding no
-//! invoice unit at all — is answered rather than refused, and the 403 is reserved for an
-//! id the requester genuinely may not read.
+//! The requester's OWN account is admitted on exactly the same terms as any other: the
+//! organization linkage a profile read requires is a STORED fact, never one the
+//! requester's identity supplies, so against a service holding no invoice unit at all
+//! nothing is linked and every account id — the caller's own included — is refused.
 //!
 //! `@readonly`: this handler only reads state.
 //!
@@ -178,13 +177,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|account_id| seen.insert(*account_id))
             .collect();
 
-        // The requester may be answered about its OWN account and about the LINKED accounts
-        // of its organization ("the accounts must be linked accounts under the requester
-        // management account organization"): the account the request is signed for, plus the
-        // accounts stored configurations link in, and no other. It holds no access to any
-        // other account, so naming one is refused with the modelled 403, naming the first
-        // such account in request order, and refused WHOLE rather than answered for the
-        // accounts it may read
+        // The requester may be answered only about the LINKED accounts of its organization
+        // ("the accounts must be linked accounts under the requester management account
+        // organization"): the accounts stored configurations link in, and no other — the
+        // account the request is signed for is admitted on those same terms and not by its
+        // identity. It holds no access to any other account, so naming one is refused with
+        // the modelled 403, naming the first such account in request order, and refused
+        // WHOLE rather than answered for the accounts it may read
         // ([`crate::state::ComAmazonawsInvoicingInvoicingState::accounts_the_requester_may_read`]).
         let readable = store.accounts_the_requester_may_read();
         if let Some(outsider) = requested

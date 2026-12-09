@@ -13,9 +13,10 @@
 //! > and settles on `unhealthy`, carrying one of the reason codes `TargetHealth$Reason`
 //! > documents for that state and a description, while a task whose containers do listen on
 //! > it converges to `healthy` with no reason code and no description. What a task listens
-//! > on is what its revision declares: the `containerPort`s of its containers'
-//! > `portMappings`, which for an `awsvpc` task are the ports its own interface's address is
-//! > reached on.
+//! > on is what the SERVERS its containers' programs started listen on — for an `awsvpc`
+//! > task, at its own interface's address — and a `portMappings` entry is a declaration
+//! > about the task's networking rather than a server, so a port the revision declares and
+//! > nothing in the task serves answers no check either.
 //!
 //! `TargetHealthStateEnum` names the states (`initial`, `healthy`, `unhealthy`, …) and
 //! `TargetHealth$Reason` the codes each is reported with — "if the target state is `healthy`,
@@ -28,9 +29,10 @@
 //! value as the `containerPortRange`".
 //!
 //! The rows differ along what the rule generalises over: a health check left at the traffic
-//! port, one pointed at a port the container declares no mapping for, and one pointed at a
-//! SECOND port the container does declare. The configuration a recording happens to show — a
-//! container port of 80 beside a health-check port of 8888 — is a single row. A second test
+//! port, which the container's own server listens on; one pointed at a port the container
+//! declares no mapping for; and one pointed at a SECOND port the container does declare but
+//! runs no server on. The configuration a recording happens to show — a container port of 80
+//! beside a health-check port of 8888 — is a single row. A second test
 //! pins the bound the declared set is held to: a revision declaring more port ranges than a
 //! registration carries has the first that many read, and a check against a port outside
 //! them still fails.
@@ -57,7 +59,8 @@ const CLUSTER: &str = "hcport";
 const CONTAINER: &str = "web";
 
 /// The ports the container declares in its `portMappings`: the one every binding attaches,
-/// and a second one it also listens on.
+/// which is also the port its image's own server listens on, and a second one it declares a
+/// mapping for and runs no server on.
 const CONTAINER_PORT: i64 = 80;
 const SECOND_CONTAINER_PORT: i64 = 8081;
 
@@ -114,12 +117,12 @@ const ROWS: [Row; 3] = [
         reported_port: UNSERVED_PORT,
     },
     Row {
-        case: "a health check on a second port the container also declares",
+        case: "a health check on a second port the container declares and serves nothing on",
         group_name: "hcport-second",
         service_name: "second",
         health_check_port: Some("8081"),
-        state: "healthy",
-        reasons: &[],
+        state: "unhealthy",
+        reasons: &["Target.Timeout", "Target.FailedHealthChecks"],
         reported_port: "8081",
     },
 ];

@@ -71,6 +71,49 @@ pub fn answered<Eng: Send + Sync + 'static>(
         .or_else(|| instance_guest(engine, target_type, target_id, port, method, path))
 }
 
+/// The ports the workload the registration `target_id` of a `target_type` group names is
+/// LISTENING on — `None` where this reading holds no server of that workload at all, which is a
+/// workload whose listening ports are not known rather than one listening on none.
+///
+/// The counterpart of [`answered`] for a caller that has to know whether a connection to a PORT
+/// of the registration can be made before it asks for a document: a workload another emulated
+/// service's scheduler started records every server it is listening with
+/// ([`::service_common::served_http_addresses`]), so for such a workload those ports are the
+/// whole of what answers at its address — the very fact a `forward` to one of its ports is
+/// served from, and so the same reading the periodic health check of it is decided by. A port
+/// outside them is a port the forward finds nothing at, and a check of it is answered by
+/// nothing.
+///
+/// Only an `ip` registration names an address a workload listens at, as [`published_workload`]
+/// says; and an address nothing published a server for is one this reading says nothing about —
+/// an instance of the account may hold it, and what its guest listens on is Amazon EC2's record
+/// rather than this register's.
+///
+/// Resolved once per caller and read per registration ([`ListeningWorkloads::of`],
+/// [`ListeningWorkloads::ports`]): a pass of the health checks reads it for every registration
+/// it looks at, and the register is the LAST lock any of them takes.
+#[derive(Debug, Clone)]
+pub struct ListeningWorkloads(Option<ServedAddresses>);
+
+impl ListeningWorkloads {
+    /// The register of the shared engine, or nothing for an engine that vends none — which then
+    /// holds no workload's servers and so says nothing about any registration.
+    #[must_use]
+    pub fn of<Eng: Send + Sync + 'static>(engine: &Eng) -> Self {
+        Self(ServedAddresses::of(engine))
+    }
+
+    /// The ports behind one registration, as this module's documentation states them.
+    #[must_use]
+    pub fn ports(&self, target_type: &str, target_id: &str) -> Option<Vec<i32>> {
+        if target_type != IP_TARGET_TYPE {
+            return None;
+        }
+        let listening = self.0.as_ref()?.listening_ports(target_id);
+        (!listening.is_empty()).then_some(listening)
+    }
+}
+
 /// What a workload ANOTHER service started a server for answers — the server recorded at the
 /// address the registration names, on the port it receives traffic on
 /// ([`::service_common::served_http_addresses`]).

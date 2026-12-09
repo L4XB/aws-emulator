@@ -36,7 +36,9 @@
 //!   against it: a workload that is running answers nothing on a port it does not serve,
 //!   which is what a health check pointed at the wrong port finds
 //!   ([`listens_on_health_check_port`]). The ports behind a registration are the ones this
-//!   emulator is told about — the ones the scheduler running the workload declared
+//!   emulator is told about, and nothing else: the ones a workload of this emulator is
+//!   LISTENING with, where its servers are held ([`super::target_servers::ListeningWorkloads`]);
+//!   else the ones the scheduler running the workload declared
 //!   ([`super::ServedPorts`]) and, for a registration naming an INSTANCE of this account, the
 //!   one the registration itself names ("the port on which the target is listening",
 //!   `TargetDescription$Port`, the target group's own port where the registration takes it)
@@ -460,9 +462,13 @@ pub fn check_registrations<Eng: Send + Sync + 'static>(
         return;
     };
     let now = SystemTime::now();
+    // The register of the servers this emulator's workloads are listening with, resolved
+    // BEFORE this store's guard is taken and read under it for every registration the pass
+    // looks at ([`super::target_servers::ListeningWorkloads`]).
+    let listening = super::target_servers::ListeningWorkloads::of(engine);
     let checked = {
         let store = state.lock();
-        named_registrations(&store, registrations, now)
+        named_registrations(&store, &listening, registrations, now)
     };
     let observations = observe_all_connected(engine, &checked);
     fold_observations(&mut state.lock(), &observations, now);
@@ -673,10 +679,13 @@ fn opened_pass<Eng: Send + Sync + 'static>(
     let state = super::service_state(engine)?;
     let now = SystemTime::now();
     let instant = Instant::now();
+    // Resolved before the guard below, for the reason [`check_registrations`] resolves it
+    // there: one reading of the register serves every registration of the pass.
+    let listening = super::target_servers::ListeningWorkloads::of(engine);
     let checked = {
         let mut store = state.lock();
         sync_series(&mut store, now, instant);
-        registrations_to_check(&store, now)
+        registrations_to_check(&store, &listening, now)
     };
     Some((
         state,
@@ -756,7 +765,11 @@ fn run_up() -> Duration {
 /// Every one of them is LOOKED at; whether that look counts as one of the group's own
 /// scheduled checks is decided per registration, against the cadence it is checked at
 /// ([`super::TargetGroupRecord::observed_check`]).
-fn registrations_to_check(store: &ElbState, now: SystemTime) -> Vec<Checked> {
+fn registrations_to_check(
+    store: &ElbState,
+    listening: &super::target_servers::ListeningWorkloads,
+    now: SystemTime,
+) -> Vec<Checked> {
     let mut checked: Vec<Checked> = Vec::new();
     for (target_group_arn, group) in &store.target_groups {
         if group.load_balancer_arns.is_empty() {
@@ -768,6 +781,7 @@ fn registrations_to_check(store: &ElbState, now: SystemTime) -> Vec<Checked> {
             }
             checked.push(checked_registration(
                 store,
+                listening,
                 target_group_arn,
                 group,
                 key,
@@ -787,6 +801,7 @@ fn registrations_to_check(store: &ElbState, now: SystemTime) -> Vec<Checked> {
 /// deregistration may have taken it out since the caller read it.
 fn named_registrations(
     store: &ElbState,
+    listening: &super::target_servers::ListeningWorkloads,
     registrations: &[(String, TargetKey)],
     now: SystemTime,
 ) -> Vec<Checked> {
@@ -801,6 +816,7 @@ fn named_registrations(
             let target = group.targets.get(key)?;
             Some(checked_registration(
                 store,
+                listening,
                 target_group_arn,
                 group,
                 key,
@@ -815,6 +831,7 @@ fn named_registrations(
 /// stands for, the port the check connects to, and the load balancer it arrives from.
 fn checked_registration(
     store: &ElbState,
+    listening: &super::target_servers::ListeningWorkloads,
     target_group_arn: &str,
     group: &TargetGroupRecord,
     key: &TargetKey,
@@ -824,6 +841,19 @@ fn checked_registration(
     let health_check_port = group
         .health_check_port_of(target)
         .and_then(|port| port.parse::<i32>().ok());
+    // What the workload behind this registration is LISTENING with, where this emulator holds
+    // its servers ([`super::target_servers::ListeningWorkloads`]). Those ports are then the
+    // whole of what answers at its address, so they are what the check is read against rather
+    // than the ports its scheduler DECLARED: a declared port mapping is a statement about the
+    // workload's networking and not a server, and a `forward` of a client's request to a port
+    // no server of the workload listens on finds nothing there either
+    // ([`crate::service::instance_target`]). A workload this register holds nothing of is one
+    // whose ports are the declared ones, as they were before anything was published.
+    let behind = listening.ports(&group.target_type, &target.id);
+    let serves_health_check_port = health_check_port.and_then(|port| match behind.as_deref() {
+        Some(ports) => Some(ports.contains(&port)),
+        None => target.serves(port),
+    });
     // The load balancers that FORWARD to this group are the ones checking its registrations,
     // so they are where a check of this target arrives from.
     let mut source_group_ids: Vec<String> = Vec::new();
@@ -849,7 +879,7 @@ fn checked_registration(
         scheduled: target.registered_for.is_some(),
         // The port this group's check connects to for THIS registration, read against the
         // ports the workload behind it serves.
-        serves_health_check_port: health_check_port.and_then(|port| target.serves(port)),
+        serves_health_check_port,
         health_check_port,
         // Where the load balancer routes this registration's traffic, which is the port the
         // registration names the target as listening on.
@@ -1390,7 +1420,12 @@ fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
 /// workload itself is. The ports behind a registration are the ones this emulator is told
 /// about, and nothing else:
 ///
-/// * the ports the SCHEDULER running the workload declared ([`super::ServedPorts`]), which
+/// * the ports a workload of this emulator is LISTENING with, where this emulator holds its
+///   servers ([`super::target_servers::ListeningWorkloads`], folded into
+///   [`Checked::serves_health_check_port`] by [`checked_registration`]): those are the whole of
+///   what answers at its address, and the very fact a `forward` of a client's request to one of
+///   its ports is served from;
+/// * else the ports the SCHEDULER running the workload declared ([`super::ServedPorts`]), which
 ///   are the whole answer for a registration carrying them — such a scheduler knows what its
 ///   own workload listens on;
 /// * for a registration naming an INSTANCE of this account, the port the registration itself

@@ -513,13 +513,15 @@ async fn a_load_balanced_services_tasks_are_ip_targets_that_drain_when_they_stop
             "one of two tasks stopped, a long drain",
             2,
             80,
+            "healthy",
             "60",
             HowItStops::StopTask,
         ),
         one_target_row(
-            "a binding on a port other than the group's",
+            "a binding on a port other than the group's, which the container serves nothing on",
             1,
             8080,
+            "unhealthy",
             "60",
             HowItStops::StopTask,
         ),
@@ -527,6 +529,7 @@ async fn a_load_balanced_services_tasks_are_ip_targets_that_drain_when_they_stop
             "scaled to zero with no drain configured",
             1,
             80,
+            "healthy",
             "0",
             HowItStops::ScaleToZero,
         ),
@@ -534,6 +537,7 @@ async fn a_load_balanced_services_tasks_are_ip_targets_that_drain_when_they_stop
             "the whole service deleted, a long drain",
             1,
             80,
+            "healthy",
             "60",
             HowItStops::DeleteService,
         ),
@@ -542,10 +546,17 @@ async fn a_load_balanced_services_tasks_are_ip_targets_that_drain_when_they_stop
 
 /// One row of the target table: a service of `desired` tasks bound to an `ip` group on
 /// `container_port` with `delay` as its drain, stopped the way `stop` says.
+///
+/// `settles` is the verdict the load balancer's checks reach about the registration, which the
+/// drain is observed from: the container's image serves one port, so a binding on another is
+/// checked where nothing in the task is listening and settles `unhealthy`
+/// (`load_balanced_task_health_check_port` is the suite about that rule). What this row is
+/// about is the DRAIN, which a registration leaves the group through either way.
 async fn one_target_row(
     case: &str,
     desired: i64,
     container_port: i64,
+    settles: &str,
     delay: &str,
     stop: HowItStops,
 ) {
@@ -571,8 +582,8 @@ async fn one_target_row(
         create_service(&router, "lbtargets", &group, container_port, desired, case).await;
 
         // Every running task is registered, at its own interface address, and comes up
-        // `initial` before it is `healthy` — the registration's own settling, not something
-        // this service invents.
+        // `initial` before the checks reach a verdict about it — the registration's own
+        // settling, not something this service invents.
         let wanted_tasks = usize::try_from(desired).unwrap_or(1);
         let tasks = running_tasks(&router, "lbtargets", wanted_tasks, case).await;
         for (task_arn, address) in &tasks {
@@ -580,7 +591,7 @@ async fn one_target_row(
                 &router,
                 &group,
                 address,
-                &[Some("initial"), Some("healthy")],
+                &[Some("initial"), Some(settles)],
                 case,
             )
             .await;
@@ -590,11 +601,11 @@ async fn one_target_row(
                  {address}, got {:?}",
                 target_health(&router, &group, case).await
             );
-            let healthy = await_state(&router, &group, address, &[Some("healthy")], case).await;
+            let settled = await_state(&router, &group, address, &[Some(settles)], case).await;
             assert_eq!(
-                healthy.as_deref(),
-                Some("healthy"),
-                "case {case:?}: expected the registration of {address} to become healthy"
+                settled.as_deref(),
+                Some(settles),
+                "case {case:?}: expected the registration of {address} to become {settles}"
             );
         }
         let registered = target_health(&router, &group, case).await;
@@ -680,8 +691,8 @@ async fn one_target_row(
             let state = state_of(&router, &group, address, case).await;
             assert_eq!(
                 state.as_deref(),
-                Some("healthy"),
-                "case {case:?}: expected the surviving task {task_arn} to stay healthy at \
+                Some(settles),
+                "case {case:?}: expected the surviving task {task_arn} to stay {settles} at \
                  {address}"
             );
         }

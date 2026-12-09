@@ -198,6 +198,29 @@ impl ServedAddresses {
         Some((server.serve(method, path)?, holds_what_it_serves))
     }
 
+    /// The ports a workload of this emulator is LISTENING on at `address` — the ports a server
+    /// is published for there, in ascending order.
+    ///
+    /// Empty for an address nothing published a server at, which is an address this register
+    /// says nothing about: these records hold the servers the services that STARTED them wrote
+    /// here (see this module's header), so an address absent from them is one whose listening
+    /// ports are not known rather than one listening on none.
+    ///
+    /// A READ, and the counterpart of [`Self::served`] for a caller that has to know whether
+    /// anything is listening at a port before it asks for a document: a connection to a port no
+    /// server is published for is one nothing answers, which is not the same as a server that
+    /// answered nothing for the request it was asked.
+    #[must_use]
+    pub fn listening_ports(&self, address: &str) -> Vec<i32> {
+        let wanted = key(address, 0).0;
+        let store = self.0.lock();
+        store
+            .answering
+            .range((wanted.clone(), i32::MIN)..=(wanted, i32::MAX))
+            .map(|((_, port), _)| *port)
+            .collect()
+    }
+
     /// Forget the `(address, port)` `key` names, where it still holds the record `mark` was
     /// answered for: a server a LATER publish put at the same address is that publish's to
     /// withdraw, so a handle dropped after it is replaced un-listens nothing.
@@ -454,5 +477,50 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {held:?}"
             );
         }
+    }
+
+    /// RULE: the ports listening at one address are exactly the ports a server is PUBLISHED for
+    /// there, ascending — unaffected by the other addresses' servers, by the spacing around the
+    /// address as a reader wrote it and by what any of those servers answers for a request, and
+    /// empty for an address nothing published a server at.
+    ///
+    /// The rows span what the reading generalises over: an address with one server, one with
+    /// several (including a port neighbouring another address's), the address written with
+    /// surrounding whitespace, an address nothing listens at, and a server that has been
+    /// withdrawn.
+    #[test]
+    fn the_ports_listening_at_an_address_are_the_ones_published_for_it() {
+        let engine = ::engine::InMemoryEngine::new();
+        let addresses = ServedAddresses::of(&engine).expect("the engine vends the records");
+        let serving = |name: &'static str| {
+            Arc::new(Echoing {
+                name,
+                answers: &["/"],
+            })
+        };
+        let web = addresses.publish("10.0.5.1", 80, serving("web"));
+        let _admin = addresses.publish("10.0.5.1", 8080, serving("admin"));
+        let _other = addresses.publish("10.0.5.2", 9000, serving("other"));
+        let rows: &[(&str, &str, &[i32])] = &[
+            ("an address with two servers", "10.0.5.1", &[80, 8080]),
+            ("an address with one server", "10.0.5.2", &[9000]),
+            ("the same address written with surrounding whitespace", " 10.0.5.1", &[80, 8080]),
+            ("an address nothing listens at", "10.0.5.9", &[]),
+        ];
+        for (case, address, expected) in rows {
+            let listening = addresses.listening_ports(address);
+            assert_eq!(
+                listening, *expected,
+                "case {case:?}: expected the ports {expected:?}, got {listening:?}"
+            );
+        }
+        drop(web);
+        let listening = addresses.listening_ports("10.0.5.1");
+        assert_eq!(
+            listening,
+            vec![8080],
+            "case \"a withdrawn server\": expected only the port still published, got \
+             {listening:?}"
+        );
     }
 }

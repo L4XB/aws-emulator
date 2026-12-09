@@ -9,9 +9,10 @@
 //! listen on that port answers no check: it is never reported `healthy` and settles on
 //! `unhealthy` with the reason its check failed for and a description, while a target whose
 //! workload does listen on it converges to `healthy` with no reason code. What a task
-//! listens on is what its revision declares: the `containerPort`s of its containers'
-//! `portMappings`, which for an `awsvpc` task are the very ports its own interface's address
-//! is reached on.
+//! listens on is what the SERVER its container's program started listens on, at the address
+//! its own interface holds; a `portMappings` entry is a declaration about the task's
+//! networking rather than a server, so a port the revision declares and nothing in the task
+//! serves answers no check either.
 //!
 //! Two crates have to agree for that to hold, which is why this suite lives here: ECS
 //! declares the ports of the task it registers, and Elastic Load Balancing v2 checks the
@@ -21,9 +22,10 @@
 //! for it.
 //!
 //! The rows differ along what the rule generalises over: a health check left at the traffic
-//! port, one pointed at a port the container does not listen on, and one pointed at a second
-//! port the container DOES listen on. The configuration a recording happens to show — a
-//! container port of 80 beside a health-check port of 8888 — is a single row.
+//! port, which the container's own server listens on; one pointed at a port the container
+//! declares no mapping for; and one pointed at a second port the container DOES declare and
+//! runs no server on. The configuration a recording happens to show — a container port of 80
+//! beside a health-check port of 8888 — is a single row.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -48,7 +50,8 @@ const FAMILY: &str = "hcportfamily";
 const CONTAINER: &str = "app";
 
 /// The ports the container declares in its `portMappings`: the one its service's bindings
-/// attach, and a second one it also listens on.
+/// attach, which is also the port its image's own server listens on, and a second one it
+/// declares a mapping for and runs no server on.
 const CONTAINER_PORT: i64 = 80;
 const SECOND_CONTAINER_PORT: i64 = 8081;
 
@@ -116,13 +119,13 @@ const ROWS: [Row; 3] = [
         reported_port: UNSERVED_PORT,
     },
     Row {
-        case: "a health check on a second port the container also listens on",
+        case: "a health check on a second port the container declares and serves nothing on",
         group_name: "hcport-second",
         service_name: "second",
         listener_port: "8090",
         health_check_port: Some("8081"),
-        state: "healthy",
-        reasons: &[],
+        state: "unhealthy",
+        reasons: &["Target.Timeout", "Target.FailedHealthChecks"],
         reported_port: "8081",
     },
 ];

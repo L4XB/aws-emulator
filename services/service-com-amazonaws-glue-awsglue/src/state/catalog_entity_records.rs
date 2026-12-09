@@ -157,7 +157,7 @@ pub async fn read_catalog_entity_records(
     };
 
     // Where this segment resumes: the row the previous one stopped at, as it named that
-    // position. The position travels sealed inside a continuation token
+    // position. The position stays in the store that issued the continuation token
     // ([`super::pagination`]), so one naming no row of this table is one no segment wrote.
     let from: usize = match query.after {
         Some(position) => position

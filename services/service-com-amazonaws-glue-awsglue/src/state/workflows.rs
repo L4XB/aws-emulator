@@ -56,18 +56,20 @@ pub struct WorkflowEntry {
     /// — the `NodeType` and the name of the component it stands for.
     ///
     /// "The unique Id assigned to the node within the workflow" is SERVER-ASSIGNED, so it is
-    /// recorded once, when the write that puts the node in the graph is served
+    /// minted once, by the write that puts the node in the graph
     /// ([`ComAmazonawsGlueAwsglueState::assign_workflow_graph_node_ids`]), and read back by
     /// the graph projection ([`ComAmazonawsGlueAwsglueState::workflow_graph`]) — which is
-    /// what makes every read of an unchanged graph report the same ids. The id itself is
-    /// DERIVED from this key's own node identity ([`workflow_graph_node_id`]), so it names the
-    /// component the node stands for. The Region is part of the key because a trigger is
+    /// what makes every read of an unchanged graph report the same ids. The id itself carries
+    /// nothing of this key ([`workflow_graph_node_id`]): the component's own name and kind are
+    /// what `Node$Name` and `Node$Type` report, and the id is the node's identity INSIDE this
+    /// workflow, which is why it is stored per workflow rather than computed from the
+    /// component. The Region is part of the key because a trigger is
     /// served only through the endpoint that created it, so the graph of a per-account
     /// workflow is made of the components attached to it in the Region the read is served in.
     ///
-    /// What this map carries is therefore MEMBERSHIP: the stored id is the value the
-    /// derivation answers for its own key and cannot diverge from it, so the keys are what say
-    /// which components are nodes of this graph (and the bound below is on how many).
+    /// What this map carries is therefore both MEMBERSHIP and IDENTITY: the keys say which
+    /// components are nodes of this graph (and the bound below is on how many), and the value
+    /// of each is the id that node is addressed by for as long as it stays in the graph.
     ///
     /// BOUNDED and PRUNED: what this holds is held at [`MAX_WORKFLOW_GRAPH_NODES`]
     /// ([`WorkflowEntry::assign_graph_node_id`]) and the assignments of a Region are cut back
@@ -191,16 +193,16 @@ impl WorkflowEntry {
         }
     }
 
-    /// Assign the node for the component `name` of type `node_type`, served in `region`, the
-    /// identifier that component's node carries ([`workflow_graph_node_id`]) unless it
-    /// already has one.
+    /// Assign the node for the component `name` of type `node_type`, served in `region`, an
+    /// identifier of this workflow's own ([`workflow_graph_node_id`]) unless it already has
+    /// one.
     ///
     /// Driven by the writes that change what this workflow's graph is made of
     /// ([`ComAmazonawsGlueAwsglueState::assign_workflow_graph_node_ids`]), so a node is
-    /// recorded in the graph when it ENTERS it rather than when somebody reads the graph. A
-    /// node already in the graph KEEPS the id it has, which is the id the derivation answers
-    /// for it anyway: both come from the component the node stands for, so an update that
-    /// re-stores a trigger does not re-identify the components it still names.
+    /// GIVEN its identifier when it enters the graph rather than when somebody reads the
+    /// graph. A node already in the graph KEEPS the id it was given, so an update that
+    /// re-stores a trigger does not re-identify the components it still names, and the id a
+    /// client correlated the graph by does not move when another node joins it.
     ///
     /// Past [`MAX_WORKFLOW_GRAPH_NODES`] assignments nothing further is assigned: the keys
     /// are names a caller chooses, so what one workflow holds is bounded here as every other
@@ -227,7 +229,7 @@ impl WorkflowEntry {
         }
         self.graph_node_ids
             .entry(key)
-            .or_insert_with(|| workflow_graph_node_id(node_type, name));
+            .or_insert_with(workflow_graph_node_id);
     }
 
     /// Drop the identifier of every node of this workflow's graph in `region` whose key is

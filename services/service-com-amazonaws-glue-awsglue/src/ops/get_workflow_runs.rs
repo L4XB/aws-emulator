@@ -14,10 +14,10 @@
 //! [`crate::ops::get_blueprint_runs`]) — "this workflow has not run yet" is an empty page
 //! and only "this workflow does not exist" is the modelled miss.
 //!
-//! A `NextToken` is OPAQUE and bound to the listing that minted it: the position it names
-//! travels authenticated inside it ([`crate::state::pagination`]), so a token another
-//! listing minted — another workflow's run history, another operation — or one no listing of
-//! this store minted at all names no position here and is refused with
+//! A `NextToken` is OPAQUE and bound to the listing that issued it: the position it names
+//! stays in the store that issued it ([`crate::state::pagination`]), so a token another
+//! listing issued — another workflow's run history, another operation — or one no listing of
+//! this store issued at all names no position here and is refused with
 //! `InvalidInputException`.
 //!
 //! ## Shape of an operation
@@ -230,10 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
         let mut store = state.lock();
-        // The key the tokens of this listing are authenticated under, taken off the store
-        // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
-        // for exactly that).
-        let token_key = store.page_tokens;
+        // The positions this listing's tokens are issued against, taken off the store before
+        // the records this read reports are borrowed from it (a clone of `PageTokens` shares
+        // those positions, which is what it is `Clone` for).
+        let token_key = store.page_tokens.clone();
         // A batch of events this workflow's EVENT trigger was holding fires on its own once
         // its window has run out, and the run that firing begins belongs in this history —
         // so it is materialised here, before the history is read, exactly as the statuses
@@ -278,12 +278,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         ordered.sort_by(|left, right| right.0.cmp(&left.0));
 
-        // The token carries the ordering key of the last run of the previous page, so the
+        // The token names the ordering key of the last run of the previous page, so the
         // page resumes at the first run strictly older than it — which stays correct across
         // runs started or dropped between two calls. It is opaque and bound to THIS
-        // listing ([`crate::state::pagination`]): the cursor inside it names a position in
-        // the history of ONE workflow, so a value this store did not mint for that listing
-        // — a forged token, one another workflow's or another operation's listing minted,
+        // listing ([`crate::state::pagination`]): the position behind it is a position in
+        // the history of ONE workflow, so a value this store did not issue for that listing
+        // — a forged token, one another workflow's or another operation's listing issued,
         // one from another process — names no position at all and is refused rather than
         // resolved against a place that happens to sort somewhere in this history.
         let token_scope = page_token_scope(Self::NAME, &input.name);

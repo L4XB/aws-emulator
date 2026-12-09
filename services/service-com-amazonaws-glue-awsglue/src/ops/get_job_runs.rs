@@ -9,10 +9,10 @@
 //! definition for is refused with `EntityNotFoundException`: a Glue job exists only in
 //! the Region it was created in, so a job of another Region has no run history here.
 //!
-//! A `NextToken` is OPAQUE and bound to the listing that minted it: the position it names
-//! travels authenticated inside it ([`crate::state::pagination`]), so a token another
-//! listing minted — another job's run history, another operation — or one no listing of this
-//! store minted at all names no position here and is refused with `InvalidInputException`.
+//! A `NextToken` is OPAQUE and bound to the listing that issued it: the position it names
+//! stays in the store that issued it ([`crate::state::pagination`]), so a token another
+//! listing issued — another job's run history, another operation — or one no listing of this
+//! store issued at all names no position here and is refused with `InvalidInputException`.
 //!
 //! REPORTING, not mutating: the only state it writes is the state changes the CLOCK
 //! already owed this job's runs ([`crate::state::JobEntry::settle_due_runs`]) — changes
@@ -224,10 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         let mut store = state.lock();
-        // The key the tokens of this listing are authenticated under, taken off the store
-        // before the records this read reports are borrowed from it (`PageTokenKey` is
-        // `Copy` for exactly that).
-        let token_key = store.page_tokens;
+        // The positions this listing's tokens are issued against, taken off the store
+        // before the records this read reports are borrowed from it (a clone of
+        // `PageTokens` shares those positions, which is what it is `Clone` for).
+        let token_key = store.page_tokens.clone();
         // `JobName` is `@required` with `length 1..255`, so an absent or over-long one is
         // refused at the boundary: reaching here, the only question is whether THIS Region
         // holds a job of that name — a job of another Region has no run history here.
@@ -257,12 +257,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&JobRunEntry> = job.runs.iter().collect();
         ordered.sort_by_cached_key(|run| ::std::cmp::Reverse(page_cursor(run)));
 
-        // The token carries the ordering key of the last run of the previous page, so the
+        // The token names the ordering key of the last run of the previous page, so the
         // page resumes at the first run strictly older than it — which stays correct across
         // runs started or dropped between two calls. It is opaque and bound to THIS
-        // listing ([`crate::state::pagination`]): the cursor inside it names a position in
-        // the history of ONE job of ONE Region, so a value this store did not mint for that
-        // listing — a forged token, one another job's or another operation's listing minted,
+        // listing ([`crate::state::pagination`]): the position behind it is a position in
+        // the history of ONE job of ONE Region, so a value this store did not issue for that
+        // listing — a forged token, one another job's or another operation's listing issued,
         // one from another process — names no position at all and is refused rather than
         // resolved against a place that happens to sort somewhere in this history.
         let token_scope = page_token_scope(Self::NAME, &region, &input.job_name);

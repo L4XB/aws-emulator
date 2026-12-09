@@ -6,12 +6,14 @@
 //!
 //! The rules under test:
 //!
-//! 1. `Node$UniqueId` is DERIVED from the component the node stands for: it is "the unique
-//!    Id assigned to the node within the workflow", so it names the KIND of that component
-//!    and its NAME, no two nodes of a graph share one, the same node reports the same id on
-//!    every read of an unchanged store, a node of a component named at the published bound is
-//!    still inside that bound and still its own, and every `Edge` of the graph references
-//!    nodes by exactly those ids.
+//! 1. `Node$UniqueId` is ASSIGNED to the node: it is "the unique Id assigned to the node
+//!    within the workflow", so it is the workflow's own handle on that node and not a
+//!    spelling of the component it stands for — the component's kind and name are reported
+//!    beside it, in `Node$Type` and `Node$Name`. No two nodes of a graph share one, the same
+//!    node reports the same id on every read of an unchanged store, a node of a component
+//!    named at the published bound is inside `NameString`'s bound like any other, the same
+//!    component reached from another workflow is another node with an id of its own, and every
+//!    `Edge` of the graph references nodes by exactly those ids.
 //! 2. A workflow run is a COMPOSITE of the work it initiated: it comes to rest only once the
 //!    runs its actions began have come to rest, and then in the status of a run whose actions
 //!    have run their course — what each action came to is reported by the run's own
@@ -32,8 +34,8 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    ComAmazonawsGlueAwsglueState, MAX_NODE_ID_CHARS, NODE_ID_DIGEST_CHARS, NODE_ID_SEPARATOR,
-    NODE_TYPE_JOB, NODE_TYPE_TRIGGER, WORKFLOW_RUN_STATUS_COMPLETED, WORKFLOW_RUN_STATUS_RUNNING,
+    ComAmazonawsGlueAwsglueState, MAX_NODE_ID_CHARS, NODE_TYPE_JOB, NODE_TYPE_TRIGGER,
+    WORKFLOW_RUN_STATUS_COMPLETED, WORKFLOW_RUN_STATUS_RUNNING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -200,10 +202,11 @@ fn graph_cases() -> Vec<GraphCase> {
     ]
 }
 
-/// A node's `UniqueId` names the component it stands for, is unique within the graph, stable
-/// across reads, and is what the graph's edges reference.
+/// A node's `UniqueId` is the workflow's own handle on that node: it carries nothing of the
+/// component, is unique within the graph, stable across reads, and is what the graph's edges
+/// reference.
 #[tokio::test]
-async fn a_graph_node_is_addressed_by_a_derived_stable_id() {
+async fn a_graph_node_is_addressed_by_an_assigned_stable_id() {
     let (router, _engine) = emulator_with_engine();
 
     for (index, row) in graph_cases().iter().enumerate() {
@@ -240,33 +243,18 @@ async fn a_graph_node_is_addressed_by_a_derived_stable_id() {
                  got {} in {node}",
                 id.chars().count()
             );
-            // Derived from the component: a client that correlates a node — or an edge's
-            // endpoint — with the trigger, job or crawler it stands for reads which
-            // component it is out of the id. A name at the published bound derives an id
-            // that has to be cut back to stay inside that bound, so what the id must carry
-            // is the kind of the node and as much of the name as fits.
-            assert!(
-                id.starts_with(&format!("{node_type}{NODE_ID_SEPARATOR}")),
-                "case {case}: a UniqueId names the kind of its node, got {id:?} for a \
-                 {node_type} node"
+            assert_eq!(
+                MAX_NODE_ID_CHARS, MAX_NAME_LENGTH,
+                "case {case}: the bound the service holds a node id to is the member's own"
             );
-            // How much of the component's name the id carries: all of it, unless the
-            // derivation had to be cut back to stay inside the bound, in which case the id
-            // ends in the digest of the whole identity instead ([`MAX_NODE_ID_CHARS`],
-            // [`NODE_ID_DIGEST_CHARS`], both the derivation's own).
-            let carried: String = name
-                .chars()
-                .take(
-                    MAX_NODE_ID_CHARS
-                        - node_type.chars().count()
-                        - 2 * NODE_ID_SEPARATOR.len_utf8()
-                        - NODE_ID_DIGEST_CHARS,
-                )
-                .collect();
+            // ASSIGNED, not spelled from the component: the kind and the name are reported
+            // in their own members, so a client that stores a node id holds a handle that
+            // does not move when the component is renamed and does not collide when one
+            // name stands for two nodes.
             assert!(
-                id.contains(&carried),
-                "case {case}: a UniqueId names the component it stands for, got {id:?} for \
-                 {name:?}"
+                !id.contains(name) && !id.contains(node_type),
+                "case {case}: a UniqueId carries nothing of the component it stands for, got \
+                 {id:?} for the {node_type} {name:?}"
             );
             assert!(
                 ids.insert(id.clone()),
@@ -307,8 +295,9 @@ async fn a_graph_node_is_addressed_by_a_derived_stable_id() {
         );
 
         // The id is unique WITHIN the workflow — "the unique Id assigned to the node within
-        // the workflow" — so the same component reached from another workflow is identified
-        // the same way there, while that workflow's own trigger is a node of its own.
+        // the workflow" — so the same component reached from ANOTHER workflow is another
+        // node of that workflow's graph, with an id of its own: a node id is a handle on a
+        // node, not a second spelling of the component.
         let other = format!("graph-identity-{index}-again");
         let other_trigger = given_workflow(&router, &other, &row.jobs).await;
         let elsewhere = graph_of(&router, &other).await;
@@ -325,15 +314,15 @@ async fn a_graph_node_is_addressed_by_a_derived_stable_id() {
                     panic!("case {case}: the other workflow holds a node for {job:?}, got {elsewhere}")
                 });
             assert!(
-                ids.contains(&id),
-                "case {case}: the node of {job:?} is identified the same way in both \
-                 workflows, got {id:?} and {ids:?}"
+                !ids.contains(&id),
+                "case {case}: the node of {job:?} in the other workflow is that workflow's \
+                 own, got {id:?} among {ids:?}"
             );
         }
         assert!(
-            elsewhere_ids.iter().any(|id| !ids.contains(id)),
-            "case {case}: the other workflow's own trigger {other_trigger:?} is a node of its \
-             own, got {elsewhere}"
+            elsewhere_ids.iter().all(|id| !ids.contains(id)),
+            "case {case}: no node of the other workflow (whose trigger is \
+             {other_trigger:?}) shares an id with this one, got {elsewhere}"
         );
         // The trigger of the first workflow is still its own node, so the two graphs are
         // not one.

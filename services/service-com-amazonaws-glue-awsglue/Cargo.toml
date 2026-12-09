@@ -21,8 +21,8 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# The content digest a workflow graph node's opaque id is derived from, hex-rendered.
-sha2 = { workspace = true }
+# Reads the hexadecimal an id drawn by this store is rendered in, so a value handed back is
+# compared as the bytes it stands for (`state::catalog`).
 hex = { workspace = true }
 # The `Expression` filter of `GetTables` is a regular expression, matched here by the
 # regex crate rather than by a hand-rolled matcher.

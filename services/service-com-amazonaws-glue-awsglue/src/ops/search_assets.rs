@@ -1004,11 +1004,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             matching.reverse();
         }
 
-        // The cursor inside the token names the last hit of the previous page, so this page
+        // The position the token names is the last hit of the previous page, so this page
         // resumes at the first asset ordered strictly after it — which stays correct across
         // assets stored or deleted between two calls. The token is OPAQUE and bound to THIS
-        // ordering (`crate::state::pagination`), so a value this store did not mint for it —
-        // a forged cursor, one minted by another process, or one minted for another ordering
+        // ordering (`crate::state::pagination`), so a value this store did not issue for it —
+        // a forged handle, one issued by another process, or one issued for another ordering
         // — names no position and is refused rather than resolved against a key that happens
         // to sort somewhere.
         let token_scope = crate::state::listing_scope(Self::NAME, &[&ranking.scope()]);

@@ -3,117 +3,145 @@
 //! The continuation token a paginated listing of this service hands out, and how it tells
 //! one it ISSUED from one a caller assembled.
 //!
-//! A `NextToken` is an OPAQUE string: the position it names travels inside it, so the
-//! token carries nothing a client is meant to read and nothing a client can write. Two
-//! properties follow, and both are what a listing needs:
+//! A `NextToken` of this service is an OPAQUE HANDLE: one short word in the spelling this
+//! service gives an id it assigns ([`crate::state::new_page_token`]), which says nothing at
+//! all. The position it names is kept HERE, in the store that issued it, and resolved by
+//! looking the handle up — so nothing of the enumeration travels to the client. Three
+//! properties follow, and each is what a listing needs:
 //!
-//! * the token discloses no stored record — a cursor spelled as the last NAME on the page
-//!   puts catalog contents into a value clients log, compare and pass around; and
-//! * a token this store did not mint names no position at all, so it is refused instead of
+//! * the token discloses no stored record and no state of this store's — a cursor spelled as
+//!   the last NAME on the page puts catalog contents into a value clients log, compare and
+//!   pass around, and a cursor serialised into the token puts this store's own bookkeeping
+//!   there;
+//! * a token this store did not issue names no position at all, so it is refused instead of
 //!   silently restarting or skipping an enumeration. That covers a value a caller built, a
-//!   value another store minted (another emulator process, a restarted one), and a token
-//!   minted for a DIFFERENT listing or a different request scope — a cursor spelled as a
+//!   value another store issued (another emulator process, a restarted one), and a token
+//!   issued for a DIFFERENT listing or a different request scope — a cursor spelled as a
 //!   plain name is portable across the databases, catalogs and Regions whose listings
-//!   happen to hold that name, which no real continuation token is.
+//!   happen to hold that name, which no real continuation token is; and
+//! * one position of one listing is one token, however often it is read: a reporting
+//!   operation answers a client that reads it twice the same way, so a handle is issued once
+//!   per position and handed back again afterwards.
 //!
-//! The authenticator over the cursor is the workspace's one reading of a page token
-//! ([`::service_common::page_tokens::PageTokenKey`]), under a secret this store draws from
-//! the system's randomness when it is created and never reveals. This module adds only what
-//! is this service's own: the SCOPE a token is bound to, the PAGE SIZE the listing it
-//! continues was started with, and the instant the token stops being honoured.
-//!
-//! The cursor, that scope and that page size travel SEALED under the store's key
-//! ([`::service_common::page_tokens::sealed_page_token`]), so a name, an id or a Region
-//! inside a cursor is readable by the store that minted it and by nobody else: a paging
-//! cursor a client logs, compares or passes on carries no catalog identity at all.
-//!
-//! What that sealed cursor travels AS is the form this service's continuation tokens are
-//! recorded in: base64 over a JSON document whose first member is the token's own
-//! [`EXPIRATION_MEMBER`] — the corpus records a Glue continuation token whose base64 decodes
-//! to a JSON document opening `{"expiration":{` — so a client that budgets, redacts or stores
-//! a Glue continuation token sees the alphabet, the length class and the document form it
-//! sees against the service. What that document says is the service's own and is read by
-//! nothing but this module.
-//!
-//! The expiration is the instant THIS STORE stops honouring the tokens it sealed
-//! ([`PageTokens::expires_at`]), so it is a statement a caller can act on and not a
-//! decoration: a token handed back after it names no position, exactly as a value this store
-//! never minted does.
+//! What this module adds to a handle is what is this service's own: the SCOPE the position
+//! belongs to, and the PAGE SIZE the listing it continues was started with.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
-pub use ::service_common::page_tokens::PageTokenKey;
-
-/// What separates a token's scope from the parts that follow it inside the sealed payload: a
-/// control character, which no name, id or Region this service's scopes are built from can
-/// contain (every catalog, database, table and job name is drawn from `NameString`, whose
-/// pattern admits no character below `\u{0020}`).
+/// What separates the parts of a remembered position from each other: a control character,
+/// which no name, id or Region this service's scopes are built from can contain (every
+/// catalog, database, table and job name is drawn from `NameString`, whose pattern admits no
+/// character below `\u{0020}`).
 const CURSOR_SEPARATOR: char = '\u{1e}';
 
 /// What separates the parts of a scope from each other, for the same reason.
 const SCOPE_SEPARATOR: char = '\u{1f}';
 
-/// How long the tokens one store seals are honoured for.
+/// The most positions ONE store remembers it issued a continuation token for.
 ///
-/// CHOSEN, not documented: Glue publishes no lifetime for a continuation token, and the
-/// recorded token carries an expiration of its own, so this is the emulator's own span — long
-/// enough that no caller walking a listing is ever cut off part way through it, and short
-/// enough that a token kept from one run of a client to the next is refused rather than
-/// resumed.
-///
-/// It is the KEY's lifetime, counted from the instant the store was created, rather than one
-/// per token: a token is honoured while the key that sealed it is, so every token this store
-/// mints states the same instant and one position of one listing always travels as the same
-/// token — which is what a reporting operation owes a client that reads it twice. A token
-/// minted shortly before that instant therefore has the rest of the key's life and no more.
-pub const PAGE_TOKEN_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// CHOSEN, not documented: Glue publishes no lifetime and no ceiling for a continuation
+/// token, so this is the emulator's own bound — large enough that every walk a client is in
+/// the middle of, over every listing of this service at once, still resolves, and small
+/// enough that the positions a long-running process remembers stay bounded. Past it the
+/// OLDEST issued position is forgotten first, so a token a client abandoned part way through
+/// a walk is what stops being honoured, and the walks in flight are not.
+pub const MAX_ISSUED_PAGE_TOKENS: usize = 4_096;
 
-/// The secret one store's continuation tokens are sealed under, and the instant it stops
-/// honouring them.
+/// The positions one store issued continuation tokens for.
 ///
-/// `Copy`, exactly as the key it holds is, so a read can take it off its store and go on to
-/// borrow the records it is about to report in the same call. Its `Debug` carries no key
-/// material, because the key's own does not.
-#[derive(Clone, Copy, Debug)]
+/// Two indexes over the same set, because both directions are needed: a listing that reaches
+/// a position asks for the token of it, and a continuation that hands a token back asks for
+/// the position of that. The queue is the order they were issued in, which is what
+/// [`MAX_ISSUED_PAGE_TOKENS`] drops from.
+#[derive(Debug, Default)]
+struct IssuedPositions {
+    /// The position each issued token names, keyed by the token.
+    position_of: BTreeMap<String, String>,
+    /// The token one position was issued under, keyed by that position.
+    token_of: BTreeMap<String, String>,
+    /// The tokens in the order they were issued, oldest first.
+    issued: VecDeque<String>,
+}
+
+impl IssuedPositions {
+    /// The token `position` is named by: the one already issued for it, else a fresh handle.
+    fn issue(&mut self, position: &str) -> String {
+        if let Some(token) = self.token_of.get(position) {
+            return token.clone();
+        }
+        while self.issued.len() >= MAX_ISSUED_PAGE_TOKENS {
+            match self.issued.pop_front() {
+                Some(oldest) => {
+                    if let Some(position) = self.position_of.remove(&oldest) {
+                        self.token_of.remove(&position);
+                    }
+                }
+                None => break,
+            }
+        }
+        let token = super::new_page_token();
+        self.position_of.insert(token.clone(), position.to_string());
+        self.token_of.insert(position.to_string(), token.clone());
+        self.issued.push_back(token.clone());
+        token
+    }
+}
+
+/// The positions one store's paginated listings have issued continuation tokens for.
+///
+/// `Clone`, and a clone shares the positions: a read takes it off its store and goes on to
+/// borrow the records it is about to report in the same call, and the token it issues is one
+/// the next call resolves. Nothing of what it holds is rendered by its `Debug` beyond the
+/// positions themselves, which are this store's own.
+#[derive(Clone, Debug, Default)]
 pub struct PageTokens {
-    /// The secret the cursor and its scope are sealed under.
-    key: PageTokenKey,
-    /// The instant this store stops honouring the tokens it sealed: the instant the store
-    /// was created plus [`PAGE_TOKEN_LIFETIME`]. Reported inside every token this store
-    /// mints, and compared with the instant of the call that hands one back.
-    pub expires_at: SystemTime,
+    /// The positions issued, behind a guard of their own: a listing ISSUES while it holds
+    /// nothing but the store's own guard, so the two are never taken in both orders.
+    issued: Arc<Mutex<IssuedPositions>>,
 }
 
 impl PageTokens {
-    /// A fresh key, drawn from the system's randomness, whose tokens are honoured for
-    /// [`PAGE_TOKEN_LIFETIME`] from now.
+    /// A store that has issued no token yet.
     #[must_use]
     pub fn new() -> Self {
-        let now = SystemTime::now();
-        Self {
-            key: PageTokenKey::new(),
-            expires_at: now.checked_add(PAGE_TOKEN_LIFETIME).unwrap_or(now),
-        }
+        Self::default()
     }
 
-    /// Whether a token this store sealed is still honoured at `at`.
+    /// The token this store names `position` by, issuing one if it has not already.
+    fn issue(&self, position: &str) -> String {
+        self.issued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .issue(position)
+    }
+
+    /// The position `token` names, or `None` for a value this store did not issue.
+    fn position_of(&self, token: &str) -> Option<String> {
+        self.issued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .position_of
+            .get(token)
+            .cloned()
+    }
+
+    /// How many positions this store currently remembers, which is what
+    /// [`MAX_ISSUED_PAGE_TOKENS`] bounds.
     #[must_use]
-    pub fn honours_tokens_at(&self, at: SystemTime) -> bool {
-        at < self.expires_at
+    pub fn issued_positions(&self) -> usize {
+        self.issued
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .position_of
+            .len()
     }
 }
 
-impl Default for PageTokens {
-    /// The store's own field is defaulted, so this draws a key exactly as [`Self::new`] does.
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The scope a listing's tokens are bound to: the operation that minted them, then the
+/// The scope a listing's tokens are bound to: the operation that issued them, then the
 /// resource whose contents it was enumerating.
 ///
-/// A token is honoured only against the scope it was minted for, so a continuation of one
+/// A token is honoured only against the scope it was issued for, so a continuation of one
 /// listing can never resume another: `within` names the parts of the request that decide
 /// WHICH set is being paged (the catalog and database of a table listing, the Region of a
 /// job listing), each as the store keys it.
@@ -127,25 +155,11 @@ pub fn listing_scope(operation: &str, within: &[&str]) -> String {
     scope
 }
 
-/// The member of a token's document that carries the instant the token stops being honoured,
-/// and the FIRST member of that document: the form this service's tokens are recorded in.
-const EXPIRATION_MEMBER: &str = "expiration";
-
-/// The seconds of that instant since the epoch, as the document states it.
-const EXPIRATION_SECONDS_MEMBER: &str = "seconds";
-
-/// The nanoseconds within that second, as the document states it.
-const EXPIRATION_NANOS_MEMBER: &str = "nanos";
-
-/// The member of a token's document that carries the sealed position: the only other thing
-/// one of this store's tokens says, and nothing a client reads.
-const POSITION_MEMBER: &str = "position";
-
 /// Where one page of a listing resumes: the cursor the next page starts after, and the page
 /// size the listing it continues was started with, where that listing named one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PagePosition {
-    /// The position the next page resumes after, as the listing that minted the token spells
+    /// The position the next page resumes after, as the listing that issued the token spells
     /// its cursors.
     pub cursor: String,
     /// The page size the request that STARTED this listing asked for, or `None` where it
@@ -157,9 +171,9 @@ pub struct PagePosition {
 /// The `NextToken` a listing in `scope` hands back for `cursor`, the position the next page
 /// resumes from.
 ///
-/// Base64 over the document this service's tokens travel in, carrying the SEALED scope and
-/// cursor: one word of URL- and log-safe text that discloses neither the resource being paged
-/// nor the record the page stopped at.
+/// One opaque handle in this service's own spelling, which carries nothing: the position it
+/// names stays in the store that issued it. A position already issued for is named by the
+/// token it was issued under, so one position of one listing is one token.
 #[must_use]
 pub fn encode_page_token(tokens: &PageTokens, scope: &str, cursor: &str) -> String {
     encode_page_token_for_page(tokens, scope, cursor, None)
@@ -176,55 +190,34 @@ pub fn encode_page_token_for_page(
     page_size: Option<i32>,
 ) -> String {
     let page_size = page_size.map(|size| size.to_string()).unwrap_or_default();
-    let sealed = ::service_common::page_tokens::sealed_page_token(
-        &tokens.key,
-        &format!("{scope}{CURSOR_SEPARATOR}{page_size}{CURSOR_SEPARATOR}{cursor}"),
-    );
-    let expires_at = tokens
-        .expires_at
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::base64::encode(
-        ::serde_json::json!({
-            EXPIRATION_MEMBER: {
-                EXPIRATION_SECONDS_MEMBER: expires_at.as_secs(),
-                EXPIRATION_NANOS_MEMBER: expires_at.subsec_nanos(),
-            },
-            POSITION_MEMBER: sealed,
-        })
-        .to_string(),
-    )
+    tokens.issue(&format!(
+        "{scope}{CURSOR_SEPARATOR}{page_size}{CURSOR_SEPARATOR}{cursor}"
+    ))
 }
 
 /// The position `token` names for a listing in `scope`, or `None` for any value this store
-/// does not honour: a value that is not base64 over one of this store's token documents, one
-/// whose seal this store's key does not open, one minted for another listing or another
-/// resource, and one this store no longer honours ([`PageTokens::expires_at`]).
+/// does not honour: a value it never issued, one issued for another listing or another
+/// resource, and one it no longer remembers ([`MAX_ISSUED_PAGE_TOKENS`]).
 #[must_use]
 pub fn decode_page_token(tokens: &PageTokens, scope: &str, token: &str) -> Option<String> {
     decode_page_position(tokens, scope, token).map(|position| position.cursor)
 }
 
-/// The same, answering the page size the token carries beside the cursor — for a listing that
-/// serves a continuation naming no `MaxResults` the page size the listing was started with.
+/// The same, answering the page size the position carries beside the cursor — for a listing
+/// that serves a continuation naming no `MaxResults` the page size the listing was started
+/// with.
 #[must_use]
 pub fn decode_page_position(
     tokens: &PageTokens,
     scope: &str,
     token: &str,
 ) -> Option<PagePosition> {
-    if !tokens.honours_tokens_at(SystemTime::now()) {
-        return None;
-    }
-    let document = ::aws_smithy_types::base64::decode(token).ok()?;
-    let document: ::serde_json::Value = ::serde_json::from_slice(&document).ok()?;
-    let sealed = document.get(POSITION_MEMBER)?.as_str()?;
-    let minted = ::service_common::page_tokens::sealed_page_cursor(&tokens.key, sealed)?;
-    let mut parts = minted.splitn(3, CURSOR_SEPARATOR);
-    let minted_scope = parts.next()?;
+    let issued = tokens.position_of(token)?;
+    let mut parts = issued.splitn(3, CURSOR_SEPARATOR);
+    let issued_scope = parts.next()?;
     let page_size = parts.next()?;
     let cursor = parts.next()?;
-    if minted_scope != scope {
+    if issued_scope != scope {
         return None;
     }
     Some(PagePosition {
@@ -237,11 +230,11 @@ pub fn decode_page_position(
 mod tests {
     use super::*;
 
-    /// A cursor round-trips under the key and the scope that minted it, and under nothing
-    /// else: another scope, another store's key, and a value a caller assembled all name no
-    /// position.
+    /// A cursor is named by the token the store issued for it, and by nothing else: the same
+    /// token read under another scope, a token another store issued, and a value a caller
+    /// assembled all name no position.
     #[test]
-    fn a_cursor_round_trips_only_under_its_own_key_and_scope() {
+    fn a_cursor_resolves_only_under_the_store_and_the_scope_that_issued_its_token() {
         let tokens = PageTokens::new();
         let another_store = PageTokens::new();
         let scope = listing_scope("GetTables", &["123456789012", "sales"]);
@@ -259,55 +252,56 @@ mod tests {
             assert_eq!(
                 decode_page_token(&tokens, &scope, &token).as_deref(),
                 Some(cursor),
-                "case {cursor:?}: a minted token must name its own cursor"
+                "case {cursor:?}: an issued token must name its own cursor"
+            );
+            // One position of one listing is one token, so a read repeated answers the same
+            // way.
+            assert_eq!(
+                encode_page_token(&tokens, &scope, cursor),
+                token,
+                "case {cursor:?}: one position must be named by one token"
             );
             assert_eq!(
                 decode_page_token(&another_store, &scope, &token),
                 None,
-                "case {cursor:?}: another store's key must not decode this token"
+                "case {cursor:?}: another store must not resolve this token"
             );
             for other in &other_scopes {
                 assert_eq!(
                     decode_page_token(&tokens, other, &token),
                     None,
-                    "case {cursor:?}: a token minted for {scope:?} must not decode in \
+                    "case {cursor:?}: a token issued for {scope:?} must not resolve in \
                      {other:?}"
                 );
             }
         }
 
-        // Values a caller could assemble, none of which this store minted.
+        // Values a caller could assemble, none of which this store issued.
         for (case, forged) in [
             ("a plain name", "cloudfront_access_logs".to_string()),
             ("empty", String::new()),
-            ("not base64", "!!!!".to_string()),
+            ("not a handle at all", "!!!!".to_string()),
+            ("an issued token with its last character dropped", {
+                let token = encode_page_token(&tokens, &scope, "a");
+                token[..token.len() - 1].to_string()
+            }),
             (
-                "a minted token with its last character dropped",
-                {
-                    let token = encode_page_token(&tokens, &scope, "a");
-                    token[..token.len() - 1].to_string()
-                },
-            ),
-            (
-                "the shape of a token, all zero",
-                ::aws_smithy_types::base64::encode(vec![
-                    0_u8;
-                    ::service_common::page_tokens::AUTHENTICATOR_BYTES + 4
-                ]),
+                "the shape of an issued token, all zero",
+                "0".repeat(encode_page_token(&tokens, &scope, "a").len()),
             ),
         ] {
             assert_eq!(
                 decode_page_token(&tokens, &scope, &forged),
                 None,
-                "case {case}: a value this store did not mint must name no position"
+                "case {case}: a value this store did not issue must name no position"
             );
         }
     }
 
-    /// The page size a listing was started with travels inside its tokens, so a continuation
+    /// The page size a listing was started with belongs to the position, so a continuation
     /// that names none is served the size the listing has been serving.
     #[test]
-    fn a_token_carries_the_page_size_its_listing_was_started_with() {
+    fn a_position_carries_the_page_size_its_listing_was_started_with() {
         let tokens = PageTokens::new();
         let scope = listing_scope("GetTables", &["123456789012", "sales"]);
 
@@ -322,20 +316,24 @@ mod tests {
                     page_size,
                 }),
                 "case {page_size:?}: a token must name the position and the page size it was \
-                 minted for"
+                 issued for"
             );
         }
     }
 
-    /// A token is BASE64 over a document opening on its expiration — the recorded form of
-    /// this service's continuation tokens — discloses neither the resource being paged nor
-    /// the position it stopped at, and is refused once the store no longer honours it.
+    /// A token is ONE short opaque handle in this service's own spelling — 32 lowercase
+    /// hexadecimal characters, the width an id it assigns is answered in — of one width
+    /// whatever the position behind it is, and it discloses neither the resource being paged
+    /// nor the position it stopped at.
     #[test]
-    fn a_token_is_base64_over_a_document_that_discloses_nothing() {
-        /// How many characters a value has to be before finding it inside base64 text says
-        /// anything: a short run of base64 characters occurs in any rendering by chance,
+    fn a_token_is_one_short_opaque_handle_that_discloses_nothing() {
+        /// How many characters a value has to be before finding it inside a handle says
+        /// anything: a short run of hexadecimal characters occurs in any rendering by chance,
         /// while a word does not.
         const MEANINGFUL_DISCLOSURE: usize = 4;
+
+        /// How wide a handle this service issues is: see [`crate::state::new_page_token`].
+        const HANDLE_WIDTH: usize = 32;
 
         let tokens = PageTokens::new();
         // The parts a catalog listing's scope and cursor are built from: the catalog id,
@@ -346,46 +344,19 @@ mod tests {
 
         for cursor in ["", "a", "cloudfront_access_logs", "orders_2026"] {
             let token = encode_page_token(&tokens, &scope, cursor);
-            let bytes = ::aws_smithy_types::base64::decode(&token).unwrap_or_else(|error| {
-                panic!("case {cursor:?}: a token must be base64, got {token:?} ({error})")
-            });
-            let rendered = String::from_utf8(bytes.clone()).unwrap_or_else(|error| {
-                panic!("case {cursor:?}: a token's bytes must be text ({error})")
-            });
-            assert!(
-                rendered.starts_with(&format!("{{\"{EXPIRATION_MEMBER}\":{{")),
-                "case {cursor:?}: a token's document must open on its expiration, got \
-                 {rendered}"
-            );
-            let document: ::serde_json::Value = ::serde_json::from_slice(&bytes)
-                .unwrap_or_else(|error| {
-                    panic!("case {cursor:?}: a token's bytes must be a JSON document ({error})")
-                });
-            assert!(
-                document
-                    .get(POSITION_MEMBER)
-                    .and_then(::serde_json::Value::as_str)
-                    .is_some(),
-                "case {cursor:?}: the document carries the sealed position, got {document}"
-            );
             assert_eq!(
-                document
-                    .get(EXPIRATION_MEMBER)
-                    .and_then(|expiration| expiration.get(EXPIRATION_SECONDS_MEMBER))
-                    .and_then(::serde_json::Value::as_u64),
-                Some(
-                    tokens
-                        .expires_at
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs()
-                ),
-                "case {cursor:?}: the document states when the token stops being honoured, \
-                 got {document}"
+                token.chars().count(),
+                HANDLE_WIDTH,
+                "case {cursor:?}: a token is {HANDLE_WIDTH} characters whatever position it \
+                 names, got {token:?}"
+            );
+            assert!(
+                token.chars().all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
+                "case {cursor:?}: a token is lowercase hexadecimal, got {token:?}"
             );
             for secret in ["GetTables", catalog_id, database, cursor] {
-                // A word of several characters cannot appear in the rendering or in the
-                // document by chance, where a single character can.
+                // A word of several characters cannot appear in a handle by chance, where a
+                // single character can.
                 if secret.len() < MEANINGFUL_DISCLOSURE {
                     continue;
                 }
@@ -393,27 +364,39 @@ mod tests {
                     !token.contains(secret),
                     "case {cursor:?}: a token must not disclose {secret:?}, got {token:?}"
                 );
-                assert!(
-                    !bytes
-                        .windows(secret.len())
-                        .any(|window| window == secret.as_bytes()),
-                    "case {cursor:?}: a token's bytes must not disclose {secret:?}"
-                );
             }
-
-            // Past the instant the store honours its tokens to, the very same value names no
-            // position: the expiration the token states is one the store enforces.
-            let expired = PageTokens {
-                expires_at: SystemTime::now()
-                    .checked_sub(Duration::from_secs(1))
-                    .unwrap_or(UNIX_EPOCH),
-                ..tokens
-            };
-            assert_eq!(
-                decode_page_token(&expired, &scope, &token),
-                None,
-                "case {cursor:?}: a token the store no longer honours must name no position"
-            );
         }
+    }
+
+    /// The positions one store remembers are BOUNDED: past
+    /// [`MAX_ISSUED_PAGE_TOKENS`] the oldest issued position is forgotten, so its token names
+    /// no position any more while the ones issued since still do.
+    #[test]
+    fn the_positions_a_store_remembers_are_bounded() {
+        let tokens = PageTokens::new();
+        let scope = listing_scope("ListJobs", &["us-east-1"]);
+
+        let oldest = encode_page_token(&tokens, &scope, "job-000000");
+        // One position past the bound, so exactly the oldest has to be dropped.
+        for position in 1..=MAX_ISSUED_PAGE_TOKENS {
+            let _issued = encode_page_token(&tokens, &scope, &format!("job-{position:06}"));
+        }
+        assert_eq!(
+            tokens.issued_positions(),
+            MAX_ISSUED_PAGE_TOKENS,
+            "the store must remember at most {MAX_ISSUED_PAGE_TOKENS} positions"
+        );
+        assert_eq!(
+            decode_page_token(&tokens, &scope, &oldest),
+            None,
+            "the oldest issued position must be the one forgotten, but {oldest:?} still \
+             resolves"
+        );
+        let newest = encode_page_token(&tokens, &scope, "job-000001");
+        assert_eq!(
+            decode_page_token(&tokens, &scope, &newest).as_deref(),
+            Some("job-000001"),
+            "a position issued since must still resolve"
+        );
     }
 }

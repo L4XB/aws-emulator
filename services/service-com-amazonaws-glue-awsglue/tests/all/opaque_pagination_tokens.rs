@@ -3,11 +3,12 @@
 //! The FORM a continuation token minted by this store travels in.
 //!
 //! RULE: a paginated read whose cursor is a position in this store's own records hands the
-//! cursor back in the form this service's tokens are recorded in — base64 over a document of
-//! the service's own — and that token discloses nothing of the records it is a position in:
-//! neither the operation that minted it, nor the catalog, the database, the table, the job or
-//! the Region the listing was over. It is honoured back, so a client that reads nothing out
-//! of it still pages with it.
+//! cursor back as ONE SHORT OPAQUE HANDLE — the spelling this service gives an id it assigns,
+//! and nothing else: no document, no member a client could read, no instant, no bookkeeping of
+//! the store's — and that token discloses nothing of the records it is a position in: neither
+//! the operation that minted it, nor the catalog, the database, the table, the job or the
+//! Region the listing was over. Its width is the service's, not the request's. It is honoured
+//! back, so a client that reads nothing out of it still pages with it.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -83,24 +84,28 @@ fn next_token(case: &str, page: &Value) -> String {
         .to_string()
 }
 
+/// How wide a handle this service hands a position back as: 32 characters, i.e. 128 bits,
+/// the width the Data Catalog answers an id it assigns in. Written out here rather than read
+/// from the crate's own code so this suite pins the form.
+const HANDLE_WIDTH: usize = 32;
+
 /// Assert the FORM of one token, and that it discloses none of `records`.
 fn assert_token_form(case: &str, token: &str, records: &[&str]) {
-    // Base64 — the alphabet an AWS continuation token travels in — over a document of this
-    // service's own, which is what makes the token one word of text a client can log, budget
-    // for and hand back whatever the position inside it is.
-    let bytes = ::aws_smithy_types::base64::decode(token)
-        .unwrap_or_else(|error| panic!("case {case}: a token is base64, got {token:?} ({error})"));
-    let document: Value = ::serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-        panic!("case {case}: a token's bytes are a document, got {token:?} ({error})")
-    });
-    assert!(
-        document.is_object(),
-        "case {case}: expected a document, got {document}"
+    // ONE short word of lowercase hexadecimal — the spelling this service gives a value it
+    // assigns — so the token is something a client can log, budget for and hand back
+    // verbatim, whatever the position behind it is.
+    assert_eq!(
+        token.chars().count(),
+        HANDLE_WIDTH,
+        "case {case}: a token is {HANDLE_WIDTH} characters wide, got {token:?}"
     );
-
-    // Nothing of the listing is readable in it: not in its own rendering, and not in the
-    // document it renders.
-    let rendered = document.to_string();
+    assert!(
+        token
+            .chars()
+            .all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
+        "case {case}: a token is lowercase hexadecimal, got {token:?}"
+    );
+    // Nothing of the listing is readable in it.
     for secret in records {
         if secret.len() < MEANINGFUL_DISCLOSURE {
             continue;
@@ -109,11 +114,6 @@ fn assert_token_form(case: &str, token: &str, records: &[&str]) {
             !token.contains(secret),
             "case {case}: a token must disclose nothing of the listing, but {token:?} carries \
              {secret:?}"
-        );
-        assert!(
-            !rendered.contains(secret),
-            "case {case}: a token's document must disclose nothing of the listing, but \
-             {rendered:?} carries {secret:?}"
         );
     }
 }
@@ -193,6 +193,68 @@ async fn every_minted_token_is_opaque_and_of_one_form() {
         "case the account's resource policies: its own opening token must be honoured, got \
          {status} with {continued}"
     );
+}
+
+/// A token's width is the SERVICE's: the listing it belongs to and the position it names are
+/// kept in the store that issued it rather than written into the token, so two listings whose
+/// scopes differ in length hand out tokens of one width — which is what keeps the value a
+/// client stores, logs or bounds a property of the service rather than of the request.
+///
+/// The rows differ along the one thing a scope is built from that a caller chooses freely: the
+/// length of the database name, from the shortest a listing can be over to one at
+/// `NameString`'s published bound.
+#[tokio::test]
+async fn a_tokens_width_follows_the_position_and_not_the_request() {
+    /// `NameString`, "len 1..255" (`smithy_query shape=Node`), which a database name is of.
+    const MAX_NAME_LENGTH: usize = 255;
+
+    let router = emulator();
+    // The same tables in every database, so the POSITION each listing stops at is the same
+    // and only the scope differs.
+    let databases = [
+        ("the shortest database name", "d".to_string()),
+        ("a plainly named database", "token_width_warehouse".to_string()),
+        (
+            "a database named at the published bound",
+            "d".repeat(MAX_NAME_LENGTH),
+        ),
+    ];
+
+    let mut widths: Vec<(&str, usize)> = Vec::new();
+    for (case, database) in &databases {
+        ok(
+            &router,
+            "CreateDatabase",
+            &json!({ "DatabaseInput": { "Name": database } }),
+        )
+        .await;
+        for table in TABLES {
+            ok(
+                &router,
+                "CreateTable",
+                &json!({ "DatabaseName": database, "TableInput": { "Name": table } }),
+            )
+            .await;
+        }
+        let page = ok(
+            &router,
+            "GetTables",
+            &json!({ "DatabaseName": database, "MaxResults": 1 }),
+        )
+        .await;
+        let token = next_token(case, &page);
+        assert_token_form(case, &token, &[database.as_str(), TABLES[0], TABLES[1]]);
+        widths.push((case, token.len()));
+    }
+
+    let (first_case, first_width) = widths[0];
+    for (case, width) in &widths {
+        assert_eq!(
+            *width, first_width,
+            "case {case}: a token at the same position is as wide as the one {first_case} \
+             answered ({first_width}), got {width}"
+        );
+    }
 }
 
 /// The token of one listing is a position in THAT listing: the same read repeated answers

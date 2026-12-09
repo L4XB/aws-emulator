@@ -188,10 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // The key the tokens of this listing are authenticated under, taken off the store
-        // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
-        // for exactly that).
-        let token_key = store.page_tokens;
+        // The positions this listing's tokens are issued against, taken off the store before
+        // the records this read reports are borrowed from it (a clone of `PageTokens` shares
+        // those positions, which is what it is `Clone` for).
+        let token_key = store.page_tokens.clone();
         // `BlueprintName` is `@required` with `length 1..255`, so an absent or over-long one
         // is refused at the boundary: reaching here, the only question is whether this
         // account holds a blueprint of that name, which is the whole key every blueprint
@@ -217,13 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&BlueprintRunEntry> = blueprint.runs.iter().collect();
         ordered.sort_by_cached_key(|run| ::std::cmp::Reverse(page_cursor(run)));
 
-        // "A continuation token, if this is a continuation request": it carries the ordering
+        // "A continuation token, if this is a continuation request": it names the ordering
         // key of the last run of the previous page, so this page resumes at the first run
         // strictly older than it, which stays correct across runs started or dropped between
         // two calls. The token is opaque and bound to THIS listing
-        // ([`crate::state::pagination`]): the cursor inside it names a position in the history
-        // of ONE blueprint, so a value this store did not mint for that listing — a forged
-        // token, one another blueprint's or another operation's listing minted, one from
+        // ([`crate::state::pagination`]): the position behind it is a position in the history
+        // of ONE blueprint, so a value this store did not issue for that listing — a forged
+        // token, one another blueprint's or another operation's listing issued, one from
         // another process — names no position at all and is refused rather than resolved
         // against a place that happens to sort somewhere in this history.
         let token_scope = page_token_scope(Self::NAME, &input.blueprint_name);

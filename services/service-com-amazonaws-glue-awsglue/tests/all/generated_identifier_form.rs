@@ -9,11 +9,12 @@
 //! lowercase hexadecimal token minted per creation (the grammar the service states for a data
 //! quality run id in its own refusal, `dqrun-`, so a ruleset reads `dqruleset-<token>`), and
 //! nothing of the names the request carried can be read out of it: the same names registered
-//! again are a new record with a new identifier. A WORKFLOW GRAPH NODE is identified instead
-//! by what it stands for — "the unique Id assigned to the node within the workflow" names the
-//! KIND of the component and its NAME — so a client can correlate a node, or an edge's
-//! endpoint, with the trigger, job or crawler it represents, and a component that leaves the
-//! graph and is attached again is the same node of it.
+//! again are a new record with a new identifier. A WORKFLOW GRAPH NODE is identified by the id
+//! the workflow ASSIGNED it — "the unique Id assigned to the node within the workflow" — in
+//! this service's one spelling for such an id (the 32 lowercase hexadecimal characters its own
+//! `DatabaseId` is answered in), carrying nothing of the component it stands for: the
+//! component's kind and name are reported beside it in `Node$Type` and `Node$Name`, and a node
+//! that leaves the graph and is placed in it again is a new node of it, with a new id.
 //!
 //! The surfaces under test are the two whose identifier the caller cannot send: the
 //! `Identifier` a data quality ruleset is created with, and the `Node$UniqueId` of a
@@ -63,10 +64,16 @@ fn assert_data_quality_id_form(case: &str, operation: &str, member: &str, id: &s
     );
 }
 
-/// Assert that the `UniqueId` of `node` is DERIVED from the component that node stands for:
-/// the kind of the node, then the name of the component, which is what lets a client correlate
-/// the two.
-fn assert_derived_node_id_form(case: &str, node: &Value, id: &str) {
+/// How many hexadecimal characters an id this service ASSIGNS a resource of its own is
+/// written in: 32, i.e. 128 bits — the width the Data Catalog answers its own `DatabaseId` in,
+/// which is the one spelling this service gives such a value. Written out here rather than
+/// read from the crate's own code so this suite pins the form.
+const ASSIGNED_ID_WIDTH: usize = 32;
+
+/// Assert that the `UniqueId` of `node` is an identifier the workflow ASSIGNED it: an opaque
+/// id in this service's own spelling, carrying nothing of the component the node stands for —
+/// whose kind and name the node reports in their own members.
+fn assert_assigned_node_id_form(case: &str, node: &Value, id: &str) {
     let node_type = node
         .get("Type")
         .and_then(Value::as_str)
@@ -75,11 +82,15 @@ fn assert_derived_node_id_form(case: &str, node: &Value, id: &str) {
         .get("Name")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case}: every node reports a Name, got {node}"));
-    assert_eq!(
-        id,
-        format!("{node_type}_{name}"),
-        "case {case}: GetWorkflow must report Node.UniqueId as the kind of the node and the \
-         name of the component it stands for, got {id:?} for {node}"
+    assert!(
+        is_hex_token(id, ASSIGNED_ID_WIDTH),
+        "case {case}: GetWorkflow must report Node.UniqueId as {ASSIGNED_ID_WIDTH} lowercase \
+         hexadecimal characters, got {id:?} for {node}"
+    );
+    assert!(
+        !id.contains(node_type) && !id.contains(name),
+        "case {case}: a Node.UniqueId carries nothing of the component it stands for, got \
+         {id:?} for the {node_type} {name:?}"
     );
 }
 
@@ -242,7 +253,7 @@ fn node_ids(case: &str, graph: &Value) -> BTreeSet<String> {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case}: every node reports a UniqueId, got {node}"))
             .to_string();
-        assert_derived_node_id_form(case, &node, &id);
+        assert_assigned_node_id_form(case, &node, &id);
         assert!(
             ids.insert(id.clone()),
             "case {case}: two nodes must not share a UniqueId, got {id:?} again in {graph}"
@@ -263,12 +274,12 @@ fn node_id_of(case: &str, graph: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// Every node of a workflow's graph is addressed by an identifier derived from the component
-/// it stands for, the graph's edges reference exactly those identifiers, and the identifiers
-/// are a property of the WORKFLOW's own membership: a workflow registered again under the same
-/// name, with the same components attached, identifies those same nodes the same way.
+/// Every node of a workflow's graph is addressed by an identifier the workflow assigned it,
+/// the graph's edges reference exactly those identifiers, and a read assigns nothing — while a
+/// workflow registered again under a name a deleted one held is a NEW workflow, so the nodes
+/// of its graph are new nodes of it, with ids of their own.
 #[tokio::test]
-async fn a_graph_node_is_addressed_by_an_id_derived_from_its_component() {
+async fn a_graph_node_is_addressed_by_an_id_the_workflow_assigned_it() {
     let job = "id-form-first-job";
     let other_job = "id-form-second-job";
     let crawler = "id-form-crawler";
@@ -366,24 +377,30 @@ async fn a_graph_node_is_addressed_by_an_id_derived_from_its_component() {
             "case {case}: two reads of an unchanged graph must agree, got {again}"
         );
 
-        // The ids identify the components the graph is MADE of, so a workflow registered
-        // again under that name, with the same components attached, identifies them the same
-        // way: a node is the component it stands for.
+        // The ids are the WORKFLOW's own: a workflow registered again under a name a
+        // deleted one held is a new workflow resource, so the components attached to that
+        // name are nodes of a new graph and each is given an id of its own.
         ok(&router, "DeleteWorkflow", &json!({ "Name": workflow })).await;
         ok(&router, "CreateWorkflow", &json!({ "Name": workflow })).await;
         let rebuilt = graph_of(&router, case, &workflow).await;
         let rebuilt_ids = node_ids(case, &rebuilt);
         assert_eq!(
-            rebuilt_ids, ids,
+            rebuilt_ids.len(),
+            ids.len(),
             "case {case}: the components attached to the name are the graph of the workflow \
-             registered under it, and each is identified by what it is, got {rebuilt}"
+             registered under it, got {rebuilt}"
+        );
+        assert!(
+            rebuilt_ids.is_disjoint(&ids),
+            "case {case}: the nodes of the new workflow are its own, so none of them reuses \
+             an id of the deleted one, got {rebuilt}"
         );
     }
 }
 
 /// The nodes a graph holds ids for are the nodes its triggers place in it: a component a
 /// trigger no longer names leaves the graph, the components it still names keep the ids they
-/// carry, and a component it newly names is a node identified by what it is.
+/// carry, and a component it newly names enters the graph as a node with an id of its own.
 #[tokio::test]
 async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
     let case = "a trigger whose action is repointed, then deleted and created again";
@@ -453,8 +470,9 @@ async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
          edges, got {emptied}"
     );
 
-    // And a trigger created again under that name places that same node in the graph again:
-    // the node is the component, so it is identified by what it is.
+    // And a trigger created again under that name enters the graph as a NODE OF ITS OWN: the
+    // node left the graph with the trigger, so what the write places is a new node, given an
+    // id of its own rather than the one a client held for the node that left.
     ok(
         &router,
         "CreateTrigger",
@@ -468,9 +486,9 @@ async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
     .await;
     let recreated = graph_of(&router, case, workflow).await;
     let recreated_trigger_id = node_id_of(case, &recreated, trigger);
-    assert_eq!(
+    assert_ne!(
         recreated_trigger_id, trigger_id,
-        "case {case}: a trigger attached again is the same node of the graph, so it is \
-         identified the same way, got {recreated}"
+        "case {case}: a trigger attached again is a new node of the graph, so it is given an \
+         id of its own, got {recreated}"
     );
 }

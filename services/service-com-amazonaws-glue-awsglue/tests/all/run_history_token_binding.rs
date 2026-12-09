@@ -266,8 +266,8 @@ async fn a_minted_token_resumes_the_listing_that_minted_it() {
             )
         });
 
-        // Opaque: the token discloses no id the listing reported, and it is long enough to
-        // carry the authenticator over its cursor.
+        // Opaque: the token discloses no id the listing reported, and it is the short handle
+        // this service hands a position back as rather than a position in the clear.
         for id in &first_ids {
             assert!(
                 !token.contains(id.as_str()),
@@ -277,8 +277,11 @@ async fn a_minted_token_resumes_the_listing_that_minted_it() {
             );
         }
         assert!(
-            token.len() >= 2 * service_common::page_tokens::AUTHENTICATOR_BYTES,
-            "case opacity ({}): a token carries an authenticator over its cursor, got \
+            !token.is_empty()
+                && token
+                    .chars()
+                    .all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
+            "case opacity ({}): a token is one word of lowercase hexadecimal, got \
              {token:?}",
             listing.operation()
         );

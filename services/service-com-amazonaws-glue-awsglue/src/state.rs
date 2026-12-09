@@ -1062,6 +1062,46 @@ pub fn new_database_id() -> String {
     mint_hex_id(&MINTED_DATABASE_IDS, CATALOG_ID_WORDS)
 }
 
+/// How many workflow graph node ids this process has minted, a nonce source for
+/// [`new_graph_node_id`] exactly as [`MINTED_DATABASE_IDS`] is for a database's id.
+static MINTED_GRAPH_NODE_IDS: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh `Node$UniqueId`: the opaque id a workflow assigns a node of its graph when that
+/// node enters it ([`WorkflowEntry::graph_node_ids`]).
+///
+/// The same 32 lowercase hexadecimal characters a catalog-assigned id is spelled in
+/// ([`new_database_id`]), because it is the same kind of value: an id this service hands out
+/// for a resource of its own, which a client stores and hands back and reads nothing out of.
+/// Drawn against [`MINTED_GRAPH_NODE_IDS`], so two nodes entering one graph in the same
+/// nanosecond are minted from different input, and stored with the workflow, so every later
+/// read of an unchanged graph reports the same id for a node.
+///
+/// This names a RESOURCE, not a credential: a credential would come from the credential
+/// store, never from here.
+pub fn new_graph_node_id() -> String {
+    mint_hex_id(&MINTED_GRAPH_NODE_IDS, CATALOG_ID_WORDS)
+}
+
+/// How many continuation tokens this process has issued, a nonce source for
+/// [`new_page_token`] exactly as [`MINTED_DATABASE_IDS`] is for a database's id.
+static ISSUED_PAGE_TOKENS: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh `NextToken`: the opaque handle a paginated listing hands a caller back for the
+/// position it reached ([`pagination`]).
+///
+/// The same 32 lowercase hexadecimal characters a catalog-assigned id is spelled in
+/// ([`new_database_id`]), because it is the same kind of value: one short word this service
+/// hands out, which a client passes back verbatim and reads nothing out of. The position it
+/// stands for is kept in the store that issued it, so the handle itself says nothing at all —
+/// not the resource being paged, not the record the page stopped at, and nothing of this
+/// store's own bookkeeping.
+///
+/// This names a POSITION, not a credential: a credential would come from the credential
+/// store, never from here.
+pub fn new_page_token() -> String {
+    mint_hex_id(&ISSUED_PAGE_TOKENS, CATALOG_ID_WORDS)
+}
+
 /// How many 64-bit words a catalog-assigned Data Catalog id carries: two, i.e. 128 bits
 /// rendered as 32 lowercase hexadecimal characters. The width of a database id and of a
 /// form type id alike — both are ids the catalog assigns a resource.
@@ -1535,13 +1575,13 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// ([`MAX_PENDING_CRAWLER_EVENTS`], oldest dropped first) because every crawl that finishes
     /// appends to it, and each entry names the Region whose bus it belongs on.
     pub pending_crawler_events: VecDeque<CrawlerStateChange>,
-    /// The secret this store's paginated listings authenticate their continuation tokens
-    /// under, and the instant it stops honouring them ([`pagination`]).
+    /// The positions this store's paginated listings have handed continuation tokens out for
+    /// ([`pagination`]).
     ///
-    /// Drawn from the system's randomness when the store is created and never reported:
-    /// it is what lets a listing tell a `NextToken` it ISSUED from one a caller
-    /// assembled. `PageTokens`' own `Debug` renders nothing of the key, so this struct's
-    /// `Debug` carries no key material.
+    /// A `NextToken` of this service is an opaque handle and nothing else, so the position
+    /// behind one is kept HERE: that is what lets a listing tell a token it ISSUED from one a
+    /// caller assembled, and what keeps the enumeration out of the value a client holds. It is
+    /// bounded ([`MAX_ISSUED_PAGE_TOKENS`], the oldest position dropped first).
     pub page_tokens: PageTokens,
     /// Whether this store's CLOCK PUMP is running ([`drive_clock`]), so at most one does.
     pub clock_pump_running: bool,

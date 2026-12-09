@@ -227,10 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // The key the tokens of this listing are authenticated under, taken off the store
-        // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
-        // for exactly that).
-        let token_key = store.page_tokens;
+        // The positions this listing's tokens are issued against, taken off the store before
+        // the records this read reports are borrowed from it (a clone of `PageTokens` shares
+        // those positions, which is what it is `Clone` for).
+        let token_key = store.page_tokens.clone();
         let Some(session) = store.session_mut(&region, &input.session_id) else {
             return Err(ListStatementsErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
@@ -275,13 +275,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&crate::state::StatementEntry> = session.statements.iter().collect();
         ordered.sort_by_cached_key(|statement| page_cursor(statement));
 
-        // The token carries the cursor of the last statement of the previous page, so the
+        // The token names the cursor of the last statement of the previous page, so the
         // page resumes at the first statement strictly after it — which stays correct across
         // statements recorded or dropped between two calls. It is opaque and bound to THIS
-        // listing ([`crate::state::pagination`]): the cursor inside it names a position among
-        // the statements of ONE session of ONE Region, so a value this store did not mint for
+        // listing ([`crate::state::pagination`]): the position behind it is a position among
+        // the statements of ONE session of ONE Region, so a value this store did not issue for
         // that listing — a forged token, one another session's or another operation's listing
-        // minted, one from another process — names no position at all and is refused rather
+        // issued, one from another process — names no position at all and is refused rather
         // than resolved against a place that happens to sort somewhere in this listing.
         let token_scope = page_token_scope(Self::NAME, &region, &input.session_id);
         let start = match input.next_token.as_deref() {

@@ -5,11 +5,12 @@
 //!
 //! RULE: `MaxResults` is "the maximum number of tables to return in a single response", and a
 //! listing's continuation token names the position AND the page size the listing was started
-//! with — so a call that just hands the token back is served another page of that same size,
-//! with a `NextToken` while selected tables remain, and only a continuation that names a
-//! `MaxResults` of its own changes the size from there on. The size the client asked for is
-//! therefore the size of every page of the walk, and the walk ends exactly when the selection
-//! does.
+//! with — so a call that just hands the token back is served another page cut to that same
+//! size, with a `NextToken` while the catalog's list has a position after it, and only a
+//! continuation that names a `MaxResults` of its own changes the size from there on. The size
+//! the client asked for is therefore what every page of the walk is cut to, and the walk ends
+//! exactly where that list does — which is why a page an `Expression` narrows carries FEWER
+//! tables than the size asked for, down to none, and is still followed by another page.
 //!
 //! The rows differ along what the rule generalises over: how many tables the database holds,
 //! the page size the listing is started with, whether an `Expression` narrows the selection,
@@ -83,15 +84,16 @@ struct WalkCase {
     started_with: Option<i64>,
     /// The `Expression` that narrows the selection, where the row carries one.
     expression: Option<&'static str>,
-    /// The sizes of the pages the walk must serve, in order.
+    /// The sizes of the pages the walk must serve, in order. A page an `Expression` narrows
+    /// is the tables of its slice that match, so it may be shorter than the size asked for.
     pages: &'static [usize],
     /// The tables the walk must report, in order.
     reported: &'static [&'static str],
 }
 
 /// The rows: a page size that divides the selection and one that does not, the smallest page,
-/// a page as large as the selection, a listing that names no size at all, and a filtered
-/// listing whose pages are cut from the MATCHES.
+/// a page as large as the selection, a listing that names no size at all, and filtered
+/// listings whose pages are the MATCHES of each slice the walk cuts.
 const WALKS: &[WalkCase] = &[
     WalkCase {
         case: "one table per page over five",
@@ -126,14 +128,24 @@ const WALKS: &[WalkCase] = &[
         reported: &["cloudfront_access_logs", "elb_logs", "flow_logs"],
     },
     WalkCase {
-        case: "one match per page of a filtered listing",
+        case: "a filtered listing paged one table at a time",
         stored: 5,
         started_with: Some(1),
         // In this pattern language `*` stands for any run of characters, including none
         // (`GetTablesRequest$Expression`), so this selects the two tables whose names end in
-        // `flow_logs`.
+        // `flow_logs` — the third and the fifth of the catalog's list, so the slices holding
+        // the other three report nothing and the walk still runs to the end of that list.
         expression: Some("*flow_logs"),
-        pages: &[1, 1],
+        pages: &[0, 0, 1, 0, 1],
+        reported: &["flow_logs", "vpc_flow_logs"],
+    },
+    WalkCase {
+        case: "a filtered listing paged two tables at a time",
+        stored: 5,
+        started_with: Some(2),
+        expression: Some("*flow_logs"),
+        // The slices are (cloudfront, elb), (flow, s3) and (vpc): no match, then one each.
+        pages: &[0, 1, 1],
         reported: &["flow_logs", "vpc_flow_logs"],
     },
 ];
@@ -168,10 +180,6 @@ async fn a_continued_listing_keeps_the_page_size_it_was_started_with() {
         reported.extend(first);
         while let Some(cursor) = token.clone() {
             let (next, following) = page(&router, &continued, Some(&cursor)).await;
-            assert!(
-                !next.is_empty(),
-                "case {case}: a page a token continues to must report tables, got none"
-            );
             served.push(next.len());
             reported.extend(next);
             token = following;
@@ -185,8 +193,8 @@ async fn a_continued_listing_keeps_the_page_size_it_was_started_with() {
         assert_eq!(
             served,
             row.pages.to_vec(),
-            "case {case}: every page of the walk is the size the listing was started with, \
-             got {served:?}"
+            "case {case}: every page of the walk is the tables the slice cut to the size the \
+             listing was started with holds, got {served:?}"
         );
         assert_eq!(
             reported,

@@ -374,11 +374,12 @@ fn item_key(
         .collect()
 }
 
-/// The position a segment stopped at, written as the text it travels inside a continuation
-/// token as ([`super::pagination`]): a JSON document naming each key attribute and the value it
-/// holds, under the type code that store's own definition of a scalar attribute spells.
+/// The position a segment stopped at, written as the text the store keeps it as behind a
+/// continuation token ([`super::pagination`]): a JSON document naming each key attribute and
+/// the value it holds, under the type code that store's own definition of a scalar attribute
+/// spells.
 ///
-/// The text is sealed inside the token, so it is read by the store that minted it and by
+/// The text stays in the store that issued the token, so it is read by that store and by
 /// nobody else.
 fn write_item_key(key: &::std::collections::HashMap<String, AttributeValue>) -> String {
     let members: ::serde_json::Map<String, ::serde_json::Value> = key
@@ -407,8 +408,8 @@ fn key_value(value: &AttributeValue) -> Option<(&'static str, String)> {
 }
 
 /// The position `written` names, or `None` when it names none — which a position this store did
-/// not write cannot be, because the token it travelled in is sealed, and which a key attribute
-/// of a type this reading does not name would be.
+/// not write cannot be, because the token it was issued under names only what this store kept,
+/// and which a key attribute of a type this reading does not name would be.
 fn read_item_key(
     written: &str,
 ) -> Option<::std::collections::HashMap<String, AttributeValue>> {

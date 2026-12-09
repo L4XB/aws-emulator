@@ -1,0 +1,43 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: apigateway__kinesis.kinesis-integration-with-caller-credentials-rejected-while-role-integration-puts apigateway__kinesis.put-record-method-with-role-not-trusting-apigateway-rejected-while-trusted-role-puts
+Issue-Key: apigateway__kinesis.kinesis-integration-with-caller-credentials-rejected-while-role-integration-puts|run#29|AssertionError|raise AssertionError(f"PutIntegration accepted caller credentials for Kinesis: {result!r}")
+Issue-Key: apigateway__kinesis.put-record-method-with-role-not-trusting-apigateway-rejected-while-trusted-role-puts|run#27|AssertionError|assert got == (500, "DEFAULT_5XX", "Internal server error"), (
+Issue-Commit: 409a6459bb427c691378b3bfaeef9006498b30da
+
+# apigateway + kinesis: 2 net-new causes — PutIntegration accepts caller-passthrough credentials for a Kinesis AWS integration, and a method whose integration role does not trust API Gateway answers the API_CONFIGURATION_ERROR gateway response instead of DEFAULT_5XX
+
+> _Note: this issue was identified against the code base at commit `409a6459bb427c691378b3bfaeef9006498b30da`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+PutIntegration
+
+## Description
+Two net-new root causes on the API Gateway -> Kinesis proxy surface. Neither failing check is marked ALREADY FILED or OWNED in the replay report, and no open issue carries their replay keys.
+
+Cause 1 of 2: PutIntegration accepts the caller-credentials passthrough value for an AWS integration that targets Kinesis.
+AWS: an AWS-type integration may ask API Gateway to call the backend with the credentials of the method's caller by setting credentials to the documented passthrough value 'arn:aws:iam::*:user/*'. That passthrough is only supported for a subset of backends, so when the integration's uri names Kinesis (arn:aws:apigateway:<region>:kinesis:action/PutRecord) the call is refused with HTTP 400, error code 'BadRequestException' and the message "Caller provided credentials are only supported for Lambda, SNS, SQS, DynamoDB, and S3." — that message is fixed text with no variable parts. The refusal leaves the integration untouched, so GetIntegration still reports the role ARN that was configured before, and a redeployment of the stage still writes to the stream through that role. Smithy (apigateway): PutIntegration models BadRequestException at httpError 400 and carries the integration's 'credentials' member; the per-backend support list is recorded/documented behavior, not modeled.
+Emulator: the call is ACCEPTED. PutIntegration answers HTTP 201 and echoes the integration with credentials 'arn:aws:iam::*:user/*' alongside type 'AWS' and the Kinesis action uri, i.e. no backend check is performed on the passthrough credentials at all.
+Why: a client that misconfigures caller-passthrough credentials against a Kinesis backend gets a 201 from the emulator and a 400 from AWS, so an IaC template or console workflow validated against the emulator fails at deploy time in a real account; worse, the emulator then serves a method whose authorization model (caller identity rather than a fixed integration role) does not exist in AWS.
+Fix: the PutIntegration (and PutIntegration's update twin) validation step in the apigateway handler — when type is AWS/AWS_PROXY and credentials is the caller-passthrough value, the integration's target service must be checked against the supported set and refused with the modeled BadRequestException before the integration is stored.
+Traces: apigateway__kinesis.kinesis-integration-with-caller-credentials-rejected-while-role-integration-puts.
+
+Cause 2 of 2: a method whose integration credentials name a role that does not trust apigateway.amazonaws.com is answered through the API_CONFIGURATION_ERROR gateway response instead of DEFAULT_5XX.
+AWS: when API Gateway cannot assume the role given as integration credentials (its trust policy names another service principal, here lambda.amazonaws.com), the request fails at integration time and is rendered through the DEFAULT_5XX gateway response: HTTP 500, and in the rendered body $context.error.responseType is "DEFAULT_5XX" and $context.error.messageString is "Internal server error". Fixed text: the status 500 and the message "Internal server error"; the responseType is the gateway response type API Gateway selected. A twin method on the same API whose role does trust apigateway.amazonaws.com keeps answering 200 with the Kinesis PutRecord result, and nothing is written to the stream for the refused call. Recorded behavior only (gateway-response selection is not in the apigateway Smithy model).
+Emulator: the request is answered 500 and does render the customized DEFAULT_5XX template, but fills responseType with "API_CONFIGURATION_ERROR" — body '{"responseType": "API_CONFIGURATION_ERROR", "message": "Internal server error"}' where AWS gives '{"responseType": "DEFAULT_5XX", "message": "Internal server error"}'.
+Why: $context.error.responseType is how a customized gateway response identifies which response class fired; clients and dashboards that branch on it (or that customize API_CONFIGURATION_ERROR separately from DEFAULT_5XX, which the emulator would then route elsewhere) classify an un-assumable integration role incorrectly.
+Fix: the gateway-response selection in the apigateway request/integration execution path — an integration-credentials assume-role failure must map to the DEFAULT_5XX response type that is used to render the body, and the $context.error.responseType value must be the type actually selected.
+Traces: apigateway__kinesis.put-record-method-with-role-not-trusting-apigateway-rejected-while-trusted-role-puts.
+
+## Evidence
+Cause 1: AssertionError: PutIntegration accepted caller credentials for Kinesis: {'ResponseMetadata': {'HTTPStatusCode': 201, ...}, 'type': 'AWS', 'httpMethod': 'POST', 'uri': 'arn:aws:apigateway:<region>:kinesis:action/PutRecord', 'connectionType': 'INTERNET', 'credentials': 'arn:aws:iam::*:user/*', 'requestTemplates': {...}, 'passthroughBehavior': 'NEVER', 'timeoutInMillis': 29000, ...} (check line 150). Expected a ClientError ('BadRequestException', 'Caller provided credentials are only supported for Lambda, SNS, SQS, DynamoDB, and S3.'). The positive control — the same PutIntegration with the role ARN — was accepted and the deployed method did put the record, so only the passthrough-credentials arm diverges.
+
+Cause 2: AssertionError: POST /untrusted answered (500, 'API_CONFIGURATION_ERROR', 'Internal server error'); full body '{"responseType": "API_CONFIGURATION_ERROR", "message": "Internal server error"}' (check line 132). Expected (500, 'DEFAULT_5XX', 'Internal server error'). The gateway response customized on the API was DEFAULT_5XX with template '{"responseType": "$context.error.responseType", "message": $context.error.messageString}'; the /trusted twin answered 200 with a SequenceNumber both before and after.
+
+## Steps to Reproduce
+Common setup: CreateStream(ShardCount=1), wait ACTIVE; create an IAM role whose AssumeRolePolicyDocument trusts apigateway.amazonaws.com and attach an inline policy allowing kinesis:PutRecord on the stream ARN; CreateRestApi (REGIONAL), create a resource and PutMethod(POST, authorizationType=AWS_IAM).
+
+Cause 1: PutIntegration(type='AWS', integrationHttpMethod='POST', uri='arn:aws:apigateway:<region>:kinesis:action/PutRecord', credentials=<role ARN>, passthroughBehavior='NEVER', requestTemplates={...}) — accepted (control). Then repeat the identical PutIntegration with credentials='arn:aws:iam::*:user/*': the emulator answers 201 and stores it; AWS refuses with BadRequestException "Caller provided credentials are only supported for Lambda, SNS, SQS, DynamoDB, and S3." and GetIntegration still reports the role ARN.
+
+Cause 2: on one API create two resources, /trusted and /untrusted, each with a POST method and an AWS integration POSTing kinesis:action/PutRecord, whose credentials are respectively a role trusting apigateway.amazonaws.com and a role trusting lambda.amazonaws.com (both with kinesis:PutRecord). PutGatewayResponse(responseType='DEFAULT_5XX', responseTemplates={'application/json': '{"responseType": "$context.error.responseType", "message": $context.error.messageString}'}), CreateDeployment, then SigV4-POST to /untrusted: the body's responseType must be DEFAULT_5XX, not API_CONFIGURATION_ERROR. /trusted must still answer 200 with a SequenceNumber afterwards.

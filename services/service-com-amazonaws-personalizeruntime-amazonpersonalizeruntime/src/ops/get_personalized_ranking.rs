@@ -250,7 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    read theirs: `userId` is `@required` here, so the boundary has already
         //    refused a request that leaves it out, but its modelled length starts at 0,
         //    so an empty string still arrives and names no user. This operation models
-        //    no item input, so the item member is never supplied.
+        //    no item input, so the item member is never supplied. This is the ONE reading
+        //    of the member: everything below that consumes it — the interaction rows a
+        //    filter clause reads (step 3) and the score's seed (step 4) — is handed this
+        //    value rather than reading the raw member again.
         let user_id = registry::present(Some(input.user_id.as_str())).unwrap_or_default();
         if let Some(member) = RecipeType::PersonalizedRanking
             .required_input()
@@ -303,7 +306,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             campaign.fitted_at,
         );
         let catalog = ingested.items(&campaign.items);
-        let recorded = ingested.interactions_of(&input.user_id);
+        //    A clause over the Interactions dataset reads the rows of the user this
+        //    request personalizes FOR: the `userId` step 1 read.
+        let recorded = ingested.interactions_of(user_id);
         let metadata_columns = registry::metadata_columns_in_catalog(
             requested_metadata,
             campaign.metadata_enabled,
@@ -341,11 +346,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    its own list settles a tie by the entry's own id. An entry the request named
         //    nowhere takes the position after the last one it did, and is left out of the
         //    reported ranking in step 5.
-        let seed = scoring::Seed::with_context(
-            &campaign.arn,
-            &input.user_id,
-            input.context.as_ref(),
-        );
+        //
+        //    The seed's personalization part is the `userId` step 1 read.
+        let seed = scoring::Seed::with_context(&campaign.arn, user_id, input.context.as_ref());
         let listed = listed_positions(&input.input_list);
         let unlisted_position = input.input_list.len();
         let ranked = scoring::ranked_by(

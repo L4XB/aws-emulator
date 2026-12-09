@@ -4,7 +4,7 @@
 //! Pages over the stored cluster snapshots in `snapshotArn` order, narrowed to the
 //! source cluster `clusterArn` names and to the type `snapshotType` names when the
 //! request carries either; `maxResults` is the page size and `nextToken` an opaque
-//! cursor, absent on the last page.
+//! cursor, absent once no further snapshot the request's filters select is left.
 //!
 //! This operation models no not-found error, so a filter naming a cluster this store
 //! does not hold selects no snapshot: that is an empty page, never a refusal.
@@ -206,15 +206,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // meets. It is done before the entry is decided, because a snapshot a filter
             // excludes, or one the page has no room for, is looked at just the same.
             record.settle_reported();
-            if snapshots.len() == page_size {
-                // The next page resumes at this key and re-applies the filters, so a
-                // record a filter skips is neither lost nor listed twice.
-                next_token = Some(state::encode_page_token(
-                    state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
-                    snapshot_arn,
-                ));
-                break;
-            }
+            // The filters decide whether this record is data this request is answered
+            // with AT ALL, so they are applied first and the walk carries on past a
+            // record they exclude. Only then can the page be asked whether it is full:
+            // a cursor names a record this request would really report, so a response
+            // carries one only while matching data is left — the output member's own
+            // rule, and the order the sibling listings of this service walk in too.
             if input
                 .cluster_arn
                 .as_deref()
@@ -227,6 +224,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .is_some_and(|wanted| wanted != record.snapshot_type)
             {
                 continue;
+            }
+            if snapshots.len() == page_size {
+                // The next page resumes AT this key, inclusively, and re-applies the
+                // filters, so the record this cursor names is neither lost nor listed
+                // twice.
+                next_token = Some(state::encode_page_token(
+                    state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+                    snapshot_arn,
+                ));
+                break;
             }
             snapshots.push(record.as_snapshot_in_list());
         }

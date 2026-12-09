@@ -351,11 +351,14 @@ async fn list_cluster_snapshots_narrows_to_the_cluster_and_type_the_request_name
 
 #[tokio::test]
 async fn list_cluster_snapshots_pages_a_filtered_selection_exactly_once() {
-    // A filter and paging together: the page-size check is reached before the
-    // filters, so a page of a filtered walk can be shorter than `maxResults` and a
-    // page can even be empty while the previous one carried a cursor. Whatever the
-    // page shapes, the walk must report the filtered subset exactly once and nothing
-    // outside it.
+    // A filter and paging together. The filters decide whether a record is data this
+    // request is answered with at all, and only then is the page asked whether it is
+    // full, so every page a cursor fetches carries items and the walk reports the
+    // filtered subset exactly once and nothing outside it.
+    //
+    // Source: `smithy_query(query="doc", shape="ListClusterSnapshotsOutput",
+    // member="nextToken")` — "If there is no more data in the responce, the `nextToken`
+    // will not be returned."
     let router = emulator();
     let wanted = create_cluster(&router, "echo").await;
     let other = create_cluster(&router, "foxtrot").await;
@@ -390,7 +393,17 @@ async fn list_cluster_snapshots_pages_a_filtered_selection_exactly_once() {
         seen.extend(reported.iter().cloned());
         pages += 1;
         match page.get("nextToken").and_then(Value::as_str) {
-            Some(next) => token = Some(next.to_string()),
+            Some(next) => {
+                assert_eq!(
+                    reported.len(),
+                    MAX_RESULTS_RANGE.0 as usize,
+                    "case {case:?}: a page carrying a cursor must be a full page of {}, got {} \
+                     in {page}",
+                    MAX_RESULTS_RANGE.0,
+                    reported.len()
+                );
+                token = Some(next.to_string());
+            }
             None => break,
         }
         assert!(

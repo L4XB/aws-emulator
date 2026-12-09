@@ -6,11 +6,11 @@
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
 //! projected to; which reads leave it out is each reader's own rule. On `TransactGetItems` the
-//! member is on EVERY slot and holds the map with nothing in it wherever the read came to no pair,
-//! so a key that held no item and an item whose projection named no location of it are the same
-//! empty map and emptiness alone reports the read that retrieved nothing. The PartiQL read
-//! transaction instead carries the member, holding the map with nothing in it, only wherever its
-//! statement MATCHED a row.
+//! member is left out wherever the read came to no pair, so a key that held no item and an item
+//! whose projection named no location of it are alike the `ItemResponse` with nothing in it, and
+//! that absence alone reports the read that retrieved nothing. The PartiQL read transaction
+//! instead carries the member, holding the map with nothing in it, wherever its statement MATCHED
+//! a row.
 //!
 //! The rows differ along what the rule generalises over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -83,9 +83,9 @@ impl Row {
 }
 
 /// The whole `ItemResponse` every row's read earns from `TransactGetItems`: the read came to no
-/// pair, so the member is there holding the map with nothing in it, whatever the key held.
+/// pair, so there is no member at all, whatever the key held.
 fn in_get_envelope() -> Value {
-    json!({"Item": {}})
+    json!({})
 }
 
 /// The rows, over every reason a read of this envelope comes to no pair.
@@ -201,12 +201,12 @@ async fn a_read_that_came_to_no_pair_reports_the_empty_item_response() {
             row.case,
             in_get_envelope()
         );
-        // Emptiness is this reader's whole report that the get retrieved nothing, so a read that
-        // came to no pair still carries the member — whether or not the key held an item.
+        // Absence is this reader's whole report that the get retrieved nothing, so a read that
+        // came to no pair carries no member — whether or not the key held an item.
         assert_eq!(
             responses[0].get("Item"),
-            Some(&json!({})),
-            "case {:?}: a read that came to no pair carries the empty Item map, got {responses}",
+            None,
+            "case {:?}: a read that came to no pair carries no Item member, got {responses}",
             row.case
         );
     }

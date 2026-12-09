@@ -5,11 +5,11 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and each reader of that envelope states for itself when there is no member
-//! at all. `TransactGetItems` carries it on EVERY slot, so a slot whose key held no item and a
-//! slot whose projection named no location of the item it FOUND alike carry the member holding the
-//! map with nothing in it. The PartiQL read transaction instead carries the member only where its
-//! statement MATCHED a row, so a key that holds nothing is the object with no member there, and
-//! one transaction answers both slot shapes at once with each reader read on its own rule.
+//! at all. `TransactGetItems` carries it only where the get came to a PAIR, so a slot whose key
+//! held no item and a slot whose projection named no location of the item it FOUND alike are the
+//! object with no member there. The PartiQL read transaction instead carries the member wherever
+//! its statement MATCHED a row, even for a row it selected no pair of, and one transaction answers
+//! both slot shapes at once with each reader read on its own rule.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -88,8 +88,9 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
     // The slot each reader reports for an item that was FOUND and projected to no pair, and for a
-    // key that holds no item: `TransactGetItems` carries the member holding the map with nothing
-    // in it for both, while the PartiQL read transaction carries it only for the row it matched.
+    // key that holds no item: `TransactGetItems` is the object with no member for both, while the
+    // PartiQL read transaction carries the member, holding the map with nothing in it, for the row
+    // it matched.
     let empty_map = json!({"Item": {}});
     let no_member = json!({});
     // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
@@ -103,7 +104,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), empty_map.clone(), empty_map.clone()]),
+            json!([pairs.clone(), no_member.clone(), no_member.clone()]),
             json!([pairs.clone(), empty_map.clone(), no_member.clone()]),
         ),
         (
@@ -113,7 +114,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([empty_map.clone(), empty_map.clone(), pairs.clone()]),
+            json!([no_member.clone(), no_member.clone(), pairs.clone()]),
             json!([no_member.clone(), empty_map.clone(), pairs.clone()]),
         ),
         (
@@ -123,7 +124,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([empty_map.clone(), empty_map.clone(), empty_map.clone()]),
+            json!([no_member.clone(), no_member.clone(), no_member.clone()]),
             json!([no_member.clone(), empty_map, no_member]),
         ),
         (

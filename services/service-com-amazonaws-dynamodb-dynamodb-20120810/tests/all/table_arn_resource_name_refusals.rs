@@ -16,6 +16,10 @@
 //!   clause, which carries the template and the three resource-name sub-clauses in one
 //!   sentence: the value took an ARN's shape and the shape is what it failed as, so what the
 //!   caller is told is the whole form the value should have taken;
+//! * except for the one way a value IS a table ARN down to its resource name and breaks a
+//!   single rule of that name's form — a resource name of the right characters that is merely
+//!   LONGER than the ceiling — which is refused for that one violation, stated over the table
+//!   name inside the ARN;
 //! * the bare-name clauses (`Member must have length ...`, `Member must satisfy regular
 //!   expression pattern: ...`) state a violation only for a value sent as a bare name:
 //!   telling a caller that a well-formed ARN failed a table-name character pattern names
@@ -63,6 +67,16 @@ fn arn_format_message(value: &str) -> String {
          Resource name must have length less than or equal to {MAX_NAME_LENGTH}, Resource name \
          must have length greater than or equal to {MIN_NAME_LENGTH}, Resource name must \
          satisfy regular expression pattern: {NAME_PATTERN}"
+    )
+}
+
+/// The whole message a well-formed table ARN whose table segment is merely too LONG earns: the
+/// one clause for the one rule that value breaks, over the member it came in and the value as the
+/// request spelled it.
+fn arn_table_name_length_message(value: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at 'tableName' failed to satisfy \
+         constraint: Table name of ARN must have length less than or equal to {MAX_NAME_LENGTH}"
     )
 }
 
@@ -120,12 +134,11 @@ async fn an_arn_whose_resource_name_is_not_a_table_s_is_refused_by_the_arn_forma
 
     // The rows differ in HOW the ARN's resource name fails the table-name form: a
     // sub-resource path (a stream's, an index's, and one deeper still) breaks the pattern on
-    // its separator, a name below the documented minimum and one past the documented maximum
-    // break a length bound, a character the pattern excludes breaks the pattern, and NO
-    // resource name at all breaks the minimum and the pattern both. Every one of them is a
-    // value no ARN OF A TABLE can be read from, so every one states the one ARN-format
-    // clause, which carries the whole form such a value should have taken.
-    let longest_name = "z".repeat(MAX_NAME_LENGTH + 1);
+    // its separator, a name below the documented minimum breaks a length bound, a character the
+    // pattern excludes breaks the pattern, and NO resource name at all breaks the minimum and
+    // the pattern both. Every one of them is a value no ARN OF A TABLE can be read from, so
+    // every one states the one ARN-format clause, which carries the whole form such a value
+    // should have taken.
     let values: Vec<(&str, String)> = vec![
         (
             "a stream sub-resource path",
@@ -144,12 +157,15 @@ async fn an_arn_whose_resource_name_is_not_a_table_s_is_refused_by_the_arn_forma
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/ab"),
         ),
         (
-            "a resource name one character past the maximum length",
-            format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{longest_name}"),
-        ),
-        (
             "a resource name holding a character the pattern excludes",
             format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/bad name!"),
+        ),
+        (
+            "a resource name past the maximum length AND outside the pattern",
+            format!(
+                "arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{} oops!",
+                "z".repeat(MAX_NAME_LENGTH)
+            ),
         ),
         (
             "no resource name at all",
@@ -174,6 +190,80 @@ async fn an_arn_whose_resource_name_is_not_a_table_s_is_refused_by_the_arn_forma
             );
         }
     }
+}
+
+#[tokio::test]
+async fn an_arn_whose_table_segment_is_merely_too_long_states_that_one_clause() {
+    let router = emulator();
+    table(&router).await;
+
+    // The rows differ in HOW FAR the table name inside a well-formed table ARN is past the
+    // ceiling: one character past it, far past it, and far enough that the whole value sits on
+    // the longest the member itself admits (`TableArn`, `@length` 1..=1024) — the ladder's upper
+    // step, where the modelled bound is satisfied and only the name inside the ARN is not. Each
+    // name is of the characters the form admits and longer than its floor, so the ceiling is the
+    // ONLY rule the value breaks, and that one clause is the whole constraint sentence.
+    let prefix = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/");
+    // The member's own modelled ceiling, stated once for this test target.
+    let member_ceiling = crate::delete_table_arn_segment_ladder::MEMBER_CEILING;
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "one character past the ceiling",
+            "z".repeat(MAX_NAME_LENGTH + 1),
+        ),
+        ("far past the ceiling", "z".repeat(MAX_NAME_LENGTH * 2)),
+        (
+            "a name whose ARN fills the member's own ceiling",
+            "t".repeat(member_ceiling - prefix.chars().count()),
+        ),
+    ];
+
+    for (case, name) in &rows {
+        let value = format!("{prefix}{name}");
+        let expected = arn_table_name_length_message(&value);
+        for (operation, request) in requests(&value) {
+            let (code, stated) = refusal(&router, case, operation, request).await;
+            assert_eq!(
+                (code.as_str(), stated.as_str()),
+                ("ValidationException", expected.as_str()),
+                "case {case:?} ({operation}): expected the one clause the value breaks, got \
+                 {code} with {stated:?}"
+            );
+            // Only the clause the value broke: a well-formed ARN is told nothing about the
+            // floor or the character set it satisfies.
+            assert!(
+                !stated.contains("Valid ARN format is")
+                    && !stated.contains("greater than or equal to")
+                    && !stated.contains("regular expression pattern"),
+                "case {case:?} ({operation}): a satisfied rule is never stated, got {stated:?}"
+            );
+        }
+    }
+
+    // And a value PAST the member's own ceiling is still refused for the member's modelled
+    // bound, which keeps its precedence over the form of the name inside the ARN.
+    let past_the_member = format!("{prefix}{}", "t".repeat(member_ceiling + 1));
+    let (code, stated) = refusal(
+        &router,
+        "an ARN past the member's own ceiling",
+        "DescribeTable",
+        json!({"TableName": &past_the_member}),
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), stated.as_str()),
+        (
+            "ValidationException",
+            format!(
+                "1 validation error detected: Value '{past_the_member}' at 'tableName' failed to \
+                 satisfy constraint: Member must have length less than or equal to \
+                 {member_ceiling}"
+            )
+            .as_str()
+        ),
+        "case an ARN past the member's own ceiling: expected the member's modelled bound, got \
+         {code} with {stated:?}"
+    );
 }
 
 #[tokio::test]

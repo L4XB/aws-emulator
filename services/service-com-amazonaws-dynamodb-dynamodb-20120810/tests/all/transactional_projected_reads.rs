@@ -96,8 +96,8 @@ fn get(key: Value, expression: Option<&str>, names: &Value) -> Value {
 }
 
 /// What the element at `at` reported of the item it addressed: its `Item`, which that reader
-/// carries on every slot and which holds the map with nothing in it wherever the get came to no
-/// pair — the shape `transactional_item_response_presence` pins.
+/// carries only wherever the get came to a pair, so a slot with no member reads as the map with
+/// nothing in it here — the shape `transactional_item_response_presence` pins.
 fn reported(response: &Value, at: usize) -> Value {
     response["Responses"][at]
         .get("Item")

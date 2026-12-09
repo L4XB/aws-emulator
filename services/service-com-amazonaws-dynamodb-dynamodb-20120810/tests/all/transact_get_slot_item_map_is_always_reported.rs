@@ -3,13 +3,16 @@
 //! What a `TransactGetItems` slot hands a client that indexes `Responses` and then touches
 //! `Item`, driven end to end over the wire.
 //!
-//! RULE under test: every `ItemResponse` of a served `TransactGetItems` carries its one optional
+//! RULE under test: an `ItemResponse` of a served `TransactGetItems` carries its one optional
 //! `Item` member (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing
-//! else), holding the name-value pairs that slot's get RETRIEVED — the map with nothing in it
-//! wherever it retrieved none, a key that holds no item and a projection that named no location of
-//! the item it found alike. EMPTINESS, never the member's absence, is how a transactional read
-//! reports a get that came to nothing, so a client can size `Item` on every slot without a null
-//! guard.
+//! else) exactly where that slot's get RETRIEVED at least one name-value pair, and is the object
+//! with no member at all wherever it retrieved none — a key that holds no item and a projection
+//! that named no location of the item it found alike ("If a requested item could not be retrieved,
+//! the corresponding ItemResponse object is Null, or if the requested item has no projected
+//! attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`). The member's ABSENCE, never an empty map, is how a transactional
+//! read reports a get that came to nothing, so a client pairing `Responses` with its
+//! `TransactItems` reads that member as the signal it is.
 //!
 //! The rows span what the rule generalises over: what the addressed key holds (an item, an item
 //! written and then deleted, a key never written), the key SCHEMA it is addressed by (a partition
@@ -186,13 +189,23 @@ async fn transacted(router: &MultiServiceRouter, elements: Vec<Value>) -> Value 
         .clone()
 }
 
-/// Assert the slot at `at` is the `ItemResponse` carrying its `Item` member and nothing else, and
-/// that the member holds `expected`.
+/// Assert the slot at `at` is the `ItemResponse` its own get's pairs call for: the `Item` member
+/// holding `expected` wherever the get came to a pair, and the object with NO member at all
+/// wherever `expected` holds none.
 fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Value) {
     let slot = &responses[at];
     let members = slot
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: slot {at} must be an ItemResponse, got {slot}"));
+    let retrieved = expected.as_object().is_some_and(|pairs| !pairs.is_empty());
+    if !retrieved {
+        assert!(
+            members.is_empty(),
+            "case {case:?}: slot {at} retrieved no pair, so its ItemResponse carries no member, \
+             got {slot}"
+        );
+        return;
+    }
     assert_eq!(
         members.keys().collect::<Vec<_>>(),
         vec!["Item"],
@@ -221,7 +234,7 @@ async fn every_slot_reports_the_item_map_its_own_get_retrieved() {
 }
 
 #[tokio::test]
-async fn the_member_is_there_in_every_position_and_count() {
+async fn every_position_and_count_reports_its_own_slot() {
     let router = seeded().await;
 
     // A slot that retrieved nothing beside one that did, in every position of a two- and a
@@ -291,7 +304,7 @@ async fn the_reported_maps_leave_every_addressed_key_as_it_was() {
     for row in rows() {
         transacted(&router, vec![element(&row)]).await;
     }
-    // Reporting the empty map neither narrows the item a projection was applied to nor mints one
+    // Reporting the empty slot neither narrows the item a projection was applied to nor mints one
     // at a key that holds none.
     let whole = ok(
         &router,

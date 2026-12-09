@@ -3,10 +3,10 @@
 //! @op TransactGetItems
 //! IMPLEMENTED: reports one `ItemResponse` per `TransactItems` entry, in request order,
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` as its
-//! `Item` member — a member every slot carries, holding the map with nothing in it wherever the
-//! get retrieved no pair, so a key that held no item and an item the projection named no location
-//! of are the same empty map and a client indexing `Responses` never meets an absent member
-//! ([`crate::state::transact_get_item_response_item`], over the map every
+//! `Item` member — a member a slot carries only where the get retrieved at least one pair, so a
+//! key that held no item and an item the projection named no location of are alike the slot with
+//! no member at all, which is what a client indexing `Responses` reads a get that retrieved
+//! nothing by ([`crate::state::transact_get_item_response_item`], over the map every
 //! read of this service reports an addressed item as, [`crate::state::reported_item`]).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
@@ -371,12 +371,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "ProjectionExpression - One or more attributes of the specified item to
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
-                // element asked for of the item it found, which is its `Item` member — there
-                // on EVERY slot, holding the map with nothing in it wherever the get came to
-                // no pair, for either reason the envelope names ("If a requested item could
+                // element asked for of the item it found, which is its `Item` member — carried
+                // only where the get came to at least one pair, and LEFT OUT wherever it came
+                // to none, for either reason the envelope names ("If a requested item could
                 // not be retrieved, the corresponding ItemResponse object is Null, or if the
                 // requested item has no projected attributes, the corresponding ItemResponse
-                // object is an empty Map", `TransactGetItems$Responses`), which is the rule
+                // object is an empty Map", `TransactGetItems$Responses`: the empty object is
+                // the `ItemResponse` itself), which is the rule
                 // [`crate::state::transact_get_item_response_item`] states for every slot
                 // this reader answers.
                 item: crate::state::transact_get_item_response_item(crate::state::reported_item(

@@ -10,12 +10,14 @@
 //! spelled as an ARN that the service cannot read as a table's ARN BY FORM — any field
 //! missing or empty, a field count that is not an ARN's, or a resource name outside the
 //! form a table name must take, which a resource PATH such as `<table>/stream/<label>` or
-//! `<table>/index/<name>` is as much as a name of the wrong length or spelling is — is
+//! `<table>/index/<name>` is as much as a name of the wrong spelling or below the floor is — is
 //! refused with HTTP 400 `ValidationException` stating ONE fixed constraint sentence: the
 //! ARN template followed by all three rules a resource name must satisfy. The ARN form is a
 //! single composite constraint, which is why its sentence enumerates its parts rather than
 //! naming the one the value broke, so every value refused by it reads the same clause; only
 //! the member path (the member being validated) and the echoed value come from the request.
+//! A value that IS a table ARN down to its resource name and breaks only that name's length
+//! CEILING is the one exception, refused for that single violation.
 //!
 //! `tests/all/table_arn_resource_name_refusals.rs` asserts that clause for the
 //! request-level `tableName`; what this suite adds is the half of the rule that is about
@@ -84,12 +86,10 @@ async fn active_table(router: &MultiServiceRouter, name: &str) {
 }
 
 /// (case, the value sent). Every row is spelled as an ARN and none of them is a table's:
-/// the first three carry a sub-resource path of a different kind and depth, the next four
-/// break one of the resource name's three rules (its two bounds, the pattern, and an absent
-/// name, which breaks the minimum and the pattern at once), and the last three are not
-/// readable as an ARN at all.
+/// the first three carry a sub-resource path of a different kind and depth, the next three
+/// break the resource name's floor or pattern (and an absent name, which breaks the minimum and
+/// the pattern at once), and the last three are not readable as an ARN at all.
 fn rows() -> Vec<(&'static str, String)> {
-    let past_the_maximum = "z".repeat(MAX_NAME_LENGTH + 1);
     let shortest_refused = "z".repeat(MIN_NAME_LENGTH - 1);
     vec![
         (
@@ -107,10 +107,6 @@ fn rows() -> Vec<(&'static str, String)> {
         (
             "a resource name one character below the minimum length",
             table_arn(&shortest_refused),
-        ),
-        (
-            "a resource name one character past the maximum length",
-            table_arn(&past_the_maximum),
         ),
         (
             "a resource name holding a character the pattern excludes",
@@ -150,6 +146,47 @@ async fn a_transactional_element_states_the_same_clause_at_its_own_member_path()
             &router,
             "TransactGetItems",
             json!({"TransactItems": [good.clone(), offending]}),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered).as_str(),
+                message(&answered).as_str()
+            ),
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {status} with {answered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_transactional_element_states_the_length_clause_at_its_own_member_path_too() {
+    let router = emulator();
+    active_table(&router, TABLE).await;
+
+    // The exception to the composite clause, at the member path of the element that carried it:
+    // a table ARN whose resource name is of the characters the form admits and past its floor,
+    // and breaks only the ceiling, is refused for that one rule. The rows differ in how far past
+    // the ceiling the name sits.
+    for (case, name) in [
+        (
+            "one character past the ceiling",
+            "z".repeat(MAX_NAME_LENGTH + 1),
+        ),
+        ("far past the ceiling", "z".repeat(MAX_NAME_LENGTH * 3)),
+    ] {
+        let value = table_arn(&name);
+        let expected = format!(
+            "1 validation error detected: Value '{value}' at \
+             'transactItems.1.member.get.tableName' failed to satisfy constraint: Table name of \
+             ARN must have length less than or equal to {MAX_NAME_LENGTH}"
+        );
+        let (status, answered) = call(
+            &router,
+            "TransactGetItems",
+            json!({"TransactItems": [{"Get": {"TableName": value,
+                                              "Key": {PARTITION_KEY: {"S": "one"}}}}]}),
         )
         .await;
         assert_eq!(

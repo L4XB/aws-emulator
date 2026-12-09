@@ -40,6 +40,20 @@ pub fn arn_form_requirement() -> String {
     )
 }
 
+/// The requirement phrase for a well-formed table ARN whose resource portion IS a bare table
+/// name but is LONGER than the form's ceiling: the one rule such a value breaks, worded over
+/// the table name INSIDE the ARN rather than over a member that carried a name.
+///
+/// A value spelled as an ARN that the service can read as a table's ARN in every respect but
+/// the length of the name it carries has one thing wrong with it, and a refusal states the
+/// clause for the rule the value actually broke: the template and the whole form a resource
+/// name must take ([`arn_form_requirement`]) is what a value whose resource portion is no
+/// table name AT ALL is told, because such a caller has the shape of the value to correct,
+/// while this caller has only to shorten the name.
+fn arn_table_name_max_length_requirement(max: usize) -> String {
+    format!("Table name of ARN must have length less than or equal to {max}")
+}
+
 /// The form a table name must take: 3..=255 characters of
 /// `[a-zA-Z0-9_.-]` (the `CreateTable$TableName` doc's own length and pattern —
 /// the data-plane members target `TableArn`, which widens the modelled bound to
@@ -196,16 +210,30 @@ fn resolve_table_name_framed(
                 return Err(form.resource_type_refusal(member, table_name));
             }
             // The resource NAME of a table's ARN is the table name, so it is held to
-            // the table name's own form — and a well-formed table ARN whose name breaks
-            // it is refused by the ARN FORM, because the value is then no ARN of a table
-            // at all: a resource name that is a PATH (`<table>/index/<i>`,
-            // `<table>/stream/<label>`) addresses something deeper than the table and
-            // breaks the form on the separator, as does an ARN with no resource name at
-            // all, so what the caller has to correct is the whole shape the value should
-            // have taken ([`arn_form_requirement`] states the template and the three rules
-            // of that form at once).
-            if table_name_violation(path).is_some() {
-                return Err(malformed_arn());
+            // the table name's own form — and HOW it breaks that form decides which
+            // clause the refusal states, because a clause states the rule the value
+            // actually broke:
+            //
+            //   * a resource name that is no bare table name at all — a PATH
+            //     (`<table>/index/<i>`, `<table>/stream/<label>`) addressing something
+            //     deeper than the table, a name the form's expression excludes, a name
+            //     below its floor, or no resource name whatever — leaves the caller the
+            //     whole SHAPE of the value to correct, so what it is told is the whole
+            //     form the value should have taken ([`arn_form_requirement`] states the
+            //     template and the three rules of that form at once);
+            //   * a resource name that IS a bare table name and only exceeds the form's
+            //     ceiling breaks that one rule, so that one clause is stated over the
+            //     name inside the ARN ([`arn_table_name_max_length_requirement`]).
+            match table_name_rules(path).as_slice() {
+                [] => {}
+                [TableNameRule::TooLong(max)] => {
+                    return Err(invalid_member(
+                        member,
+                        Some(&echoed_table_name(table_name)),
+                        &arn_table_name_max_length_requirement(*max),
+                    ))
+                }
+                _ => return Err(malformed_arn()),
             }
             path
         }
@@ -342,11 +370,6 @@ pub(super) fn table_name_violations(name: &str) -> Vec<String> {
         .into_iter()
         .map(TableNameRule::requirement)
         .collect()
-}
-
-/// Whether a value takes the table-name form at all, for the callers that only ask that.
-pub(super) fn table_name_violation(name: &str) -> Option<String> {
-    table_name_violations(name).into_iter().next()
 }
 
 /// Every rule of that form the value a table-naming member CARRIED breaks, for a reader that

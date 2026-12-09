@@ -10,9 +10,9 @@
 //! holding no item reports no member at all.
 //!
 //! A TRANSACTIONAL GET hands its item back in the one optional `Item` member of an
-//! `ItemResponse`, and there the member is on EVERY slot and holds the PAIRS the get came to: a
-//! projection that matched nothing of the item it found and a key that holds no item alike report
-//! that member holding the map with nothing in it, so emptiness rather than absence is what a
+//! `ItemResponse`, and there the member is on the slots whose get came to a PAIR: a
+//! projection that matched nothing of the item it found and a key that holds no item alike are
+//! the slot with no member at all, so absence rather than an empty map is what a
 //! transactional read says about a get that retrieved nothing.
 //! (The PartiQL read transaction answers that same envelope under its own slot rule;
 //! see `item_response_projected_pairs`.)
@@ -289,9 +289,12 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         let reported = read["Responses"][0].get("Item").cloned();
         // The `Item` member of a `TransactGetItems` slot holds the pairs the element projected,
-        // and it is there on every slot: a key that held no item and an item whose projection
-        // matched nothing of it alike report it holding the map with nothing in it.
-        let expected = Some(row.reported.clone().unwrap_or_else(|| json!({})));
+        // and it is there only where there were pairs: a key that held no item and an item whose
+        // projection matched nothing of it are alike the slot with no member at all.
+        let expected = row
+            .reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",
@@ -299,7 +302,7 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         assert_eq!(
             read["Responses"][0].as_object().map(serde_json::Map::len),
-            Some(1),
+            Some(usize::from(expected.is_some())),
             "case {:?} (TransactGetItems): an ItemResponse carries the pairs it projected and \
              nothing else, got {read}",
             row.case

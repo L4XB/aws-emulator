@@ -3,19 +3,19 @@
 //! What ONE element of a transactional read reports, driven end to end.
 //!
 //! RULE under test: an `ItemResponse` carries the PROJECTED ATTRIBUTES of the item its `Get`
-//! FOUND in the one optional `Item` member it has, and `TransactGetItems` carries that member on
-//! EVERY slot: a get that came to pairs reports those pairs, while a get whose projection named no
-//! location of the item it FOUND and a get whose key held no item alike report the member holding
-//! the map with nothing in it. The PartiQL read transaction answers the same envelope under its own
-//! slot rule, which `item_response_projected_pairs` pins; this suite is the `TransactGetItems`
-//! half.
+//! FOUND in the one optional `Item` member it has, and `TransactGetItems` carries that member
+//! exactly where the get came to a PAIR: a get that came to pairs reports those pairs, while a get
+//! whose projection named no location of the item it FOUND and a get whose key held no item alike
+//! are the slot with no member in it. The PartiQL read transaction answers the same envelope under
+//! its own slot rule, which `item_response_projected_pairs` pins; this suite is the
+//! `TransactGetItems` half.
 //!
 //! The rows differ along what the rule generalises over:
 //!
 //! * WHY the get came to no pair: an attribute the item does not hold, that attribute
 //!   behind an alias, a path into a map that holds nothing there, a path past the end of a
 //!   stored list, a path through a scalar, several such paths at once, and a key holding no item
-//!   at all — every one of them the member with nothing in it;
+//!   at all — every one of them the slot with no member;
 //! * WHAT the item holds, so a projection can miss inside each container shape;
 //! * the POSITION of such a get in the transaction — alone, before a get that does project
 //!   something, and after one — because each `ItemResponse` "corresponds to the
@@ -81,13 +81,24 @@ fn get(partition: &str, expression: &str, names: Value) -> Value {
     json!({"Get": element})
 }
 
-/// One row: the case, the element, and the `Item` map the element must report — the map it
-/// projected to, which holds nothing wherever the get came to no pair, whether because the
-/// projection named no location of the item it found or because the key held no item at all.
+/// One row: the case, the element, and the `Item` map the element projected to — which holds
+/// nothing wherever the get came to no pair, whether because the projection named no location of
+/// the item it found or because the key held no item at all.
 struct Row {
     case: &'static str,
     element: Value,
     reported: Value,
+}
+
+impl Row {
+    /// The `Item` member this row's slot must carry: the map it projected to wherever that map
+    /// holds a PAIR, and no member at all wherever it holds none.
+    fn member(&self) -> Option<&Value> {
+        self.reported
+            .as_object()
+            .is_some_and(|pairs| !pairs.is_empty())
+            .then_some(&self.reported)
+    }
 }
 
 /// The rows, over the projections that come to no pair and the ones that do.
@@ -181,18 +192,19 @@ async fn an_item_response_carries_the_map_every_get_projected_to() {
         let response = response_at(&answered, 0);
         assert_eq!(
             response.get("Item"),
-            Some(&row.reported),
-            "case {:?}: expected Item {}, got {answered}",
+            row.member(),
+            "case {:?}: expected Item {:?}, got {answered}",
             row.case,
-            row.reported
+            row.member()
         );
-        // The `ItemResponse` carries that one member and nothing else, on every slot: a get that
-        // came to no pair reports it holding nothing rather than leaving it out.
+        // The `ItemResponse` carries that one member and nothing else wherever the get came to a
+        // pair, and no member at all wherever it came to none.
         assert_eq!(
             response.as_object().map(serde_json::Map::len),
-            Some(1),
-            "case {:?}: expected the ItemResponse to carry 1 member, got {answered}",
-            row.case
+            Some(usize::from(row.member().is_some())),
+            "case {:?}: expected the ItemResponse to carry {} member(s), got {answered}",
+            row.case,
+            usize::from(row.member().is_some())
         );
     }
 }
@@ -233,9 +245,9 @@ async fn each_position_of_a_transaction_is_answered_on_its_own() {
             );
             assert_eq!(
                 response_at(&answered, at).get("Item"),
-                Some(&row.reported),
-                "case {case:?}: expected Item {} at {at}, got {answered}",
-                row.reported
+                row.member(),
+                "case {case:?}: expected Item {:?} at {at}, got {answered}",
+                row.member()
             );
             assert_eq!(
                 response_at(&answered, other)["Item"],

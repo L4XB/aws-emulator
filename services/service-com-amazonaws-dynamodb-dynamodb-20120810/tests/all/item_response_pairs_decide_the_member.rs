@@ -6,12 +6,12 @@
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
 //! projected to — and WHEN the member is there is each reader's own rule. A `TransactGetItems`
-//! slot carries it on EVERY read, so a key that held no item and an item the projection named no
-//! location of alike report the member holding the map with nothing in it. The PartiQL read
-//! transaction instead carries the member only wherever its statement MATCHED a row, holding the
+//! slot carries it only where its read came to a PAIR, so a key that held no item and an item the
+//! projection named no location of are alike the slot with no member. The PartiQL read
+//! transaction instead carries the member wherever its statement MATCHED a row, holding the
 //! map with nothing in it where the projection selected nothing. So the two readers AGREE on the
-//! pairs and on the row that matched and projected nothing, and DIVERGE, by rule, only on the key
-//! that holds nothing — which is what this suite pins, so neither reader can drift onto the
+//! pairs and on the key that holds nothing, and DIVERGE, by rule, only on the row that matched and
+//! projected nothing — which is what this suite pins, so neither reader can drift onto the
 //! other's rule.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
@@ -98,14 +98,14 @@ async fn each_reader_reports_the_item_response_its_own_rule_calls_for() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{"Item": {}}]),
+            json!([{}]),
             json!([{"Item": {}}]),
         ),
         (
             "a key the table holds no item for",
             "absent",
             "note",
-            json!([{"Item": {}}]),
+            json!([{}]),
             json!([{}]),
         ),
         (

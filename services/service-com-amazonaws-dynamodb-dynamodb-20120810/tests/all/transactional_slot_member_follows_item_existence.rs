@@ -5,12 +5,12 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), and which reads leave it out is each
-//! reader's own rule. `TransactGetItems` carries it on EVERY slot, holding the pairs the get came
-//! to and the map with nothing in it wherever it came to none — so there EMPTINESS, never the
-//! member's absence, is the whole report that the get retrieved nothing, for a key that held no
-//! item and a projection that named no location of one alike. The PartiQL read transaction instead
-//! carries it exactly where its statement MATCHED a row, holding the map with nothing in it where
-//! the projection selected none, so there the member's presence is the existence signal.
+//! reader's own rule. `TransactGetItems` carries it exactly where the get came to a PAIR, and
+//! leaves it out wherever it came to none — so there the member's ABSENCE is the whole report that
+//! the get retrieved nothing, for a key that held no item and a projection that named no location
+//! of one alike. The PartiQL read transaction instead carries it exactly where its statement
+//! MATCHED a row, holding the map with nothing in it where the projection selected none, so there
+//! the member's presence is the existence signal.
 //!
 //! What this suite pins is each of those EQUIVALENCES — asserted against the store itself rather
 //! than against a table of expected bodies: each row's key is read with `GetItem` first, both
@@ -304,8 +304,8 @@ async fn a_slot_carries_its_item_member_exactly_where_its_own_rule_calls_for_it(
 
     for row in rows() {
         // What each reader's rule is keyed on: the PartiQL read transaction on whether the key
-        // held an item, `TransactGetItems` on nothing at all — its member is on every slot —
-        // while what the member HOLDS follows the pairs the read came to on both.
+        // held an item, `TransactGetItems` on whether the get came to a pair — while what the
+        // member HOLDS follows the pairs the read came to on both.
         let held = holds_an_item(&router, row.partition).await;
         let productive = comes_to_a_pair(&router, &row).await;
 
@@ -335,7 +335,11 @@ async fn a_slot_carries_its_item_member_exactly_where_its_own_rule_calls_for_it(
         ] {
             let expected_slots = elements.len();
             for (reader, responses, carries) in [
-                ("TransactGetItems", transacted(&router, elements).await, true),
+                (
+                    "TransactGetItems",
+                    transacted(&router, elements).await,
+                    productive,
+                ),
                 (
                     "ExecuteTransaction",
                     selected(&router, statements).await,

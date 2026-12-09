@@ -5,13 +5,12 @@
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
 //! member and nothing else, and which reads answer with that member is each reader's own rule.
-//! `TransactGetItems` answers with it on EVERY slot, holding the map with nothing in it wherever
-//! its get came to no PAIR, so a key that held no item and an item whose projection named no
-//! location of it are the same empty map. `ExecuteTransaction` instead carries the member only
-//! wherever its `SELECT` MATCHED a row, holding the map with nothing in it where it selected none,
-//! so a key that holds nothing is the object with no member there. The two readers therefore agree
-//! on the pairs and on the found-but-unprojected read, and answer the key that holds nothing
-//! differently, by rule.
+//! `TransactGetItems` answers with it only where its get came to a PAIR, so a key that held no
+//! item and an item whose projection named no location of it are alike the object with no member
+//! in it. `ExecuteTransaction` instead carries the member wherever its `SELECT` MATCHED a row,
+//! holding the map with nothing in it where it selected none, so a key that holds nothing is the
+//! object with no member there. The two readers therefore agree on the pairs and on the key that
+//! holds nothing, and answer the found-but-unprojected read differently, by rule.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -77,21 +76,21 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            in_get: json!({"Item": {}}),
+            in_get: json!({}),
             in_statement: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            in_get: json!({"Item": {}}),
+            in_get: json!({}),
             in_statement: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
             attributes: "note",
             partition: "nothing",
-            in_get: json!({"Item": {}}),
+            in_get: json!({}),
             in_statement: json!({}),
         },
         Row {
@@ -148,7 +147,7 @@ async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
         }
     }
 
-    // Neither reader narrows what the store holds, so the item the empty maps above were
+    // Neither reader narrows what the store holds, so the item the unprojected reads above were
     // read from is still whole.
     let whole = ok(
         &router,

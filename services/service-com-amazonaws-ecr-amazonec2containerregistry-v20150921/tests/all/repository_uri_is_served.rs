@@ -4,7 +4,8 @@
 //! the one a caller REACHED this emulator on and the one this emulator is SERVED at.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
-//! the registry holding the repository at — the `host:port` of the socket answering for it —
+//! the registry holding the repository at — that registry's own NAME over the socket answering
+//! for it —
 //! followed
 //! by `/` and the repository's own name, whichever endpoint the caller reached; the URL a
 //! `docker login` is pointed at is the
@@ -167,7 +168,8 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 
 // ---------------------------------------------------------------------------
 // RULE: every operation that serializes a Repository publishes it at the address serving the
-// registry that holds it — the socket's own `host:port`, which the endpoint a call arrived on
+// registry that holds it — that registry's own name over the socket's own `host:port`, which the
+// endpoint a call arrived on
 // does not move —
 // with the repository's own name as the path, and that authority answers this registry's Docker
 // Registry v2 requests, as does the endpoint the login URL names.

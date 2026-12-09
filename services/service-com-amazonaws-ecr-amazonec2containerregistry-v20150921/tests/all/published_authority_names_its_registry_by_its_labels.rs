@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What NAMES a registry by its labels, and what a repository is PUBLISHED at — two questions,
-//! two values, and this suite is what holds the line between them.
+//! What NAMES a registry by its labels, and what a repository is PUBLISHED at — one value for
+//! both questions, and this suite is what holds it to both.
 //!
-//! The rule under test: **`Repository$repositoryUri` is an ADDRESS this emulator answers the
-//! registry holding the repository at, with the repository's own name as the path; the registry
-//! host AWS publishes — the owning account's registry id, the fixed labels `dkr` and `ecr` and
-//! the Region (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
-//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") — is a name this emulator READS and
-//! SERVES, so a reference a client wrote in that spelling reaches the very repository it names,
-//! but it is not announced, because no resolver a client of this emulator uses answers it.**
+//! The rule under test: **`Repository$repositoryUri` NAMES the registry holding the repository
+//! by its labels — the owning account's registry id, the fixed labels `dkr` and `ecr` and the
+//! Region (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
+//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") — over the zone and the port of an
+//! ADDRESS this emulator answers that registry at, with the repository's own name as the path;
+//! the same labels over the zone AWS serves ITS registries in are a name this emulator READS and
+//! SERVES but never announces, because it resolves at genuine Amazon ECR.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
 //! "The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations": the value is DIALLED — a client splits it on the first `/`, opens a connection to
-//! the authority and asks it for the repository the path names — so what is published has to be
-//! an address a client can open a connection to as it stands. A name of the documented layout is
-//! not: in AWS's own zone it resolves at genuine Amazon ECR, which would send the next push out
-//! of the emulated environment carrying the credential its `docker login` was issued with, and in
-//! any other zone it resolves nowhere at all.
+//! operations": the value is both READ and DIALLED — a client splits it on the first `/`, takes
+//! which account's and which Region's registry holds the repository off the authority's leading
+//! labels, opens a connection to it and asks it for the repository the path names — so what is
+//! published carries the documented labels AND is an address a client can open a connection to as
+//! it stands. The labels over AWS's OWN zone are not: there they resolve at genuine Amazon ECR,
+//! which would send the next push out of the emulated environment carrying the credential its
+//! `docker login` was issued with.
 //!
 //! WHICH account's and WHICH Region's registry holds the repository is reported by the members
 //! modelled for it, off the same record: `Repository$registryId` is the owning account and
@@ -88,9 +89,8 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert that `published` — a `Repository$repositoryUri` — is an address this emulator answers
-/// at, carries the repository `name` as its path, and is not a name of the documented registry
-/// layout, which no client of this emulator resolves.
+/// Assert that `published` — a `Repository$repositoryUri` — names its registry by the documented
+/// labels, is an address this emulator answers at, and carries the repository `name` as its path.
 fn assert_published_as_an_address(case: &str, member: &str, published: &str, name: &str) {
     let (authority, path) = published.split_once('/').unwrap_or_else(|| {
         panic!("case {case:?}: {member} carries no repository path: {published:?}")
@@ -101,24 +101,25 @@ fn assert_published_as_an_address(case: &str, member: &str, published: &str, nam
          got {path:?}"
     );
     assert!(
-        !authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected {member} to be an address a client can open a connection to \
-         rather than a registry name of the documented layout ({REGISTRY_LABEL_RUN:?}), which \
-         resolves nowhere a client of this emulator can reach, got {published:?}"
+        authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
+        "case {case:?}: expected {member} to name the registry holding the repository by the \
+         documented labels ({REGISTRY_LABEL_RUN:?}), which is what a client reads the owning \
+         account and the Region back out of, got {published:?}"
     );
-    // The form the shared harness pins for every published authority: an address of the
-    // interface this emulator binds its listeners on, with the port serving that registry.
+    // The form the shared harness pins for every published authority: the registry's own labels
+    // over a zone leading back to the interface this emulator binds its listeners on, with the
+    // port serving that registry.
     assert_published_registry_authority(case, authority);
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a repository is published at an address this emulator answers its registry at, and the
-// registry host AWS publishes still NAMES that registry on the wire — read, served, and never
-// announced.
+// RULE: a repository is published at its registry's own name over an address this emulator
+// answers that registry at, and the registry host AWS publishes still NAMES that registry on the
+// wire — read, served, and never announced.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_published_value_is_an_address_of_the_registry_holding_the_repository() {
+async fn every_published_value_names_the_registry_holding_the_repository() {
     for row in ROWS {
         let case = format!("{} ({}, {})", row.case, row.region, row.repository);
         let router = emulator();

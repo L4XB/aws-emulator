@@ -4,7 +4,8 @@
 //! ITSELF is served at.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
-//! the registry holding the repository at — the `host:port` of the socket answering for it —
+//! the registry holding the repository at — that registry's own NAME over the socket answering
+//! for it —
 //! followed by `/` and the repository's own name.** The
 //! member states what the value is for ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"), so a container client splits it on the first

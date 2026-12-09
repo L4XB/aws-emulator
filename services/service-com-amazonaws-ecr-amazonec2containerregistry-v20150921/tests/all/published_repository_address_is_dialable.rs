@@ -6,7 +6,8 @@
 //! The rule under test: **an address this service publishes for a client to use —
 //! `Repository$repositoryUri`, "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations" — is an authority this emulator ANSWERS at: the
-//! `host:port` of the socket serving that repository's own registry, with the repository's name
+//! `host:port` of the socket serving that repository's own registry — that registry's own name
+//! written over it — with the repository's name
 //! as the path.** A client splits the value on
 //! the first `/`, dials the authority and asks that registry for the path, so a
 //! value whose authority nothing answers at is a successful call that

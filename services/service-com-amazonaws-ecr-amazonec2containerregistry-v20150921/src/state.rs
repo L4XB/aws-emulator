@@ -2326,13 +2326,13 @@ impl Repo {
     /// `published_authority` — the authority this emulator publishes this repository's own
     /// REGISTRY at ([`registry_socket::published_registry_authority`]) — and this record's
     /// name: a container client splits the value on the first `/`, DIALS what is ahead of that
-    /// `/` as the registry and asks it for the repository the path names, so the authority is an
-    /// ADDRESS this emulator answers that registry at and the path is exactly the repository's
-    /// own name (see [`registry_address`](crate::state::registry_address)). No DNS-shaped
-    /// registry name is published: a client out of this process resolves none, so such a value
-    /// would be an address nobody reaches. Each registry answers at an address of its OWN, so the
-    /// authority a client splits off serves the registry that holds the repository and this
-    /// registry's `/v2` plane answers a request that arrives there for that very registry
+    /// `/` as the registry and asks it for the repository the path names, so the authority is
+    /// that registry's own documented name — the owning account's registry id, the fixed `dkr`
+    /// and `ecr` labels and the Region — written over the zone and the port of an ADDRESS this
+    /// emulator answers that registry at, and the path is exactly the repository's own name (see
+    /// [`registry_address`](crate::state::registry_address)). So the labels a client reads the
+    /// registry's account and Region back out of and the address it dials are one value, and
+    /// this registry's `/v2` plane answers a request that arrives there for that very registry
     /// ([`dialled_registry_region`],
     /// [`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
     ///
@@ -3070,8 +3070,9 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// `state/replication_backfill.rs`.
     pub replication_backfills: BTreeMap<String, replication_backfill::ReplicationBackfill>,
     /// The socket this emulator serves each of this account's registries at, by the Region
-    /// whose registry it answers for — holding the authority that registry is PUBLISHED at,
-    /// which is the authority every repository of it carries (`state/registry_socket.rs`).
+    /// whose registry it answers for — holding that socket's own address and the NAME that
+    /// registry is PUBLISHED under over it, which is the authority every repository of it
+    /// carries (`state/registry_socket.rs`).
     ///
     /// A registry of this emulator belongs to one account ([`registry_id`]) and serves one
     /// Region, so the Region identifies one. An entry is added the first time a registry has an
@@ -3084,17 +3085,33 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
 }
 
 impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
-    /// The authority this emulator publishes the registry of `region` at — the authority every
-    /// repository of that registry is published at — or `None` for a registry that has no
-    /// socket of its own.
+    /// The `host:port` this emulator answers the registry of `region` at — the socket opened
+    /// for it, in the spelling the caller that provisioned it dials — or `None` for a registry
+    /// that has no socket of its own.
     ///
-    /// The ONE reading of the record (`state/registry_socket.rs` writes it), so what a
-    /// repository is published at is read off the same entry by every operation that reports
-    /// one.
+    /// The ADDRESS the registry's own published name is written over
+    /// ([`Self::registry_name`]); the one reading of the record
+    /// (`state/registry_socket.rs` writes it).
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.registry_sockets
             .get(region)
             .map(registry_socket::RegistrySocket::published)
+    }
+
+    /// The authority every repository of the registry of `region` is PUBLISHED at — the value
+    /// `Repository$repositoryUri` carries ahead of the repository's own name — or `None` for a
+    /// registry that has no socket of its own.
+    ///
+    /// That registry's own documented name (the owning account's registry id, the fixed `dkr`
+    /// and `ecr` labels and the Region) over the zone and the port of the address this emulator
+    /// answers it at ([`registry_socket::published_registry_name`]), so the labels a client
+    /// READS and the address it DIALS are one value. The ONE reading of the record, so what a
+    /// repository is published at is read off the same entry by every operation that reports
+    /// one.
+    pub fn registry_name(&self, region: &str) -> Option<&str> {
+        self.registry_sockets
+            .get(region)
+            .map(registry_socket::RegistrySocket::name)
     }
 
     /// The Region of the registry a request that arrived at `authority` ADDRESSES: the Region

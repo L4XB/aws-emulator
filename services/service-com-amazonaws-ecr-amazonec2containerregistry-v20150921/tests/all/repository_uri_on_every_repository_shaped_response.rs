@@ -5,7 +5,7 @@
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
 //! `Repository$repositoryUri` as an ADDRESS this emulator answers the registry holding it at
-//! — the `host:port` of the socket serving that one registry — followed by `/` and the
+//! — that registry's own NAME over the socket serving it — followed by `/` and the
 //! repository's own
 //! name; the value is composed in ONE place,
 //! so the single-repository bodies, every element of a multi-repository page and the echo a

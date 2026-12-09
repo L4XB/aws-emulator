@@ -3,7 +3,7 @@
 //! The AUTHORITY a repository is reported at, read off the response that carries it.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator answers the
-//! registry holding the repository at — the `host:port` of the socket serving that one registry
+//! registry holding the repository at — that registry's own NAME over the socket serving it
 //! — followed by
 //! `/` and the repository's name as its only path component.** The member says what the value
 //! is for ("The URI for the repository. You can use this URI for container image `push` and

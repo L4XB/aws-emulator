@@ -14,12 +14,12 @@
 //! ```
 //!
 //! "The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations" — so the authority is DIALLED as it stands, which on this machine makes it an
-//! address this emulator answers that registry at, and never the registry host AWS publishes
+//! operations" — so the authority is both READ and DIALLED as it stands, which on this machine
+//! makes it the registry's own documented labels over an address this emulator answers that
+//! registry at, and never those labels in AWS's own zone
 //! (`https://aws_account_id.dkr.ecr.region.amazonaws.com`): a name there resolves at genuine
 //! Amazon ECR, so announcing one would send the next push out of the emulated environment
-//! carrying the credential its `docker login` was issued with, and the same layout in another
-//! zone resolves nowhere at all
+//! carrying the credential its `docker login` was issued with
 //! (`crate::published_authority_names_its_registry_by_its_labels`, which reads that name back on
 //! the wire). Each registry answers at a socket of its OWN, so WHICH registry a recovered
 //! authority belongs to is a question this emulator answers for it.

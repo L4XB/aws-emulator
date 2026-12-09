@@ -5,7 +5,7 @@
 //!
 //! The rule under test: **`Repository$repositoryUri` is the authority its own registry is
 //! published at, followed by the repository's own name as the path: an ADDRESS this emulator
-//! answers that one registry at — the `host:port` of the socket serving it — which is an address
+//! answers that one registry at — that registry's own NAME over the socket serving it — which is an address
 //! this emulator answers the registry API at, while WHICH registry holds the repository is
 //! reported beside the value too.**
 //!

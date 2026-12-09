@@ -14,8 +14,8 @@
 //!   is composed on top of either.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is split on the first `/` and the authority
-//!   ahead of it DIALLED, so it is the address serving that repository's own registry — the
-//!   `host:port` of the socket answering for it — with the
+//!   ahead of it DIALLED, so it is the address serving that repository's own registry — that
+//!   registry's own NAME over the `host:port` of the socket answering for it — with the
 //!   repository's own name as the path.
 //!
 //! What neither may take anything from is the host the caller addressed. A caller that arrives
@@ -235,7 +235,8 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 ///
 /// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
 ///   authority and asks it for the repository the path names;
-/// * the authority is the one serving the registry the RECORD is held in — the `host:port` of
+/// * the authority is the one serving the registry the RECORD is held in — that registry's own
+///   name over the `host:port` of
 ///   the socket the core opened for that registry — never anything taken from the account, the
 ///   Region or the zone of the host the caller happened to address;
 /// * a client on this machine can reach it: its zone leads back to the interface this

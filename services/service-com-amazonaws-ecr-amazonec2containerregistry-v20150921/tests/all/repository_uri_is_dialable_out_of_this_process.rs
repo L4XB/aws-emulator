@@ -5,28 +5,27 @@
 //! image all depend on.
 //!
 //! The rule under test: **a URI an operation publishes for a client to DIAL carries, as its
-//! authority, an address this emulator ANSWERS ON — a host naming the interface the core binds
-//! its listeners on (a loopback address or the literal `localhost`, never a NAME under that zone
-//! and never a host AWS publishes its own endpoints at) with the port of the socket serving the
-//! resource — so the value is usable as it stands; the resource's IDENTITY travels in the members
-//! modelled for it.**
+//! authority, an address this emulator ANSWERS ON — a host that resolves to the interface the
+//! core binds its listeners on (a loopback address, the literal `localhost`, or a name RFC 6761
+//! reserves UNDER that zone, and never a host AWS publishes its own endpoints at) with the port
+//! of the socket serving the resource — so the value is usable as it stands.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-//! image `push` and `pull` operations": the member is DIALLED, not read — a container client
-//! splits it on the first `/`, opens a connection to the authority and asks it for the repository
-//! the path names. The model documents no DNS layout for it, and the one layout AWS does document
-//! for a registry (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
+//! image `push` and `pull` operations": the member is DIALLED — a container client splits it on
+//! the first `/`, opens a connection to the authority and asks it for the repository the path
+//! names — as well as read. The one layout AWS documents for a registry
+//! (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is a name of AWS's own zone: in that
-//! zone it resolves at genuine Amazon ECR, and written over any other zone it resolves nowhere a
-//! client of this emulator can reach, because the only hosts such a client may address are the
-//! ones naming the bound interface — the core's own reading of a request's `Host`, which admits
-//! `127.0.0.0/8`, `::1` and the literal `localhost` and NO name under that zone. A value in the
-//! loopback ZONE is therefore published for nobody: the call succeeds, and the client's next
-//! connect fails with nothing in the response to react to.
+//! zone it resolves at genuine Amazon ECR, so what this emulator publishes writes those same
+//! labels over a zone that leads back to the interface the core bound — the loopback zone, which
+//! RFC 6761 reserves together with "any names falling within '.localhost.'" for the loopback
+//! interface, so a resolver answers such a name with the address the core bound. A name in any
+//! OTHER zone would be published for nobody: the call succeeds, and the client's next connect
+//! fails with nothing in the response to react to.
 //!
 //! What this suite adds to its siblings — which read the member off every response shape
 //! (`crate::repository_uri_on_every_repository_shaped_response`) and against the authority the
@@ -53,10 +52,10 @@ use crate::wire::{
     registry_connect_and_get, registry_region_served_at, REGISTRY_ID,
 };
 
-/// The DNS zone RFC 6761 reserves for the loopback interface. Only the literal name itself is an
-/// address a client may put in a `Host` this emulator answers — the core's own reading of a
-/// request's host admits `localhost` and no name UNDER it — so a published authority is held
-/// against this exactly, and a name ending in `.localhost` fails the rows below.
+/// The DNS zone RFC 6761 reserves for the loopback interface, together with every name under it
+/// ("any names falling within '.localhost.'"). A published authority is held against this
+/// exactly: the literal name, a loopback address literal, or a name in that zone — and a name in
+/// any other zone fails the rows below.
 const LOOPBACK_NAME: &str = "localhost";
 
 /// The DNS suffixes AWS publishes its OWN endpoints under, spelled out here rather than imported
@@ -127,17 +126,18 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Whether `host` is one a client out of this process may ADDRESS: the interface the core binds
-/// its listeners on, by the spellings the core's own `Host` reading admits — an address in
-/// `127.0.0.0/8`, the IPv6 loopback, or the literal [`LOOPBACK_NAME`]. A name under the loopback
-/// zone is NOT one of them, which is the whole point of the check.
+/// Whether `host` is one a client out of this process may ADDRESS: a host that resolves to the
+/// interface the core binds its listeners on — an address in `127.0.0.0/8`, the IPv6 loopback,
+/// the literal [`LOOPBACK_NAME`], or a name RFC 6761 reserves under that zone. A name in any
+/// other zone is NOT one of them, which is the whole point of the check.
 fn addressable_out_of_this_process(host: &str) -> bool {
     let named = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
-    if named == LOOPBACK_NAME {
+    if named == LOOPBACK_NAME || named.ends_with(&format!(".{LOOPBACK_NAME}")) {
         return true;
     }
     named

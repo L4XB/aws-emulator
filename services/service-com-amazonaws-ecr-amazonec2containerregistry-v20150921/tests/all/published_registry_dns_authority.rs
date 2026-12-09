@@ -4,7 +4,7 @@
 //! so the partitions — a registry can live in.
 //!
 //! The rule under test: **`Repository$repositoryUri` is an ADDRESS this emulator answers the
-//! registry that HOLDS the repository at — the `host:port` of the socket serving that one
+//! registry that HOLDS the repository at — that registry's own NAME over the socket serving that one
 //! registry — followed by `/` and the repository's own name as its only path component.** The
 //! member says what the value is for:
 //!
@@ -19,10 +19,12 @@
 //! own, so the address a value carries is the address of the registry holding that repository.
 //! The registry host AWS publishes
 //! (`https://aws_account_id.dkr.ecr.region.amazonaws.com`, the layout
-//! `AuthorizationData$proxyEndpoint` writes down) is published for nobody: a name there resolves
+//! `AuthorizationData$proxyEndpoint` writes down) is what fixes the LABELS the published
+//! authority carries; AWS's own ZONE is what is never announced, because a name there resolves
 //! at genuine Amazon ECR, so announcing one would send the next push out of the emulated
-//! environment carrying the credential its `docker login` was issued with, and that same layout
-//! written over any other zone resolves nowhere at all.
+//! environment carrying the credential its `docker login` was issued with. The labels are
+//! written over the zone and the port of an address this emulator answers that registry at
+//! instead.
 //!
 //! WHICH registry holds the repository travels beside the address, in the members modelled for
 //! it — `Repository$registryId` is the owning account and `Repository$repositoryArn` names the

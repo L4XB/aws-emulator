@@ -3,7 +3,8 @@
 //! The URI Amazon ECR reports for a repository, end to end over the wire.
 //!
 //! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
-//! the REGISTRY that holds the repository at — the `host:port` of the socket answering for it —
+//! the REGISTRY that holds the repository at — that registry's own NAME over the socket
+//! answering for it —
 //! followed by `/` and the repository's
 //! own name.** The
 //! member says what the value is for ("The URI for the repository. You can use this URI for

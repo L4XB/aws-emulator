@@ -19,7 +19,7 @@
 //!   a container client DIALS what is ahead of it and asks it for
 //!   the
 //!   repository the path names. So the authority is the one this emulator publishes that
-//!   repository's own REGISTRY at — the `host:port` of the
+//!   repository's own REGISTRY at — that registry's own NAME over the `host:port` of the
 //!   socket answering for it — which is the same
 //!   authority whichever endpoint the reader reached this emulator on, and never a name in a
 //!   zone AWS serves its own registries in, which resolves nowhere near this process. WHICH

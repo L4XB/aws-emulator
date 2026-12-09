@@ -168,22 +168,16 @@ impl<Eng: Send + Sync + 'static> DataEventDelivery for StepFunctionsDataEvents<E
         served_at: SystemTime,
         answered_as: &str,
     ) -> Vec<DeliveredLogFile> {
-        let Some(log) = super::management_events::management_event_log(&*self.engine) else {
-            // Not silent: an undelivered data event leaves no trace in the account's trail
-            // by definition, so it leaves one here instead.
-            ::tracing::warn!(
-                operation = call.event_name,
-                "the engine carries no management-event log: the data-plane call was served \
-                 with no trail able to deliver it"
-            );
-            return Vec::new();
-        };
-        // Nothing is RECORDED: a data event is not event history, so the log is only asked
-        // which of the account's trails deliver this record. The guard is BOUND rather than
-        // used as a temporary: a local is released before the handle it borrows, which a
-        // temporary at the end of this block would not be.
-        let delivering = log.lock();
-        delivering.data_event_log_files(call, served_at, answered_as)
+        // Decided against the trails of the account that are logging AS THIS CALL IS SERVED,
+        // read from CloudTrail's own registry through the one shared seam
+        // ([`service_common::delivering_trails`]) — so a trail whose selectors were replaced a
+        // moment ago decides this call by its new set.
+        ::service_common::delivering_trails::data_event_log_files(
+            &*self.engine,
+            call,
+            served_at,
+            answered_as,
+        )
     }
 }
 

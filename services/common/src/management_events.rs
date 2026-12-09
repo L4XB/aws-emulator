@@ -1886,47 +1886,18 @@ impl ManagementEventLog {
     /// `request_id` is the id the CALLER was answered under, which the record carries as its
     /// `requestID` — so a client holding a response finds the log file of that very call.
     /// `at` is when the call was served, which is the instant the file is named for.
+    /// The projection in force is what decides here. A service whose delivery is decided
+    /// against the trails that are logging AS THE CALL IS SERVED asks
+    /// [`crate::delivering_trails::data_event_log_files`] instead, which is the same
+    /// rendering over the LIVE registry ([`data_event_log_files_of`]).
     #[must_use]
     pub fn data_event_log_files(
         &self,
-        mut call: ServedApiCall,
+        call: ServedApiCall,
         at: SystemTime,
         request_id: &str,
     ) -> Vec<crate::trail_log_files::DeliveredLogFile> {
-        let region = call.aws_region.clone();
-        let account_id = call.account_id.clone();
-        call.request_parameters = within_record_limit(call.request_parameters);
-        call.response_elements = call.response_elements.map(within_record_limit);
-        let record = ManagementEvent {
-            // The ordinal and the log's bounds belong to event history, which this record
-            // does not enter: what names it is its own event id, as every record's does.
-            seq: 0,
-            event_id: mint_uuid(),
-            request_id: request_id.to_string(),
-            event_time: at,
-            event_category: EVENT_CATEGORY_DATA.to_string(),
-            source_ip_address: recorded_source_address(),
-            call,
-        }
-        .to_cloudtrail_event_json();
-        self.delivering_trails
-            .iter()
-            .filter(|trail| {
-                !trail.s3_bucket_name.is_empty() && trail.logs_data_event(&region, &record)
-            })
-            .map(|trail| crate::trail_log_files::DeliveredLogFile {
-                bucket: trail.s3_bucket_name.clone(),
-                key: crate::trail_log_files::log_file_key(
-                    trail.s3_key_prefix.as_deref(),
-                    &account_id,
-                    &region,
-                    at,
-                    &crate::trail_log_files::unique_field(),
-                ),
-                region: region.clone(),
-                records: vec![record.clone()],
-            })
-            .collect()
+        data_event_log_files_of(&self.delivering_trails, call, at, request_id)
     }
 
     /// Replace the account's logging trails with `trails`, as read out of CloudTrail's own
@@ -2001,6 +1972,65 @@ impl ManagementEventLog {
             self.events.pop_front();
         }
     }
+}
+
+/// The log files `trails` deliver the DATA event `call` as — one per trail whose selectors
+/// admit it, into the bucket that trail was created with — or an empty list when none of them
+/// logs it.
+///
+/// The rendering of the record and the match against each trail's selectors, over whatever
+/// account of the account's logging trails the caller holds: the LIVE registry, which is what
+/// decides a data event ([`crate::delivering_trails`]), or the projection a reader holding
+/// only this log has ([`ManagementEventLog::data_event_log_files`]).
+///
+/// Nothing is RECORDED: a data event is not event history ("Data events are not logged by
+/// default when you create a trail"; `LookupEvents` serves management and Insights events), so
+/// no log is touched and the record reaches the bucket alone. It is not published onto the
+/// default event bus either: the `AWS API Call via CloudTrail` fan-out
+/// ([`crate::api_call_events`]) carries management events.
+///
+/// `request_id` is the id the CALLER was answered under, which the record carries as its
+/// `requestID` — so a client holding a response finds the log file of that very call. `at` is
+/// when the call was served, which is the instant the file is named for.
+#[must_use]
+pub fn data_event_log_files_of(
+    trails: &[DeliveringTrail],
+    mut call: ServedApiCall,
+    at: SystemTime,
+    request_id: &str,
+) -> Vec<crate::trail_log_files::DeliveredLogFile> {
+    let region = call.aws_region.clone();
+    let account_id = call.account_id.clone();
+    call.request_parameters = within_record_limit(call.request_parameters);
+    call.response_elements = call.response_elements.map(within_record_limit);
+    let record = ManagementEvent {
+        // The ordinal and the log's bounds belong to event history, which this record does
+        // not enter: what names it is its own event id, as every record's does.
+        seq: 0,
+        event_id: mint_uuid(),
+        request_id: request_id.to_string(),
+        event_time: at,
+        event_category: EVENT_CATEGORY_DATA.to_string(),
+        source_ip_address: recorded_source_address(),
+        call,
+    }
+    .to_cloudtrail_event_json();
+    trails
+        .iter()
+        .filter(|trail| !trail.s3_bucket_name.is_empty() && trail.logs_data_event(&region, &record))
+        .map(|trail| crate::trail_log_files::DeliveredLogFile {
+            bucket: trail.s3_bucket_name.clone(),
+            key: crate::trail_log_files::log_file_key(
+                trail.s3_key_prefix.as_deref(),
+                &account_id,
+                &region,
+                at,
+                &crate::trail_log_files::unique_field(),
+            ),
+            region: region.clone(),
+            records: vec![record.clone()],
+        })
+        .collect()
 }
 
 /// Render `at` the way a CloudTrail event's `eventTime` carries it: ISO 8601 at

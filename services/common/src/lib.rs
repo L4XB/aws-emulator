@@ -883,6 +883,10 @@ pub mod api_call_events;
 /// bucket of every trail whose event selectors admit it, with the match against those
 /// selectors, so both are stated once rather than per service.
 pub mod data_events;
+/// WHICH trails of the account deliver the record of a call, asked PER CALL of the registry
+/// that owns them — so a trail reconfigured a moment earlier decides the next call by its new
+/// selectors rather than by a copy of an earlier reading.
+pub mod delivering_trails;
 /// The ONE recording of a call one emulated service makes to ANOTHER service's API on the
 /// CALLER's behalf — the record CloudTrail attributes to that caller with `invokedBy`
 /// naming the service that made it — so every service that reaches another one on a

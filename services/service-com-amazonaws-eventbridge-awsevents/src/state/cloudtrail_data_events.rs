@@ -53,11 +53,11 @@ use ::service_common::management_events::{
     recorded_caller, recorded_member_name, recorded_members, recorded_request_parameters,
     recorded_user_agent, AuditedResource, RecordedSession, ServedApiCall,
 };
-// The account's shared audit stores: the log CloudTrail projects its logging trails onto and
-// the directory the token service writes a minted session into. Reached through the SHARED
-// readers every recording service uses, so this service reaches the one store rather than a
-// second opinion about it.
-use ::service_common::on_behalf_of_calls::{management_event_log, session_audit_directory};
+// The account's shared audit stores: the trail registry CloudTrail hands the delivery a reader
+// of, and the directory the token service writes a minted session into. Reached through the
+// SHARED readers every recording service uses, so this service reaches the one store rather
+// than a second opinion about it.
+use ::service_common::on_behalf_of_calls::session_audit_directory;
 use ::service_common::trail_log_files::DeliveredLogFile;
 
 use crate::ops::types::{PutEventsOutput, PutEventsRequestEntry, PutEventsResultEntry};
@@ -412,22 +412,17 @@ impl<Eng: Send + Sync + 'static> DataEventDelivery for EventBusDataEvents<Eng> {
         served_at: SystemTime,
         answered_as: &str,
     ) -> Vec<DeliveredLogFile> {
-        let Some(log) = management_event_log(&*self.engine) else {
-            // Not silent: an undelivered data event leaves no trace in the account's trail
-            // by definition, so it leaves one here instead.
-            ::tracing::warn!(
-                operation = call.event_name,
-                "the engine carries no management-event log: the publication was served \
-                 with no trail able to deliver it"
-            );
-            return Vec::new();
-        };
-        // Nothing is RECORDED: a data event is not event history, so the log is only asked
-        // which of the account's trails deliver this record. The guard is BOUND rather than
-        // used as a temporary: a local is released before the handle it borrows, which a
-        // temporary at the end of this block would not be.
-        let delivering = log.lock();
-        delivering.data_event_log_files(call, served_at, answered_as)
+        // Decided against the trails of the account that are logging AS THIS CALL IS SERVED,
+        // read from CloudTrail's own registry through the one shared seam
+        // ([`service_common::delivering_trails`]): the selectors in force for a publication
+        // are the ones the trail carried when it was served, so a set widened a moment ago
+        // delivers the bus it added from that moment on.
+        ::service_common::delivering_trails::data_event_log_files(
+            &*self.engine,
+            call,
+            served_at,
+            answered_as,
+        )
     }
 }
 

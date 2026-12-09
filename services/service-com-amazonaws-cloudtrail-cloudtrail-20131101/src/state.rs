@@ -2141,6 +2141,12 @@ pub mod resource_policies;
 /// both dashboard operations apply it.
 pub mod widget_query;
 
+/// This account's trail registry as the services whose calls a trail logs READ it — asked
+/// per call, so the selectors that decide a call are the ones the trail carried when that
+/// call was served. In its own module beside the registry it reads, for the same reason
+/// [`channels`] is: every data-event delivery of the account drives it.
+pub mod delivering_trails;
+
 /// Per-service state for com-amazonaws-cloudtrail-cloudtrail-20131101. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCloudtrailCloudtrail20131101State {
@@ -4154,12 +4160,7 @@ pub fn publish_logging_trails<Eng: Send + Sync + 'static>(engine: &Eng) {
         let mut store = state.lock();
         store.logging_trails_read += 1;
         let read_at = store.logging_trails_read;
-        let logging: Vec<DeliveringTrail> = store
-            .trails
-            .values()
-            .filter(|trail| trail.status.is_logging)
-            .map(delivering_trail)
-            .collect();
+        let logging = logging_trails(&store);
         (read_at, logging)
     };
     let Some(log) = management_event_log(engine) else {
@@ -4190,6 +4191,22 @@ impl<Eng: Send + Sync + 'static> Drop for LoggingTrailsRefreshed<'_, Eng> {
     fn drop(&mut self) {
         publish_logging_trails(self.engine);
     }
+}
+
+/// Every trail of the account that is LOGGING, as a delivery reads it — the one reading of
+/// this store the delivery decision is taken from.
+///
+/// Both sides read it: the live registry a data-event delivery asks per call
+/// ([`delivering_trails`]) and the projection the management-event fan-out is decided
+/// against ([`publish_logging_trails`]), so the two cannot answer differently about what a
+/// trail logs.
+pub fn logging_trails(store: &ComAmazonawsCloudtrailCloudtrail20131101State) -> Vec<DeliveringTrail> {
+    store
+        .trails
+        .values()
+        .filter(|trail| trail.status.is_logging)
+        .map(delivering_trail)
+        .collect()
 }
 
 /// One logging trail as the fan-out reads it: where it DELIVERS, where it logs, and which

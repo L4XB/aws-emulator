@@ -489,6 +489,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         //   ahead of its handler and whose model declares an error of its own:
         //   `EventCategory` and the `LookupAttributes` list.
         let audited = management_events::audited_table(&engine);
+        // The account's trail registry, handed to every service whose calls a trail logs:
+        // the delivery of a data event is decided against the selectors a trail carries WHEN
+        // THAT CALL IS SERVED, so what travels is a reader of this store rather than a copy
+        // of it (see [`crate::state::delivering_trails`]). Registered at construction, so it
+        // answers from the first call the emulator serves.
+        crate::state::delivering_trails::register(&engine);
         Self {
             entry: AuditedDefinition::new(crate::ServiceDefinition::new(engine), audited),
         }

@@ -99,6 +99,55 @@ pub const MAX_TAGS_PER_RESOURCE: usize = ::service_common::chime_tags::MAX_TAGS_
 pub const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
 
+/// What the service states when the `AppInstanceArn` a request is addressed in the scope of
+/// names an app instance this emulator HELD and holds no longer — refused with the modelled
+/// `ForbiddenException` (HTTP 403, `Code` `Forbidden`).
+///
+/// The counterpart of [`UNRESOLVABLE_APP_INSTANCE`] for an app instance that did exist: the
+/// scope the request names is one the family stopped serving, which is a different fact
+/// about the ARN than naming no app instance at all, so it is a different sentence.
+///
+/// The sentence is the one Amazon Chime SDK Messaging itself returns for it (observed in the
+/// AWS wire recordings this behaviour was implemented against). It names no value from the
+/// request or from state, so it is the same sentence for every caller and every instance.
+pub const SUSPENDED_OR_DELETED_APP_INSTANCE: &str = "App Instance has been suspended or deleted.";
+
+/// The `Code` every refusal of this service's modelled `ForbiddenException` carries, which
+/// is what a client branches on (`smithy_query(query="shape", shape="ErrorCode")` lists it
+/// among the enum's values).
+pub const FORBIDDEN_CODE: &str = "Forbidden";
+
+/// Why this service cannot serve a request addressed in the scope of `app_instance_arn`, as
+/// the `Message` of the modelled `ForbiddenException` (HTTP 403, `Code`
+/// [`FORBIDDEN_CODE`]) — or `None` when the family holds an app instance under that ARN and
+/// the request is answered against it.
+///
+/// An app instance is a resource of the Chime SDK Identity service, which publishes every
+/// instance it holds, and every one it has stopped holding, in the family's shared
+/// directory ([`published_app_instances`]); this service READS it, because the engine keys
+/// state by type. Both answers are permanent refusals, and they differ only in which fact
+/// about the ARN they state: nothing of this emulator ever carried it
+/// ([`UNRESOLVABLE_APP_INSTANCE`]), or the app instance it named is gone
+/// ([`SUSPENDED_OR_DELETED_APP_INSTANCE`]).
+///
+/// Stated once here so the operations addressed in an app instance's scope cannot word one
+/// standing two ways.
+#[must_use]
+pub fn unreadable_app_instance(
+    directory: &::service_common::chime_app_instances::ChimeAppInstanceDirectory,
+    app_instance_arn: &str,
+) -> Option<&'static str> {
+    match directory.standing_of(app_instance_arn) {
+        ::service_common::chime_app_instances::AppInstanceStanding::Held => None,
+        ::service_common::chime_app_instances::AppInstanceStanding::Withdrawn => {
+            Some(SUSPENDED_OR_DELETED_APP_INSTANCE)
+        }
+        ::service_common::chime_app_instances::AppInstanceStanding::Unpublished => {
+            Some(UNRESOLVABLE_APP_INSTANCE)
+        }
+    }
+}
+
 /// How many bytes the digest every id this service mints is laid out from carries:
 /// SHA-256's output length. Hex-rendered whole, it is the 64-character opaque id a
 /// `MessageId` is, inside `MessageId`'s modelled maximum
@@ -2554,6 +2603,35 @@ pub fn identity_names<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<IdentityNameDirectory>)
+}
+
+/// The SHARED Chime APP-INSTANCE directory in the shared engine: call it with a handler's
+/// `&*self.engine`.
+///
+/// An `AppInstance` is a resource of the Chime SDK Identity service, which publishes every
+/// instance it holds, and every one it has stopped holding, in ONE directory under one
+/// shared type ([`::service_common::chime_app_instances::ChimeAppInstanceDirectory`]); this
+/// service READS it, because an operation addressed in an app instance's scope — the routes
+/// under `/app-instances/{AppInstanceArn}/…` — can only be answered against the app
+/// instance that exists ([`unreadable_app_instance`]). The engine keys state by TYPE, so a
+/// copy of its own inside [`ComAmazonawsChimesdkmessagingChimemessagingserviceState`] would
+/// never see what the identity service wrote.
+///
+/// LOCK ORDER: a reader takes [`service_state`] first and this directory second, and never
+/// the other way round, so the order cannot invert.
+///
+/// Answer `None` with a modelled server error, never with a fresh engine.
+pub fn published_app_instances<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<::service_common::chime_app_instances::ChimeAppInstanceDirectory>>
+{
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(
+            ::engine::InMemoryEngine::state::<
+                ::service_common::chime_app_instances::ChimeAppInstanceDirectory,
+            >,
+        )
 }
 
 /// The `aws.api#service$arnNamespace` a `LambdaFunctionArn` carries, which is what

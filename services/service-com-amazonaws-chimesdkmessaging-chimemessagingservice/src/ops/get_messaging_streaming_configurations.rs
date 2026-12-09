@@ -16,6 +16,15 @@
 //! `response["StreamingConfigurations"]` to learn what an app instance streams under
 //! depends on that, so the recording is what this follows.
 //!
+//! That answer is only for an app instance that EXISTS. The `AppInstanceArn` in the path is
+//! resolved against the app instances the family holds — the directory the service that owns
+//! them publishes ([`crate::state::published_app_instances`]) — and a scope this emulator
+//! holds no app instance in is refused permanently with the modelled `ForbiddenException`
+//! (HTTP 403, `Code` `Forbidden`), never answered with an empty list: an empty list says the
+//! app instance streams under nothing, which is not true of an app instance that is not
+//! there. The two standings such an ARN can be in carry their own sentences
+//! ([`crate::state::unreadable_app_instance`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -177,6 +186,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
             ));
         }
+        // And an ARN that IS an app-instance ARN is resolved against the app instances the
+        // family holds, which the service that owns them publishes: a scope this emulator
+        // holds no app instance in is refused permanently rather than answered as an app
+        // instance that exists and streams under nothing, and the two standings an
+        // unresolvable scope can be in are worded apart
+        // ([`crate::state::unreadable_app_instance`]).
+        let instances = crate::state::published_app_instances(&*self.engine).ok_or_else(|| {
+            GetMessagingStreamingConfigurationsErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstance directory is unavailable".to_string()),
+                },
+            )
+        })?;
+        let unreadable = {
+            let directory = instances.lock();
+            crate::state::unreadable_app_instance(&directory, &input.app_instance_arn)
+        };
+        if let Some(message) = unreadable {
+            return Err(forbidden(message));
+        }
 
         let store = state.lock();
         Ok(GetMessagingStreamingConfigurationsOutput {
@@ -197,6 +227,17 @@ fn bad_request(message: String) -> GetMessagingStreamingConfigurationsError {
     GetMessagingStreamingConfigurationsErrorModeled::BadRequestException(BadRequestException {
         code: Some("BadRequest".to_string()),
         message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse it permanently with the modelled `ForbiddenException`, HTTP 403: the app instance
+/// the request is addressed in the scope of is not one this emulator serves, which is the
+/// class the real service answers such a read with.
+fn forbidden(message: &str) -> GetMessagingStreamingConfigurationsError {
+    GetMessagingStreamingConfigurationsErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+        message: Some(message.to_string()),
     })
     .into()
 }

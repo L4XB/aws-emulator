@@ -170,6 +170,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the Chime tag directory is unavailable".to_string()),
             })
         })?;
+        // An app instance is also the SCOPE a sibling's routes are addressed in, so the
+        // instance this create mints is published in the family's shared app-instance
+        // directory, which is where a sibling resolves an `AppInstanceArn` it is addressed
+        // by; resolved before anything is written so a create cannot half-succeed.
+        let instance_directory =
+            crate::state::published_app_instances(&*self.engine).ok_or_else(|| {
+                CreateAppInstanceErrorModeled::ServiceFailureException(ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstance directory is unavailable".to_string()),
+                })
+            })?;
         let mut state = state.lock();
 
         // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty, and
@@ -260,6 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         state.app_instances.insert(arn.clone(), record);
+        // And the instance itself goes in the family's shared app-instance directory, so a
+        // sibling addressed in its scope resolves it the way this service does. Written
+        // under the store guard taken above, in the lock order this crate's directories
+        // document, and taken back out below if this create does not stand.
+        instance_directory.lock().publish(&arn);
         // The `Tags` this create carries go in the family's shared, ARN-keyed directory,
         // which REFUSES a write that would take the resource past the tag count the family's
         // `TagList` bounds it by and stores NONE of the pairs when it does. That refusal is
@@ -278,6 +294,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // removal is the raw one: an instance this create never handed out was
                 // never deleted, so nothing is withdrawn for its ARN.
                 let _refused = state.app_instances.remove(&arn);
+                // And out of the shared directory with it — WITHOUT a withdrawal, because
+                // an instance this create never handed out was never deleted either.
+                let _unpublished = instance_directory.lock().forget(&arn);
                 return Err(
                     CreateAppInstanceErrorModeled::ResourceLimitExceededException(
                         ResourceLimitExceededException {

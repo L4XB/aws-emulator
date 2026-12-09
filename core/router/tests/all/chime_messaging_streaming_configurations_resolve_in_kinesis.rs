@@ -91,8 +91,24 @@ impl Emulator {
             ),
         );
         router.register_service(
-            service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(engine),
+            service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
         );
+        // The app instance every case sets a setting on exists: an operation addressed in an
+        // app instance's scope is answered against the app instance the family holds, which
+        // the service that OWNS app instances publishes in the family's shared directory.
+        // Chime SDK Identity is not mounted here — what this suite is about is the Kinesis
+        // hand-off — so the entry is seeded the way that service writes it, reached through
+        // the messaging crate's own accessor for that directory;
+        // `chime_messaging_streaming_configurations_follow_their_app_instance.rs` drives the
+        // real create and delete.
+        service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::published_app_instances(
+            &*engine,
+        )
+        .expect("the shared engine holds the family's app-instance directory")
+        .lock()
+        .publish(APP_INSTANCE);
         Self { router }
     }
 
@@ -290,9 +306,9 @@ fn unencrypted_sentence(stream: &str) -> String {
 }
 
 /// The sentence the refusal of a stream Kinesis holds none of states, naming the same
-/// value.
+/// value: a stream missing FROM THE ACCOUNT.
 fn absent_sentence(stream: &str) -> String {
-    format!("Kinesis stream {stream} does not exist.")
+    format!("Kinesis stream {stream} not found in account.")
 }
 
 /// A Kinesis data stream ARN of this account and Region, for a stream that was never

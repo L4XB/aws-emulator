@@ -193,6 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
             })
         })?;
+        // And the app instance's own standing in the family's shared app-instance
+        // directory: a sibling addressed in this instance's scope reads it there, so the
+        // deletion has to reach it or that sibling goes on serving a deleted instance as a
+        // live one. Resolved before the delete.
+        let instance_directory =
+            crate::state::published_app_instances(&*self.engine).ok_or_else(|| {
+                DeleteAppInstanceErrorModeled::ServiceFailureException(ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstance directory is unavailable".to_string()),
+                })
+            })?;
         let mut state = state.lock();
 
         // Deleting an AppInstance deletes everything it owns, so the users and bots it
@@ -273,6 +284,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _dropped_promotions = admin_directory
             .lock()
             .forget_admins_of(&input.app_instance_arn);
+
+        // And the instance's own standing: the ARN is WITHDRAWN rather than merely
+        // forgotten, because the sibling serving the next call in this scope cannot read
+        // this store and would otherwise take the ARN at its word — a withdrawal is what
+        // tells a deleted app instance apart from one this emulator never created. Written
+        // under the store guard taken above, in the lock order this crate's directories
+        // document.
+        let _withdrawn = instance_directory.lock().withdraw(&input.app_instance_arn);
 
         Ok(DeleteAppInstanceOutput)
     }

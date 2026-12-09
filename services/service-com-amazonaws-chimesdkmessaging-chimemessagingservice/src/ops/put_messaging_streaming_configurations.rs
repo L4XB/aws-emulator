@@ -10,6 +10,12 @@
 //! What the request has to name for the setting to be storable, beyond the modelled
 //! constraints the boundary validator has already applied:
 //!
+//! * the `AppInstanceArn` in the path is an app instance the family HOLDS — resolved
+//!   against the directory the service that owns app instances publishes
+//!   ([`crate::state::published_app_instances`]), because a setting cannot belong to an app
+//!   instance that is not there; a scope this emulator holds no app instance in is refused
+//!   permanently with the modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`) and
+//!   nothing is stored ([`crate::state::unreadable_app_instance`]);
 //! * each `ResourceArn` is the ARN of an Amazon Kinesis data stream — the shape is
 //!   documented as "the configuration for connecting a messaging stream to Amazon Kinesis"
 //!   (`smithy_query(query="shape", shape="StreamingConfiguration")`), so an ARN of
@@ -192,6 +198,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
             ));
         }
+        // And an ARN that IS an app-instance ARN is resolved against the app instances the
+        // family holds, which the service that owns them publishes: a scope this emulator
+        // holds no app instance in is refused permanently rather than given a setting of its
+        // own, with the sentence its standing earns
+        // ([`crate::state::unreadable_app_instance`]).
+        let instances = crate::state::published_app_instances(&*self.engine).ok_or_else(|| {
+            PutMessagingStreamingConfigurationsErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstance directory is unavailable".to_string()),
+                },
+            )
+        })?;
+        let unreadable = {
+            let directory = instances.lock();
+            crate::state::unreadable_app_instance(&directory, &input.app_instance_arn)
+        };
+        if let Some(message) = unreadable {
+            return Err(forbidden(message));
+        }
         if let Some(reason) = unstorable_streaming_configurations(&input.streaming_configurations) {
             return Err(bad_request(reason));
         }
@@ -306,9 +332,10 @@ fn unencrypted_stream_message(stream_name: &str) -> String {
 
 /// What it states when Amazon Kinesis reports holding no data stream under that ARN at all:
 /// the same refusal class, naming the same value and the condition the caller has to fix
-/// instead.
+/// instead — a stream missing FROM THE ACCOUNT, which is what the caller has to create or
+/// correct.
 fn absent_stream_message(stream_name: &str) -> String {
-    format!("Kinesis stream {stream_name} does not exist.")
+    format!("Kinesis stream {stream_name} not found in account.")
 }
 
 /// The NAME of the data stream a `ResourceArn` names: what a Kinesis stream ARN carries
@@ -402,6 +429,17 @@ fn bad_request(message: String) -> PutMessagingStreamingConfigurationsError {
     PutMessagingStreamingConfigurationsErrorModeled::BadRequestException(BadRequestException {
         code: Some("BadRequest".to_string()),
         message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse it permanently with the modelled `ForbiddenException`, HTTP 403: the app instance
+/// the request is addressed in the scope of is not one this emulator serves, so there is no
+/// app instance for the setting to belong to.
+fn forbidden(message: &str) -> PutMessagingStreamingConfigurationsError {
+    PutMessagingStreamingConfigurationsErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+        message: Some(message.to_string()),
     })
     .into()
 }

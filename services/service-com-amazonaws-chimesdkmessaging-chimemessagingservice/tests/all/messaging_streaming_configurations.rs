@@ -25,10 +25,19 @@
 //!   constraint, so the request boundary refuses it with `ValidationException` before the
 //!   handler runs, while the rules the model cannot state — two configurations carrying the
 //!   same `DataType`, a `ResourceArn` that does not name an Amazon Kinesis data stream in a
-//!   Region — are the service's own, refused with the modelled `BadRequestException`; and
+//!   Region — are the service's own, refused with the modelled `BadRequestException`;
 //! * an `AppInstanceArn` that satisfies the modelled `ChimeArn` pattern but names no app
 //!   instance is refused on the INPUT by all three operations, with the sentence this
-//!   service states for that member.
+//!   service states for that member; and
+//! * an `AppInstanceArn` that IS an app-instance ARN but names an app instance the family
+//!   does not hold is refused PERMANENTLY by all three operations — the modelled
+//!   `ForbiddenException` (HTTP 403, `Code` `Forbidden`) — with one sentence for an ARN
+//!   nothing of this emulator ever carried and another for an app instance it held and
+//!   holds no longer. An app instance exists here because the service that OWNS app
+//!   instances published it, which is what every case below seeds the way that service
+//!   writes it; the cross-service half — a real `CreateAppInstance` and `DeleteAppInstance`
+//!   driving these answers — is
+//!   `core/router/tests/all/chime_messaging_streaming_configurations_follow_their_app_instance.rs`.
 //!
 //! The tables span what those rules generalise over rather than re-running one request:
 //! every `MessagingDataType` value, one and two configurations (both ends of the modelled
@@ -47,6 +56,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::EmulatedService;
+use service_common::chime_app_instances::ChimeAppInstanceDirectory;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The restJson1 label encoder this binary's other suites already state: one copy for the
@@ -63,6 +73,11 @@ const OTHER_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-insta
 /// test.
 const INVALID_APP_INSTANCE_ARN: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
+
+/// The `Message` an app-instance ARN whose app instance the family HELD and holds no longer
+/// is refused with — also fixed text naming nothing from the request. Stated here
+/// independently of the crate under test.
+const SUSPENDED_OR_DELETED_APP_INSTANCE: &str = "App Instance has been suspended or deleted.";
 
 /// Every value `MessagingDataType` accepts on the wire, from
 /// `smithy_query(query="shape", shape="MessagingDataType")`.
@@ -136,9 +151,12 @@ impl Reply {
     }
 }
 
-/// The emulator under test: this one service mounted in the production router.
+/// The emulator under test: this one service mounted in the production router, with the
+/// shared engine kept so a case can publish and withdraw an app instance the way the
+/// service that OWNS app instances does.
 struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -151,8 +169,33 @@ impl Emulator {
         // these cases are about the service's behaviour.
         router
             .set_request_authentication(false)
-            .register_service(EmulatedService::new(engine));
-        Self { router }
+            .register_service(EmulatedService::new(Arc::clone(&engine)));
+        let emulator = Self { router, engine };
+        // The app instances these cases address exist, because an operation addressed in an
+        // app instance's scope is answered against the app instance the family holds: both
+        // are published here the way Chime SDK Identity publishes one it creates.
+        for app_instance in [APP_INSTANCE, OTHER_APP_INSTANCE] {
+            emulator.publish_app_instance(app_instance);
+        }
+        emulator
+    }
+
+    /// Publish `app_instance_arn` as an app instance the family HOLDS — what Chime SDK
+    /// Identity does when a caller creates one.
+    fn publish_app_instance(&self, app_instance_arn: &str) {
+        self.engine
+            .state::<ChimeAppInstanceDirectory>()
+            .lock()
+            .publish(app_instance_arn);
+    }
+
+    /// Record that the family has stopped holding it — what Chime SDK Identity does when a
+    /// caller deletes the app instance.
+    fn withdraw_app_instance(&self, app_instance_arn: &str) {
+        self.engine
+            .state::<ChimeAppInstanceDirectory>()
+            .lock()
+            .withdraw(app_instance_arn);
     }
 
     async fn call(&self, method: &str, uri: &str, body: Option<&Value>) -> Reply {
@@ -653,6 +696,128 @@ async fn every_operation_refuses_an_arn_that_names_no_app_instance() {
         "a refused write must store nothing, got {:?}",
         got.body
     );
+}
+
+#[tokio::test]
+async fn every_operation_refuses_an_app_instance_the_family_does_not_hold() {
+    // (case, the ARN the call names, how that app instance stands when the call is made, the
+    // sentence the refusal states). The rows span what the rule generalises over: an
+    // app-instance ARN nothing of this emulator ever published — of this account and Region,
+    // of another account, of another Region — and one withdrawn after the app instance had
+    // existed, both having streamed under a setting and having streamed under nothing. Every
+    // shape of "the family holds no app instance here" earns a permanent refusal, and the two
+    // standings are worded apart.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Standing {
+        /// Nothing was ever published under the ARN.
+        NeverPublished,
+        /// The app instance existed, streamed under a setting, and was withdrawn.
+        WithdrawnAfterStreaming,
+        /// The app instance existed, streamed under nothing, and was withdrawn.
+        WithdrawnWhileIdle,
+    }
+
+    let cases: [(&str, &str, Standing, &str); 5] = [
+        (
+            "an app-instance ARN nothing ever published",
+            "arn:aws:chime:us-east-1:111122223333:app-instance/never-created",
+            Standing::NeverPublished,
+            INVALID_APP_INSTANCE_ARN,
+        ),
+        (
+            "an app-instance ARN of another account",
+            "arn:aws:chime:us-east-1:444455556666:app-instance/ai1",
+            Standing::NeverPublished,
+            INVALID_APP_INSTANCE_ARN,
+        ),
+        (
+            "an app-instance ARN of another Region",
+            "arn:aws:chime:ap-southeast-2:111122223333:app-instance/ai1",
+            Standing::NeverPublished,
+            INVALID_APP_INSTANCE_ARN,
+        ),
+        (
+            "an app instance withdrawn after it streamed under a setting",
+            "arn:aws:chime:us-east-1:111122223333:app-instance/was-streaming",
+            Standing::WithdrawnAfterStreaming,
+            SUSPENDED_OR_DELETED_APP_INSTANCE,
+        ),
+        (
+            "an app instance withdrawn having streamed under nothing",
+            "arn:aws:chime:us-east-1:111122223333:app-instance/was-idle",
+            Standing::WithdrawnWhileIdle,
+            SUSPENDED_OR_DELETED_APP_INSTANCE,
+        ),
+    ];
+
+    let body = json!([configuration("Channel", &kinesis_stream("target"))]);
+    for (case, arn, standing, sentence) in cases {
+        let emulator = Emulator::new();
+        if standing != Standing::NeverPublished {
+            emulator.publish_app_instance(arn);
+            if standing == Standing::WithdrawnAfterStreaming {
+                let stored = emulator.put(arn, &body).await;
+                assert_eq!(
+                    stored.status, 200,
+                    "case {case:?}: the setting must store while the app instance is held, got \
+                     {} {:?}",
+                    stored.status, stored.body
+                );
+            }
+            emulator.withdraw_app_instance(arn);
+        }
+
+        let answers = [
+            (
+                "GetMessagingStreamingConfigurations",
+                emulator.get(arn).await,
+            ),
+            (
+                "PutMessagingStreamingConfigurations",
+                emulator.put(arn, &body).await,
+            ),
+            (
+                "DeleteMessagingStreamingConfigurations",
+                emulator.delete(arn).await,
+            ),
+        ];
+        for (operation, reply) in answers {
+            assert_eq!(
+                reply.status, 403,
+                "case {case:?}: {operation} must refuse it with 403, got {} {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.error_shape(),
+                "ForbiddenException",
+                "case {case:?}: {operation} must name the modelled ForbiddenException, got {:?} \
+                 {:?}",
+                reply.error_type,
+                reply.body
+            );
+            assert_eq!(
+                reply.body["Code"],
+                json!("Forbidden"),
+                "case {case:?}: {operation} must carry the modelled Code Forbidden, got {:?}",
+                reply.body
+            );
+            assert_eq!(
+                reply.message(),
+                sentence,
+                "case {case:?}: {operation} must state {sentence:?}, got {:?}",
+                reply.message()
+            );
+        }
+
+        // The app instance the family DOES hold is answered all the same, so what the
+        // refusals turn on is the scope the request named and not the operation.
+        let held = emulator.get(APP_INSTANCE).await;
+        assert_eq!(
+            held.status, 200,
+            "case {case:?}: a held app instance must still be served, got {} {:?}",
+            held.status, held.body
+        );
+    }
 }
 
 #[tokio::test]

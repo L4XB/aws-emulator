@@ -859,6 +859,38 @@ pub fn identity_names<Eng: Send + Sync + 'static>(
         )
 }
 
+/// The SHARED Chime APP-INSTANCE directory in the shared engine: call it with a handler's
+/// `&*self.engine`.
+///
+/// An `AppInstance` is this service's resource, and it is also the SCOPE a sibling's routes
+/// are addressed in — every Chime SDK Messaging route under
+/// `/app-instances/{AppInstanceArn}/…` is a call about one app instance — so the ARN of
+/// every instance this service holds, and of every one it has stopped holding, is PUBLISHED
+/// here ([`::service_common::chime_app_instances::ChimeAppInstanceDirectory`]). The engine
+/// keys state by TYPE, so the sibling cannot read this store: without the hand-off it
+/// cannot tell an app instance that exists from an ARN nothing ever created, nor a deleted
+/// instance from a live one.
+///
+/// This store stays the authority, so the create and the delete of an app instance keep the
+/// directory in step with it.
+///
+/// LOCK ORDER: a writer takes [`service_state`] first and this directory second, and no
+/// reader holds this one while taking another store, so the order cannot invert.
+///
+/// Answer `None` with a modelled server error, never with a fresh engine.
+pub fn published_app_instances<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<::service_common::chime_app_instances::ChimeAppInstanceDirectory>>
+{
+    (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(
+            ::engine::InMemoryEngine::state::<
+                ::service_common::chime_app_instances::ChimeAppInstanceDirectory,
+            >,
+        )
+}
+
 /// The resource TYPE every ARN of this service carries: an `AppInstance` is
 /// `app-instance/<id>`, and both of its identity children extend that same path, so this
 /// token is what says an ARN is in the app-instance space at all.

@@ -414,6 +414,11 @@ pub mod caller_principal;
 /// Identity promotes an identity to an administrator and Chime SDK Messaging reads the
 /// role, which it reserves two of its actions for.
 pub mod chime_app_instance_admins;
+/// The APP-INSTANCE directory the Amazon Chime SDK family shares: which app instances this
+/// emulator holds and which ones it has stopped holding, published by Chime SDK Identity —
+/// which owns the resource — and read by the sibling whose routes are addressed in one app
+/// instance's scope.
+pub mod chime_app_instances;
 pub mod chime_family;
 /// The IDENTITY NAME directory the Amazon Chime SDK family shares: the name an app
 /// instance's identity is registered under, keyed by its ARN, written by Chime SDK

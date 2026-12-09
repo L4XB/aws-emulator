@@ -12,6 +12,13 @@
 //! `UnauthorizedClientException`), so there is no absent-resource refusal for it to
 //! answer and the delete is idempotent.
 //!
+//! Idempotent for an app instance that EXISTS. The `AppInstanceArn` in the path is resolved
+//! against the app instances the family holds — the directory the service that owns them
+//! publishes ([`crate::state::published_app_instances`]) — and a scope this emulator holds
+//! no app instance in is refused permanently with the modelled `ForbiddenException` (HTTP
+//! 403, `Code` `Forbidden`) rather than answered as a removal that had nothing to remove
+//! ([`crate::state::unreadable_app_instance`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -189,6 +196,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
             ));
         }
+        // And an ARN that IS an app-instance ARN is resolved against the app instances the
+        // family holds, which the service that owns them publishes: a scope this emulator
+        // holds no app instance in has no setting to remove, so the request is refused
+        // permanently with the sentence its standing earns.
+        let instances = crate::state::published_app_instances(&*self.engine).ok_or_else(|| {
+            DeleteMessagingStreamingConfigurationsErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the AppInstance directory is unavailable".to_string()),
+                },
+            )
+        })?;
+        let unreadable = {
+            let directory = instances.lock();
+            crate::state::unreadable_app_instance(&directory, &input.app_instance_arn)
+        };
+        if let Some(message) = unreadable {
+            return Err(forbidden(message));
+        }
 
         let removed = state
             .lock()
@@ -208,6 +234,17 @@ fn bad_request(message: String) -> DeleteMessagingStreamingConfigurationsError {
     DeleteMessagingStreamingConfigurationsErrorModeled::BadRequestException(BadRequestException {
         code: Some("BadRequest".to_string()),
         message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse it permanently with the modelled `ForbiddenException`, HTTP 403: the app instance
+/// the request is addressed in the scope of is not one this emulator serves, so it holds no
+/// setting for this call to remove.
+fn forbidden(message: &str) -> DeleteMessagingStreamingConfigurationsError {
+    DeleteMessagingStreamingConfigurationsErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+        message: Some(message.to_string()),
     })
     .into()
 }

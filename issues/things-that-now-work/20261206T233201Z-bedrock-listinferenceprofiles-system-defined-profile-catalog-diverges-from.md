@@ -50,3 +50,37 @@ $.inferenceProfileSummaries[8]: expected the us.-prefixed Meta Llama 3.3 70B Ins
 3. Compare the returned inferenceProfileSummaries list to the recorded AWS response element-by-element: entries 0 and 1 agree; from index 2 on, the profile at each position is a different profile, and the emulator's list ends well before AWS's (expected entries up to index 93 come back as None).
 4. In particular, search the response for a SYSTEM_DEFINED profile whose inferenceProfileId is the us.-prefixed Meta Llama 3.1 70B Instruct id: AWS returns one, the emulator returns none.
 5. Also note each returned profile's createdAt and updatedAt are the same instant, whereas AWS reports distinct creation and last-update times.
+
+## Resolution
+
+`ListInferenceProfiles` now reports the profiles in the order they CAME INTO BEING. That is the
+one order the operation reports: the profiles a caller created are reported by the instant the
+call that minted them ran, and a profile Amazon Bedrock publishes has a creation instant of its
+own — the day it was published — so it takes its place in that same order. Only within one
+publication instant does the published name order the rows, and the profile id settles two
+published under one name, so the order stays total and a page boundary falls at one row. The
+published rows were previously sorted by the name alone, which the recorded listing rules out: a
+profile over a model of one line sits within the first handful of a catalogue of roughly ninety,
+ahead of every profile published later, where name order would have put a whole provider's worth
+of profiles first.
+
+The two other defects this report names were already served by the time it was worked:
+the catalogue's membership is derived from the published model rows (one profile per catalogued
+model that answers with a turn of text, per geography holding at least two of the regions that
+model is offered in), so the cross-region profiles over the Meta Llama models it says are omitted
+are published with their derived name, description and per-region model fan-out; and each
+profile's `createdAt` and `updatedAt` are two stored values, so a profile AWS revised after
+publishing it reports the later instant. Both are pinned by
+`tests/all/published_profile_names_and_instants.rs` and
+`tests/all/published_cross_region_profile_catalogue.rs`, and the order by the new
+`tests/all/published_profile_listing_order.rs`.
+
+Residue, deliberately left: the replay key
+`bedrock|ListInferenceProfiles|2xx->2xx|$.inferenceProfileSummaries[*]` still reports the recorded
+summaries past the first handful as unmatched, because a served summary's name, description and
+publication instant are READ OFF its model's published row, and those rows' branded `modelName`
+and `modelLifecycle.startOfLifeTime` are the subject of the open issue
+`20261208T011136Z-bedrock-listfoundationmodels-catalog-body-diverges-from-aws-in.md`, whose key
+list names them per model. Nothing in this service's model states which profiles exist, what each
+was published at, or what order they are reported in, so those per-profile values follow the model
+rows rather than being written out a second time here.

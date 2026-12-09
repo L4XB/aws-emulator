@@ -36,7 +36,8 @@
 use serde_json::{json, Value};
 
 use crate::support::{
-    date_time_seconds, emulator, foundation_model_arn, label, published_profile_ids_by_rule,
+    date_time_seconds, emulator, epoch_millis, foundation_model_arn, label,
+    published_profile_ids_by_rule,
     Emulator, Reply, ACCOUNT, REGION,
 };
 
@@ -85,16 +86,16 @@ const GEOGRAPHIES: &[(&str, &str, &[&str])] = &[
 /// The published cross-region profiles this suite PINS, each with the brand its published
 /// name carries and the regions the model is offered in — the provider's name and the
 /// model's name as `ListFoundationModels` reports them, the model's name alone for a model
-/// AWS publishes itself: `(modelId, brand, regions)`, in `modelId` order. The listing
-/// reports them in `inferenceProfileName` order, which [`pinned_in`] sorts them into.
+/// AWS publishes itself: `(modelId, brand, regions)`, in `modelId` order. Which PLACE each
+/// of them takes in the listing is the publication order this suite asserts separately, so
+/// the rows here are matched by membership.
 ///
 /// The rows are the ones `crate::state`'s `CROSS_REGION_MODELS` publishes facts of its own
 /// for — a narrower region set than the catalogue offers the model in, or an instant of its
 /// own — so they span models offered in one geography, in two and in all of them. Which
 /// models carry a published profile AT ALL is the rule
 /// `tests/all/published_cross_region_profile_catalogue.rs` asserts over the whole
-/// catalogue; this suite checks that each pinned row is reported member for member, in the
-/// place name order puts it.
+/// catalogue; this suite checks that each pinned row is reported member for member.
 const PINNED_CROSS_REGION_MODELS: &[(&str, &str, &[&str])] = &[
     ("amazon.nova-lite-v1:0", "Nova Lite", EVERY_REGION),
     ("amazon.nova-micro-v1:0", "Nova Micro", EVERY_REGION),
@@ -257,15 +258,19 @@ fn routed_regions(geography_regions: &[&'static str], model_regions: &[&str]) ->
         .collect()
 }
 
-/// The pinned `SYSTEM_DEFINED` summaries the catalog publishes in `region`, in
-/// `inferenceProfileName` order — what the listing must report for each of them, member
+/// The pinned `SYSTEM_DEFINED` summaries the catalog publishes in `region` — what the
+/// listing must report for each of them, member
 /// for member, beside the `description`, `createdAt` and `updatedAt` a published profile
 /// carries, which the row below asserts on their own.
+///
+/// The rows are matched by MEMBERSHIP, so they are in no particular order; which place each
+/// takes in the listing is the publication order
+/// `tests/all/published_profile_listing_order.rs` asserts.
 fn pinned_in(region: &str) -> Vec<Value> {
     let Some((prefix, label, regions)) = geography_of(region) else {
         return Vec::new();
     };
-    let mut profiles: Vec<Value> = PINNED_CROSS_REGION_MODELS
+    let profiles: Vec<Value> = PINNED_CROSS_REGION_MODELS
         .iter()
         .filter_map(|(model_id, model_label, model_regions)| {
             let routed = routed_regions(regions, model_regions);
@@ -291,13 +296,6 @@ fn pinned_in(region: &str) -> Vec<Value> {
             }))
         })
         .collect();
-    profiles.sort_by_key(|profile| {
-        profile
-            .get("inferenceProfileName")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    });
     profiles
 }
 
@@ -664,12 +662,14 @@ async fn the_published_cross_region_profiles_of_the_region_are_listed() {
                 expected.get("inferenceProfileId")
             );
         }
-        // And the listing is in `inferenceProfileName` order, with the profile's own id
-        // breaking a tie, so the order is TOTAL and a page boundary falls at one row.
-        let order: Vec<(String, String)> = listed
+        // And the listing is in publication order — the instant each profile came into
+        // being, then the name it is published under, then the profile's own id — so the
+        // order is TOTAL and a page boundary falls at one row.
+        let order: Vec<(i64, String, String)> = summaries(case, &listing)
             .iter()
             .map(|row| {
                 (
+                    epoch_millis(case, &text_of(row, "createdAt")),
                     text_of(row, "inferenceProfileName"),
                     text_of(row, "inferenceProfileId"),
                 )
@@ -679,10 +679,10 @@ async fn the_published_cross_region_profiles_of_the_region_are_listed() {
         sorted.sort();
         assert_eq!(
             order, sorted,
-            "case {case:?}: the published profiles must be reported in \
-             (inferenceProfileName, inferenceProfileId) order, got {order:?}"
+            "case {case:?}: the published profiles must be reported in (createdAt, \
+             inferenceProfileName, inferenceProfileId) order, got {order:?}"
         );
-        let mut ids: Vec<String> = order.iter().map(|(_, id)| id.clone()).collect();
+        let mut ids: Vec<String> = order.iter().map(|(_, _, id)| id.clone()).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(

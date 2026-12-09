@@ -8,9 +8,10 @@
 //! [`crate::state`], as one `InferenceProfileSummary` each — the stored ones carrying
 //! exactly what `ops/get_inference_profile.rs` reports for that same record. The listing is
 //! ordered by creation instant and paginated with the cursor every creation-time listing of
-//! this service pages with ([`crate::state::listing_cursor`]); a published profile was
-//! created by no call, so it is ordered ahead of them, by the name Amazon Bedrock publishes
-//! it under.
+//! this service pages with ([`crate::state::listing_cursor`]); a published profile came into
+//! being the day Amazon Bedrock published it, which is before any profile this account can
+//! create, so the published ones are reported first, among themselves in that same order
+//! ([`published_at`]).
 //!
 //! `typeEquals` "filters for inference profiles that match the type you specify", so a
 //! request that names none asks for every profile of the region, of either type. A profile
@@ -135,6 +136,22 @@ impl<Eng> ListInferenceProfiles<Eng> {
 /// takes: `maxResults` is modelled `range 1..1000`, so 1000 is the whole span it admits.
 const MAX_PAGE_SIZE: usize = 1000;
 
+/// The instant a published profile came into being, as the cursor's leading half carries it:
+/// the `createdAt` the summary itself reports
+/// ([`crate::state::system_defined_inference_profiles`]), so the instant a row pages at and
+/// the instant it reports cannot disagree.
+///
+/// A published instant is after the epoch — no cross-region inference profile came into being
+/// before the capability it belongs to was offered — and a row carrying anything else, or an
+/// instant the platform clock cannot represent, pages at the epoch, where the position the
+/// catalogue handed it over in still orders it.
+fn published_at(profile: &InferenceProfileSummary) -> ::std::time::SystemTime {
+    profile
+        .created_at
+        .and_then(|created| ::std::time::SystemTime::try_from(created).ok())
+        .unwrap_or(::std::time::SystemTime::UNIX_EPOCH)
+}
+
 // A listed profile is reported through the ONE mapping in
 // `crate::state::inference_profile_summary`, which `GetInferenceProfile` reports a profile
 // through too, so a listing and a read never disagree about a member.
@@ -171,11 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every profile this listing can report, each with the cursor it pages at.
         //
-        // The system-defined profiles Amazon Bedrock publishes in this region come first —
-        // they were not created by any call, so their cursor's instant half is zero and
-        // they are ordered among themselves by the NAME Amazon Bedrock publishes them
-        // under, which is the order it reports them in — and the account's own profiles
-        // follow in the order they were created.
+        // ONE order over both kinds of row: the instant each profile came into being. A
+        // published profile came into being the day Amazon Bedrock published it, which is
+        // before any profile this account can create, so the published ones lead the
+        // listing; the account's own follow in the order they were created.
         let wanted_type = input.type_equals.as_deref();
         let system_defined = crate::state::INFERENCE_PROFILE_TYPE_SYSTEM_DEFINED;
         let mut rows: Vec<(String, InferenceProfileSummary)> = Vec::new();
@@ -187,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|(position, published)| {
                         (
                             crate::state::listing_cursor(
-                                ::std::time::SystemTime::UNIX_EPOCH,
+                                published_at(&published),
                                 &crate::state::published_row_cursor_key(position),
                             ),
                             published,

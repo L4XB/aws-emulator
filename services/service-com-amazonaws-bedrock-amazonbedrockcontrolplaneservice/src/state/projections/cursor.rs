@@ -88,13 +88,15 @@ pub fn cursor_belongs(token: &str) -> bool {
 /// The trailing half of the cursor of a PUBLISHED row of a listing: its position in the
 /// order the published catalogue is reported in.
 ///
-/// A published row is created by no call, so there is no instant and no minted ARN to
+/// A published row is created by no call of this service, so there is no minted ARN to
 /// order it by — it is reported in the order its own catalogue publishes it, which for the
-/// cross-region inference profiles is the name Amazon Bedrock publishes each one under
-/// ([`system_defined_inference_profiles`]). A name carries whitespace and
-/// `PaginationToken` is `^\S*$`, so the POSITION in that order is what the cursor carries:
-/// fixed-width, so byte order over cursors is still the listing's order, and
-/// whitespace-free, so the token a page hands back is one the next request may send.
+/// cross-region inference profiles is the instant each one was published, then the name it
+/// is published under ([`system_defined_inference_profiles`]). A name carries whitespace and
+/// `PaginationToken` is `^\S*$`, so the POSITION in that order is what the cursor's trailing
+/// half carries: fixed-width, so byte order over cursors is still the listing's order, and
+/// whitespace-free, so the token a page hands back is one the next request may send. The
+/// cursor's leading half is the profile's own publication instant, as it is for a row a call
+/// created.
 #[must_use]
 pub fn published_row_cursor_key(position: usize) -> String {
     format!("published-{position:0width$}", width = CURSOR_INSTANT_DIGITS)

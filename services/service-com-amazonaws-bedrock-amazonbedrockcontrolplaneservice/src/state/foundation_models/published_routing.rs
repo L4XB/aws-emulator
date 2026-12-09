@@ -711,10 +711,19 @@ pub(super) fn region_list(regions: &[&str]) -> String {
 }
 
 /// Every system-defined inference profile Amazon Bedrock publishes in `region`, as the
-/// `InferenceProfileSummary` a listing carries, in `inferenceProfileName` order — the
-/// order a listing reports them in, because a published profile is created by no call and
-/// so has nothing else to be ordered by; two profiles published under one name are ordered
-/// by their ids, so the order is total and a page boundary falls at one row.
+/// `InferenceProfileSummary` a listing carries, in the order the profiles CAME INTO BEING:
+/// by the instant each one was published ([`CrossRegionModel::published_at`]), then by the
+/// name it is published under, then by its own id, so the order is total and a page boundary
+/// falls at one row.
+///
+/// A listing of inference profiles reports them in the order they were created — which is
+/// how it reports the ones a caller created, whose pagination cursor is built over their
+/// creation instants — and a published profile has a creation instant of its own, the day
+/// Amazon Bedrock published it, so it joins that ONE order rather than being sorted by a
+/// name. The recorded listing bears this out: a profile published over a model of one line
+/// appears ahead of every profile published later, however the names of the two sort. Only
+/// within one publication instant does the published name order the rows, and the id settles
+/// two published under one name ([`publication_order`]).
 ///
 /// One profile per model a cross-region profile is published over
 /// ([`published_cross_region_profiles`]) per geography the model is offered in two regions
@@ -764,12 +773,30 @@ pub fn system_defined_inference_profiles(region: &str) -> Vec<InferenceProfileSu
             })
         })
         .collect();
-    profiles.sort_by(|left, right| {
-        left.inference_profile_name
-            .cmp(&right.inference_profile_name)
-            .then_with(|| left.inference_profile_id.cmp(&right.inference_profile_id))
-    });
+    profiles.sort_by(|left, right| publication_order(left).cmp(&publication_order(right)));
     profiles
+}
+
+/// The key the published catalogue is reported in: the instant the profile came into being,
+/// then the name it is published under, then its own id.
+///
+/// The instant is read off the summary rather than off the row it was built from, so the
+/// order a listing reports and the `createdAt` it reports cannot disagree. A profile whose
+/// publication instant did not parse sorts first under the zero instant, which the suites'
+/// own check on every published instant catches at the misspelled row.
+///
+/// Two profiles published at the same instant are reported by the name each is published
+/// under, and two published under one name — which happens when two versions of a model are
+/// sold under one brand — by their ids, which are unique within a region. So the order is
+/// TOTAL and a page boundary falls at one row.
+fn publication_order(profile: &InferenceProfileSummary) -> (i64, u32, &str, &str) {
+    let created = profile.created_at;
+    (
+        created.map_or(0, |at| at.secs()),
+        created.map_or(0, |at| at.subsec_nanos()),
+        profile.inference_profile_name.as_str(),
+        profile.inference_profile_id.as_str(),
+    )
 }
 
 /// One cross-region inference profile Amazon Bedrock publishes, before a geography cuts it:

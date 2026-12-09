@@ -2437,6 +2437,17 @@ pub fn unsupported_verify_mode(
 /// are published", so it is the one value that asks DataSync for no logging at all.
 pub const LOG_LEVEL_OFF: &str = "OFF";
 
+/// The class discriminator DataSync reports for a configuration that asks for logs with no
+/// CloudWatch log group to publish them to.
+///
+/// The rule is specific — a `LogLevel` that publishes needs a group — so the refusal names
+/// that rule rather than the blanket bad-parameter class ([`INVALID_PARAMETER_CODE`]): a
+/// caller that can fix it by creating or attaching a log group branches on this value, where
+/// the blanket class is indistinguishable from an unparseable ARN or any other rejected
+/// member. Carried by both code members of the modelled client error, like every other
+/// refusal class of this service.
+pub const LOG_LEVEL_SET_WITH_NO_LOG_GROUP_CODE: &str = "LogLevelSetWithNoLogGroup";
+
 /// The refusal a configuration that asks DataSync to PUBLISH logs with no log group to
 /// publish them to earns, if it does.
 ///
@@ -2447,10 +2458,10 @@ pub const LOG_LEVEL_OFF: &str = "OFF";
 /// it that no shape can state. `log_group_arn` is the group in force where the options are
 /// resolved: the one the request declares, else the one the task already holds. The message
 /// names the level that was asked for — the caller reads back the value it has to change, or
-/// give a group for — and both code members carry the class this service reports for a
-/// request whose members it will not accept ([`INVALID_PARAMETER_CODE`]), which is the class
-/// for exactly this kind of fault: a dependency between members that the shapes alone cannot
-/// state.
+/// give a group for — and both code members carry the class of THIS rule
+/// ([`LOG_LEVEL_SET_WITH_NO_LOG_GROUP_CODE`]), because the code members are the only
+/// machine-readable discriminator the modelled client error offers and DataSync names the
+/// specific rule that was broken in them rather than one blanket code.
 pub fn log_level_without_log_group(
     options: &Options,
     log_group_arn: Option<&str>,
@@ -2459,7 +2470,7 @@ pub fn log_level_without_log_group(
     if level == LOG_LEVEL_OFF || log_group_arn.is_some_and(|arn| !arn.is_empty()) {
         return None;
     }
-    let code = Some(INVALID_PARAMETER_CODE.to_string());
+    let code = Some(LOG_LEVEL_SET_WITH_NO_LOG_GROUP_CODE.to_string());
     Some(InvalidRequestException {
         message: Some(format!(
             "No LogLevel may be set without a CloudWatch Log Group ARN. \

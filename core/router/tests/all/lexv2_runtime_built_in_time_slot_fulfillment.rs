@@ -32,8 +32,8 @@
 //! (the range word alone, with the words a user carries around it, and in another
 //! case), a clock reading that names one time rather than a range — which still
 //! reaches the same fulfilment — an hour whose clock face reads two ways, which fills
-//! the slot with both candidates and the first of them as the value determined, and
-//! words that are no value of the type at all.
+//! the slot with the candidates and no value determined from them, and words that are
+//! no value of the type at all.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

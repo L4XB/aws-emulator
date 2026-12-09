@@ -30,9 +30,10 @@ const SIGNED_REGION: &str = "us-west-2";
 /// `errorCode` and `datasyncErrorCode`.
 const INVALID_SYNC_OPTION: &str = "InvalidSyncOption";
 
-/// The class a refusal of a member this service will not accept carries, in both code
-/// members.
-const INVALID_PARAMETER: &str = "InvalidParameter";
+/// The class a refusal of a configuration that asks for logs with no CloudWatch log group
+/// carries, in both code members: the rule that was broken, not the blanket bad-parameter
+/// class.
+const LOG_LEVEL_SET_WITH_NO_LOG_GROUP: &str = "LogLevelSetWithNoLogGroup";
 
 /// The values `Options$LogLevel` admits, from the model's `LogLevel` enum
 /// [OFF, BASIC, TRANSFER]; `OFF` is the one the member documents as "No logs are
@@ -463,7 +464,7 @@ async fn a_create_that_publishes_logs_needs_a_log_group() {
                     &router,
                     "CreateTask",
                     request,
-                    INVALID_PARAMETER,
+                    LOG_LEVEL_SET_WITH_NO_LOG_GROUP,
                     &log_level_message(level),
                     case,
                 )
@@ -514,7 +515,7 @@ async fn an_update_or_a_run_that_publishes_logs_needs_a_log_group() {
             &router,
             "UpdateTask",
             json!({ "TaskArn": &task_arn, "Options": { "LogLevel": level } }),
-            INVALID_PARAMETER,
+            LOG_LEVEL_SET_WITH_NO_LOG_GROUP,
             &log_level_message(level),
             case,
         )
@@ -587,7 +588,7 @@ async fn an_update_or_a_run_that_publishes_logs_needs_a_log_group() {
         &router,
         "StartTaskExecution",
         json!({ "TaskArn": &group_less, "OverrideOptions": { "LogLevel": "TRANSFER" } }),
-        INVALID_PARAMETER,
+        LOG_LEVEL_SET_WITH_NO_LOG_GROUP,
         &log_level_message("TRANSFER"),
         case,
     )

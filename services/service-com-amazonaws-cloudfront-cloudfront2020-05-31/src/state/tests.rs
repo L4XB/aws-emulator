@@ -162,6 +162,189 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
     }
 }
 
+/// WHICH of the two sentences the ONE not-found code of the public key routes carries, decided
+/// by the form the submitted `Id` is written in ([`unresolved_public_key_id`]).
+///
+/// `GetPublicKey`, `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey` address their
+/// key by an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and no `@length`, and
+/// model `AccessDenied` (403) and `NoSuchPublicKey` (404) and no argument error at all
+/// (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
+/// DeletePublicKey",model_path="services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/\
+/// smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so one code and one
+/// status cover two conditions and the MESSAGE separates them: a value written as an identifier a
+/// public key could have been ISSUED as is resolved against the store, and the key the account
+/// holds none under is the key reported ABSENT, while every other value — written outside the
+/// identifier alphabet, or claiming a namespace of this mint another kind owns, which is how an
+/// identifier issued for another of this service's kinds arrives on such a route — is the
+/// identifier the route reports it cannot READ. Both sentences are fixed text, so neither echoes
+/// the submitted value.
+///
+/// The rows span what the rule generalises over — the FORM of the value — and every row of the
+/// crossed-kind half is drawn from this crate's OWN allocators rather than written out, so the
+/// table follows the mint instead of restating it: each kind of the shared `prefix` + body mint,
+/// each kind keyed by a UUID, and each kind keyed under a namespace label. The hand-written rows
+/// span the public key's own namespace letter at the issued width and at widths either side of
+/// it, a letter no kind of this service issues an identifier under at three widths, and values
+/// outside the identifier alphabet altogether.
+///
+/// The end-to-end answers of all four routes over the same rule are pinned by the crate's
+/// `public_key_identifier_form_decides_the_sentence` suite; what is pinned here is the selector
+/// both branches come from.
+#[test]
+fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
+    /// The sentence the one code carries for an `Id` that could have been issued as a public
+    /// key's and that the account holds no key under, written out rather than read off the
+    /// producer: the WORDING is what these rows are held to.
+    const ABSENT_KEY: &str = "The specified CloudFront public key does not exist.";
+    /// The sentence it carries for an identifier the route cannot read, for the same reason.
+    const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
+
+    let mut state = ComAmazonawsCloudfrontCloudfront20200531State::default();
+
+    // The identifiers of every kind this service mints, taken from the allocators themselves.
+    let minted_key = state.allocate_public_key_id();
+    let body_width = minted_key
+        .strip_prefix(PUBLIC_KEY_ID_PREFIX)
+        .unwrap_or_else(|| panic!("a minted public key id carries its namespace letter: {minted_key:?}"))
+        .chars()
+        .count();
+    let crossed: Vec<(&str, String)> = vec![
+        ("a distribution id", state.allocate_distribution_id()),
+        (
+            "a streaming distribution id",
+            state.allocate_streaming_distribution_id(),
+        ),
+        (
+            "an origin access identity id",
+            state.allocate_origin_access_identity_id(),
+        ),
+        (
+            "an origin access control id",
+            state.allocate_origin_access_control_id(),
+        ),
+        (
+            "a field-level encryption profile id",
+            state.allocate_field_level_encryption_profile_id(),
+        ),
+        (
+            "a field-level encryption configuration id",
+            state.allocate_field_level_encryption_config_id(),
+        ),
+        ("a key group id, drawn as a UUID", state.allocate_key_group_id()),
+        (
+            "a response headers policy id, drawn as a UUID",
+            state.allocate_response_headers_policy_id(),
+        ),
+        (
+            "a key value store id, drawn as a UUID",
+            state.allocate_key_value_store_id(),
+        ),
+        (
+            "an Anycast static IP list id, under a namespace label",
+            state.allocate_anycast_ip_list_id(),
+        ),
+        (
+            "a distribution tenant id, under a namespace label",
+            state.allocate_distribution_tenant_id(),
+        ),
+        (
+            "a connection group id, under a namespace label",
+            state.allocate_connection_group_id(),
+        ),
+    ];
+
+    // (case, the `Id` submitted, the sentence the one code carries for it).
+    let mut rows: Vec<(String, String, &str)> = vec![
+        (
+            "the public key's own letter over a body of the issued width, never issued".to_string(),
+            minted_key.clone(),
+            ABSENT_KEY,
+        ),
+        (
+            "the public key's own letter over a body narrower than the issued width".to_string(),
+            format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "the public key's own letter over a body wider than the issued width".to_string(),
+            format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "the public key's own letter with no body at all".to_string(),
+            PUBLIC_KEY_ID_PREFIX.to_string(),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a letter no kind of this service issues an identifier under, at the issued width"
+                .to_string(),
+            format!("W{}", "7".repeat(body_width)),
+            ABSENT_KEY,
+        ),
+        (
+            "that same letter over a one-character body".to_string(),
+            "W7".to_string(),
+            ABSENT_KEY,
+        ),
+        (
+            "that same letter over a body far wider than the issued width".to_string(),
+            format!("W{}", "7".repeat(body_width * 4)),
+            ABSENT_KEY,
+        ),
+        ("a bare digit".to_string(), "5".to_string(), ABSENT_KEY),
+        (
+            "the minted id in lower case".to_string(),
+            minted_key.to_lowercase(),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a hyphenated name, as a caller names a resource of its own".to_string(),
+            "a-public-key-of-my-own".to_string(),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a value of the identifier alphabet around a separator".to_string(),
+            format!("K_{}", "A".repeat(body_width - 1)),
+            UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "no identifier at all".to_string(),
+            String::new(),
+            UNREADABLE_IDENTIFIER,
+        ),
+    ];
+    rows.extend(crossed.into_iter().map(|(kind, id)| {
+        (
+            format!("{kind} of this service's own mint"),
+            id,
+            UNREADABLE_IDENTIFIER,
+        )
+    }));
+
+    for (case, id, expected) in &rows {
+        let refusal = unresolved_public_key_id(id);
+        let message = refusal.message.clone().unwrap_or_default();
+        assert_eq!(
+            message, *expected,
+            "case {case:?} (Id {id:?}): expected {expected:?}, got {message:?}"
+        );
+        assert!(
+            id.is_empty() || !message.contains(id.as_str()),
+            "case {case:?}: both sentences are fixed text, so the refusal must not echo the Id, \
+             got {message:?}"
+        );
+    }
+
+    // The absent-key branch is the STORE's answer, so the sentence the route words it with is the
+    // one this service states for that condition — the same text whichever value reached it.
+    assert_eq!(
+        no_such_public_key().message.as_deref(),
+        Some(ABSENT_KEY),
+        "case the absent-key sentence: expected {ABSENT_KEY:?}, got {:?}",
+        no_such_public_key().message
+    );
+}
+
 /// The mint never repeats a token: distinct counter values render distinctly, which
 /// is what makes two creates two distributions and every mutation a fresh version.
 #[test]

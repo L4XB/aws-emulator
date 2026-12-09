@@ -418,10 +418,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // An `ARN` of anything but Amazon Simple Notification Service names no topic to
             // publish to, so the block configures no notification whatever else it carries.
+            // The refusal states the ARN SHAPE the member requires, in the Region of the
+            // endpoint the call was signed for (`notification_arn_is_invalid`).
             if named.is_some_and(|arn| !SNS_TOPIC.admits(arn)) {
                 return Err(SendCommandErrorModeled::InvalidNotificationConfig(
                     InvalidNotificationConfig {
-                        message: Some(NOTIFICATION_CONFIG_IS_NOT_VALID.to_string()),
+                        message: Some(notification_arn_is_invalid(&signed_for)),
                     },
                 )
                 .into());
@@ -1117,14 +1119,17 @@ const NOTIFICATION_ARN_IS_REQUIRED: &str =
     "NotificationArn is a required parameter to enable notification.";
 
 /// How Run Command words a notification configuration whose `NotificationArn` names something
-/// other than a topic of Amazon Simple Notification Service: the sentence the MODELLED error
-/// states for that class, verbatim
-/// (`smithy_query(query="shape",shape="InvalidNotificationConfig")`), which is advice to the
-/// caller rather than a description of the shape — fixed text carrying nothing of the request,
-/// the way the sibling refusal above is worded.
-const NOTIFICATION_CONFIG_IS_NOT_VALID: &str =
-    "One or more configuration items isn't valid. Verify that a valid Amazon Resource Name \
-     (ARN) was provided for an Amazon Simple Notification Service topic.";
+/// other than a topic of Amazon Simple Notification Service: it states the ARN SHAPE the member
+/// requires — the Amazon SNS vendor, the Region the call reached, and then the account and topic
+/// the caller is to fill in, which stay the placeholders the sentence spells them as. Only the
+/// Region is of the request: it is the Region of the endpoint the call was signed for, because
+/// that is the partition and Region the topic this endpoint would publish to has to live in.
+fn notification_arn_is_invalid(region: &str) -> String {
+    format!(
+        "NotificationArn is invalid, should be arn:aws:{}:{region}:<accountId>:<topic>.",
+        SNS_TOPIC.vendor
+    )
+}
 
 /// How Run Command words a send whose `DocumentHash` is not the hash of the document it
 /// resolved: fixed text for that error class, which names neither the document nor the hash.

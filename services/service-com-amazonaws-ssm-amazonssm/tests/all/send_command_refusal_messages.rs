@@ -74,6 +74,17 @@ fn service() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// Call `operation` signed for [`REGION`], returning `(status, body)`.
 async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    call_in_region(router, REGION, operation, body).await
+}
+
+/// Call `operation` signed for `region`, returning `(status, body)` — so a refusal that words
+/// the Region can be read for more than one of them.
+async fn call_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -82,7 +93,7 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20240101/{REGION}/ssm/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential=AKIDTEST/20240101/{region}/ssm/aws4_request, \
                  SignedHeaders=host;x-amz-target, Signature=0000"
             ),
         )
@@ -240,9 +251,10 @@ async fn a_send_naming_a_node_twice_is_refused_with_the_sends_own_sentence() {
 
 /// RULE: a notification block is refused `InvalidNotificationConfig` with the sentence the
 /// service words for what is wrong with it — the member it needs for a block that asks for
-/// notifications and names no topic, and the class's own sentence for one whose
+/// notifications and names no topic, and the ARN SHAPE the member requires for one whose
 /// `NotificationArn` names anything other than a topic of Amazon Simple Notification Service,
-/// whichever other service that ARN belongs to.
+/// whichever other service that ARN belongs to. The shape sentence carries the Region of the
+/// endpoint the call was signed for and keeps its account and topic placeholders literal.
 #[tokio::test]
 async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
     let (router, engine) = service();
@@ -251,12 +263,11 @@ async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
     /// What the service answers a block that enables notifications without a topic.
     const REQUIRED: &str = "NotificationArn is a required parameter to enable notification.";
 
-    /// What it answers one whose ARN names no Amazon SNS topic: the sentence the modelled
-    /// error states for the class
-    /// (`smithy_query(query="shape",shape="InvalidNotificationConfig")`).
-    const NOT_VALID: &str = "One or more configuration items isn't valid. Verify that a valid \
-                             Amazon Resource Name (ARN) was provided for an Amazon Simple \
-                             Notification Service topic.";
+    // What it answers one whose ARN names no Amazon SNS topic: the shape the member requires,
+    // in the Region the call reached, with the account and topic left as the placeholders the
+    // sentence spells them as.
+    let not_valid =
+        format!("NotificationArn is invalid, should be arn:aws:sns:{REGION}:<accountId>:<topic>.");
 
     // (case, the notification block, the message the refusal carries). The rows differ along
     // what the rule generalises over: which half of the block asks for notifications, and which
@@ -278,7 +289,7 @@ async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
                 "NotificationArn": "arn:aws:sqs:us-west-2:123456789012:command-status",
                 "NotificationEvents": ["All"],
             }),
-            NOT_VALID,
+            &not_valid,
         ),
         (
             "a function of AWS Lambda as the topic",
@@ -286,14 +297,27 @@ async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
                 "NotificationArn": "arn:aws:lambda:us-west-2:123456789012:function:on-command",
                 "NotificationType": "Invocation",
             }),
-            NOT_VALID,
+            &not_valid,
         ),
         (
             // Nothing else of the block asks for notifications, and the ARN still names no
             // topic to publish to.
             "an ARN of another service alone",
             json!({"NotificationArn": "arn:aws:s3:::command-output"}),
-            NOT_VALID,
+            &not_valid,
+        ),
+        (
+            // Text that is no ARN at all names no topic either, and is told the same shape.
+            "a bare topic name as the topic",
+            json!({"NotificationArn": "command-status", "NotificationEvents": ["All"]}),
+            &not_valid,
+        ),
+        (
+            // Another service's ARN in ANOTHER Region: what the sentence carries is the Region
+            // of the endpoint, not the Region read off the value that was refused.
+            "a queue of Amazon SQS in another Region",
+            json!({"NotificationArn": "arn:aws:sqs:eu-central-1:123456789012:command-status"}),
+            &not_valid,
         ),
     ];
 
@@ -322,26 +346,69 @@ async fn a_notification_block_that_names_no_topic_is_refused_for_the_block() {
         );
     }
 
+    // The Region in the sentence is the one of the ENDPOINT the call was signed for, not a
+    // fixed string and not one read off the value: the same bad ARN signed for another Region
+    // is told that Region's shape.
+    for region in ["us-west-2", "eu-central-1", "ap-southeast-1"] {
+        let expected = format!(
+            "NotificationArn is invalid, should be arn:aws:sns:{region}:<accountId>:<topic>."
+        );
+        let (status, parsed) = call_in_region(
+            &router,
+            region,
+            "SendCommand",
+            &json!({
+                "DocumentName": AGENT,
+                "InstanceIds": [LINUX],
+                "NotificationConfig": {
+                    "NotificationArn": "arn:aws:sqs:us-west-2:123456789012:command-status",
+                    "NotificationEvents": ["All"],
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&parsed).as_str()),
+            (400, "InvalidNotificationConfig"),
+            "case {region:?}: expected HTTP 400 InvalidNotificationConfig, got {status} with \
+             {parsed:?}"
+        );
+        let message = error_message(&parsed);
+        assert_eq!(
+            message.as_deref(),
+            Some(expected.as_str()),
+            "case {region:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+
     // A block naming an Amazon SNS topic is served, so the refusals above are about the ARN
-    // that was named and not about carrying a notification block at all.
-    let (status, parsed) = call(
-        &router,
-        "SendCommand",
-        &json!({
-            "DocumentName": AGENT,
-            "InstanceIds": [LINUX],
-            "NotificationConfig": {
-                "NotificationArn": "arn:aws:sns:us-west-2:123456789012:command-status",
-                "NotificationEvents": ["All"],
-                "NotificationType": "Command",
-            },
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "a block naming an Amazon SNS topic must be served, got {status} with {parsed:?}"
-    );
+    // that was named and not about carrying a notification block at all. Only the VENDOR of the
+    // ARN is required (`SNS_TOPIC` in `src/ops/send_command.rs`), so a topic of another Region
+    // is a topic too and is served as well.
+    for (case, topic) in [
+        ("a topic of the Region the call reached", "arn:aws:sns:us-west-2:123456789012:status"),
+        ("a topic of another Region", "arn:aws:sns:eu-central-1:123456789012:status"),
+    ] {
+        let (status, parsed) = call(
+            &router,
+            "SendCommand",
+            &json!({
+                "DocumentName": AGENT,
+                "InstanceIds": [LINUX],
+                "NotificationConfig": {
+                    "NotificationArn": topic,
+                    "NotificationEvents": ["All"],
+                    "NotificationType": "Command",
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a block naming an Amazon SNS topic must be served, got {status} \
+             with {parsed:?}"
+        );
+    }
 }
 
 /// RULE: a send's DOCUMENT-RESOLUTION refusals carry the error code alone — a name the

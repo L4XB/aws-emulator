@@ -5,8 +5,8 @@
 //!
 //! Every request below states a `ClientToken`, which is what a code-generated client sends
 //! ("The SDK generates one automatically when the field is omitted") and what makes each row
-//! replayable; the member is OPTIONAL, and that a create omitting it is served is pinned by
-//! `crate::a_call_omitting_the_idempotency_token_is_served`. What is pinned HERE is the whole
+//! replayable; that a create stating NO token is refused for that member is pinned by
+//! `crate::a_call_states_its_idempotency_token`. What is pinned HERE is the whole
 //! BODY a served create answers.
 //!
 //! The rule under test: **a create answers the operation's WHOLE modelled success body,

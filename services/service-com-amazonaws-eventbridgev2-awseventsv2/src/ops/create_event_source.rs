@@ -229,12 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The parameter this create can be idempotent ON is OPTIONAL, so a
-        // request that states none is served as a create idempotent on nothing;
-        // a value the member cannot carry is refused for the parameter at this
-        // service's input-validation front door (`crate::service::validation`),
-        // from the request alone and so before any resource the request names is
-        // resolved.
+        // The parameter this create is idempotent ON is decided before any
+        // resource the request names is resolved: a request stating no value
+        // that member could carry — the member left out, or a value its own
+        // constraints exclude — is refused for the parameter at this service's
+        // input-validation front door (`crate::service::validation`), from the
+        // request alone.
         //
         // The key a webhook configuration names has to be one KMS holds: the
         // member's own constraints cannot say whether a key EXISTS, and the

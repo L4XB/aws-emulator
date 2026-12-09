@@ -324,11 +324,10 @@ fn create(
         .into());
     }
 
-    // The parameter this create can be idempotent ON is OPTIONAL, so a request that states
-    // none is served as a create idempotent on nothing; a value the member cannot carry is
-    // refused for the parameter at this service's input-validation front door
-    // (`crate::service::validation`) — from the request alone, and so before the bus below is
-    // resolved.
+    // The parameter this create is idempotent ON is decided before the bus below is resolved:
+    // a request stating no value that member could carry — the member left out, or a value its
+    // own constraints exclude — is refused for the parameter at this service's
+    // input-validation front door (`crate::service::validation`), from the request alone.
 
     state.settle_lifecycles(now);
 

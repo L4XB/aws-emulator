@@ -183,20 +183,19 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// The idempotency token `client_token` carries for the call to be idempotent ON —
 /// the member stated, with a value the member can carry.
 ///
-/// The member is OPTIONAL: the model tags it `@idempotencyToken` rather than
-/// `@required` and documents that "The SDK generates one automatically when the field
-/// is omitted" (`smithy_query(query="shape",shape="CreateEventBusRequest")`), so a
-/// request that states none is a legal call — one that is simply not idempotent on
-/// anything — and is served. A value the member CANNOT carry is a different matter and
-/// is not this reading's business: the member's own `@length` 1..64 over `@pattern`
-/// `^[\u{21}-\u{7e}]+$` excludes it, so the model's own constraints refuse it at this
-/// service's input-validation front door ([`crate::service::validation`]) in the
-/// constraint envelope every other bad value is stated in, and no such value reaches a
-/// handler.
+/// The ONE reading of that member for this service, so the front door and the handlers
+/// behind it cannot disagree about which call is idempotent on a token. A call this
+/// reading finds NO token on reaches no handler: the model leaves the member optional and
+/// documents that "The SDK generates one automatically when the field is omitted"
+/// (`smithy_query(query="shape",shape="CreateEventBusRequest")`), but a request that
+/// reaches the service stating no value the member could carry is refused for that member
+/// at this service's input-validation front door ([`crate::service::validation`]) — a value
+/// of zero length, or one outside the member's own `@length` 1..64 over `@pattern`
+/// `^[\u{21}-\u{7e}]+$`, in the constraint envelope those constraints put it in, and the
+/// member left out in the modelled `InvalidInputException` naming it.
 ///
-/// It decides REPLAY: a call this reading finds a token on is idempotent on that
-/// token, so a stored resource's own token is what a later retry is matched against,
-/// and a call that states none replays nothing and mints a resource of its own.
+/// So it decides REPLAY, over a call that was served: a stored resource's own token is what
+/// a later retry is matched against.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.is_empty())

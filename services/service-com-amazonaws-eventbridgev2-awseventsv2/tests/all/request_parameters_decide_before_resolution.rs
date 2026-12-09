@@ -16,15 +16,13 @@
 //!
 //! RULE 2 — the idempotency token each create models (`ClientToken`, `@idempotencyToken`
 //! with `@length` 1..64 and `@pattern` `^[\u0021-\u007E]+$`:
-//! `smithy_query(query="shape", shape="ClientToken")`) is OPTIONAL — the model tags it
-//! `@idempotencyToken` rather than `@required` and documents that "The SDK generates one
-//! automatically when the field is omitted" — so a request that states it not at all is a
-//! legal create, idempotent on nothing, and is SERVED. A request that states a value the
-//! member cannot carry is held to the member's own constraints like every other value: it is
-//! refused `400` `InvalidInputException` in AWS's constraint envelope, and because that is
-//! read from the REQUEST alone it is decided before the bus the request names is resolved —
-//! which is RULE 1 again, now over a parameter of the model's own
-//! (`crate::a_call_omitting_the_idempotency_token_is_served` and
+//! `smithy_query(query="shape", shape="ClientToken")`) must carry a value the member can hold:
+//! a request stating a value outside the member's own constraints is refused `400`
+//! `InvalidInputException` in AWS's constraint envelope, and one stating the member not at all
+//! is refused in the same class and status with the whole `Message` "ClientToken is required".
+//! Because both are read from the REQUEST alone they are decided before the bus the request
+//! names is resolved — which is RULE 1 again, now over the parameter every create takes
+//! (`crate::a_call_states_its_idempotency_token` and
 //! `crate::idempotency_token_value_boundary` span the rule over every call taking the
 //! member). A create refused under this rule mints nothing, whichever create it is.
 //!
@@ -56,7 +54,7 @@ use eventsv2::ops::update_subscriber::UpdateSubscriber;
 use crate::modelled_input_refusal::{
     assert_refused, bus_names, clause, constraint_envelope, encoded, must_match, refusal, rendered,
     source_names, subscriber_names, unminted_arn, Wire, CLIENT_TOKEN_MAX, CLIENT_TOKEN_PATTERN,
-    INVALID_INPUT_EXCEPTION, REGION, RESOURCE_NOT_FOUND_EXCEPTION,
+    IDEMPOTENCY_TOKEN_REQUIRED, INVALID_INPUT_EXCEPTION, REGION, RESOURCE_NOT_FOUND_EXCEPTION,
 };
 
 /// The account the emulator mints ARNs under.
@@ -368,15 +366,15 @@ async fn a_bad_parameter_is_refused_whether_or_not_the_bus_it_names_resolves() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE 2: the idempotency token is optional, and a value it cannot carry is
-// refused from the request alone
+// RULE 2: the idempotency token, and every class of value a request can state
+// for it, decided from the request alone
 // ---------------------------------------------------------------------------
 
 /// RULE 2 over every create of this service and over each class of value a request can state
-/// for the token: the member omitted (served, idempotent on nothing), a value of zero length,
+/// for the token: the member omitted (refused for the member itself), a value of zero length,
 /// a value outside the member's grammar and one past its length maximum (refused in the
-/// constraint envelope, before the bus the request names is resolved), and a usable value
-/// (served).
+/// constraint envelope), each of them before the bus the request names is resolved, and a
+/// usable value (served).
 #[tokio::test]
 async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved() {
     let wire = Wire::new();
@@ -468,12 +466,13 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
             String::new(),
         ),
         (
-            // The member stated NOT AT ALL is no fault of the request: the model leaves it
-            // optional, so the create is served and is idempotent on nothing.
+            // The member stated NOT AT ALL is refused for the member itself, in the same class
+            // and status and from the request alone — the whole rule is
+            // `crate::a_call_states_its_idempotency_token`.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
-            String::new(),
+            IDEMPOTENCY_TOKEN_REQUIRED.to_string(),
         ),
     ];
 
@@ -501,18 +500,22 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
     // refusals carried are not in the store and the served ones are.
     let case = "what the refused creates left behind";
     let buses = bus_names(&wire, case).await;
-    for refused in ["empty-token-bus", "spaced-token-bus", "long-token-bus"] {
+    for refused in [
+        "empty-token-bus",
+        "spaced-token-bus",
+        "long-token-bus",
+        "tokenless-bus",
+    ] {
         assert!(
             !buses.contains(&refused.to_string()),
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    for served in ["usable-token-bus", "tokenless-bus"] {
-        assert!(
-            buses.contains(&served.to_string()),
-            "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
-        );
-    }
+    let served = "usable-token-bus";
+    assert!(
+        buses.contains(&served.to_string()),
+        "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
+    );
     let sources = source_names(&wire, case, &bus).await;
     assert!(
         sources.is_empty(),

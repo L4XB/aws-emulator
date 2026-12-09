@@ -1,18 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Retired: the premise this suite was written on — that a create stating no `ClientToken`
-//! writes nothing because it is refused for that member — is not this service's rule. The
-//! member is OPTIONAL: the model tags it `@idempotencyToken` rather than `@required` and its
-//! own documentation says "The SDK generates one automatically when the field is omitted", so
-//! a create that omits it is SERVED and mints its resource, idempotent on nothing. A value the
-//! member CANNOT carry is refused by the member's own `@length` 1..64 and `@pattern`
-//! `^[\u0021-\u007E]+$`, in AWS's constraint envelope, and such a create writes nothing.
+//! Retired: the cases this suite drove live in `crate::a_call_states_its_idempotency_token`,
+//! which is where the rule about this service's idempotency token lives — a call whose input
+//! declares `ClientToken` is refused `400` `InvalidInputException` / "ClientToken is required"
+//! when the request states that member not at all, decided from the request alone and so ahead
+//! of any resource the request names, and a create refused for it writes nothing.
 //!
-//! Where this suite's cases live now: the payload table it drove — a create carrying nothing
-//! but the required member, a description, tags, a storage configuration at each published
-//! retention bound, and the published bounds of the name grammar — is in
-//! `crate::a_call_omitting_the_idempotency_token_is_served`, now asserting that each such
-//! create is served and reads back through its own Describe;
+//! The payload table this suite drove — a create carrying nothing but the required member, a
+//! description, tags, a storage configuration at each published retention bound, and the
+//! published bounds of the name grammar — is there too;
 //! `crate::idempotency_token_value_boundary` keeps the values the member may carry and what a
 //! create refused for one leaves behind; and `crate::a_refused_create_joins_no_enumeration`
 //! keeps what a create refused in any of this service's modelled classes leaves for a later

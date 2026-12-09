@@ -76,6 +76,14 @@ const ACCOUNT: &str = "000000000000";
 /// or not valid, and the `__type` a refusal of one carries.
 pub(crate) const INVALID_INPUT_EXCEPTION: &str = "InvalidInputException";
 
+/// The whole `Message` of the refusal of a call whose input declares the idempotency token
+/// and whose request states that member not at all.
+///
+/// FIXED text of that error class: its one variable part is the member name the model
+/// declares, and nothing of the request or of the store appears in it
+/// (`crate::a_call_states_its_idempotency_token`).
+pub(crate) const IDEMPOTENCY_TOKEN_REQUIRED: &str = "ClientToken is required";
+
 /// The error shape a read of a resource that is not there answers with.
 pub(crate) const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 
@@ -444,11 +452,11 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that OMITS the token, which the model leaves optional and the
-/// service serves as a create idempotent on nothing
-/// (`crate::a_call_omitting_the_idempotency_token_is_served`), and `Some("")` the one that
+/// `None` is the request that STATES the member not at all, which this service refuses for
+/// that member (`crate::a_call_states_its_idempotency_token`), and `Some("")` the one that
 /// states it with a value its `@length` 1..64 cannot carry, refused in the constraint
-/// envelope (`crate::idempotency_token_value_boundary`).
+/// envelope (`crate::idempotency_token_value_boundary`). A case that means a SERVED create
+/// states a token of its own, or passes the request through [`with_client_token`].
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),

@@ -3,14 +3,15 @@
 //! Which values the idempotency-token member may carry, and what a value outside them earns,
 //! read where a client reads it: off the `rpcv2Cbor` wire.
 //!
-//! The rule under test: **the idempotency token a call of this service is idempotent on is an
-//! OPTIONAL member, and the request's own value is held to that member's declared constraints
-//! and to nothing else. A request that states the member not at all is a legal call — one that
-//! is simply idempotent on nothing — and is served. A request that STATES the member is served
-//! while the value sits inside every constraint the member declares, and refused `400`
-//! `InvalidInputException` outside them, in AWS's constraint envelope naming the member,
-//! quoting the value as submitted and stating each requirement it broke. That refusal is
-//! decided from the request alone, so a create that earns it mints nothing.**
+//! The rule under test: **the idempotency token a call of this service is idempotent on is a
+//! member whose own value is held to the constraints that member declares and to nothing else.
+//! A request that STATES the member is served while the value sits inside every constraint the
+//! member declares, and refused `400` `InvalidInputException` outside them, in AWS's constraint
+//! envelope naming the member, quoting the value as submitted and stating each requirement it
+//! broke. A request that states the member NOT AT ALL is refused in the same class and status
+//! with the whole `Message` "ClientToken is required" instead, which is the rule
+//! `crate::a_call_states_its_idempotency_token` spans. Every one of those refusals is decided
+//! from the request alone, so a create that earns it mints nothing.**
 //!
 //! The member's constraints are the source of every row:
 //! `smithy_query(query="shape", shape="ClientToken")` — `@idempotencyToken`, `@length` 1..64,
@@ -26,8 +27,8 @@
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::a_call_omitting_the_idempotency_token_is_served` spans the omitted half over
-//!   every call that takes it, the rotation of a webhook credential included);
+//!   (`crate::a_call_states_its_idempotency_token` spans the omitted half over every call that
+//!   takes it, the rotation of a webhook credential included);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
 //!
@@ -45,7 +46,7 @@ use eventsv2::ops::create_subscriber::CreateSubscriber;
 use crate::modelled_input_refusal::{
     assert_refused, bus_names, clause, constraint_envelope, create_bus, create_subscriber, encoded,
     must_match, rendered, subscriber_names, Wire, CLIENT_TOKEN_MAX, CLIENT_TOKEN_PATTERN,
-    INVALID_INPUT_EXCEPTION,
+    IDEMPOTENCY_TOKEN_REQUIRED, INVALID_INPUT_EXCEPTION,
 };
 
 /// The status a refusal is served on: `InvalidInputException`'s own `@httpError(400)`.
@@ -60,11 +61,13 @@ const CLIENT_TOKEN_MIN: usize = 1;
 /// What one row expects of the answer.
 #[derive(Debug, Clone)]
 enum Answer {
-    /// The call is served: the member is omitted, or its value sits inside every constraint
-    /// the member declares.
+    /// The call is served: the value the member states sits inside every constraint the
+    /// member declares.
     Served,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
+    /// The member is stated NOT AT ALL, which this service refuses for the member itself.
+    NotStated,
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -85,11 +88,11 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             // The member stated not at all: the model tags it `@idempotencyToken` rather than
-            // `@required` and documents that the SDK fills it in, so the call is idempotent on
-            // nothing and is served.
+            // `@required`, but the service enforces it at its input front door, so the call is
+            // refused for the member rather than served as one idempotent on nothing.
             case: "the member omitted",
             token: None,
-            answer: Answer::Served,
+            answer: Answer::NotStated,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -159,8 +162,8 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
             assert_eq!(
                 status,
                 200,
-                "case {case:?}: a request stating no value in the member, or a value inside \
-                 every constraint the member declares, must be served, got {status} with {:?}",
+                "case {case:?}: a request stating a value inside every constraint the member \
+                 declares must be served, got {status} with {:?}",
                 rendered(body)
             );
             true
@@ -173,6 +176,17 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
                 INVALID_INPUT_STATUS,
                 INVALID_INPUT_EXCEPTION,
                 Some(&constraint_envelope(clauses)),
+            );
+            false
+        }
+        Answer::NotStated => {
+            assert_refused(
+                case,
+                status,
+                body,
+                INVALID_INPUT_STATUS,
+                INVALID_INPUT_EXCEPTION,
+                Some(IDEMPOTENCY_TOKEN_REQUIRED),
             );
             false
         }

@@ -766,8 +766,10 @@ pub fn rotation_replay(
     supplied: Option<&str>,
     now: SystemTime,
 ) -> RotationReplay {
-    // A request that states no token is matched against nothing, the way a
-    // create that states none is: there is no earlier request to be a retry of.
+    // A request that states no token reaches no handler — it is refused for the
+    // member at this service's input-validation front door — so this stands for
+    // the reading itself: with nothing to match against, there is no earlier
+    // request to be a retry of.
     let Some(client_token) = client_token else {
         return RotationReplay::Fresh;
     };

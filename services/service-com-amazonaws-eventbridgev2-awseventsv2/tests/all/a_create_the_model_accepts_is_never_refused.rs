@@ -3,12 +3,13 @@
 //! Which answer a create of an event bus earns, by CLASS: read where a client reads it, off
 //! the `rpcv2Cbor` wire.
 //!
-//! The rule under test: **a create this service's model accepts is SERVED — 200 carrying the
-//! whole minted bus — whatever optional members the request states or omits; the 400 class of
-//! this operation is reserved for an input the MODEL itself refuses (`InvalidInputException`)
-//! or a breach of the account's quota (`LimitExceededException`), and every other refusal it
-//! serves carries its own modelled status. The service adds no requirement of its own in
-//! front of the handler.**
+//! The rule under test: **a create this service's model accepts, stating the idempotency token
+//! this service requires, is SERVED — 200 carrying the whole minted bus — whatever other
+//! optional members the request states or omits; the 400 class of this operation is reserved
+//! for an input the MODEL itself refuses, for a request stating no value the idempotency-token
+//! member could carry (both `InvalidInputException`) and for a breach of the account's quota
+//! (`LimitExceededException`), and every other refusal it serves carries its own modelled
+//! status.**
 //!
 //! Where the rule comes from: `smithy_query(query="operation", operation="CreateEventBus")`
 //! declares exactly ONE `@required` input member, `Name` (`EventBusName`, `@length` 1..256,
@@ -22,13 +23,14 @@
 //!
 //! The rows span what the rule generalises over:
 //!
-//! * which optional members a served create states — none at all (a request naming only the
-//!   modelled-required member), each of them, and the idempotency token omitted, at each
-//!   published bound of its `@length` and at both ends of its `@pattern`'s character range;
+//! * which optional members a served create states — only the members the model requires and
+//!   the token this service requires, each of the others, and the token at each published bound
+//!   of its `@length` and at both ends of its `@pattern`'s character range;
 //! * the published bounds of the name grammar and of the retention period;
 //! * which CONSTRAINT a refused create breaks, over three different members and both
 //!   constraint kinds (`@length`/`@range` and `@pattern`), so the 400 is keyed to the model
-//!   rather than to one member;
+//!   rather than to one member, beside the one 400 no constraint states (the token member left
+//!   out, whose whole rule is `crate::a_call_states_its_idempotency_token`);
 //! * which refusals are NOT 400: a name already taken and a token reused with other
 //!   parameters, each on its own modelled status.
 //!
@@ -52,7 +54,7 @@ use eventsv2::ops::types::{CreateEventBusInput, DescribeEventBusInput, StorageCo
 
 use crate::modelled_input_refusal::{
     assert_refused, bus_names, fresh_client_token, Wire, CLIENT_TOKEN_MAX,
-    INVALID_INPUT_EXCEPTION, REGION,
+    IDEMPOTENCY_TOKEN_REQUIRED, INVALID_INPUT_EXCEPTION, REGION,
 };
 
 /// The published `@length` maximum of `EventBusName`.
@@ -87,9 +89,19 @@ const RESOURCE_ALREADY_EXISTS_EXCEPTION: &str = "ResourceAlreadyExistsException"
 const IDEMPOTENT_PARAMETER_MISMATCH_EXCEPTION: &str = "IdempotentParameterMismatchException";
 const CONFLICT_STATUS: u16 = 409;
 
-/// A create naming `name` and nothing else — no idempotency token, no storage configuration,
-/// no description and no tags.
+/// A create naming `name` and stating a fresh idempotency token — the member the model
+/// requires and the member this service requires — and nothing else: no storage
+/// configuration, no description and no tags.
 fn create(name: &str) -> CreateEventBusInput {
+    CreateEventBusInput {
+        name: name.to_string(),
+        client_token: Some(fresh_client_token()),
+        ..Default::default()
+    }
+}
+
+/// A create naming `name` and stating no idempotency token at all.
+fn create_stating_no_token(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
         ..Default::default()
@@ -114,8 +126,8 @@ struct Accepted {
 fn accepted_rows() -> Vec<Accepted> {
     vec![
         Accepted {
-            // The request of the modelled-required member and nothing else.
-            case: "naming only the member the model requires",
+            // The request of the members the model requires and the one this service does.
+            case: "naming only the members the create must state",
             request: create("only-the-required-member"),
             retention: DEFAULT_RETENTION,
         },
@@ -146,7 +158,7 @@ fn accepted_rows() -> Vec<Accepted> {
             retention: DEFAULT_RETENTION,
         },
         Accepted {
-            case: "stating every optional member but the idempotency token",
+            case: "stating every other optional member",
             request: CreateEventBusInput {
                 description: Some("a bus described by its create".to_string()),
                 tags: Some(HashMap::from([("owner".to_string(), "orders".to_string())])),
@@ -158,7 +170,7 @@ fn accepted_rows() -> Vec<Accepted> {
             retention: 30,
         },
         Accepted {
-            case: "a retention period at the published floor, with no token",
+            case: "a retention period at the published floor",
             request: CreateEventBusInput {
                 storage_configuration: Some(StorageConfiguration {
                     retention_period_in_days: Some(RETENTION_FLOOR),
@@ -168,7 +180,7 @@ fn accepted_rows() -> Vec<Accepted> {
             retention: RETENTION_FLOOR,
         },
         Accepted {
-            case: "a retention period at the published ceiling, with no token",
+            case: "a retention period at the published ceiling",
             request: CreateEventBusInput {
                 storage_configuration: Some(StorageConfiguration {
                     retention_period_in_days: Some(RETENTION_CEILING),
@@ -178,12 +190,12 @@ fn accepted_rows() -> Vec<Accepted> {
             retention: RETENTION_CEILING,
         },
         Accepted {
-            case: "the shortest name the grammar admits, with no token",
+            case: "the shortest name the grammar admits",
             request: create("A"),
             retention: DEFAULT_RETENTION,
         },
         Accepted {
-            case: "a name of exactly the published length maximum, with no token",
+            case: "a name of exactly the published length maximum",
             request: create(&longest_name()),
             retention: DEFAULT_RETENTION,
         },
@@ -401,6 +413,23 @@ async fn a_create_answers_400_only_for_an_input_the_model_refuses() {
             asked_for.push(name.to_string());
         }
     }
+
+    // The one 400 of this operation that no constraint states: the idempotency-token member
+    // left out, refused in the same class and status with its own fixed Message.
+    let case = "a create stating no idempotency token at all";
+    let name = "no-token-at-all";
+    let (status, body) = wire
+        .call::<CreateEventBus<InMemoryEngine>>(&create_stating_no_token(name))
+        .await;
+    assert_refused(
+        case,
+        status,
+        &body,
+        INVALID_INPUT_STATUS,
+        INVALID_INPUT_EXCEPTION,
+        Some(IDEMPOTENCY_TOKEN_REQUIRED),
+    );
+    asked_for.push(name.to_string());
 
     // A refused create mints nothing, so every well-formed name a refused row asked for is
     // still free afterwards.

@@ -450,9 +450,9 @@ async fn a_published_entry_of_a_new_source_reports_its_own_count_and_instant() {
             published: None,
         },
         EntryRow {
-            schema: "aws.health@AWSHealthAbuseEvent",
+            schema: "aws.health@AWSHealthEvent",
             version_count: 4,
-            published: Some("2026-03-12T21:12:29Z"),
+            published: Some("2026-03-12T21:12:28Z"),
         },
         EntryRow {
             schema: "aws.ec2fleet@EC2FleetStateChange",

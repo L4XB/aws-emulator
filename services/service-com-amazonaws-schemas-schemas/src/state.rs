@@ -1686,7 +1686,7 @@ const MANAGED_VERSION_COUNTS: &[(&str, u64)] = &[
     ("aws.aidevops@InvestigationLinked", 2),
     ("aws.aidevops@InvestigationPendingTriage", 2),
     ("aws.b2bi@AcknowledgementCompleted", 2),
-    ("aws.health@AWSHealthAbuseEvent", 4),
+    ("aws.health@AWSHealthEvent", 4),
     ("aws.tag@TagChangeOnResource", 4),
 ];
 
@@ -2197,17 +2197,18 @@ pub struct PublishedEvent {
 /// satisfies none of that: it moves the instant on every boot, and so invalidates every
 /// client's cache on every run.
 ///
-/// The instant is catalogue DATA and is no function of the entry's name: a publication
-/// PASS writes a SET of entries at one instant, so every entry one pass wrote reports
-/// that one instant and an entry's own name says nothing about when it was published.
+/// The instant belongs to the ENTRY, and is no function of the entry's name: the
+/// catalogue publishes one instant PER ENTRY it holds, so two entries of one source
+/// report two instants, two sources' entries of one event name report two instants, and
+/// the legacy spelling of an event keeps the earlier instant of its own publication.
 ///
-/// A published catalogue is written by MANY passes, so it reports MANY instants: an entry
-/// whose own publication the catalogue publishes an instant for reports that instant
-/// ([`MANAGED_PUBLICATIONS`]), and every other entry reports the instant of the pass of
-/// the catalogue's own publication that wrote it ([`CataloguePass`]). No entry falls back
-/// onto one instant shared by the whole catalogue: a client orders, filters and
-/// re-fetches by this member, and a catalogue collapsed onto a single instant makes every
-/// entry of it equally stale and the passes it is made of indistinguishable.
+/// An entry whose published instant the catalogue states reports that instant
+/// ([`MANAGED_PUBLICATIONS`]); every other entry reports the instant the publication that
+/// wrote the catalogue reached it at ([`CataloguePass`]). No entry falls back onto an
+/// instant shared with the entries beside it: a client orders, filters and re-fetches by
+/// this member, and entries collapsed onto one instant are indistinguishable to it — none
+/// ever looks newer than another, and a catalogue re-published later looks as old as the
+/// first entry of it.
 pub fn managed_last_modified(schema_name: &str) -> SystemTime {
     match managed_publication_instant(schema_name) {
         Some(published) => published_instant(published),
@@ -2226,32 +2227,30 @@ fn managed_publication_instant(schema_name: &str) -> Option<&'static str> {
         .map(|(instant, _)| *instant)
 }
 
-/// One pass of the publication that wrote the catalogue this store seeds.
+/// Where the publication that wrote the catalogue this store seeds reached an entry.
 ///
-/// A publication does not write a catalogue in one stroke: it walks the inventory and
-/// writes it a SET of entries at a time, stamping each set with the instant that set was
-/// written at. Which sets those are is the inventory's own structure: the legacy API-call
-/// spelling was written before the rest ([`LEGACY_API_CALL_SOURCES`] carries it), the
-/// CloudTrail-delivered family ([`CLOUD_TRAIL_EVENT_FAMILY`]) one member at a time across
-/// every source that carries it — which is why one event name reports one instant over
-/// sources whose names have nothing in common — and each publishing source's own event
-/// types ([`AWS_SERVICE_EVENT_TYPES`]) as that source was onboarded, which is why two
-/// entries of ONE source report two instants when one of them is a family entry.
+/// A publication does not write a catalogue in one stroke: it walks the inventory ENTRY
+/// BY ENTRY, and an entry carries the instant the walk reached it at. So the instant is
+/// that entry's own — two entries of one source, and two sources' entries of one event
+/// name, are two steps of the walk and report two instants — while the legacy API-call
+/// spelling, written before the walk began ([`LEGACY_API_CALL_SOURCES`] carries it),
+/// keeps the earlier instant of the step that wrote it.
 ///
-/// Nothing here is computed from the entry's name: the name selects the pass that wrote
-/// the entry, and the pass — not the entry — carries the instant, so entries one pass
-/// wrote report one whole-second instant however unalike their names are.
+/// Nothing here is computed from the entry's NAME: the name finds the entry in the
+/// inventory, and the entry's POSITION in the walk — not its spelling — carries the
+/// instant, so two names a letter's case apart report the instants of the steps that
+/// wrote them rather than two values derived from the two spellings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CataloguePass {
-    /// The pass that wrote the legacy API-call spelling, before the catalogue's own
+    /// The step that wrote the legacy API-call spelling, before the catalogue's own
     /// publication began.
     LegacyApiCall,
-    /// A pass of the catalogue's own publication, by its position in it.
+    /// A step of the catalogue's own publication, by its position in the walk.
     Ordinal(usize),
 }
 
 impl CataloguePass {
-    /// The whole-second instant this pass wrote its entries at.
+    /// The whole-second instant this step of the publication wrote its entry at.
     fn published_at(self) -> SystemTime {
         match self {
             Self::LegacyApiCall => published_instant(LEGACY_API_CALL_PUBLICATION_INSTANT),
@@ -2264,63 +2263,65 @@ impl CataloguePass {
     }
 }
 
-/// Which pass of the catalogue's publication wrote the entry named — see
+/// Which step of the catalogue's publication wrote the entry named — see
 /// [`CataloguePass`].
 fn catalogue_pass(schema_name: &str) -> CataloguePass {
     match schema_name.split_once('@') {
         Some((_, event_name)) if event_name == LEGACY_CLOUD_TRAIL_EVENT_NAME => {
             CataloguePass::LegacyApiCall
         }
-        Some((source, event_name)) => {
-            CataloguePass::Ordinal(catalogue_pass_position(source, event_name))
-        }
-        // A name of no `<source>@<EventName>` form names no published event type, so no
-        // pass of the publication wrote it; it reports the instant of the pass that
-        // closed the publication.
-        None => CataloguePass::Ordinal(last_catalogue_pass_position()),
+        // Every other entry is one step of the walk. A name the inventory holds no entry
+        // under — one of no `<source>@<EventName>` form among them — names no published
+        // event type, so no step of the publication wrote it: it reports the instant of
+        // the step that closed the publication.
+        _ => CataloguePass::Ordinal(catalogue_walk().position_of(schema_name)),
     }
 }
 
-/// The position, in the catalogue's own publication, of the pass that wrote the entry
-/// published as `<source>@<event_name>`: the family member's own pass where the entry is
-/// one of the CloudTrail-delivered family, and the source's onboarding pass otherwise.
-fn catalogue_pass_position(source: &str, event_name: &str) -> usize {
-    if let Some(member) = CLOUD_TRAIL_EVENT_FAMILY
-        .iter()
-        .position(|(_, name)| *name == event_name)
-    {
-        return member;
+/// The walk the catalogue's publication made over the inventory: where it reached each
+/// entry it wrote, and where it closed.
+#[derive(Debug)]
+struct CatalogueWalk {
+    /// Where the walk reached the entry published under each name. One position per
+    /// entry, because the walk writes one entry at a time.
+    positions: BTreeMap<String, usize>,
+    /// The position of the step that CLOSED the publication: the one after every entry
+    /// the inventory accounts for.
+    closing: usize,
+}
+
+impl CatalogueWalk {
+    /// Where the walk reached the entry published under `schema_name` — the closing step
+    /// for a name the inventory holds no entry under.
+    fn position_of(&self, schema_name: &str) -> usize {
+        self.positions
+            .get(schema_name)
+            .copied()
+            .unwrap_or(self.closing)
     }
-    own_event_type_sources()
-        .iter()
-        .position(|onboarded| *onboarded == source)
-        .map_or_else(last_catalogue_pass_position, |onboarded| {
-            CLOUD_TRAIL_EVENT_FAMILY.len() + onboarded
-        })
 }
 
-/// The position of the pass that closed the catalogue's publication: the one after every
-/// pass the inventory accounts for.
-fn last_catalogue_pass_position() -> usize {
-    CLOUD_TRAIL_EVENT_FAMILY.len() + own_event_type_sources().len()
-}
-
-/// The sources the catalogue publishes event types of their own for, in the order its
-/// publication onboarded them: the order [`AWS_SERVICE_EVENT_TYPES`] lists a source's
-/// first entry in, one pass per source.
+/// The publication's walk over the catalogue's inventory, in the order
+/// [`aws_managed_event_types`] lays that inventory out.
 ///
-/// Collected ONCE per process and handed out by reference afterwards: the inventory is
-/// built from constants, so the onboarding order is the same in every store.
-fn own_event_type_sources() -> &'static [&'static str] {
-    static SOURCES: ::std::sync::OnceLock<Vec<&'static str>> = ::std::sync::OnceLock::new();
-    SOURCES.get_or_init(|| {
-        let mut sources: Vec<&'static str> = Vec::new();
-        for event in AWS_SERVICE_EVENT_TYPES {
-            if !sources.contains(&event.source) {
-                sources.push(event.source);
-            }
+/// Walked ONCE per process and handed out by reference afterwards: the inventory is built
+/// from constants, so the walk is the same in every store and every entry reports the
+/// same instant in all of them. Where the inventory names one entry twice — a
+/// service-specific row restating an entry the CloudTrail-delivered family generates for
+/// the same source — the entry keeps the position of the row the store seeds it from,
+/// which is the later one.
+fn catalogue_walk() -> &'static CatalogueWalk {
+    static WALK: ::std::sync::OnceLock<CatalogueWalk> = ::std::sync::OnceLock::new();
+    WALK.get_or_init(|| {
+        let inventory = aws_managed_event_types();
+        CatalogueWalk {
+            positions: inventory
+                .iter()
+                .enumerate()
+                .map(|(position, event)| (event.schema_name(), position))
+                .collect(),
+            closing: inventory.len(),
         }
-        sources
     })
 }
 
@@ -2333,13 +2334,15 @@ fn own_event_type_sources() -> &'static [&'static str] {
 /// nothing in common report the same instant to the second. So it is CATALOGUE DATA,
 /// seeded like an entry's name, its version count and its document.
 ///
-/// Source: the instants the published catalogue reports for these entries, which are
-/// historical — a publication of the past, years before the catalogue was otherwise
-/// written, reported identically on every request.
+/// Source: the instants the published catalogue reports for these entries — a
+/// publication that ran years before the catalogue was otherwise written, or one that
+/// re-published a source's entries later, each reported identically on every request. A
+/// row is written per ENTRY the catalogue publishes an instant for, which is why one
+/// source's entries appear under several instants here.
 ///
-/// It is an OVERRIDE of the pass [`CataloguePass`] would otherwise place the entry in,
+/// It is an OVERRIDE of the step [`CataloguePass`] would otherwise place the entry at,
 /// not the catch-all the rest of the catalogue falls back onto: an entry named by no row
-/// here reports the instant of the pass of the catalogue's own publication that wrote it.
+/// here reports the instant the catalogue's own publication reached it at.
 ///
 /// A row is one publication, and an entry is named by at most one row — so two rows may
 /// report ONE instant, because two publications of different sources' entries can have
@@ -2348,12 +2351,12 @@ fn own_event_type_sources() -> &'static [&'static str] {
 /// Each instant is a whole-second `date-time`, as [`published_instant`] reads it.
 const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
     // The legacy API-call spelling ([`LEGACY_API_CALL_SOURCES`]) was written before the
-    // rest of its sources' blocks: each of its entries reports the instant of the pass
+    // rest of its sources' blocks: each of its entries reports the instant of the step
     // that wrote it, before the publication the source's other entries report. The first
-    // row is deliberately the instant of that pass itself
+    // row is deliberately the instant of that step itself
     // ([`LEGACY_API_CALL_PUBLICATION_INSTANT`]) — it is where that instant is observed,
-    // and the rows after it are the seconds of the same pass the catalogue reports for the
-    // entries it wrote next.
+    // and the rows after it are the seconds of the same publication the catalogue reports
+    // for the entries it wrote next.
     (
         "2019-12-01T00:59:39Z",
         &["aws.ec2@AWSAPICallViaCloudTrail"],
@@ -2366,10 +2369,10 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         "2019-12-01T00:59:47Z",
         &["aws.ecs@AWSAPICallViaCloudTrail"],
     ),
-    // The EC2 Fleet entries: the two passes that wrote them are a second apart, and
-    // WHICH entries each pass wrote is published data rather than the name prefix they
-    // share — the first pass wrote two of the fleet events and the second the other
-    // three.
+    // The EC2 Fleet entries: the two publications that wrote them are a second apart, and
+    // WHICH entries each one wrote is published data rather than the name prefix they
+    // share — the first wrote two of the fleet events and the second the other three,
+    // together with the spot-fleet source's instance-change entry.
     (
         "2020-12-17T18:43:39Z",
         &[
@@ -2383,6 +2386,7 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
             "aws.ec2fleet@EC2FleetError",
             "aws.ec2fleet@EC2FleetInformation",
             "aws.ec2fleet@EC2FleetInstanceChange",
+            "aws.ec2spotfleet@EC2SpotFleetInstanceChange",
         ],
     ),
     // The Spot Fleet entries the catalogue publishes a historic instant for are the
@@ -2398,7 +2402,51 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("2022-03-24T16:40:20Z", &["aws.tag@TagChangeOnResource"]),
-    ("2026-03-12T21:12:29Z", &["aws.health@AWSHealthAbuseEvent"]),
+    // The publication of 2026-03-12 wrote one entry of two sources a second apart: the
+    // certificate-revocation event of one and the health event of the other. The health
+    // entry it wrote is the one the catalogue publishes several versions of
+    // ([`MANAGED_VERSION_COUNTS`]), and a neighbouring entry of the same source is no
+    // part of this publication — a publication belongs to the entries it wrote.
+    (
+        "2026-03-12T21:12:27Z",
+        &["aws.acm@ACMCertificateRevokedByCA"],
+    ),
+    ("2026-03-12T21:12:28Z", &["aws.health@AWSHealthEvent"]),
+    // The publication of 2026-07-08 wrote the entries of a source whose schemas the
+    // catalogue re-published then: each of its entries carries its own second of that
+    // publication, including the two kinds of CloudTrail record it re-published minutes
+    // apart, so the entries of ONE source report instants of their own.
+    (
+        "2026-07-08T18:03:08Z",
+        &["aws.a4b@AWSNetworkActivityEventviaCloudTrail"],
+    ),
+    (
+        "2026-07-08T18:06:55Z",
+        &["aws.a4b@RoomDeviceCalendarErrorStatus"],
+    ),
+    (
+        "2026-07-08T18:11:51Z",
+        &["aws.a4b@AWSConsoleActionviaCloudTrail"],
+    ),
+    (
+        "2026-07-08T18:12:15Z",
+        &["aws.a4b@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-07-08T18:16:03Z",
+        &["aws.regions@ChainReactionAutomationUpdate"],
+    ),
+    // The publication of 2026-09-17 wrote the entries of the source onboarded then, over
+    // a window of its own: two of its entries report the instants below, and the source's
+    // other entries the instants the publication reached them at.
+    (
+        "2026-09-17T10:42:09Z",
+        &["aws.social-messaging@WhatsAppCallAccepted"],
+    ),
+    (
+        "2026-09-17T11:03:18Z",
+        &["aws.social-messaging@WhatsAppCallConnect"],
+    ),
 ];
 
 /// One of [`MANAGED_PUBLICATIONS`]' instants as an instant.
@@ -2422,39 +2470,40 @@ fn published_instant(text: &str) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
-/// When the publication that wrote the catalogue this store seeds BEGAN: the instant its
-/// first pass ([`CataloguePass::Ordinal`] zero) wrote its entries at, with every later
-/// pass a [`CATALOGUE_PASS_INTERVAL`] after it.
+/// When the publication that wrote the catalogue this store seeds BEGAN: the instant it
+/// wrote the FIRST entry of the inventory at ([`CataloguePass::Ordinal`] zero), with
+/// every later entry of the walk a [`CATALOGUE_PASS_INTERVAL`] after the one before it.
 ///
 /// It is 2019-12-01, when the event schema registry became available, so the catalogue
-/// this store seeds was published as that registry came up — after the pass that wrote
+/// this store seeds was published as that registry came up — after the step that wrote
 /// the legacy API-call spelling ([`LEGACY_API_CALL_PUBLICATION_INSTANT`]), which is
-/// earlier still. Fixed seed data, so every pass reports the same instant in every
+/// earlier still. Fixed seed data, so every entry reports the same instant in every
 /// process and across every reset of the store.
 ///
-/// It bounds no other member: an earlier VERSION of an entry was created before the pass
-/// that wrote the entry, which is where [`MANAGED_VERSION_INTERVAL`] lays each one.
+/// It bounds no other member: an earlier VERSION of an entry was created before the entry
+/// was published, which is where [`MANAGED_VERSION_INTERVAL`] lays each one.
 const CATALOGUE_PUBLICATION_INSTANT: &str = "2019-12-01T01:00:00Z";
 
-/// How far apart two passes of the catalogue's publication stand.
+/// How far apart two steps of the catalogue's publication stand — how long it took to
+/// write one more entry.
 ///
 /// AWS publishes no instant for a catalogue entry and the model states nothing about the
 /// value, so this span is the emulator's own, like [`MANAGED_VERSION_INTERVAL`]. What the
-/// store owes is that every entry ONE pass wrote reports one whole-second instant, that
-/// two passes report two instants, and that both are fixed seed data — so a client that
-/// orders, filters or re-fetches by `LastModified` sees the passes the catalogue is made
-/// of instead of one instant shared by all of it.
+/// store owes is that every entry reports a whole-second instant OF ITS OWN, that the
+/// instant is fixed seed data, and that an entry whose published instant the catalogue
+/// states reports that one instead — so a client that orders, filters or re-fetches by
+/// `LastModified` can tell the catalogue's entries apart instead of reading one instant
+/// for a block of them.
 const CATALOGUE_PASS_INTERVAL: Duration = Duration::from_secs(1);
 
-/// When the pass that wrote the legacy API-call spelling ran: before the catalogue's own
+/// When the step that wrote the legacy API-call spelling ran: before the catalogue's own
 /// publication began ([`CATALOGUE_PUBLICATION_INSTANT`]), which is why a source carrying
 /// that spelling reports an earlier instant for it than for the current spelling of the
 /// same event.
 ///
 /// Source: the instant the published catalogue reports for the legacy entry of the first
-/// source that carries one — the whole pass is of that moment, and
-/// [`MANAGED_PUBLICATIONS`] carries the sets of it the catalogue reports a second of
-/// their own for.
+/// source that carries one, and [`MANAGED_PUBLICATIONS`] carries the instant the
+/// catalogue publishes for each of the others.
 const LEGACY_API_CALL_PUBLICATION_INSTANT: &str = "2019-12-01T00:59:39Z";
 
 /// How far apart the catalogue's versions of one schema are published.

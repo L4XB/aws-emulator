@@ -672,6 +672,64 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
     // The link event `aws.oam` publishes BESIDE the CloudTrail-delivered family
     // [`AWS_EVENT_SOURCES`] carries for it.
     ManagedEventType::identified("aws.oam", "Attached Link Created", "AttachedLinkCreated"),
+    // The event types `aws.regions` publishes: the automation, dependency, milestone and
+    // task events of the region lifecycle. It publishes nothing of the
+    // CloudTrail-delivered family, which is why it is absent from [`AWS_EVENT_SOURCES`],
+    // so its block of the catalogue opens with the automation-update event.
+    //
+    // Read off the published catalogue one entry at a time, like every other row of this
+    // table: a row is written for an event type the catalogue is known to publish, and a
+    // name nobody publishes is not invented here — so the Create event of a resource does
+    // not imply a Delete event of it, and only the entries the catalogue is known to hold
+    // are written out.
+    ManagedEventType::identified(
+        "aws.regions",
+        "Chain Reaction Automation Update",
+        "ChainReactionAutomationUpdate",
+    ),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Epim Collection Update",
+        "EpimCollectionUpdate",
+    ),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Add Dependency",
+        "RegionsAddDependency",
+    ),
+    ManagedEventType::identified("aws.regions", "Regions Cancel Change", "RegionsCancelChange"),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Create Automation Approval",
+        "RegionsCreateAutomationApproval",
+    ),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Create Finding",
+        "RegionsCreateFinding",
+    ),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Create Milestone",
+        "RegionsCreateMilestone",
+    ),
+    ManagedEventType::identified("aws.regions", "Regions Create Task", "RegionsCreateTask"),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Delete Automation Approval",
+        "RegionsDeleteAutomationApproval",
+    ),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Delete Dependency",
+        "RegionsDeleteDependency",
+    ),
+    ManagedEventType::identified(
+        "aws.regions",
+        "Regions Delete Milestone",
+        "RegionsDeleteMilestone",
+    ),
+    ManagedEventType::identified("aws.regions", "Regions Delete Task", "RegionsDeleteTask"),
     // The deliverability-advisor recommendation event types `aws.ses` publishes BESIDE
     // the CloudTrail-delivered family [`AWS_EVENT_SOURCES`] carries for it: one per
     // status a recommendation reaches.
@@ -963,6 +1021,10 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.devicefarm",
     "aws.devops-guru",
     "aws.directconnect",
+    // `aws.directory.signin` is a source of its own: the sign-in records of the directory
+    // service, delivered under the same CloudTrail detail-types, so its entries collate
+    // between `aws.directconnect` and `aws.discovery` rather than under `aws.ds`.
+    "aws.directory.signin",
     "aws.discovery",
     "aws.dlm",
     "aws.dms",
@@ -1068,6 +1130,7 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.organizations",
     "aws.outposts",
     "aws.panorama",
+    "aws.participant-connect",
     "aws.personalize",
     "aws.pi",
     "aws.pinpoint",

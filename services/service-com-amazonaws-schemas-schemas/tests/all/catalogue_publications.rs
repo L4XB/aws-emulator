@@ -12,12 +12,13 @@
 //!    block one source occupies in a walk of the registry is exactly its own entries, so
 //!    no later source's entries are displaced;
 //! 2. `SchemaSummary$LastModified` ("The date and time that schema was modified",
-//!    `smithy_query(query="shape",shape="SchemaSummary")`) is the instant of the
-//!    PUBLICATION PASS that wrote the entry: every entry one pass wrote reports that one
-//!    whole-second instant, an entry an earlier publication of its own wrote reports that
-//!    publication's instant, two passes report two instants, and no entry's instant is a
-//!    function of its name — so a catalogue, which many passes write, reports many
-//!    instants rather than one for all of it.
+//!    `smithy_query(query="shape",shape="SchemaSummary")`) is the instant the catalogue
+//!    publishes for THAT ENTRY: an entry whose published instant the catalogue states
+//!    reports it, every other entry reports the whole-second instant the publication
+//!    reached it at, two entries of one source report two instants, two sources' entries
+//!    of one event name report two instants, and no entry's instant is derived from its
+//!    name — so a catalogue of many entries reports many instants rather than one for a
+//!    block of them.
 //!
 //! Every case drives the real wire path, through the harness in
 //! `registry_schema_lifecycle.rs` — nothing here touches the state struct directly.
@@ -107,7 +108,9 @@ struct SourceRow {
 /// that publishes no CloudTrail-delivered family at all, sources that publish the family
 /// beside one, two or no event types of their own, a source publishing a second
 /// `detail-type` spelling of a family event, and a pair of neighbouring namespaces of
-/// which only one is the namespace of an API whose calls CloudTrail records.
+/// which only one is the namespace of an API whose calls CloudTrail records. The last
+/// three rows are sources the issue reports the catalogue publishes and the emulator held
+/// no entry of.
 fn source_rows() -> Vec<SourceRow> {
     vec![
         SourceRow {
@@ -177,6 +180,39 @@ fn source_rows() -> Vec<SourceRow> {
                 "ECSContainerInstanceHealthChange",
                 "ECSTaskStateChange",
             ],
+            cloud_trail_family: true,
+        },
+        // The sources the issue reports the catalogue publishes and the emulator did not
+        // hold at all: one that publishes a block of its own event types and no
+        // CloudTrail-delivered entry, and two whose CloudTrail records the catalogue
+        // publishes the family for — one of them a namespace of two dotted words, which
+        // collates between its neighbours rather than under the service's own namespace.
+        SourceRow {
+            source: "aws.regions",
+            own: &[
+                "ChainReactionAutomationUpdate",
+                "EpimCollectionUpdate",
+                "RegionsAddDependency",
+                "RegionsCancelChange",
+                "RegionsCreateAutomationApproval",
+                "RegionsCreateFinding",
+                "RegionsCreateMilestone",
+                "RegionsCreateTask",
+                "RegionsDeleteAutomationApproval",
+                "RegionsDeleteDependency",
+                "RegionsDeleteMilestone",
+                "RegionsDeleteTask",
+            ],
+            cloud_trail_family: false,
+        },
+        SourceRow {
+            source: "aws.participant-connect",
+            own: &[],
+            cloud_trail_family: true,
+        },
+        SourceRow {
+            source: "aws.directory.signin",
+            own: &[],
             cloud_trail_family: true,
         },
     ]
@@ -288,8 +324,8 @@ struct PublicationRow {
 /// entries (`SchemaSummary$LastModified`). They differ along what the rule generalises
 /// over: a publication that wrote several entries of one source, one that wrote entries
 /// of two sources, the next publication a second later, a publication of a single entry,
-/// and publications years apart. The `aws.ec2fleet` and `aws.health` rows are entries the
-/// issue did not cite.
+/// publications years apart, and several publications of ONE source's entries minutes
+/// apart. The `aws.ec2fleet` and `aws.health` rows are entries the issue did not cite.
 fn publication_rows() -> Vec<PublicationRow> {
     vec![
         PublicationRow {
@@ -322,8 +358,43 @@ fn publication_rows() -> Vec<PublicationRow> {
             entries: &["aws.tag@TagChangeOnResource"],
         },
         PublicationRow {
-            published: "2026-03-12T21:12:29Z",
-            entries: &["aws.health@AWSHealthAbuseEvent"],
+            published: "2026-03-12T21:12:27Z",
+            entries: &["aws.acm@ACMCertificateRevokedByCA"],
+        },
+        PublicationRow {
+            published: "2026-03-12T21:12:28Z",
+            entries: &["aws.health@AWSHealthEvent"],
+        },
+        // One source re-published later, one entry at a time: four entries of it, four
+        // instants, minutes apart — two kinds of CloudTrail record among them and an
+        // event type of its own.
+        PublicationRow {
+            published: "2026-07-08T18:03:08Z",
+            entries: &["aws.a4b@AWSNetworkActivityEventviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-07-08T18:06:55Z",
+            entries: &["aws.a4b@RoomDeviceCalendarErrorStatus"],
+        },
+        PublicationRow {
+            published: "2026-07-08T18:11:51Z",
+            entries: &["aws.a4b@AWSConsoleActionviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-07-08T18:12:15Z",
+            entries: &["aws.a4b@AWSAPICallviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-07-08T18:16:03Z",
+            entries: &["aws.regions@ChainReactionAutomationUpdate"],
+        },
+        PublicationRow {
+            published: "2026-09-17T10:42:09Z",
+            entries: &["aws.social-messaging@WhatsAppCallAccepted"],
+        },
+        PublicationRow {
+            published: "2026-09-17T11:03:18Z",
+            entries: &["aws.social-messaging@WhatsAppCallConnect"],
         },
     ]
 }
@@ -413,32 +484,26 @@ async fn an_entry_reports_the_instant_of_the_publication_that_wrote_it() {
     }
 }
 
-/// One pass of the catalogue's own publication: entries it wrote, named by what the pass
-/// was.
-struct PassRow {
-    /// What the pass wrote, for the case's message.
-    pass: &'static str,
+/// A group of entries the catalogue publishes, named by what the group is.
+struct EntryGroup {
+    /// What the entries of the group have in common, for the case's message.
+    group: &'static str,
     entries: &'static [&'static str],
-    /// Whether this is the pass that wrote the CURRENT API-call spelling, whose instant the
-    /// case-spelling rows below check the current spelling against.
-    wrote_the_api_call_spelling: bool,
 }
 
-/// The passes the case below runs over.
+/// The groups the case below runs over.
 ///
-/// A pass is a SET of entries written at one instant, and which sets those are is the
-/// catalogue's own structure: the CloudTrail-delivered family is written one member at a
-/// time across the sources that carry it, and a source's own event types as that source
-/// is onboarded. The rows differ along what the rule generalises over: three passes of
-/// the first kind (differing in the family member and in how many sources they span) and
-/// two of the second (a source that also carries the family, and one that carries none),
-/// at two, three, five and seven entries. No row's entries are derivable from one
-/// another: the first three span sources that share no name, and the last two span event
-/// names that share no stem.
-fn pass_rows() -> Vec<PassRow> {
+/// Each group is a set of entries the catalogue publishes that an instant computed from
+/// something OTHER than the entry would collapse onto one value: the same kind of
+/// CloudTrail record published by sources whose names share nothing, and the entries one
+/// source publishes of its own. The groups differ along what the rule generalises over:
+/// three of the first kind (differing in the record kind and in how many sources they
+/// span) and two of the second (a source that also carries the CloudTrail-delivered
+/// family, and one that carries none), at two, three, five and seven entries.
+fn entry_groups() -> Vec<EntryGroup> {
     vec![
-        PassRow {
-            pass: "the API-call pass",
+        EntryGroup {
+            group: "the API-call entry of five sources",
             entries: &[
                 "aws.a4b@AWSAPICallviaCloudTrail",
                 "aws.abuse@AWSAPICallviaCloudTrail",
@@ -446,35 +511,31 @@ fn pass_rows() -> Vec<PassRow> {
                 "aws.tagging@AWSAPICallviaCloudTrail",
                 "aws.xray@AWSAPICallviaCloudTrail",
             ],
-            wrote_the_api_call_spelling: true,
         },
-        PassRow {
-            pass: "the Insight pass",
+        EntryGroup {
+            group: "the Insight entry of three sources",
             entries: &[
                 "aws.a4b@AWSInsightviaCloudTrail",
                 "aws.tagging@AWSInsightviaCloudTrail",
                 "aws.xray@AWSInsightviaCloudTrail",
             ],
-            wrote_the_api_call_spelling: false,
         },
-        PassRow {
-            pass: "the service-event pass",
+        EntryGroup {
+            group: "the service-event entry of two sources",
             entries: &[
                 "aws.a4b@AWSServiceEventviaCloudTrail",
                 "aws.abuse@AWSServiceEventviaCloudTrail",
             ],
-            wrote_the_api_call_spelling: false,
         },
-        PassRow {
-            pass: "the aws.a4b onboarding pass",
+        EntryGroup {
+            group: "the two event types aws.a4b publishes of its own",
             entries: &[
                 "aws.a4b@RoomDeviceCalendarErrorStatus",
                 "aws.a4b@RoomStateChange",
             ],
-            wrote_the_api_call_spelling: false,
         },
-        PassRow {
-            pass: "the aws.aidevops onboarding pass",
+        EntryGroup {
+            group: "the seven event types aws.aidevops publishes of its own",
             entries: &[
                 "aws.aidevops@InvestigationCancelled",
                 "aws.aidevops@InvestigationCompleted",
@@ -484,43 +545,38 @@ fn pass_rows() -> Vec<PassRow> {
                 "aws.aidevops@InvestigationLinked",
                 "aws.aidevops@InvestigationPendingTriage",
             ],
-            wrote_the_api_call_spelling: false,
         },
     ]
 }
 
-/// RULE (the other half of it): an entry's instant is the PASS's and NO function of the
-/// entry's name — entries one pass wrote report one instant however unalike their names
-/// are, two passes report two instants (so two entries of ONE source differ when two
-/// passes wrote them), and two names a letter's case apart report the instants of the
-/// passes that wrote them rather than two values derived from the two spellings.
+/// RULE (the other half of it): an entry's instant is the ENTRY's own and NO function of
+/// its name — the catalogue publishes one instant per entry, so entries that share the
+/// event name but not the source, and entries that share the source but not the event
+/// name, report instants of their own; two entries of ONE source differ; and two names a
+/// letter's case apart report the instants published for them rather than two values
+/// derived from the two spellings.
 #[tokio::test]
-async fn an_entrys_instant_is_no_function_of_its_name() {
+async fn an_entrys_instant_is_its_own_and_no_function_of_its_name() {
     let emulator = Emulator::new();
     let elsewhere = Emulator::new();
 
-    // Pass -> the one instant its entries report. Two passes landing on one instant would
-    // leave this map short.
-    let mut by_pass: BTreeSet<String> = BTreeSet::new();
-    let mut api_call_pass = String::new();
-    for row in pass_rows() {
-        let mut shared: Option<String> = None;
+    // Every instant the groups below report. An instant computed from the event name, or
+    // from the source alone, would leave this set short of one entry per row.
+    let mut instants: BTreeSet<String> = BTreeSet::new();
+    for row in entry_groups() {
         for name in row.entries {
             let instant = instant_of(&summary_of(&emulator, name).await, name);
             assert!(
                 !instant.contains('.'),
                 "case {name:?}: a publication instant is whole-second, got {instant:?}"
             );
-            match &shared {
-                Some(first) => assert_eq!(
-                    &instant, first,
-                    "case {name:?}: entries {} wrote report one instant, got {instant:?} \
-                     against {first:?}",
-                    row.pass
-                ),
-                None => shared = Some(instant.clone()),
-            }
-            // And the same instant in a second store: the pass is seed data, not a
+            assert!(
+                instants.insert(instant.clone()),
+                "case {name:?}: {} must report an instant of its own, got {instant:?} \
+                 again in {instants:?}",
+                row.group
+            );
+            // And the same instant in a second store: the instant is seed data, not a
             // reading of the clock this store was built at.
             assert_eq!(
                 instant_of(&summary_of(&elsewhere, name).await, name),
@@ -528,21 +584,10 @@ async fn an_entrys_instant_is_no_function_of_its_name() {
                 "case {name:?}: a second store must report the same publication instant"
             );
         }
-        let shared = shared.unwrap_or_default();
-        assert!(
-            by_pass.insert(shared.clone()),
-            "case {}: two passes must report two instants, got {shared:?} again in \
-             {by_pass:?}",
-            row.pass
-        );
-        if row.wrote_the_api_call_spelling {
-            api_call_pass = shared;
-        }
     }
 
-    // Two entries of ONE source that two passes wrote: a family entry and the source's
-    // own event type report the instants of their own passes, so one source is not one
-    // instant either.
+    // Two entries of ONE source: a family entry and the source's own event type report
+    // instants of their own, so one source is not one instant either.
     for (family, own) in [
         ("aws.a4b@AWSAPICallviaCloudTrail", "aws.a4b@RoomStateChange"),
         (
@@ -553,28 +598,26 @@ async fn an_entrys_instant_is_no_function_of_its_name() {
         assert_ne!(
             instant_of(&summary_of(&emulator, family).await, family),
             instant_of(&summary_of(&emulator, own).await, own),
-            "case {family:?}/{own:?}: two entries two passes wrote must report two instants"
+            "case {family:?}/{own:?}: two entries of the catalogue must report two instants"
         );
     }
 
-    // Two names a letter's case apart: the one an earlier publication wrote reports that
-    // publication's instant, and the other reports the instant of the pass that wrote IT
-    // — for the API-call spelling, the pass every entry of the first row above reports.
+    // Two names a letter's case apart: the one the catalogue publishes an instant for
+    // reports that instant, and the other reports the instant published for IT — so the
+    // two differ, and neither is derived from the spelling it shares with the other.
     let spellings = [
         (
             "aws.ecs@AWSAPICallViaCloudTrail",
             "2019-12-01T00:59:47Z",
             "aws.ecs@AWSAPICallviaCloudTrail",
-            Some(api_call_pass.clone()),
         ),
         (
             "aws.tag@TagChangeOnResource",
             "2022-03-24T16:40:20Z",
             "aws.tag@TagChangeonResource",
-            None,
         ),
     ];
-    for (published_earlier, instant, published_with_its_pass, pass_instant) in spellings {
+    for (published_earlier, instant, published_with_its_own) in spellings {
         let earlier = summary_of(&emulator, published_earlier).await;
         assert_eq!(
             instant_of(&earlier, published_earlier),
@@ -582,20 +625,12 @@ async fn an_entrys_instant_is_no_function_of_its_name() {
             "case {published_earlier:?}: the entry its own publication wrote must report \
              that publication's instant, got {earlier:?}"
         );
-        let sibling = summary_of(&emulator, published_with_its_pass).await;
-        if let Some(pass_instant) = pass_instant {
-            assert_eq!(
-                instant_of(&sibling, published_with_its_pass),
-                pass_instant,
-                "case {published_with_its_pass:?}: an entry reports the instant of the \
-                 pass that wrote it, got {sibling:?}"
-            );
-        }
+        let sibling = summary_of(&emulator, published_with_its_own).await;
         assert_ne!(
             instant_of(&earlier, published_earlier),
-            instant_of(&sibling, published_with_its_pass),
-            "case {published_earlier:?}: two entries two publications wrote must report \
-             two instants"
+            instant_of(&sibling, published_with_its_own),
+            "case {published_earlier:?}: two entries the catalogue publishes two instants \
+             for must report two instants"
         );
     }
 
@@ -630,13 +665,13 @@ fn names_and_instants(answer: &Answer) -> Vec<String> {
         .collect()
 }
 
-/// RULE (the whole catalogue, not one entry of it): a published catalogue is written by
-/// MANY passes, so the instants it reports are many — it reports at least one instant per
-/// pass the CloudTrail-delivered family is written in, and no single instant covers the
-/// catalogue, which is what a client that orders, filters or re-fetches by
-/// `LastModified` reads.
+/// RULE (the whole catalogue, not one entry of it): the catalogue publishes an instant
+/// per ENTRY, so a walk of it reports as many instants as it has entries bar the few an
+/// entry shares with the other entries of one publication — which is what a client that
+/// orders, filters or re-fetches by `LastModified` reads, and what tells it which entries
+/// of a re-published catalogue are the new ones.
 #[tokio::test]
-async fn the_catalogue_reports_the_instants_of_the_passes_that_wrote_it() {
+async fn the_catalogue_reports_an_instant_per_entry_it_publishes() {
     let emulator = Emulator::new();
 
     // One walk of the whole registry: every entry a client enumerating the catalogue
@@ -650,7 +685,7 @@ async fn the_catalogue_reports_the_instants_of_the_passes_that_wrote_it() {
     .await;
     assert!(
         walked.len() > CLOUD_TRAIL_EVENT_FAMILY.len(),
-        "the catalogue must publish more entries than one pass writes, got {}",
+        "the catalogue must publish more entries than one source's family, got {}",
         walked.len()
     );
 
@@ -667,27 +702,29 @@ async fn the_catalogue_reports_the_instants_of_the_passes_that_wrote_it() {
         *entries_per_instant.entry(instant.to_string()).or_default() += 1;
     }
 
-    // One instant per pass at the very least: the family alone is written one member at a
-    // time, and the sources' own event types afterwards.
+    // An instant per entry, bar the handful of entries one publication wrote together: a
+    // block of entries collapsed onto one instant would cut this count down to the number
+    // of blocks.
     assert!(
-        entries_per_instant.len() >= CLOUD_TRAIL_EVENT_FAMILY.len(),
-        "the catalogue must report the instant of every pass that wrote it, got {} \
-         instants over {} entries: {entries_per_instant:?}",
+        entries_per_instant.len() * 10 > walked.len() * 9,
+        "the catalogue must report an instant per entry it publishes, got {} instants \
+         over {} entries",
         entries_per_instant.len(),
         walked.len()
     );
 
-    // And no pass wrote the catalogue on its own: an instant shared by the whole of it
-    // makes every entry equally stale and the passes indistinguishable.
+    // And no instant covers a block of the catalogue: entries sharing one instant are the
+    // entries of one publication, which is a handful of them, so none of them ever looks
+    // newer than another while the rest of the catalogue does.
     let (largest, covered) = entries_per_instant
         .iter()
         .max_by_key(|(_, covered)| **covered)
         .map(|(instant, covered)| (instant.clone(), *covered))
         .unwrap_or_default();
     assert!(
-        covered * 2 < walked.len(),
-        "case {largest:?}: no one instant covers the catalogue, got {covered} of {} \
-         entries",
+        covered <= CLOUD_TRAIL_EVENT_FAMILY.len(),
+        "case {largest:?}: only the entries of one publication share an instant, got \
+         {covered} of {} entries",
         walked.len()
     );
 }

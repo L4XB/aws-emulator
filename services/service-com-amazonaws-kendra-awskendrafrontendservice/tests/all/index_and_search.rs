@@ -1390,3 +1390,46 @@ async fn the_account_takes_at_most_its_indices_quota() {
         "once the deleted index is gone its slot must be free again"
     );
 }
+
+#[tokio::test]
+async fn query_includes_all_document_attributes_unless_a_projection_is_requested() {
+    let router = kendra();
+    let index = create_index(&router, "attribute-projection").await;
+    wait_until_active(&router, &index).await;
+    let project = json!({"Key": "project_code", "Value": {"StringValue": "alpha"}});
+    let release = json!({"Key": "release_tag", "Value": {"StringValue": "beta"}});
+    let (status, response) = call(
+        &router,
+        "BatchPutDocument",
+        json!({
+            "IndexId": index,
+            "Documents": [{
+                "Id": "attributes-fixture", "Title": "Unrelated title",
+                "ContentType": "PLAIN_TEXT", "Blob": "cHJvamVjdGlvbm1hcmtlcg==",
+                "Attributes": [project, release],
+            }],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(response["FailedDocuments"], json!([]));
+
+    for (projection, expected) in [
+        (None, json!([project, release])),
+        (Some(json!(["project_code"])), json!([project])),
+        (Some(json!(["release_tag"])), json!([release])),
+        (Some(json!(["missing"])), json!([])),
+    ] {
+        let mut query = json!({"IndexId": index, "QueryText": "projectionmarker"});
+        if let Some(keys) = projection {
+            query["RequestedDocumentAttributes"] = keys;
+        }
+        let (status, response) = call(&router, "Query", query).await;
+        assert_eq!(status, 200, "{response:?}");
+        assert_eq!(response["TotalNumberOfResults"], 1);
+        let hit = &response["ResultItems"][0];
+        assert_eq!(hit["DocumentId"], "attributes-fixture");
+        assert_eq!(hit["DocumentExcerpt"]["Text"], "projectionmarker");
+        assert_eq!(hit["DocumentAttributes"], expected);
+    }
+}

@@ -574,15 +574,19 @@ fn result_item(
             .and_then(|title| text_with_highlights(title, query_terms)),
         document_excerpt: text_with_highlights(&excerpt(&document.body_text, query_terms), query_terms),
         document_uri: document_uri(document),
-        // Kendra returns the attributes the caller asked for.
-        document_attributes: requested_attributes.map(|keys| {
-            document
-                .attributes
-                .iter()
-                .filter(|attribute| keys.contains(attribute.key.as_str()))
-                .cloned()
-                .collect()
-        }),
+        // Query returns all available document attributes when no projection is specified.
+        document_attributes: match requested_attributes {
+            None if document.attributes.is_empty() => None,
+            None => Some(document.attributes.clone()),
+            Some(keys) => Some(
+                document
+                    .attributes
+                    .iter()
+                    .filter(|attribute| keys.contains(attribute.key.as_str()))
+                    .cloned()
+                    .collect(),
+            ),
+        },
         score_attributes: Some(ScoreAttributes {
             score_confidence: Some(
                 score_confidence(hit.matched_terms, query_term_count).to_string(),

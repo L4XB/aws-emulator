@@ -1682,3 +1682,70 @@ async fn document_lifecycle_is_scoped_to_the_selected_index() {
         assert_eq!(call(&router, op, input).await.0, 404);
     }
 }
+
+/// Roundtrip the metadata and tagging request shapes used by the Terraform provider.
+#[tokio::test]
+async fn provider_metadata_and_tag_roundtrip() {
+    let router = kendra();
+    let tags = json!([{"Key": "pilot-fixture", "Value": "provider-lifecycle"}]);
+    let (status, subject) = call(
+        &router,
+        "CreateIndex",
+        json!({"Name": "provider-metadata-subject", "Edition": "ENTERPRISE_EDITION", "RoleArn": ROLE_ARN}),
+    )
+    .await;
+    assert_eq!(status, 200, "{subject:?}");
+    let subject = subject["Id"].as_str().expect("created subject");
+    let (status, peer) = call(
+        &router,
+        "CreateIndex",
+        json!({
+            "Name": "provider-tagged-peer", "Edition": "ENTERPRISE_EDITION",
+            "RoleArn": ROLE_ARN, "Tags": tags
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{peer:?}");
+    let peer = peer["Id"].as_str().expect("created peer");
+    assert_ne!(subject, peer);
+    wait_until_active(&router, subject).await;
+    wait_until_active(&router, peer).await;
+
+    let describe = |id| call(&router, "DescribeIndex", json!({"Id": id}));
+    let list_tags = |id| {
+        let arn = format!(
+            "arn:aws:kendra:us-west-2:{}:index/{id}",
+            engine::EMULATOR_ACCOUNT_ID
+        );
+        call(&router, "ListTagsForResource", json!({"ResourceARN": arn}))
+    };
+    let (status, subject_before) = describe(subject).await;
+    assert_eq!(status, 200);
+    assert!(subject_before.get("DocumentMetadataConfigurations").is_none());
+    let (status, peer_before) = describe(peer).await;
+    assert_eq!(status, 200);
+    assert!(peer_before.get("DocumentMetadataConfigurations").is_none());
+    assert_eq!(list_tags(subject).await, (200, json!({"Tags": []})));
+    assert_eq!(list_tags(peer).await, (200, json!({"Tags": tags})));
+
+    let mut fields: Vec<Value> =
+        serde_json::from_str(include_str!("provider_index_metadata.json")).expect("provider fields");
+    assert_eq!(fields.len(), 14);
+    let (status, updated) = call(
+        &router,
+        "UpdateIndex",
+        json!({"Id": subject, "DocumentMetadataConfigurationUpdates": fields}),
+    )
+    .await;
+    assert_eq!(status, 200, "{updated:?}");
+    fields.sort_by(|left, right| left["Name"].as_str().cmp(&right["Name"].as_str()));
+
+    let (status, subject_after) = describe(subject).await;
+    assert_eq!(status, 200);
+    assert_eq!(subject_after["DocumentMetadataConfigurations"], json!(fields));
+    assert_eq!(subject_after["Id"], subject_before["Id"]);
+    assert_eq!(subject_after["CreatedAt"], subject_before["CreatedAt"]);
+    assert_eq!(describe(peer).await, (200, peer_before));
+    assert_eq!(list_tags(subject).await, (200, json!({"Tags": []})));
+    assert_eq!(list_tags(peer).await, (200, json!({"Tags": tags})));
+}

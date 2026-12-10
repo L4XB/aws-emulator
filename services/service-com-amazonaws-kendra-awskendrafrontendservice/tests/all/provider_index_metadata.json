@@ -1,0 +1,16 @@
+[
+  {"Name":"_authors","Type":"STRING_LIST_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":false},"Relevance":{"Importance":1}},
+  {"Name":"_category","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_created_at","Type":"DATE_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Freshness":false,"Importance":1,"Duration":"25920000s","RankOrder":"ASCENDING"}},
+  {"Name":"_data_source_id","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_document_title","Type":"STRING_VALUE","Search":{"Displayable":true,"Facetable":false,"Searchable":true,"Sortable":true},"Relevance":{"Importance":2}},
+  {"Name":"_excerpt_page_number","Type":"LONG_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":false},"Relevance":{"Importance":2,"RankOrder":"ASCENDING"}},
+  {"Name":"_faq_id","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_file_type","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_language_code","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_last_updated_at","Type":"DATE_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Freshness":false,"Importance":1,"Duration":"25920000s","RankOrder":"ASCENDING"}},
+  {"Name":"_source_uri","Type":"STRING_VALUE","Search":{"Displayable":true,"Facetable":false,"Searchable":false,"Sortable":false},"Relevance":{"Importance":1}},
+  {"Name":"_tenant_id","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_version","Type":"STRING_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1}},
+  {"Name":"_view_count","Type":"LONG_VALUE","Search":{"Displayable":false,"Facetable":false,"Searchable":false,"Sortable":true},"Relevance":{"Importance":1,"RankOrder":"ASCENDING"}}
+]

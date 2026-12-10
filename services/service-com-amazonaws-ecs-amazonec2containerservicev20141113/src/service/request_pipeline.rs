@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What this service does with a request BEFORE a handler runs: the IAM authorization
-//! decision, the refusals this service words per operation, and then the modelled operation
-//! the routing key names.
+//! What this service does with a request BEFORE a handler runs: the Region the endpoint was
+//! reached at, the IAM authorization decision, the refusals this service words per operation,
+//! and then the modelled operation the routing key names.
 //!
-//! The order is the one AWS keeps. A request is authorized at the IAM layer first
+//! The order is the one AWS keeps. The REGION is decided first of all: Amazon ECS is reached
+//! through a REGIONAL endpoint, and a Region the account has not turned on serves it nothing
+//! at all ([`crate::state::region_opt_in`]) — every request addressed there is refused rather
+//! than answered, before anything of the request is read, because it is a fact of the
+//! ENDPOINT the request reached rather than of the operation it named. A request is then
+//! authorized at the IAM layer
 //! ([`super::authorization`] for this service's own action, then [`super::pass_role`] for a
 //! role the request hands Amazon ECS) — a caller that may not perform the action, or may not
 //! pass the role, is refused `AccessDeniedException` whatever else is wrong with the request,
@@ -78,6 +83,38 @@ impl<Eng: Send + Sync + 'static> RequestPipeline<Eng> {
         Self { engine }
     }
 
+    /// The refusal a request addressed to a Region this account has not turned on earns, or
+    /// `None` when the Region the request addresses serves the account
+    /// ([`crate::state::region_is_enabled_for_account`]).
+    ///
+    /// The Region read is the one every handler of this service reads the request as
+    /// addressing ([`crate::state::request_region`]), so the endpoint this closes is exactly
+    /// the one whose resources would otherwise have been served.
+    ///
+    /// What is held to the rule is a CLIENT's request: the call one emulated service makes
+    /// INTO this one in-process presents the emulator's own root credential rather than an
+    /// account's credential at a regional front door, and nothing a client sends can claim to
+    /// be one ([`crate::state::is_in_process_call`]).
+    fn region_refusal(
+        &self,
+        req: &RtRequest,
+        ctx: &OperationContext<'_>,
+        definition: &dyn ErasedServiceDefinition,
+    ) -> Option<RtResponse> {
+        if crate::state::is_in_process_call(ctx) {
+            return None;
+        }
+        let region = crate::state::request_region(ctx);
+        if crate::state::region_is_enabled_for_account(
+            &*self.engine,
+            &region,
+            ::std::time::SystemTime::now(),
+        ) {
+            return None;
+        }
+        Some(region_not_enabled_response(definition, req))
+    }
+
     /// The authorization refusal this request earns, or `None` when IAM permits it (and for
     /// every operation and caller the gate does not decide — see [`super::authorization`]).
     ///
@@ -128,29 +165,39 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
             let served = {
                 let definition = svc.definition();
                 let protocol = definition.protocol();
-                match protocol.routing_key(req).ok() {
-                    // A request naming no operation of this service is answered the way one
-                    // that names none is, rather than judged against an action nothing
-                    // serves.
-                    None => Ok(definition.routing_error_response(req)),
-                    Some(key) => {
-                        match self.authorization_refusal(key, protocol, req, ctx, definition) {
-                            Some(response) => Ok(response),
-                            // A condition THIS operation words its own sentence for, stated
-                            // here because the framework's walk is handed no operation to
-                            // key it on (see [`super::refusal_wording`]). Everything else
-                            // reaches the operation and is refused exactly as before.
-                            None => match super::refusal_wording::operation_worded_refusal(
-                                key, protocol, req,
-                            ) {
-                                Some(refusal) => {
-                                    Ok(worded_refusal_response(definition, req, refusal))
-                                }
-                                None => match definition.routing_table().get(key) {
-                                    Some(operation) => Err(operation),
-                                    None => Ok(definition.routing_error_response(req)),
+                // The Region the ENDPOINT was reached at, decided ahead of everything the
+                // request says: a Region this account has not turned on serves it nothing, so
+                // the request performs nothing and reads nothing (see the module docs).
+                if let Some(response) = self.region_refusal(req, ctx, definition) {
+                    Ok(response)
+                } else {
+                    match protocol.routing_key(req).ok() {
+                        // A request naming no operation of this service is answered the way
+                        // one that names none is, rather than judged against an action
+                        // nothing serves.
+                        None => Ok(definition.routing_error_response(req)),
+                        Some(key) => {
+                            match self
+                                .authorization_refusal(key, protocol, req, ctx, definition)
+                            {
+                                Some(response) => Ok(response),
+                                // A condition THIS operation words its own sentence for,
+                                // stated here because the framework's walk is handed no
+                                // operation to key it on (see [`super::refusal_wording`]).
+                                // Everything else reaches the operation and is refused
+                                // exactly as before.
+                                None => match super::refusal_wording::operation_worded_refusal(
+                                    key, protocol, req,
+                                ) {
+                                    Some(refusal) => {
+                                        Ok(worded_refusal_response(definition, req, refusal))
+                                    }
+                                    None => match definition.routing_table().get(key) {
+                                        Some(operation) => Err(operation),
+                                        None => Ok(definition.routing_error_response(req)),
+                                    },
                                 },
-                            },
+                            }
                         }
                     }
                 }
@@ -167,6 +214,31 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
         // cannot weaken the schemes the model declares for it.
         None
     }
+}
+
+/// The answer this endpoint gives a request addressed to a Region the account has not turned
+/// on: the credential-scope refusal of [`crate::state::region_opt_in`], rendered in this
+/// service's own `awsJson` error envelope through the framework's own renderer — so it is
+/// rendered exactly like every other pre-dispatch refusal of this service rather than by a
+/// second, hand-written envelope.
+///
+/// The class is not one any operation of this service MODELS: the opt-in is a rule about the
+/// account's credential at a regional front door rather than a modelled Amazon ECS failure,
+/// so it is stated as the wire refusal it is, carrying the code and the sentence that rule
+/// owns. The refusal names no member of the request and nothing of this account's state: it
+/// is about the ENDPOINT the request reached.
+fn region_not_enabled_response(
+    definition: &dyn ErasedServiceDefinition,
+    req: &RtRequest,
+) -> RtResponse {
+    definition.refusal_response(
+        ProtocolError::Invalid(Vec::new()),
+        Some(Refused {
+            code: crate::state::REGION_NOT_ENABLED_CODE.to_string(),
+            message: crate::state::REGION_NOT_ENABLED_MESSAGE.to_string(),
+        }),
+        req,
+    )
 }
 
 /// A refusal worded by [`super::refusal_wording`] as a response in this service's own

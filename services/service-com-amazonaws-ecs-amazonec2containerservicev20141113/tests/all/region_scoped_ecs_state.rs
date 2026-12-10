@@ -32,13 +32,22 @@ const MISSING: &str = "MISSING";
 /// hold.
 const CLUSTER_NOT_FOUND: &str = "ClusterNotFoundException";
 
+/// A Region the store-bound case's fill never touches, so it holds nothing of its own. One AWS
+/// turns on for every account, for the reason [`REGION_PAIRS`] gives.
+const UNTOUCHED_REGION: &str = "ca-central-1";
+
 /// The Region pairs the rows run: the Region the resources are created in, and a Region that
 /// must hold none of them. Region codes from the AWS General Reference's Regions table,
 /// spanning three partitions, plus one pair whose two Regions differ only in their suffix.
+///
+/// Every commercial Region here is one AWS turns on for every account (the "Regions that are
+/// enabled by default" table of the Account Management guide): this suite is about which
+/// Region's resources an endpoint answers for, and an endpoint of a Region the account has not
+/// opted into answers no request at all ([`crate::region_opt_in_admission`] is that rule).
 pub(crate) const REGION_PAIRS: [(&str, &str); 5] = [
     ("us-west-2", "us-east-2"),
     ("us-east-1", "eu-west-1"),
-    ("eu-central-1", "ap-southeast-4"),
+    ("eu-central-1", "ap-south-1"),
     ("us-gov-west-1", "us-gov-east-1"),
     ("ap-northeast-1", "ap-northeast-3"),
 ];
@@ -403,7 +412,7 @@ async fn the_cluster_bound_is_the_whole_store_and_not_one_per_region() {
     let case = "a create in a Region the fill never touched";
     let (code, message) = refusal_in(
         &router,
-        "ap-southeast-4",
+        UNTOUCHED_REGION,
         "CreateCluster",
         json!({ "clusterName": "onemore" }),
         case,
@@ -417,7 +426,7 @@ async fn the_cluster_bound_is_the_whole_store_and_not_one_per_region() {
         message.contains(&bound.to_string()),
         "case {case:?}: the refusal must name the bound {bound}, got {message:?}"
     );
-    let listed = listed_clusters(&router, "ap-southeast-4", case).await;
+    let listed = listed_clusters(&router, UNTOUCHED_REGION, case).await;
     assert!(
         listed.is_empty(),
         "case {case:?}: the refused create must store nothing, got {listed:?}"

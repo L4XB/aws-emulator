@@ -270,6 +270,12 @@ pub use instance_capacity::*;
 mod resource_scoping;
 pub use resource_scoping::*;
 
+/// Whether the regional endpoint a request reached serves this account at all — the Region
+/// OPT-IN gate. It is about the ACCOUNT's Regions, held in the Account API's own store, while
+/// the modules beside it only read which Region a request addresses.
+mod region_opt_in;
+pub use region_opt_in::*;
+
 /// What a `Submit*StateChange` report may say, and whose report it can be.
 mod agent_plane;
 pub use agent_plane::*;

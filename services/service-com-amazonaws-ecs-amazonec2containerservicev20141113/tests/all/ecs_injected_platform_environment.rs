@@ -59,9 +59,11 @@ const EXTERNAL_EXECUTION_ENVIRONMENT: &str = "AWS_ECS_EXTERNAL";
 
 /// The two further Regions rows run in, beside the one the rest of this binary's suites run in:
 /// Region codes of the AWS General Reference's Regions table, so what a row asserts is the
-/// Region its own task was placed in rather than one constant.
+/// Region its own task was placed in rather than one constant. Both are Regions AWS turns on for
+/// every account, because an endpoint of a Region the account has not opted into serves no
+/// request at all ([`crate::region_opt_in_admission`]).
 const SECOND_REGION: &str = "eu-central-1";
-const THIRD_REGION: &str = "ap-southeast-4";
+const THIRD_REGION: &str = "ap-south-1";
 
 /// The one container of every revision below.
 const CONTAINER: &str = "app";

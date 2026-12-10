@@ -125,10 +125,11 @@ pub use segment_definitions::{
 };
 
 pub use profile_history::{
-    new_history_record_id, ProfileAction, StoredProfileHistoryRecord, ACTION_ADDED_PROFILE_KEY,
-    ACTION_CREATED, ACTION_DELETED_BY_CUSTOMER, ACTION_DELETED_BY_MERGE,
+    history_record_not_found, new_history_record_id, profile_content, profile_key_content,
+    profile_not_found_in_domain, ProfileAction, StoredProfileHistoryRecord,
+    ACTION_ADDED_PROFILE_KEY, ACTION_CREATED, ACTION_DELETED_BY_CUSTOMER, ACTION_DELETED_BY_MERGE,
     ACTION_DELETED_PROFILE_KEY, ACTION_EXPIRED, ACTION_INGESTED, ACTION_MERGED, ACTION_UPDATED,
-    MAX_PROFILE_HISTORY_RECORDS,
+    MAX_PROFILE_HISTORY_RECORDS, MAX_RECORD_CONTENT_LENGTH,
     STANDARD_PROFILE_OBJECT_TYPE,
 };
 
@@ -1607,7 +1608,9 @@ impl Domain {
                     &stored.unique_key,
                 )
                 // Nobody asked for this: the retention fell due.
-                .performed_by_nobody(),
+                .performed_by_nobody()
+                // The record keeps the object the retention dropped.
+                .with_content(stored.object),
                 now,
             );
         }
@@ -2464,6 +2467,7 @@ pub fn ingest_profile_object(
                 let profile_id = new_profile_id();
                 let mut profile = ingest.mapped_profile;
                 profile.profile_id = Some(profile_id.clone());
+                let content = profile_content(&profile);
                 domain.put_profile(StoredProfile {
                     profile,
                     created_at: now,
@@ -2473,7 +2477,7 @@ pub fn ingest_profile_object(
                 // history starts the same way a profile created by a call does.
                 domain.record_profile_action(
                     &profile_id,
-                    ProfileAction::on_profile(ACTION_CREATED),
+                    ProfileAction::on_profile(ACTION_CREATED).with_content(content),
                     now,
                 );
                 (profile_id, None)
@@ -2533,10 +2537,12 @@ pub fn ingest_profile_object(
     });
     // The object was ingested onto that profile, which is one of the actions a history
     // record describes. Recorded here, in the one ingest path, so every operation that
-    // takes an object in records it the same way.
+    // takes an object in records it the same way, and the record keeps the object as the
+    // request carried it.
     domain.record_profile_action(
         &profile_id,
-        ProfileAction::on_object(ACTION_INGESTED, object_type_name, &unique_key),
+        ProfileAction::on_object(ACTION_INGESTED, object_type_name, &unique_key)
+            .with_content(object_text.to_string()),
         now,
     );
 

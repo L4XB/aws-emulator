@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProfileHistoryRecord
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProfileHistoryRecord`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Serves ONE record of the history a domain keeps for one of its profiles: the action it
+//! describes, what that action was about, when it happened, who performed it, and the
+//! content its subject held at that moment.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProfileHistoryRecord::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The records are written by the operations that TAKE those actions
+//! ([`crate::state::Domain::record_profile_action`]); this operation only reads one of
+//! them, by the `Id` the action was recorded under. Because a record's content is
+//! snapshotted when the action happens, a later write to the same profile leaves an
+//! earlier record reporting exactly what that earlier action saw.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +165,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProfileHistoryRecord` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProfileHistoryRecordErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProfileHistoryRecord"))
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+        // The retention the clock has already run out is materialised before the record is
+        // looked up, so the `EXPIRED` records it owes are readable here rather than only
+        // once something else writes.
+        domain.expire_profile_objects(now);
+        // The history is the profile's own, so a profile this domain does not hold has no
+        // record to report: it is the absent resource. Worded with the sentence the
+        // history reads share, which names the domain the id was looked for in as well as
+        // the id.
+        if !domain.profiles.contains_key(&input.profile_id) {
+            return Err(not_found(crate::state::profile_not_found_in_domain(
+                &input.profile_id,
+                &input.domain_name,
+            )));
+        }
+        let record = domain
+            .profile_history_record(&input.profile_id, &input.id)
+            .ok_or_else(|| {
+                not_found(crate::state::history_record_not_found(
+                    &input.id,
+                    &input.profile_id,
+                ))
+            })?;
+
+        Ok(GetProfileHistoryRecordOutput {
+            id: record.id.clone(),
+            object_type_name: record.object_type_name.clone(),
+            created_at: crate::state::to_date_time(record.created_at),
+            // Nothing updates a record after the action it describes, so there is no later
+            // instant to report.
+            last_updated_at: None,
+            action_type: record.action_type.clone(),
+            profile_object_unique_key: record.profile_object_unique_key.clone(),
+            content: record.content.clone(),
+            performed_by: record.performed_by.clone(),
+        })
     }
+}
+
+/// A domain, profile or history record the request names is not stored.
+fn not_found(message: String) -> GetProfileHistoryRecordError {
+    GetProfileHistoryRecordErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> GetProfileHistoryRecordError {
+    GetProfileHistoryRecordErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

@@ -251,6 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             engagement_preferences: input.engagement_preferences,
         };
 
+        // The content the created profile holds, taken before it is stored, so the record
+        // this call appends keeps the profile as the creation left it.
+        let content = crate::state::profile_content(&profile);
+
         // Writing a profile is not an edit of the DOMAIN, so the domain's
         // `LastUpdatedAt` ("the timestamp of when the domain was most recently edited")
         // deliberately does not move here.
@@ -263,7 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports the actions taken on a profile, and this call is one of them.
         domain.record_profile_action(
             &profile_id,
-            crate::state::ProfileAction::on_profile(crate::state::ACTION_CREATED),
+            crate::state::ProfileAction::on_profile(crate::state::ACTION_CREATED)
+                .with_content(content),
             now,
         );
 

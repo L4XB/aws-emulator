@@ -8,7 +8,8 @@
 //!
 //! The records are written by the operations that TAKE those actions
 //! ([`crate::state::Domain::record_profile_action`]); this operation only reads them, in
-//! the order they happened.
+//! the order they happened. The absence of a profile is worded with the sentence the
+//! history reads share ([`crate::state::profile_not_found_in_domain`]).
 //!
 //! ## Shape of an operation
 //!
@@ -199,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // looked for in as well as the id — not the service's generic by-id sentence
             // (`crate::state::profile_not_found`) the per-profile writes use.
             if !domain.profiles.contains_key(&input.profile_id) {
-                return Err(not_found(profile_not_found_in_domain(
+                return Err(not_found(crate::state::profile_not_found_in_domain(
                     &input.profile_id,
                     &input.domain_name,
                 )));
@@ -246,16 +247,6 @@ fn invalid_page() -> ListProfileHistoryRecordsError {
         )),
     })
     .into()
-}
-
-/// The `ResourceNotFoundException` message this operation words an absent profile with: a
-/// fixed sentence whose variable parts are BOTH identifiers the request carried — the
-/// `ProfileId` whose history was asked for and the `DomainName` it was looked for in.
-/// Specific to this listing: the operations that WRITE one profile report an id the domain
-/// does not hold with the service's generic by-id sentence
-/// ([`crate::state::profile_not_found`]), which names no domain.
-fn profile_not_found_in_domain(profile_id: &str, domain_name: &str) -> String {
-    format!("Profile {profile_id} not found in domain {domain_name}")
 }
 
 /// A domain or profile the request names is not stored.

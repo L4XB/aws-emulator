@@ -159,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the domain no longer holds reads as absent rather than as deleted here.
         domain.expire_profile_objects(now);
 
-        domain
+        let removed = domain
             .remove_profile_object(
                 &input.object_type_name,
                 &input.profile_id,
@@ -170,14 +170,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // carried is not part of it.
             .ok_or_else(|| not_found(crate::state::PROFILE_OBJECT_NOT_FOUND.to_string()))?;
         // One more action in the profile's history: the caller deleted one of its
-        // objects.
+        // objects. The record carries the object as it was ingested, which is the content
+        // this action was about.
         domain.record_profile_action(
             &input.profile_id,
             crate::state::ProfileAction::on_object(
                 crate::state::ACTION_DELETED_BY_CUSTOMER,
                 &input.object_type_name,
                 &input.profile_object_unique_key,
-            ),
+            )
+            .with_content(removed.object),
             now,
         );
 

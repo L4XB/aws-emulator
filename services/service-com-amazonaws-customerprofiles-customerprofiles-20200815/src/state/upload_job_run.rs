@@ -30,8 +30,9 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{ObjectTypeField, Profile, ResultsSummary};
 
 use super::{
-    apply_profile_target, new_profile_id, standard_search_key_for_target, Domain, ProfileAction,
-    StoredProfile, StoredUploadJob, ACTION_CREATED, ACTION_UPDATED, MAX_PROFILES_PER_DOMAIN,
+    apply_profile_target, new_profile_id, profile_content, standard_search_key_for_target, Domain,
+    ProfileAction, StoredProfile, StoredUploadJob, ACTION_CREATED, ACTION_UPDATED,
+    MAX_PROFILES_PER_DOMAIN,
 };
 
 /// The `UploadJobStatus` of a job whose processing is under way: "IN_PROGRESS: The upload
@@ -457,11 +458,16 @@ impl Domain {
             .unwrap_or_else(new_profile_id);
         stored.profile.profile_id = Some(profile_id.clone());
         stored.last_updated_at = now;
+        let content = profile_content(&stored.profile);
         self.put_profile(stored);
         // The ingest wrote this profile, so its history records that the same way a call
         // writing a profile does.
         let action = if created { ACTION_CREATED } else { ACTION_UPDATED };
-        self.record_profile_action(&profile_id, ProfileAction::on_profile(action), now);
+        self.record_profile_action(
+            &profile_id,
+            ProfileAction::on_profile(action).with_content(content),
+            now,
+        );
         Some((profile_id, created))
     }
 }

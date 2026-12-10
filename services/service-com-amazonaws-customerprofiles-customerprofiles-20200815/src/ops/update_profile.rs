@@ -251,6 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response, so it is never stored on a profile.
         profile.found_by_items = None;
 
+        // The content this write leaves on the profile, taken before it is stored. The
+        // record the CREATE appended keeps the content it took then, so a read of that
+        // earlier record still reports the profile as it was created.
+        let content = crate::state::profile_content(&profile);
+
         // Re-stored under the same id and the instant it was created at: this is an edit
         // of one profile, not a new one. `put_profile` re-indexes it, so a search answers
         // from the values the update left behind rather than the ones it replaced.
@@ -262,7 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One more action in this profile's history: a write of its own members.
         domain.record_profile_action(
             &input.profile_id,
-            crate::state::ProfileAction::on_profile(crate::state::ACTION_UPDATED),
+            crate::state::ProfileAction::on_profile(crate::state::ACTION_UPDATED)
+                .with_content(content),
             now,
         );
 

@@ -293,20 +293,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )?,
         };
 
+        // The content the merged profile holds, taken before it is stored, so the record
+        // the merge appends keeps the profile the merge produced.
+        let merged_content = crate::state::profile_content(&merged);
+
         // Only now is anything written: every refusal above left the store as it was.
         // "All the ProfileToBeMerged will be deleted at the end", and the main profile
         // is replaced by the merged one — re-indexed, so a search finds it under the
         // keys it just inherited.
-        for (id, _) in participants.iter().skip(1) {
+        for (id, profile) in participants.iter().skip(1) {
             // "All the profileKeys in the `ProfileIdsToBeMerged` will be moved to the
             // main profile", so they move while the profile that carried them is still
             // there to move them off.
             domain.move_profile_keys(id, &input.main_profile_id);
             // The merge is what ends this profile, so that is the last action in its own
             // history — which then moves onto the main profile with the rest of its data.
+            // The record keeps the profile as the merge found it.
             domain.record_profile_action(
                 id,
-                crate::state::ProfileAction::on_profile(crate::state::ACTION_DELETED_BY_MERGE),
+                crate::state::ProfileAction::on_profile(crate::state::ACTION_DELETED_BY_MERGE)
+                    .with_content(crate::state::profile_content(profile)),
                 now,
             );
             domain.move_profile_history(id, &input.main_profile_id);
@@ -324,7 +330,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // merge named.
         domain.record_profile_action(
             &input.main_profile_id,
-            crate::state::ProfileAction::on_profile(crate::state::ACTION_MERGED),
+            crate::state::ProfileAction::on_profile(crate::state::ACTION_MERGED)
+                .with_content(merged_content),
             now,
         );
 

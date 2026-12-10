@@ -187,10 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(stored) = domain.profiles.get_mut(&input.profile_id) {
             stored.last_updated_at = now;
         }
-        // One more action in this profile's history: a key value was associated with it.
+        // One more action in this profile's history: a key value was associated with it,
+        // and the record carries the key content the call associated.
         domain.record_profile_action(
             &input.profile_id,
-            crate::state::ProfileAction::on_profile(crate::state::ACTION_ADDED_PROFILE_KEY),
+            crate::state::ProfileAction::on_profile(crate::state::ACTION_ADDED_PROFILE_KEY)
+                .with_content(crate::state::profile_key_content(
+                    &input.key_name,
+                    &input.values,
+                )),
             now,
         );
 

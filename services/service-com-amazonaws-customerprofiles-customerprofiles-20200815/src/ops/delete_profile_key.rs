@@ -179,10 +179,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored.last_updated_at = now;
         }
         // One more action in this profile's history: a key value was disassociated from
-        // it.
+        // it, and the record carries the key content the call disassociated.
         domain.record_profile_action(
             &input.profile_id,
-            crate::state::ProfileAction::on_profile(crate::state::ACTION_DELETED_PROFILE_KEY),
+            crate::state::ProfileAction::on_profile(crate::state::ACTION_DELETED_PROFILE_KEY)
+                .with_content(crate::state::profile_key_content(
+                    &input.key_name,
+                    &input.values,
+                )),
             now,
         );
 

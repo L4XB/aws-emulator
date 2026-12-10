@@ -876,20 +876,25 @@ where
 {
     match outcome {
         Ok(_) => (None, None),
-        Err(error) => {
-            let stated = error.shape_name();
-            // The shape's own name is the last segment of a shape id, and the whole value
-            // for a channel that names the shape bare.
-            let code = stated.rsplit('#').next().unwrap_or(stated);
-            let rendered = error.to_string();
-            let message = rendered
-                .strip_prefix(&format!("{code}: "))
-                .or_else(|| rendered.strip_prefix(&format!("{stated}: ")))
-                .unwrap_or(&rendered)
-                .to_string();
-            (Some(code.to_string()), Some(message))
-        }
+        // Only the two READS are about the error's type; the words are
+        // [`recorded_failure_of`]'s, which names none, so they are compiled once for this
+        // crate rather than once per operation whose outcome reaches here.
+        Err(error) => recorded_failure_of(error.shape_name(), &error.to_string()),
     }
+}
+
+/// [`recorded_failure`] for a refusal already read as the shape name it carries and the text
+/// its `Display` rendered.
+fn recorded_failure_of(stated: &str, rendered: &str) -> (Option<String>, Option<String>) {
+    // The shape's own name is the last segment of a shape id, and the whole value
+    // for a channel that names the shape bare.
+    let code = stated.rsplit('#').next().unwrap_or(stated);
+    let message = rendered
+        .strip_prefix(&format!("{code}: "))
+        .or_else(|| rendered.strip_prefix(&format!("{stated}: ")))
+        .unwrap_or(rendered)
+        .to_string();
+    (Some(code.to_string()), Some(message))
 }
 
 /// The `requestParameters` a record carries for a call, given whether the serving API

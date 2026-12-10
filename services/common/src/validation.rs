@@ -362,11 +362,7 @@ pub fn refusing_violations_with_echoes<O: Operation>(
     req: &RtRequest,
 ) -> Vec<(Violation, SubmittedEcho)> {
     let refusing = violations_in::<O>(protocol, req, Echoes::Renderings);
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// As [`refusing_violations_with_echoes`], with the member POSITIONS the walk may visit
@@ -390,11 +386,7 @@ pub fn refusing_violations_with_echoes_over<O: Operation>(
     max_positions: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
     let refusing = violations_in::<O>(protocol, req, Echoes::RenderingsOver(max_positions));
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// As [`refusing_violations_with_echoes`], with a MAP rendered as the entries it holds
@@ -423,15 +415,7 @@ pub fn refusing_violations_with_mapped_echoes<O: Operation>(
     req: &RtRequest,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
     let refusing = violations_in::<O>(protocol, req, Echoes::MappedRenderings);
-    let lists = refusing.lists;
-    (
-        refusing
-            .violations
-            .into_iter()
-            .zip(refusing.echoes)
-            .collect(),
-        lists,
-    )
+    echoed_with_collections(refusing)
 }
 
 /// [`refusing_violations_with_mapped_echoes`], with the renderings the service states for a
@@ -456,15 +440,7 @@ pub fn refusing_violations_with_mapped_echoes_printing<O: Operation>(
         req,
         Echoes::MappedRenderingsPrinting(structures, instants),
     );
-    let lists = refusing.lists;
-    (
-        refusing
-            .violations
-            .into_iter()
-            .zip(refusing.echoes)
-            .collect(),
-        lists,
-    )
+    echoed_with_collections(refusing)
 }
 
 /// [`refusing_violations_with_mapped_echoes`], over as many member POSITIONS as the SERVICE
@@ -487,15 +463,7 @@ pub fn refusing_violations_with_mapped_echoes_over<O: Operation>(
     max_positions: usize,
 ) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
     let refusing = violations_in::<O>(protocol, req, Echoes::MappedRenderingsOver(max_positions));
-    let lists = refusing.lists;
-    (
-        refusing
-            .violations
-            .into_iter()
-            .zip(refusing.echoes)
-            .collect(),
-        lists,
-    )
+    echoed_with_collections(refusing)
 }
 
 /// As [`refusing_violations_with_echoes_over`], with a STRUCTURE rendered over EVERY member
@@ -529,11 +497,7 @@ pub fn refusing_violations_with_declared_echoes_over<O: Operation>(
     max_positions: usize,
 ) -> Vec<(Violation, SubmittedEcho)> {
     let refusing = violations_in::<O>(protocol, req, Echoes::DeclaredRenderingsOver(max_positions));
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// As [`refusing_violations_with_declared_echoes_over`], with the largest single value one
@@ -564,11 +528,7 @@ pub fn refusing_violations_with_declared_echoes_quoting_up_to<O: Operation>(
         req,
         Echoes::DeclaredRenderingsQuotingUpTo(max_positions, max_echo),
     );
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// As [`refusing_violations_with_declared_echoes_over`], with the ceiling ONE COMPOSITE's
@@ -600,11 +560,7 @@ pub fn refusing_violations_with_declared_echoes_rendering_up_to<O: Operation>(
         req,
         Echoes::DeclaredRenderingsRenderingUpTo(max_positions, max_render),
     );
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// As [`refusing_violations_with_declared_echoes_rendering_up_to`], with the failure the
@@ -637,11 +593,7 @@ pub fn refusing_violations_with_declared_echoes_rendering_up_to_or_unreadable<O:
         O::INPUT_SCHEMA,
         Echoes::DeclaredRenderingsRenderingUpTo(max_positions, max_render),
     )?;
-    Ok(refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect())
+    Ok(echoed(refusing))
 }
 
 /// As [`refusing_violations_with_declared_echoes_rendering_up_to`], with a MAP rendered as
@@ -674,11 +626,7 @@ pub fn refusing_violations_with_declared_and_mapped_echoes_rendering_up_to<O: Op
         req,
         Echoes::DeclaredMappedRenderingsRenderingUpTo(max_positions, max_render),
     );
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// As [`refusing_violations_with_declared_echoes_over`], with the members a structure is
@@ -709,11 +657,7 @@ pub fn refusing_violations_with_printed_echoes_over<O: Operation>(
         req,
         Echoes::PrintedRenderingsOver(max_positions, printed),
     );
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// [`refusing_violations_with_printed_echoes_over`], with every `@sensitive` value rendered
@@ -752,15 +696,7 @@ pub fn refusing_violations_with_printed_echoes_redacting_over<O: Operation>(
         req,
         Echoes::PrintedRenderingsRedactingOver(max_positions, printed),
     );
-    let renderings = refusing.lists;
-    (
-        refusing
-            .violations
-            .into_iter()
-            .zip(refusing.echoes)
-            .collect(),
-        renderings,
-    )
+    echoed_with_collections(refusing)
 }
 
 /// [`refusing_violations_with_printed_echoes_redacting_over`], with a MAP rendered as the
@@ -786,15 +722,7 @@ pub fn refusing_violations_with_printed_mapped_echoes_redacting_over<O: Operatio
         req,
         Echoes::PrintedMappedRenderingsRedactingOver(max_positions, printed),
     );
-    let renderings = refusing.lists;
-    (
-        refusing
-            .violations
-            .into_iter()
-            .zip(refusing.echoes)
-            .collect(),
-        renderings,
-    )
+    echoed_with_collections(refusing)
 }
 
 /// The members one or more SHAPES are printed with inside a clause, in the order they are
@@ -847,11 +775,7 @@ pub fn refusing_violations_with_shaped_echoes_over<O: Operation>(
         req,
         Echoes::ShapedRenderingsOver(max_positions, shapes),
     );
-    refusing
-        .violations
-        .into_iter()
-        .zip(refusing.echoes)
-        .collect()
+    echoed(refusing)
 }
 
 /// [`refusing_violations_with_shaped_echoes_over`] for an operation served by HAND, which
@@ -879,11 +803,30 @@ where
         schema,
         Echoes::ShapedRenderingsOver(max_positions, shapes),
     );
+    echoed(refusing)
+}
+
+/// The violations one collecting walk found, paired with the echo a clause may state each
+/// value with.
+///
+/// Stated once over the walk's own CONCRETE result rather than inside each entry point
+/// above, so the pairing is compiled once for this crate instead of once per operation that
+/// asks for it.
+fn echoed(refusing: Refusing) -> Vec<(Violation, SubmittedEcho)> {
     refusing
         .violations
         .into_iter()
         .zip(refusing.echoes)
         .collect()
+}
+
+/// [`echoed`], with the collections a clause may quote taken off the SAME walk — keyed by
+/// the member path that walk reports each of them at.
+fn echoed_with_collections(
+    mut refusing: Refusing,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    let collected = std::mem::take(&mut refusing.lists);
+    (echoed(refusing), collected)
 }
 
 /// Whether a collected violation's value echo is restored to the bytes the caller sent.
@@ -1184,10 +1127,39 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
     schema: &Schema,
     echoes: Echoes,
 ) -> Result<Refusing, SerdeError> {
-    let mut deserializer = match protocol.deserialize_input(req, schema) {
+    let mut deserializer = match prepared_input_reader(protocol, req, schema) {
         Ok(deserializer) => deserializer,
+        Err(stated) => return stated,
+    };
+    let read = <T as DeserializableStruct>::deserialize(&mut *deserializer);
+    drop(deserializer);
+    // Only the READ is about `T`. What follows reads the built input through
+    // `SerializableStruct`, which is a dynamic read, so it is stated once below rather than
+    // once per input type: the walk is one body however many operations reach it, which is
+    // what keeps this crate's share of a binary linking every service of this workspace a
+    // constant of the crate rather than a count of its callers.
+    match read {
+        Ok(built) => Ok(refusing_of_built_input(&built, schema, echoes)),
+        Err(unread) => refusing_of_unread(unread),
+    }
+}
+
+/// The reader the request's own protocol builds an input with, or — where the protocol
+/// REFUSED the request while reading it — the refusal that is this walk's whole answer.
+///
+/// Split out of [`refusing_or_unreadable`] for the reason that body's tail is: nothing here
+/// is about the input TYPE, so it is compiled once for every operation of every service
+/// instead of once per type.
+fn prepared_input_reader<'d>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &'d RtRequest,
+    schema: &'d Schema,
+) -> Result<Box<dyn aws_smithy_schema::serde::ShapeDeserializer + 'd>, Result<Refusing, SerdeError>>
+{
+    match protocol.deserialize_input(req, schema) {
+        Ok(deserializer) => Ok(deserializer),
         // A refusal the PROTOCOL itself made while reading the request states the same
-        // thing the walk below states — one or more values the request carried are not
+        // thing the walk above states — one or more values the request carried are not
         // ones the shape admits, carried structurally as violations — so it is the same
         // refusal to a caller and the same one here. A service whose codec refuses a
         // document before any member is built (a character the document's own grammar
@@ -1202,24 +1174,13 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
         // the violation itself carries.
         Err(::aws_smithy_schema_server::ProtocolError::Invalid(violations)) => {
             let echoes = vec![SubmittedEcho::Unrendered; violations.len()];
-            return Ok(Refusing {
+            Err(Ok(Refusing {
                 violations,
                 lists: HashMap::new(),
                 echoes,
-            });
+            }))
         }
-        Err(_) => return Ok(Refusing::default()),
-    };
-    let read = <T as DeserializableStruct>::deserialize(&mut *deserializer);
-    drop(deserializer);
-    // Only the READ is about `T`. What follows reads the built input through
-    // `SerializableStruct`, which is a dynamic read, so it is stated once below rather than
-    // once per input type: the walk is one body however many operations reach it, which is
-    // what keeps this crate's share of a binary linking every service of this workspace a
-    // constant of the crate rather than a count of its callers.
-    match read {
-        Ok(built) => Ok(refusing_of_built_input(&built, schema, echoes)),
-        Err(unread) => refusing_of_unread(unread),
+        Err(_) => Err(Ok(Refusing::default())),
     }
 }
 

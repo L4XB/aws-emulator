@@ -43,6 +43,14 @@
 #[path = "refusal_wording/header_states_the_refusal_it_answers.rs"]
 mod header_states_the_refusal_it_answers;
 
+/// That ONE assembly builds every modelled `ValidationException` this service answers, seen
+/// from the request that tells one assembly from two: a tag map past its modelled entry
+/// maximum carrying a violation of a `@pattern` this service applies ITSELF. A child module
+/// of this suite rather than a suite of its own, because it is the same rule about the same
+/// answers — it drives this harness and reads the renderings transcribed below.
+#[path = "refusal_wording/one_assembler_words_every_validation_exception.rs"]
+mod one_assembler_words_every_validation_exception;
+
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};

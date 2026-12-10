@@ -847,19 +847,24 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
         if let Some(call) =
             self.served_call(&request_parameters, additional_event_data, ctx, &outcome)
         {
-            // Held, not written: the record names the request by the id the caller is
-            // answered under, and the response that states it does not exist yet. This is
-            // the LAST thing this handler does, with nothing awaited after it, which is
-            // what `PENDING_RECORD` relies on — and what the data-event slot relies on in
-            // exactly the same way.
-            match self.recorded_as {
-                RecordedAs::Management => hold_record(call),
-                RecordedAs::Data => {
-                    crate::data_events::hold_data_event(call, ::std::time::SystemTime::now())
-                }
-            }
+            hold_for_its_reader(self.recorded_as, call);
         }
         outcome
+    }
+}
+
+/// Hold the record of one served call for the reader its event CLASS belongs to.
+///
+/// Held, not written: the record names the request by the id the caller is answered under,
+/// and the response that states it does not exist yet. This is the LAST thing the handler
+/// above does, with nothing awaited after it, which is what `PENDING_RECORD` relies on —
+/// and what the data-event slot relies on in exactly the same way.
+fn hold_for_its_reader(recorded_as: RecordedAs, call: ServedApiCall) {
+    match recorded_as {
+        RecordedAs::Management => hold_record(call),
+        RecordedAs::Data => {
+            crate::data_events::hold_data_event(call, ::std::time::SystemTime::now())
+        }
     }
 }
 
@@ -884,33 +889,123 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         ctx: &OperationContext<'_>,
         outcome: &Result<O::Output, O::Error>,
     ) -> Option<ServedApiCall> {
-        if outcome.as_ref().err().is_some_and(|error| {
+        let refused = outcome.as_ref().err();
+        if refused.is_some_and(|error| {
             error.shape_name() == NOT_IMPLEMENTED_SHAPE_NAME
                 && error.http_status() == NOT_IMPLEMENTED_STATUS
         }) {
             return None;
         }
-        let region = self.service.served_region(O::NAME, request_parameters, ctx);
-        // What the HANDLER reported stands; a service that reports the same field off the
-        // request itself answers it where nothing reported one
-        // ([`AuditedService::additional_event_data`]).
-        let additional_event_data = additional_event_data.or_else(|| {
-            self.service
-                .additional_event_data(O::NAME, request_parameters, &region)
-        });
+        // What this service's records do not carry the values of, taken once for the two
+        // walks below.
+        let withheld = self.withheld();
+        // The output document the record reports, rendered only where one asks for it: a
+        // closure, so the walk happens exactly where the body below asked for it before.
+        let answered = || match (self.kind, outcome.as_ref().ok()) {
+            (CallKind::Mutating, Some(output)) => {
+                Some(recorded_shape(output, O::OUTPUT_SCHEMA, withheld))
+            }
+            _ => None,
+        };
         // The code and the sentence the CALLER was answered with, which is what the
         // service's own answer reports ([`AuditedService::recorded_answer`]) — the record's
         // own classification of them is taken below.
         let (answered_code, answered_message) = recorded_failure(outcome);
         // What the fault shape carries beside its text, for the services whose records
         // report it — rendered only if one asks ([`RecordedFailure::detail`]).
-        let withheld = self.withheld();
-        let refused = outcome.as_ref().err();
         let detail = move || {
             refused.map_or_else(serde_json::Map::new, |error| {
                 recorded_detail(error, withheld)
             })
         };
+        Some(
+            ServedCall {
+                service: &*self.service,
+                operation: O::NAME,
+                kind: self.kind,
+                recorded_as: self.recorded_as,
+            }
+            .record(
+                request_parameters,
+                additional_event_data,
+                ctx,
+                Answered {
+                    answered: &answered,
+                    answered_code,
+                    answered_message,
+                    refused: refused.map(|error| (error.shape_name(), error.http_status())),
+                    detail: &detail,
+                },
+            ),
+        )
+    }
+}
+
+/// One served call, as far as the body that assembles its record is concerned: the service
+/// that records it, and the three facts about the operation that served it which are plain
+/// data rather than types.
+///
+/// It exists so that body names no operation TYPE: everything about the call that only the
+/// operation's own types can answer — the document its output renders as, and the code,
+/// status and detail its error channel carried — is read by
+/// [`AuditedOperation::served_call`] and handed over as [`Answered`]. One service serves
+/// many operations, so this is what keeps the size of a binary linking every service of
+/// this workspace a count of its SERVICES rather than of their operations.
+struct ServedCall<'a, S> {
+    /// The service that records the call.
+    service: &'a S,
+    /// The modelled name of the operation that served it — `O::NAME`, which every lookup
+    /// this service's own tables make is keyed by.
+    operation: &'static str,
+    /// What that operation's own semantics make of the call.
+    kind: CallKind,
+    /// Which class of event CloudTrail records the call as.
+    recorded_as: RecordedAs,
+}
+
+/// What the served call ANSWERED, read off the operation's own types by the caller and
+/// handed over as plain data and two renderers.
+struct Answered<'a> {
+    /// The output document the record reports for a mutating call that succeeded, or `None`
+    /// — asked for only where the record carries one.
+    answered: &'a (dyn Fn() -> Option<serde_json::Value> + 'a),
+    /// The error code the CALLER was answered with, for a call that was refused.
+    answered_code: Option<String>,
+    /// The sentence that went with it.
+    answered_message: Option<String>,
+    /// The refusal's own shape name and HTTP status, for a call that was refused — what
+    /// decides WHERE the refusal was made ([`AuditedService::stopped_at_authorization`]).
+    refused: Option<(&'a str, u16)>,
+    /// The fault shape's other members, rendered on demand ([`RecordedFailure::detail`]).
+    detail: &'a (dyn Fn() -> serde_json::Map<String, serde_json::Value> + 'a),
+}
+
+impl<S: AuditedService> ServedCall<'_, S> {
+    /// The record of the call just served.
+    fn record(
+        &self,
+        request_parameters: &serde_json::Value,
+        additional_event_data: Option<serde_json::Value>,
+        ctx: &OperationContext<'_>,
+        outcome: Answered<'_>,
+    ) -> ServedApiCall {
+        let Answered {
+            answered,
+            answered_code,
+            answered_message,
+            refused,
+            detail,
+        } = outcome;
+        let region = self
+            .service
+            .served_region(self.operation, request_parameters, ctx);
+        // What the HANDLER reported stands; a service that reports the same field off the
+        // request itself answers it where nothing reported one
+        // ([`AuditedService::additional_event_data`]).
+        let additional_event_data = additional_event_data.or_else(|| {
+            self.service
+                .additional_event_data(self.operation, request_parameters, &region)
+        });
         // "responseElements" is what the call ANSWERED with, which the serving service
         // reports ([`AuditedService::recorded_answer`]): the output of a mutating call by
         // default, and nothing for a read — CloudTrail records a read with a null
@@ -920,23 +1015,18 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         // those contents rather than the data itself — the same reason the payload a data
         // call carried is withheld.
         let records_answer = match self.recorded_as {
-            RecordedAs::Data => self.service.records_data_event_answer(O::NAME),
+            RecordedAs::Data => self.service.records_data_event_answer(self.operation),
             RecordedAs::Management => true,
         };
         let response_elements = match records_answer {
             false => None,
             true => self.service.recorded_answer(RecordedAnswer {
-                operation: O::NAME,
-                answered: match (self.kind, outcome.as_ref().ok()) {
-                    (CallKind::Mutating, Some(output)) => {
-                        Some(recorded_shape(output, O::OUTPUT_SCHEMA, withheld))
-                    }
-                    _ => None,
-                },
+                operation: self.operation,
+                answered: answered(),
                 refused_with: refused.map(|_| RecordedFailure {
                     error_code: answered_code.as_deref().unwrap_or_default(),
                     error_message: answered_message.as_deref().unwrap_or_default(),
-                    detail: &detail,
+                    detail,
                 }),
             }),
         };
@@ -945,7 +1035,7 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         let (error_code, error_message) = match (&answered_code, &answered_message) {
             (Some(code), Some(message)) => {
                 let (code, message) = self.service.recorded_refusal(AuditedRefusal {
-                    operation: O::NAME,
+                    operation: self.operation,
                     error_code: code,
                     error_message: message,
                 });
@@ -957,9 +1047,9 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         // WHERE the refusal was decided, which the serving service answers: a call its
         // permission check stopped reached no operation, so there is nothing it was
         // dispatched with to record.
-        let stopped_at_authorization = outcome.as_ref().err().is_some_and(|error| {
+        let stopped_at_authorization = refused.is_some_and(|(shape_name, status)| {
             self.service
-                .stopped_at_authorization(O::NAME, error.shape_name(), error.http_status())
+                .stopped_at_authorization(self.operation, shape_name, status)
         });
         let caller = crate::management_events::recorded_caller(ctx.parts());
         // The session the credential belongs to, when the call was made with one: a session
@@ -969,12 +1059,12 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             .access_key_id
             .as_deref()
             .and_then(|access_key_id| self.service.recorded_session(access_key_id));
-        Some(ServedApiCall {
+        ServedApiCall {
             // The name CloudTrail publishes this operation's calls under, which the serving
             // service spells ([`AuditedService::event_name`]); every other lookup below
             // stays on the MODELLED name, because that is what this service's own tables
             // are keyed by.
-            event_name: self.service.event_name(O::NAME),
+            event_name: self.service.event_name(self.operation),
             event_source: self.service.event_source().to_string(),
             read_only: self.kind.read_only(),
             access_key_id: caller.access_key_id,
@@ -1005,7 +1095,9 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             // protocol version and the cipher suite its connection settled on, and the host
             // the client itself addressed.
             transport: crate::recorded_transport::recorded_transport(ctx.parts()),
-            resources: self.service.resources(O::NAME, request_parameters, &region),
+            resources: self
+                .service
+                .resources(self.operation, request_parameters, &region),
             aws_region: region,
             // The parameters the call was DISPATCHED with, and none for a call the
             // permission check stopped before it was dispatched at all (see
@@ -1018,7 +1110,7 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             additional_event_data,
             error_code,
             error_message,
-        })
+        }
     }
 }
 
@@ -1087,32 +1179,10 @@ impl<W: ErasedOperation, S: AuditedService> ErasedOperation for RecordedCall<W, 
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Whatever this thread may still hold belongs to no call this run serves (see
-            // `PENDING_RECORD`): cleared before the slot is used, so a record cannot be
-            // named on another call's response.
-            forget_any_unanswered();
-            let resp = self.inner.run(svc, req, ctx).await;
-            let pending = taken_record();
-            // The record is written only now, because its `requestID` is the id the CALLER
-            // is answered under, and that id is the rendered response's — read in the form
-            // the serving service spells its ids in
-            // ([`AuditedService::names_the_request`]). A response the renderer named no
-            // request in is named one here, which every layer outside this one then reports
-            // unchanged, so the record and the caller can never hold two ids for one call.
-            let (resp, answered_as) = self.service.names_the_request(resp);
-            if let Some(call) = pending {
-                // The record, and — while the account's CloudTrail is logging calls of its
-                // kind — the event that same record is fanned out onto the default event bus
-                // as and the log file each logging trail receives it as. Every delivery is
-                // made OUTSIDE the log's lock, after the response the caller gets has been
-                // rendered, so it changes nothing about what this call answers.
-                if let Some(delivered) = self.service.record(call, &answered_as) {
-                    delivered.deliver(ctx.parts(), ctx.callback()).await;
-                }
-            }
-            resp
-        })
+        // What serves the call is reached as [`ErasedOperation`], which is the one thing
+        // this layer asks of it, so the body below names no wrapper type and is compiled
+        // once per SERVICE rather than once per operation served through it.
+        recorded_run(&*self.service, &self.inner, svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -1120,6 +1190,42 @@ impl<W: ErasedOperation, S: AuditedService> ErasedOperation for RecordedCall<W, 
         // credentials sign a call.
         self.inner.auth_schemes()
     }
+}
+
+/// Serve `inner` and then write the record its handler HELD, as [`RecordedCall`] does it.
+fn recorded_run<'r, S: AuditedService>(
+    service: &'r S,
+    inner: &'r dyn ErasedOperation,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        // Whatever this thread may still hold belongs to no call this run serves (see
+        // `PENDING_RECORD`): cleared before the slot is used, so a record cannot be
+        // named on another call's response.
+        forget_any_unanswered();
+        let resp = inner.run(svc, req, ctx).await;
+        let pending = taken_record();
+        // The record is written only now, because its `requestID` is the id the CALLER
+        // is answered under, and that id is the rendered response's — read in the form
+        // the serving service spells its ids in
+        // ([`AuditedService::names_the_request`]). A response the renderer named no
+        // request in is named one here, which every layer outside this one then reports
+        // unchanged, so the record and the caller can never hold two ids for one call.
+        let (resp, answered_as) = service.names_the_request(resp);
+        if let Some(call) = pending {
+            // The record, and — while the account's CloudTrail is logging calls of its
+            // kind — the event that same record is fanned out onto the default event bus
+            // as and the log file each logging trail receives it as. Every delivery is
+            // made OUTSIDE the log's lock, after the response the caller gets has been
+            // rendered, so it changes nothing about what this call answers.
+            if let Some(delivered) = service.record(call, &answered_as) {
+                delivered.deliver(ctx.parts(), ctx.callback()).await;
+            }
+        }
+        resp
+    })
 }
 
 /// The routing table a service serves its operations audited through: every operation

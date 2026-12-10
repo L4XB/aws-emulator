@@ -55,7 +55,9 @@ p384 = { version = "0.14", default-features = false, features = [
     "pkcs8",
     "std",
 ] }
-p521 = { version = "0.14", default-features = false, features = [
+# Pinned at or above 0.14.1: earlier 0.14 releases resolve an ECDSA signer whose
+# deterministic nonce can repeat across two long prehashes (RUSTSEC-2026-0662).
+p521 = { version = "0.14.1", default-features = false, features = [
     "arithmetic",
     "ecdh",
     "pkcs8",

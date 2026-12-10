@@ -863,7 +863,7 @@ fn synthetic(size: &'static str, is_active: bool) -> state::BundleSpec {
             price_usd_per_month: 12.0,
             disk_size_in_gb: 40,
             power: 500,
-            ipv6_only_price_usd_per_month: 10.0,
+            ipv6_only_price_usd_per_month: Some(10.0),
         }),
         ipv6_only_price_usd_per_month: Some(3.5),
         is_active,

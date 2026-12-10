@@ -176,8 +176,24 @@ fn id_of(size: &str, token: Option<&str>) -> String {
 /// catalog's.
 ///
 /// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports,
-/// in the order it reports them — after the general-purpose family's columns.
-const MEMORY_OPTIMIZED_IDS: &[&str] = &["m_large_1_0", "m_xlarge_1_0"];
+/// in the order it reports them — after the general-purpose family's columns, its
+/// dual-stack Linux/Unix column first and then its dual-stack Windows column.
+const MEMORY_OPTIMIZED_IDS: &[&str] = &[
+    "m_large_1_0",
+    "m_xlarge_1_0",
+    "m_2xlarge_1_0",
+    "m_4xlarge_1_0",
+    "m_8xlarge_1_0",
+    "m_12xlarge_1_0",
+    "m_16xlarge_1_0",
+    "m_large_win_1_0",
+    "m_xlarge_win_1_0",
+    "m_2xlarge_win_1_0",
+    "m_4xlarge_win_1_0",
+    "m_8xlarge_win_1_0",
+    "m_12xlarge_win_1_0",
+    "m_16xlarge_win_1_0",
+];
 
 /// Every bundle the paged walk reports, in page order.
 async fn catalog(emulator: &Emulator, include_inactive: bool) -> Vec<Value> {

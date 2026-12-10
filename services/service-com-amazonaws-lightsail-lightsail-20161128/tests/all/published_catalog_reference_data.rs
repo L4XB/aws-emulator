@@ -275,17 +275,24 @@ const PLAN_TABLE: &[PlanRow] = &[
     },
 ];
 
-/// The sizes the MEMORY-OPTIMIZED plan family publishes, and the token and
-/// generation its ids carry.
+/// The sizes the MEMORY-OPTIMIZED plan family publishes, the columns it is sold
+/// in, and the token and generation its ids carry.
 ///
 /// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports
-/// (`m_large_1_0` and up). The family's own figures are pinned by the sibling
-/// suite `bundle_plan_families.rs`; here the ids are what the "nothing beyond the
-/// table" check needs, so that a family the catalog publishes is not read as a row
-/// outside the published catalog.
+/// (`m_large_1_0` through `m_16xlarge_1_0`, then the Windows column of the same
+/// sizes, `m_large_win_1_0` and up). The family's own figures are pinned by the
+/// sibling suite `bundle_plan_families.rs`; here the ids are what the "nothing
+/// beyond the table" check needs, so that a family the catalog publishes is not
+/// read as a row outside the published catalog.
 const MEMORY_PLAN_PREFIX: &str = "m";
 const MEMORY_PLAN_GENERATION: &str = "1_0";
-const MEMORY_PLAN_SIZES: &[&str] = &["large", "xlarge"];
+const MEMORY_PLAN_SIZES: &[&str] = &[
+    "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge",
+];
+/// The id token of each column the memory-optimized family is published in, in
+/// the order the catalog reports them: its dual-stack Linux/Unix column, then its
+/// dual-stack Windows column.
+const MEMORY_PLAN_COLUMNS: &[Option<&str>] = &[None, Some("win")];
 
 /// The plan this listing reports under `bundle_id`, or `None`.
 fn plan_of(bundles: &[Value], bundle_id: &str) -> Option<Value> {
@@ -410,8 +417,13 @@ async fn the_plan_catalog_reports_every_size_of_the_plan_table_with_its_own_figu
             ids.push(format!("{}_ipv6_{GENERATION}", row.size));
             ids
         })
-        .chain(MEMORY_PLAN_SIZES.iter().map(|size| {
-            format!("{MEMORY_PLAN_PREFIX}_{size}_{MEMORY_PLAN_GENERATION}")
+        .chain(MEMORY_PLAN_COLUMNS.iter().flat_map(|token| {
+            MEMORY_PLAN_SIZES.iter().map(move |size| match token {
+                Some(token) => {
+                    format!("{MEMORY_PLAN_PREFIX}_{size}_{token}_{MEMORY_PLAN_GENERATION}")
+                }
+                None => format!("{MEMORY_PLAN_PREFIX}_{size}_{MEMORY_PLAN_GENERATION}"),
+            })
         }))
         .collect();
     let reported: Vec<String> = bundles

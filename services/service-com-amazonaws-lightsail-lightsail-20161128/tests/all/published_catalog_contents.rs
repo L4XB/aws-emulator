@@ -431,13 +431,29 @@ fn is_price(reported: Option<f64>, expected: f64) -> bool {
     reported.is_some_and(|price| (price - expected).abs() < 0.005)
 }
 
-/// The rows the catalog publishes after this table's family, and the platform they
-/// are sold on: the memory-optimized family, published in the Linux/Unix column
-/// only, whose figures the sibling suite `bundle_plan_families.rs` pins.
+/// The rows the catalog publishes after this table's family, each with the
+/// platform it is sold on: the memory-optimized family, published in its
+/// dual-stack Linux/Unix column and then its dual-stack Windows column, whose
+/// figures the sibling suite `bundle_plan_families.rs` pins.
 ///
 /// SOURCE: the memory-optimized bundle ids a recorded `GetBundles` answer reports,
 /// in the order it reports them — after every column of the family above.
-const LATER_FAMILY_IDS: &[&str] = &["m_large_1_0", "m_xlarge_1_0"];
+const LATER_FAMILY_ROWS: &[(&str, &str)] = &[
+    ("m_large_1_0", LINUX_UNIX),
+    ("m_xlarge_1_0", LINUX_UNIX),
+    ("m_2xlarge_1_0", LINUX_UNIX),
+    ("m_4xlarge_1_0", LINUX_UNIX),
+    ("m_8xlarge_1_0", LINUX_UNIX),
+    ("m_12xlarge_1_0", LINUX_UNIX),
+    ("m_16xlarge_1_0", LINUX_UNIX),
+    ("m_large_win_1_0", WINDOWS),
+    ("m_xlarge_win_1_0", WINDOWS),
+    ("m_2xlarge_win_1_0", WINDOWS),
+    ("m_4xlarge_win_1_0", WINDOWS),
+    ("m_8xlarge_win_1_0", WINDOWS),
+    ("m_12xlarge_win_1_0", WINDOWS),
+    ("m_16xlarge_win_1_0", WINDOWS),
+];
 
 #[tokio::test]
 async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_ones() {
@@ -474,7 +490,7 @@ async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_on
                 .filter(|plan| plan.windows.is_some())
                 .map(|plan| format!("{}_win_ipv6_3_0", plan.size)),
         )
-        .chain(LATER_FAMILY_IDS.iter().map(|id| (*id).to_string()))
+        .chain(LATER_FAMILY_ROWS.iter().map(|(id, _)| (*id).to_string()))
         .collect();
     assert_eq!(
         ids, want_ids,
@@ -500,7 +516,11 @@ async fn the_instance_plan_catalog_reports_the_linux_plans_before_the_windows_on
                 .filter(|plan| plan.windows.is_some())
                 .map(|_| WINDOWS.to_string()),
         )
-        .chain(LATER_FAMILY_IDS.iter().map(|_| LINUX_UNIX.to_string()))
+        .chain(
+            LATER_FAMILY_ROWS
+                .iter()
+                .map(|(_, platform)| (*platform).to_string()),
+        )
         .collect();
     assert_eq!(
         platforms, want_platforms,

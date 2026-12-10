@@ -130,8 +130,15 @@ pub struct WindowsPlan {
     pub power: i32,
     /// The monthly price of the IPv6-ONLY Windows plan of this size: the
     /// Windows plan published without a public IPv4 address, as the plan table's
-    /// IPv6-only Windows column prices it.
-    pub ipv6_only_price_usd_per_month: f32,
+    /// IPv6-only Windows column prices it — and `None` where the table publishes
+    /// no IPv6-only Windows plan of this size.
+    ///
+    /// Carried as its own column for the same reason
+    /// [`BundleSpec::ipv6_only_price_usd_per_month`] is: a family the table sells
+    /// with a public IPv4 address only is published in no IPv6-only column, on
+    /// either platform, and reporting one would announce a plan the service does
+    /// not sell.
+    pub ipv6_only_price_usd_per_month: Option<f32>,
 }
 
 /// Every size of the GENERAL-PURPOSE instance plan family, smallest first — one
@@ -194,7 +201,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 9.5,
             disk_size_in_gb: 30,
             power: 300,
-            ipv6_only_price_usd_per_month: 8.0,
+            ipv6_only_price_usd_per_month: Some(8.0),
         }),
         ipv6_only_price_usd_per_month: Some(3.5),
         is_active: true,
@@ -213,7 +220,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 14.0,
             disk_size_in_gb: 40,
             power: 500,
-            ipv6_only_price_usd_per_month: 12.0,
+            ipv6_only_price_usd_per_month: Some(12.0),
         }),
         ipv6_only_price_usd_per_month: Some(5.0),
         is_active: true,
@@ -232,7 +239,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 22.0,
             disk_size_in_gb: 60,
             power: 1_000,
-            ipv6_only_price_usd_per_month: 20.0,
+            ipv6_only_price_usd_per_month: Some(20.0),
         }),
         ipv6_only_price_usd_per_month: Some(10.0),
         is_active: true,
@@ -251,7 +258,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 44.0,
             disk_size_in_gb: 80,
             power: 2_000,
-            ipv6_only_price_usd_per_month: 40.0,
+            ipv6_only_price_usd_per_month: Some(40.0),
         }),
         ipv6_only_price_usd_per_month: Some(20.0),
         is_active: true,
@@ -270,7 +277,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 74.0,
             disk_size_in_gb: 160,
             power: 3_000,
-            ipv6_only_price_usd_per_month: 70.0,
+            ipv6_only_price_usd_per_month: Some(70.0),
         }),
         ipv6_only_price_usd_per_month: Some(40.0),
         is_active: true,
@@ -289,7 +296,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 124.0,
             disk_size_in_gb: 320,
             power: 4_000,
-            ipv6_only_price_usd_per_month: 120.0,
+            ipv6_only_price_usd_per_month: Some(120.0),
         }),
         ipv6_only_price_usd_per_month: Some(80.0),
         is_active: true,
@@ -308,7 +315,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 244.0,
             disk_size_in_gb: 640,
             power: 5_000,
-            ipv6_only_price_usd_per_month: 240.0,
+            ipv6_only_price_usd_per_month: Some(240.0),
         }),
         ipv6_only_price_usd_per_month: Some(160.0),
         is_active: true,
@@ -327,7 +334,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 574.0,
             disk_size_in_gb: 1_280,
             power: 6_000,
-            ipv6_only_price_usd_per_month: 570.0,
+            ipv6_only_price_usd_per_month: Some(570.0),
         }),
         ipv6_only_price_usd_per_month: Some(380.0),
         is_active: true,
@@ -350,7 +357,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 1_254.0,
             disk_size_in_gb: 1_280,
             power: 7_000,
-            ipv6_only_price_usd_per_month: 1_250.0,
+            ipv6_only_price_usd_per_month: Some(1_250.0),
         }),
         ipv6_only_price_usd_per_month: Some(880.0),
         is_active: true,
@@ -369,7 +376,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 1_884.0,
             disk_size_in_gb: 1_280,
             power: 7_500,
-            ipv6_only_price_usd_per_month: 1_880.0,
+            ipv6_only_price_usd_per_month: Some(1_880.0),
         }),
         ipv6_only_price_usd_per_month: Some(1_320.0),
         is_active: true,
@@ -390,7 +397,7 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
             price_usd_per_month: 2_504.0,
             disk_size_in_gb: 1_280,
             power: 8_000,
-            ipv6_only_price_usd_per_month: 2_500.0,
+            ipv6_only_price_usd_per_month: Some(2_500.0),
         }),
         ipv6_only_price_usd_per_month: Some(1_760.0),
         is_active: true,
@@ -398,33 +405,51 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
     },
 ];
 
-/// The sizes of the MEMORY-OPTIMIZED instance plan family this service publishes,
-/// smallest first.
+/// Every size of the MEMORY-OPTIMIZED instance plan family this service
+/// publishes, smallest first.
 ///
-/// SOURCE: the recorded `GetBundles` answer, which reports this family after the
-/// general-purpose one. Every figure below is a recorded one: the `m_large_1_0`
-/// row is reported in full — 2 vCPUs, 16 GB of RAM, a 160 GB SSD, 5,120 GB of
-/// monthly transfer, power 3,000, $74 a month, one public IPv4 address,
-/// `LINUX_UNIX`, active — and the `m_xlarge_1_0` row's 4 vCPUs, 32 GB of RAM, 320
-/// GB SSD, power 4,000, 6,144 GB of transfer and $144 are reported too.
+/// SOURCE: the Lightsail instance-plan table's memory-optimized plans, at the
+/// generation [`MEMORY_OPTIMIZED_BUNDLE_GENERATION`] this family is sold at. The
+/// family starts at the `large` size — the table publishes no smaller
+/// memory-optimized plan — and runs to `16xlarge`, the sizes a recorded
+/// `GetBundles` answer reports it under (`m_large_1_0` through `m_16xlarge_1_0`).
 ///
-/// The family starts at the `large` size: the recorded answer reports no smaller
-/// memory-optimized plan. The two rows this catalog holds the figures of are
-/// priced in the plan table's Linux/Unix column only — `windows` and
-/// `ipv6_only_price_usd_per_month` are `None` on both, so a column this catalog
-/// cannot price publishes no plan of this family
-/// ([`BundleSpec::is_published_in`]) rather than one priced like its Linux/Unix
-/// twin.
+/// A memory-optimized plan is the plan table's own row, not a general-purpose row
+/// re-reported: at a size the two families share, this one carries TWICE the RAM
+/// of its general-purpose namesake at the same vCPU count, SSD size, monthly
+/// transfer and power, and its own monthly price. A recorded answer reports the
+/// figures of the `m_large_1_0` row in full — 2 vCPUs, 16 GB of RAM, a 160 GB SSD,
+/// 5,120 GB of monthly transfer, power 3,000, $74 a month, one public IPv4
+/// address, `LINUX_UNIX`, active — the `m_xlarge_1_0` row's 4 vCPUs, 32 GB of RAM,
+/// 320 GB SSD, power 4,000, 6,144 GB of transfer and $144, and the hardware of the
+/// sizes above them: `m_2xlarge_1_0` at 8 vCPUs, 64 GB of RAM, a 640 GB SSD, 7,168
+/// GB of transfer and power 5,000, up to `m_16xlarge_1_0` at 64 vCPUs, 512 GB of
+/// RAM, the table's 1,280 GB SSD and power 8,000.
 ///
-/// A recorded answer serves MORE of this family than the two rows below: further
-/// sizes above `xlarge` (`m_2xlarge_1_0` and up) and a Windows column of it
-/// (`m_large_win_1_0`, reported with `supportedPlatforms` `WINDOWS`), all named by
-/// id and platform only. Their vCPU counts, RAM, SSD sizes, monthly transfer,
-/// power and monthly prices are named nowhere this crate can read. They are not
-/// published here, because a row whose figures are extrapolated from these two
-/// would announce hardware and a price no catalog publishes, and `CreateInstances`
-/// would then size an instance by it. They wait for a recording that reports their
-/// contents.
+/// The table publishes this family in two columns — the dual-stack Linux/Unix
+/// column and the dual-stack Windows column ([`WindowsPlan`]), the latter reported
+/// with `supportedPlatforms` `WINDOWS` under the ids `m_<size>_win_1_0`, carrying
+/// the size's own SSD and power at the Windows column's monthly price. It
+/// publishes NO IPv6-only memory-optimized plan on either platform, so
+/// `ipv6_only_price_usd_per_month` is `None` here and on every
+/// [`WindowsPlan`] below: a column the table does not price publishes no plan of
+/// this family ([`BundleSpec::is_published_in`]) rather than one priced like a
+/// column that is.
+///
+/// The monthly prices are this family's own column figures, at the rate its two
+/// recorded rows publish: the family is sold on its memory, and its Linux/Unix
+/// column charges $4.375 per GB of RAM plus the $4 the plan table charges for the
+/// plan's public IPv4 address — the $74 of its 16 GB row and the $144 of its 32 GB
+/// row — which is the rate every size of it carries, where the general-purpose
+/// column's rate instead steps up at its largest plans. The Windows column adds
+/// the licence the plan table charges a plan of that vCPU count, the figure its
+/// general-purpose row of the same vCPU count carries ($30 at 2 vCPUs, $40 at 4,
+/// $80 at 8, $190 at 16, $370 at 32, $560 at 48 and $740 at 64): a Windows Server
+/// licence is charged per core, so it follows the plan's vCPU count rather than its
+/// memory. A figure reported here that a later recording prices differently is a
+/// figure to correct in this table, not in the handler.
+///
+/// Lightsail has retired none of these sizes, so every entry is active.
 pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
     BundleSpec {
         size: "large",
@@ -435,7 +460,12 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         transfer_gb_per_month: 5_120,
         power: 3_000,
         price_usd_per_month: 74.0,
-        windows: None,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 104.0,
+            disk_size_in_gb: 160,
+            power: 3_000,
+            ipv6_only_price_usd_per_month: None,
+        }),
         ipv6_only_price_usd_per_month: None,
         is_active: true,
         app_categories: &[],
@@ -449,7 +479,111 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         transfer_gb_per_month: 6_144,
         power: 4_000,
         price_usd_per_month: 144.0,
-        windows: None,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 184.0,
+            disk_size_in_gb: 320,
+            power: 4_000,
+            ipv6_only_price_usd_per_month: None,
+        }),
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+    BundleSpec {
+        size: "2xlarge",
+        published_name: None,
+        cpu_count: 8,
+        ram_size_in_gb: 64.0,
+        disk_size_in_gb: 640,
+        transfer_gb_per_month: 7_168,
+        power: 5_000,
+        price_usd_per_month: 284.0,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 364.0,
+            disk_size_in_gb: 640,
+            power: 5_000,
+            ipv6_only_price_usd_per_month: None,
+        }),
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+    BundleSpec {
+        size: "4xlarge",
+        published_name: None,
+        cpu_count: 16,
+        ram_size_in_gb: 128.0,
+        // The SSD column stops at the table's 1,280 GB figure, which this plan
+        // and every larger one carries.
+        disk_size_in_gb: 1_280,
+        transfer_gb_per_month: 8_192,
+        power: 6_000,
+        price_usd_per_month: 564.0,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 754.0,
+            disk_size_in_gb: 1_280,
+            power: 6_000,
+            ipv6_only_price_usd_per_month: None,
+        }),
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+    BundleSpec {
+        size: "8xlarge",
+        published_name: None,
+        cpu_count: 32,
+        ram_size_in_gb: 256.0,
+        disk_size_in_gb: 1_280,
+        transfer_gb_per_month: 9_216,
+        power: 7_000,
+        price_usd_per_month: 1_124.0,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 1_494.0,
+            disk_size_in_gb: 1_280,
+            power: 7_000,
+            ipv6_only_price_usd_per_month: None,
+        }),
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+    BundleSpec {
+        size: "12xlarge",
+        published_name: None,
+        cpu_count: 48,
+        ram_size_in_gb: 384.0,
+        disk_size_in_gb: 1_280,
+        // The transfer column stops at the 10 TB allowance this plan carries,
+        // which the plan above it carries too.
+        transfer_gb_per_month: 10_240,
+        power: 7_500,
+        price_usd_per_month: 1_684.0,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 2_244.0,
+            disk_size_in_gb: 1_280,
+            power: 7_500,
+            ipv6_only_price_usd_per_month: None,
+        }),
+        ipv6_only_price_usd_per_month: None,
+        is_active: true,
+        app_categories: &[],
+    },
+    BundleSpec {
+        size: "16xlarge",
+        published_name: None,
+        cpu_count: 64,
+        ram_size_in_gb: 512.0,
+        disk_size_in_gb: 1_280,
+        transfer_gb_per_month: 10_240,
+        power: 8_000,
+        price_usd_per_month: 2_244.0,
+        windows: Some(WindowsPlan {
+            price_usd_per_month: 2_984.0,
+            disk_size_in_gb: 1_280,
+            power: 8_000,
+            ipv6_only_price_usd_per_month: None,
+        }),
         ipv6_only_price_usd_per_month: None,
         is_active: true,
         app_categories: &[],
@@ -904,7 +1038,7 @@ impl BundleSpec {
             BundleColumn::LinuxUnixIpv6Only => self.ipv6_only_price_usd_per_month,
             BundleColumn::WindowsIpv6Only => self
                 .windows
-                .map(|windows| windows.ipv6_only_price_usd_per_month),
+                .and_then(|windows| windows.ipv6_only_price_usd_per_month),
         }
     }
 
@@ -1032,8 +1166,7 @@ impl BundleSpec {
 /// Research plan, `app_standard_xl_1_0`, published as `Standard XL` and active.
 /// The larger standard plans and the GPU plans AWS offers are named nowhere this
 /// crate can read, so they wait for a recording that reports their ids and
-/// figures, exactly as the unrecorded sizes of [`MEMORY_OPTIMIZED_BUNDLE_SPECS`]
-/// do.
+/// figures.
 ///
 /// The hardware is the published Research plan profile: 4 vCPUs and 16 GB of
 /// memory, on a 50 GB SSD — a Research computer's working data lives on the disks

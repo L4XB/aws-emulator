@@ -26,6 +26,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
+use crate::service_made_updates::SERVICE_PRINCIPAL;
 use crate::worker::started_worker;
 
 /// Modeled `@range` bounds of `MaxResults`, the target of `maxResults` (`range 1..100`,
@@ -838,7 +839,7 @@ async fn a_tasks_reported_run_follows_what_the_worker_did() {
                 "case {case:?}: expected no retries on {step_id}, got {summary}"
             );
             // The task ran in a session action, and the worker's report is what moved it,
-            // so the task carries when it was last changed and no principal that changed
+            // so the task carries when it was last changed and the service as what changed
             // it.
             let action_id = string_at(summary, "latestSessionActionId");
             let hex = action_id
@@ -853,7 +854,7 @@ async fn a_tasks_reported_run_follows_what_the_worker_did() {
             );
             assert!(
                 summary.get("updatedAt").and_then(Value::as_str).is_some()
-                    && summary.get("updatedBy").is_none(),
+                    && summary.get("updatedBy").and_then(Value::as_str) == Some(SERVICE_PRINCIPAL),
                 "case {case:?}: expected a service-made update on {step_id}, got {summary}"
             );
         }

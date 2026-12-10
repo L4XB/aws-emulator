@@ -227,10 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_at: crate::state::timestamp(job.created_at),
                 created_by: job.created_by.clone(),
                 updated_at: task.updated_at.map(crate::state::timestamp),
-                // When a task last changed is known; which principal changed it is not.
-                // Nothing in this store records one: a worker's report of what it did with
-                // a task carries no principal.
-                updated_by: None,
+                // The principal of the change that instant dates: the caller that asked for
+                // it, or this service itself for a change its own reconciliation or
+                // scheduling made.
+                updated_by: task.updated_by.clone(),
                 started_at: task.started_at.map(crate::state::timestamp),
                 ended_at: task.ended_at.map(crate::state::timestamp),
             });

@@ -26,6 +26,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, is_resource_id, string_at, Emulator};
 use crate::fleet::create_fleet;
+use crate::service_made_updates::{SERVICE_PRINCIPAL, TASK_RUN_STATUSES};
 use crate::worker::started_worker;
 
 /// Modeled `@range` bounds of `MaxResults`, the target of `maxResults` (`range 1..100`,
@@ -213,12 +214,21 @@ fn counts_of(case: &str, summary: &Value) -> BTreeMap<String, i64> {
 }
 
 /// The counts a step of `tasks` tasks all carrying `status` reports.
+///
+/// `taskRunStatusCounts` is a complete histogram over the statuses a task can be in, so
+/// every OTHER status of that enum is present with a zero (see [`task_run_status_counts`]).
 fn counts(status: &str, tasks: i64) -> BTreeMap<String, i64> {
-    let mut wanted = BTreeMap::new();
-    if tasks > 0 {
-        wanted.insert(status.to_string(), tasks);
-    }
+    let mut wanted = task_run_status_counts();
+    wanted.insert(status.to_string(), tasks);
     wanted
+}
+
+/// The zero of that histogram: every status of `TaskRunStatus` at zero.
+fn task_run_status_counts() -> BTreeMap<String, i64> {
+    TASK_RUN_STATUSES
+        .iter()
+        .map(|status| ((*status).to_string(), 0))
+        .collect()
 }
 
 /// Walk every page of `ListSteps` at `max_results` and return the step ids in the order
@@ -719,11 +729,11 @@ async fn a_steps_reported_run_follows_what_its_tasks_did() {
             Some(0),
             "case {case:?}: expected no retries for {name:?}, got {summary}"
         );
-        // A worker's report is what moved the step's tasks, so the step carries when it was
-        // last changed and no principal that changed it.
+        // A worker's report is what moved the step's tasks, and the service recorded it, so
+        // the step carries when it was last changed and the service as what changed it.
         assert!(
             summary.get("updatedAt").and_then(Value::as_str).is_some()
-                && summary.get("updatedBy").is_none(),
+                && summary.get("updatedBy").and_then(Value::as_str) == Some(SERVICE_PRINCIPAL),
             "case {case:?}: expected a service-made update on {name:?}, got {summary}"
         );
         // Every step of the job ran, so the job reports the same run its steps do.

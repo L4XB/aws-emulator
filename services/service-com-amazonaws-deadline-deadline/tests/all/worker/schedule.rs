@@ -43,6 +43,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, is_resource_id, string_at, Emulator};
 use crate::fleet::create_fleet;
+use crate::service_made_updates::run_status_counts;
 use crate::worker::started_worker;
 
 /// How long a test waits for a condition the clock owes before it gives up.
@@ -494,7 +495,7 @@ async fn a_worker_is_handed_every_task_of_a_job_and_reporting_them_completes_it(
         );
         assert_eq!(
             job.get("taskRunStatusCounts"),
-            Some(&json!({"SUCCEEDED": expected.len()})),
+            Some(&run_status_counts(&[("SUCCEEDED", expected.len() as i64)])),
             "case {case:?}: expected one SUCCEEDED count per task, got {job}"
         );
         assert!(
@@ -902,7 +903,7 @@ async fn a_failed_task_is_handed_out_again_while_the_job_allows_a_retry() {
             ),
             (
                 Some("FAILED"),
-                Some(json!({"FAILED": 1})),
+                Some(run_status_counts(&[("FAILED", 1)])),
                 Some(retries),
             ),
             "case {case:?}: expected the job to have failed after its retries, got {job}"
@@ -954,7 +955,7 @@ async fn a_failed_task_is_handed_out_again_while_the_job_allows_a_retry() {
                     .and_then(|counts| counts.get("FAILED"))
                     .cloned(),
             ),
-            (Some(0), None),
+            (Some(0), Some(json!(0))),
             "case {case:?}: expected {outcome} to charge no retry and fail no task, got {job}"
         );
     }

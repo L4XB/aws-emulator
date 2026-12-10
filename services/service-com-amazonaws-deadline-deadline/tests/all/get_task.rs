@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
+use crate::service_made_updates::SERVICE_PRINCIPAL;
 use crate::worker::started_worker;
 
 /// How long a test waits for a condition the clock owes before it gives up.
@@ -782,7 +783,7 @@ async fn a_read_tasks_run_follows_what_the_worker_did() {
                 "case {case:?}: expected no retries on task {index} of {step_id}, got {task}"
             );
             // The task ran in a session action, and the worker's report is what moved it, so
-            // the task carries when it was last changed and no principal that changed it.
+            // the task carries when it was last changed and the service as what changed it.
             let action_id = string_at(&task, "latestSessionActionId");
             let hex = action_id
                 .strip_prefix("sessionaction-")
@@ -796,7 +797,8 @@ async fn a_read_tasks_run_follows_what_the_worker_did() {
             );
             assert!(
                 task.get("updatedAt").and_then(Value::as_str).is_some()
-                    && task.get("updatedBy").is_none(),
+                    && task.get("updatedBy").and_then(Value::as_str)
+                        == Some(SERVICE_PRINCIPAL),
                 "case {case:?}: expected a service-made update on task {index} of {step_id}, \
                  got {task}"
             );

@@ -199,8 +199,8 @@ async fn every_read_of_a_worker_names_the_group_its_fleet_opened() {
         let worker_id = string_at(&created, "workerId");
         let want = expected_worker_log(&farm_id, &fleet_id, &worker_id);
 
-        // The destination the worker is handed is the same one from the read of one worker,
-        // the listing of the fleet's workers, and the answer to the worker's own report.
+        // The destination the worker is handed is the same one from the read of one worker
+        // and the answer to the worker's own report.
         let (status, got) = emulator
             .get(&get_worker_path(&farm_id, &fleet_id, &worker_id))
             .await;
@@ -217,10 +217,13 @@ async fn every_read_of_a_worker_names_the_group_its_fleet_opened() {
             status, 200,
             "case {case:?}: ListWorkers expected 200, got {status} with {listed}"
         );
+        // The listing is the one reader that does NOT name the destination: where a worker
+        // writes its logs is answered to the worker itself and to a read of that single
+        // worker, not handed out once per row of a fleet's listing.
         assert_eq!(
             listed["workers"][0].get("log"),
-            Some(&want),
-            "case {case:?}: expected ListWorkers to name the fleet's group, got {listed}"
+            None,
+            "case {case:?}: expected no log configuration in a worker summary, got {listed}"
         );
 
         let (status, reported) = emulator

@@ -290,6 +290,16 @@ pub const TASK_RUN_STATUS_READY: &str = "READY";
 /// its queue, so nothing can ever pick it up.
 pub const TASK_RUN_STATUS_NOT_COMPATIBLE: &str = "NOT_COMPATIBLE";
 
+/// The principal a change the SERVICE itself made is recorded as having been made by.
+///
+/// `updatedBy` is "the user or system that updated this resource"
+/// (`smithy_query(query="shape", shape="StepSummary")`): a change no call asked for — this
+/// service's own reconciliation of a job against the fleets its queue schedules onto, or
+/// its scheduling of a task onto a worker — was made by the SYSTEM, and the system that
+/// made it is this service, named by the service principal of its own endpoint
+/// (`smithy_query(query="service_info")` publishes the namespace `deadline`).
+pub const SERVICE_PRINCIPAL: &str = "deadline.amazonaws.com";
+
 /// How long after `CreateJob` the service's reconciliation of the job against the fleets
 /// its queue schedules onto comes due.
 ///
@@ -883,13 +893,17 @@ impl Worker {
     /// A request carries only the host's own addresses and name
     /// (`HostPropertiesRequest`), while the response shape adds the host EC2 instance's
     /// ARN and type. This emulator launches no instance for a worker, so those two are
-    /// reported by nothing; a worker registered without host properties at all has none
-    /// to report and the member is left out rather than sent empty.
+    /// reported by nothing.
+    ///
+    /// Reported for every worker this store holds, EMPTY for one registered without any:
+    /// `HostPropertiesResponse` is the host of an existing worker, so a reader that
+    /// dereferences it on each worker of a fleet finds a structure there whether or not the
+    /// registration described the host.
     pub fn host_properties(&self) -> Option<crate::ops::types::HostPropertiesResponse> {
-        let properties = self.host_properties.as_ref()?;
+        let properties = self.host_properties.as_ref();
         Some(crate::ops::types::HostPropertiesResponse {
-            ip_addresses: properties.ip_addresses.clone(),
-            host_name: properties.host_name.clone(),
+            ip_addresses: properties.and_then(|properties| properties.ip_addresses.clone()),
+            host_name: properties.and_then(|properties| properties.host_name.clone()),
             ec2_instance_arn: None,
             ec2_instance_type: None,
         })
@@ -897,9 +911,11 @@ impl Worker {
 
     /// This worker as a listing reports it.
     ///
-    /// `WorkerSummary` carries exactly the members `GetWorker` answers with
-    /// (`smithy_query(query="shape", shape="WorkerSummary")`), so a summary is built from
-    /// the stored worker here and a list and a read of one worker cannot drift apart.
+    /// Built from the stored worker here, so a listing and a read of one worker cannot
+    /// drift apart on what they say about it. The one member a listing does NOT carry is
+    /// the worker's log configuration: where a worker writes its logs is answered to the
+    /// worker itself and to a read of that single worker, not handed out once per row of a
+    /// fleet's listing.
     pub fn summary(&self) -> crate::ops::types::WorkerSummary {
         crate::ops::types::WorkerSummary {
             farm_id: self.farm_id.clone(),
@@ -907,7 +923,7 @@ impl Worker {
             worker_id: self.worker_id.clone(),
             host_properties: self.host_properties(),
             status: self.status.clone(),
-            log: Some(self.log_configuration()),
+            log: None,
             created_at: timestamp(self.created_at),
             created_by: self.created_by.clone(),
             updated_at: self.updated_at.map(timestamp),
@@ -1187,6 +1203,9 @@ pub struct Job {
     /// asked for a task run status comes due; `None` once it has been materialised, and for
     /// a job no update is working through. See [`JOB_UPDATE_SUCCEEDED_AFTER`].
     pub update_due_at: Option<Instant>,
+    /// The principal whose call asked for that update, so the tasks and steps it lands on
+    /// name who asked for it; `None` while no update is working through.
+    pub update_requested_by: Option<String>,
     /// The steps and tasks the job's template declared, in declared order, minted when the
     /// job was created (see [`steps`] and [`job_template`]).
     pub steps: Vec<Step>,
@@ -1242,13 +1261,21 @@ impl Job {
                             .to_string();
                     self.task_run_status = TASK_RUN_STATUS_NOT_COMPATIBLE.to_string();
                     // Nothing can pick the job's tasks up either, so they carry what the
-                    // job does.
-                    for task in self.tasks_mut() {
-                        task.run_status = TASK_RUN_STATUS_NOT_COMPATIBLE.to_string();
+                    // job does: the reconciliation is an update of every step's tasks to
+                    // that status, applied by the service, and each step records what it
+                    // did to its own tasks (`Step::apply_task_run_status`).
+                    let at = SystemTime::now();
+                    for step in &mut self.steps {
+                        step.apply_task_run_status(
+                            TASK_RUN_STATUS_NOT_COMPATIBLE,
+                            SERVICE_PRINCIPAL,
+                            at,
+                        );
                     }
                     // The service, not a caller, moved the job, so the update it made is
-                    // dated here and `updatedBy` stays absent: no principal made it.
-                    self.updated_at = Some(SystemTime::now());
+                    // dated here and attributed to the service itself.
+                    self.updated_at = Some(at);
+                    self.updated_by = Some(SERVICE_PRINCIPAL.to_string());
                 }
                 self.reconcile_due_at = None;
             }
@@ -1262,16 +1289,21 @@ impl Job {
                 self.lifecycle_status_message = "The job was updated.".to_string();
                 let target = self.target_task_run_status.clone();
                 let at = SystemTime::now();
+                // Applied for the principal whose call asked for the status: the service
+                // works the update through the tasks after answering that call, but it is
+                // that call's change, not one the service decided on its own.
+                let by = self
+                    .update_requested_by
+                    .clone()
+                    .unwrap_or_else(|| SERVICE_PRINCIPAL.to_string());
                 // `targetTaskRunStatus` is the status to update the JOB'S TASKS to, so each
-                // task the update can still move carries it. A task that has already
-                // finished is not moved: its run is over, and nothing re-runs it.
-                for task in self.tasks_mut() {
-                    if !task.terminal() {
-                        task.run_status = target.clone();
-                        task.updated_at = Some(at);
-                    }
+                // task the update can still move carries it, and each step records what the
+                // update did to its own tasks (`Step::apply_task_run_status`).
+                for step in &mut self.steps {
+                    step.apply_task_run_status(&target, &by, at);
                 }
                 self.task_run_status = target;
+                self.update_requested_by = None;
                 // A job that holds tasks reports what they aggregate to, which is also what
                 // dates its start and its end; for a job that holds none this is a no-op and
                 // the status set above stands.
@@ -1282,18 +1314,20 @@ impl Job {
     }
 
     /// Record that the service is working this job's tasks to `target`, as `UpdateJob`'s
-    /// `targetTaskRunStatus` asks it to.
+    /// `targetTaskRunStatus` asks it to, for the calling principal `by`.
     ///
     /// The move itself is owed by the clock ([`JOB_UPDATE_SUCCEEDED_AFTER`]), so the job is
     /// left in [`JOB_LIFECYCLE_UPDATE_IN_PROGRESS`] with the asked-for status as the target
-    /// a read reports. A job whose creation has not converged yet needs nothing further
-    /// owed: creation settles its tasks on the target the job carries, which is now this
-    /// one.
-    pub fn retarget(&mut self, target: String) {
+    /// a read reports, and `by` is kept so the tasks and steps the move lands on name the
+    /// principal that asked for it. A job whose creation has not converged yet needs nothing
+    /// further owed: creation settles its tasks on the target the job carries, which is now
+    /// this one.
+    pub fn retarget(&mut self, target: String, by: String) {
         self.target_task_run_status = target;
         if self.create_complete_due_at.is_some() {
             return;
         }
+        self.update_requested_by = Some(by);
         self.lifecycle_status = JOB_LIFECYCLE_UPDATE_IN_PROGRESS.to_string();
         self.lifecycle_status_message = "The job is being updated.".to_string();
         self.update_due_at = Some(Instant::now() + JOB_UPDATE_SUCCEEDED_AFTER);
@@ -1310,6 +1344,7 @@ impl Job {
         self.create_complete_due_at = None;
         self.reconcile_due_at = None;
         self.update_due_at = None;
+        self.update_requested_by = None;
     }
 
     /// Whether this job has been archived, which is what refuses a further update of it

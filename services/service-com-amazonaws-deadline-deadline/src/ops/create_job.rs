@@ -450,8 +450,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::time::Instant::now() + crate::state::JOB_RECONCILE_AFTER,
             ),
             // Nothing has asked this job's tasks for another run status yet, so no update
-            // move is owed (see `crate::state::JOB_UPDATE_SUCCEEDED_AFTER`).
+            // move is owed (see `crate::state::JOB_UPDATE_SUCCEEDED_AFTER`) and no
+            // principal has asked for one.
             update_due_at: None,
+            update_requested_by: None,
             steps,
             environments,
             work_fully_read,

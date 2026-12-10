@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // run status is worked through the job's tasks over the span the clock owes that
         // update, and archiving ends the job's life at once.
         if let Some(target_task_run_status) = input.target_task_run_status {
-            job.retarget(target_task_run_status);
+            job.retarget(target_task_run_status, updated_by.clone());
         }
         // `UpdateJobLifecycleStatus` holds ARCHIVED and nothing else, so a request that
         // carries the member at all is a request to archive the job. Applied last, so an

@@ -205,9 +205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 step_id: step.step_id.clone(),
                 name: step.name.clone(),
                 lifecycle_status: step.lifecycle_status.clone(),
-                // Nothing moves a step's lifecycle once its job has been assembled, so
-                // there is no move for a message to describe.
-                lifecycle_status_message: None,
+                // What the move into that lifecycle status did, as the step recorded it:
+                // a step no update has been applied to describes none.
+                lifecycle_status_message: step.lifecycle_status_message.clone(),
                 // The run this step's own tasks are in, and the counts of what they carry.
                 task_run_status: step.run_status(&job.task_run_status),
                 task_run_status_counts: step.task_run_status_counts(),
@@ -221,11 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // it, so that call is what created them.
                 created_at: crate::state::timestamp(job.created_at),
                 created_by: job.created_by.clone(),
-                updated_at: step.updated_at().map(crate::state::timestamp),
-                // When a step last changed is known; which principal changed it is not.
-                // Nothing in this store records one: a worker's report of what it did with
-                // a task carries no principal, and no call updates a step itself.
-                updated_by: None,
+                updated_at: step.updated_at.map(crate::state::timestamp),
+                // The principal of the update the step recorded: the caller that asked for
+                // it, or this service itself for one its own reconciliation made.
+                updated_by: step.updated_by.clone(),
                 started_at: step.started_at().map(crate::state::timestamp),
                 ended_at: step.ended_at().map(crate::state::timestamp),
                 // Nothing in this store holds a dependency between steps, so there is no

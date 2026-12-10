@@ -372,44 +372,52 @@ impl ComAmazonawsDeadlineDeadlineState {
             step_id, task_id, ..
         } = kind
         {
-            if let Some(task) = job.step_mut(&step_id).and_then(|step| {
-                step.tasks
+            if let Some(step) = job.step_mut(&step_id) {
+                // The service recorded the worker's report of the run, so the change it
+                // made is dated and attributed to the service itself — on the task, and on
+                // the step that holds it.
+                step.stamp_update(super::SERVICE_PRINCIPAL, now);
+                if let Some(task) = step
+                    .tasks
                     .iter_mut()
                     .find(|task| task.task_id == task_id)
-            }) {
-                task.latest_session_action_id = Some(session_action_id.to_string());
-                task.updated_at = Some(now);
-                if task.started_at.is_none() {
-                    task.started_at = started_at;
-                }
-                match outcome.as_str() {
-                    COMPLETED_STATUS_SUCCEEDED => {
-                        task.run_status = TASK_RUN_STATUS_SUCCEEDED.to_string();
-                        task.ended_at = ended_at.or(Some(now));
+                {
+                    task.latest_session_action_id = Some(session_action_id.to_string());
+                    task.stamp_update(super::SERVICE_PRINCIPAL, now);
+                    if task.started_at.is_none() {
+                        task.started_at = started_at;
                     }
-                    COMPLETED_STATUS_FAILED => {
-                        if task.failure_retry_count < max_retries {
-                            // The job allows another attempt, so the task goes back to
-                            // waiting for a worker and the attempt is charged.
-                            task.failure_retry_count = task.failure_retry_count.saturating_add(1);
-                            task.run_status = TASK_RUN_STATUS_READY.to_string();
-                            task.ended_at = None;
-                        } else {
-                            task.run_status = TASK_RUN_STATUS_FAILED.to_string();
+                    match outcome.as_str() {
+                        COMPLETED_STATUS_SUCCEEDED => {
+                            task.run_status = TASK_RUN_STATUS_SUCCEEDED.to_string();
                             task.ended_at = ended_at.or(Some(now));
                         }
+                        COMPLETED_STATUS_FAILED => {
+                            if task.failure_retry_count < max_retries {
+                                // The job allows another attempt, so the task goes back to
+                                // waiting for a worker and the attempt is charged.
+                                task.failure_retry_count =
+                                    task.failure_retry_count.saturating_add(1);
+                                task.run_status = TASK_RUN_STATUS_READY.to_string();
+                                task.ended_at = None;
+                            } else {
+                                task.run_status = TASK_RUN_STATUS_FAILED.to_string();
+                                task.ended_at = ended_at.or(Some(now));
+                            }
+                        }
+                        COMPLETED_STATUS_CANCELED => {
+                            task.run_status = TASK_RUN_STATUS_CANCELED.to_string();
+                            task.ended_at = ended_at.or(Some(now));
+                        }
+                        // The task was not run, so nothing about it was decided: it goes
+                        // back to waiting, and no retry is charged for a run that never
+                        // happened.
+                        COMPLETED_STATUS_INTERRUPTED | COMPLETED_STATUS_NEVER_ATTEMPTED => {
+                            task.run_status = TASK_RUN_STATUS_READY.to_string();
+                            task.ended_at = None;
+                        }
+                        _ => task.run_status = TASK_RUN_STATUS_RUNNING.to_string(),
                     }
-                    COMPLETED_STATUS_CANCELED => {
-                        task.run_status = TASK_RUN_STATUS_CANCELED.to_string();
-                        task.ended_at = ended_at.or(Some(now));
-                    }
-                    // The task was not run, so nothing about it was decided: it goes back
-                    // to waiting, and no retry is charged for a run that never happened.
-                    COMPLETED_STATUS_INTERRUPTED | COMPLETED_STATUS_NEVER_ATTEMPTED => {
-                        task.run_status = TASK_RUN_STATUS_READY.to_string();
-                        task.ended_at = None;
-                    }
-                    _ => task.run_status = TASK_RUN_STATUS_RUNNING.to_string(),
                 }
             }
         }
@@ -551,13 +559,16 @@ impl ComAmazonawsDeadlineDeadlineState {
             task_id: task_id.clone(),
             parameters,
         });
-        if let Some(task) = job
-            .step_mut(&step_id)
-            .and_then(|step| step.tasks.iter_mut().find(|task| task.task_id == task_id))
-        {
-            task.run_status = TASK_RUN_STATUS_ASSIGNED.to_string();
-            task.latest_session_action_id = Some(session_action_id);
-            task.updated_at = Some(SystemTime::now());
+        if let Some(step) = job.step_mut(&step_id) {
+            // The scheduler, not a caller, placed the task on the worker, so the move it
+            // made is dated and attributed to the service itself — on the task, and on the
+            // step that holds it.
+            let at = SystemTime::now();
+            step.stamp_update(super::SERVICE_PRINCIPAL, at);
+            if let Some(task) = step.tasks.iter_mut().find(|task| task.task_id == task_id) {
+                task.record_run_status(TASK_RUN_STATUS_ASSIGNED, super::SERVICE_PRINCIPAL, at);
+                task.latest_session_action_id = Some(session_action_id);
+            }
         }
         job.settle_run_status_from_tasks();
     }

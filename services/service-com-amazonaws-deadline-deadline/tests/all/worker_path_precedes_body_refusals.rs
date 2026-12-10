@@ -305,7 +305,7 @@ async fn a_worker_call_addressed_to_an_absent_resource_is_refused_about_that_res
             worker.get("hostProperties").cloned(),
             worker.get("updatedAt").cloned(),
         ),
-        (200, "CREATED".to_string(), None, None),
+        (200, "CREATED".to_string(), Some(json!({})), None),
         "after the refusals: expected the worker exactly as registered, got {status} with \
          {worker}"
     );

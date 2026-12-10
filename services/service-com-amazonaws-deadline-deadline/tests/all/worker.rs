@@ -275,13 +275,16 @@ async fn create_worker_then_get_worker_returns_what_was_registered() {
         );
 
         // The host properties come back as sent, with the EC2 members of a host nothing
-        // launched left out rather than invented.
+        // launched left out rather than invented — and a worker registered without any
+        // reports the EMPTY structure, since the host of an existing worker is there to be
+        // read whether or not the registration described it.
         let sent = request.get("hostProperties");
         let read = worker.get("hostProperties");
         match sent {
-            None => assert!(
-                read.is_none(),
-                "case {case:?}: expected no hostProperties for a worker registered without any, got {worker}"
+            None => assert_eq!(
+                read,
+                Some(&json!({})),
+                "case {case:?}: expected empty hostProperties for a worker registered without any, got {worker}"
             ),
             Some(sent) => {
                 assert_eq!(

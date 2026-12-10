@@ -86,9 +86,9 @@ fn workers_of(case: &str, body: &Value) -> Vec<Value> {
 }
 
 /// Every member a `WorkerSummary` carries, from
-/// `smithy_query(query="shape", shape="WorkerSummary")`, as a comparable value. `GetWorker`
-/// answers with the same ten members, so this is also what a summary is compared against.
-/// An absent optional member is `Value::Null` here.
+/// `smithy_query(query="shape", shape="WorkerSummary")`, as a comparable value — except
+/// the worker's log configuration, which a summary does not carry at all and `GetWorker`
+/// does. An absent optional member is `Value::Null` here.
 fn summary_members(item: &Value) -> Vec<(&'static str, Value)> {
     [
         "farmId",
@@ -96,7 +96,6 @@ fn summary_members(item: &Value) -> Vec<(&'static str, Value)> {
         "workerId",
         "hostProperties",
         "status",
-        "log",
         "createdAt",
         "createdBy",
         "updatedAt",
@@ -247,13 +246,16 @@ async fn list_workers_reports_every_stored_member_of_each_worker() {
         );
 
         // The host properties come back as registered, with the EC2 members of a host
-        // nothing launched left out rather than invented.
+        // nothing launched left out rather than invented, and the EMPTY structure for a
+        // worker registered without any: the host of an existing worker is there to be read
+        // on every row of the fleet.
         let sent = request.get("hostProperties");
         let read = item.get("hostProperties");
         match sent {
-            None => assert!(
-                read.is_none(),
-                "case {case:?}: expected no hostProperties for a worker registered without any, got {item}"
+            None => assert_eq!(
+                read,
+                Some(&json!({})),
+                "case {case:?}: expected empty hostProperties for a worker registered without any, got {item}"
             ),
             Some(sent) => assert_eq!(
                 (
@@ -277,10 +279,12 @@ async fn list_workers_reports_every_stored_member_of_each_worker() {
             !string_at(item, "createdBy").is_empty(),
             "case {case:?}: expected a createdBy principal, got {item}"
         );
+        // Where a worker writes its logs is answered to the worker itself and to a read of
+        // that single worker, not handed out once per row of a fleet's listing.
         assert_eq!(
             item.get("log"),
-            Some(&expected_worker_log(&farm_id, &fleet_id, worker_id)),
-            "case {case:?}: expected the worker's own log destination on the summary, got {item}"
+            None,
+            "case {case:?}: expected no log configuration on the summary, got {item}"
         );
         // A worker nothing has reported on carries no update; one a report moved carries
         // both members of that update.
@@ -305,6 +309,12 @@ async fn list_workers_reports_every_stored_member_of_each_worker() {
             summary_members(item),
             summary_members(&got),
             "case {case:?}: expected the summary to agree with GetWorker, got {item} against {got}"
+        );
+        assert_eq!(
+            got.get("log"),
+            Some(&expected_worker_log(&farm_id, &fleet_id, worker_id)),
+            "case {case:?}: expected the read of the one worker to name its log destination, \
+             got {got}"
         );
     }
 

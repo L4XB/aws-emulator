@@ -22,7 +22,7 @@ use super::{
     ComAmazonawsDeadlineDeadlineState, DeclaredWork, Job, TASK_RUN_STATUS_PENDING,
     TASK_RUN_STATUS_READY,
 };
-use crate::ops::types::TaskParameterValue;
+use crate::ops::types::{TaskParameterValue, TASK_RUN_STATUS_VALUES};
 
 /// `resourceType` this service reports for a task in `ResourceNotFoundException`.
 ///
@@ -33,9 +33,19 @@ pub const RESOURCE_TYPE_TASK: &str = "task";
 /// `StepLifecycleStatus` a step carries once its job has been assembled.
 ///
 /// From `smithy_query(query="shape", shape="StepLifecycleStatus")`: `CREATE_COMPLETE`,
-/// `UPDATE_IN_PROGRESS`, `UPDATE_FAILED`, `UPDATE_SUCCEEDED`. A step is created with its
-/// job and nothing updates it, so it stays here.
+/// `UPDATE_IN_PROGRESS`, `UPDATE_FAILED`, `UPDATE_SUCCEEDED`. A step is created in this
+/// status and leaves it when an update of its tasks' run status is applied to it (see
+/// [`Step::apply_task_run_status`]).
 pub const STEP_LIFECYCLE_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
+
+/// `StepLifecycleStatus` a step carries once an update of its tasks' run status has been
+/// applied to it.
+///
+/// The terminal value of that enum for an update that landed: `UPDATE_IN_PROGRESS` is the
+/// update being worked through and `UPDATE_FAILED` an update that did not land. This
+/// emulator applies such an update in one go, at the instant the clock makes it due, so a
+/// step is left in this status rather than in the in-progress one.
+pub const STEP_LIFECYCLE_UPDATE_SUCCEEDED: &str = "UPDATE_SUCCEEDED";
 
 /// `TaskRunStatus` a task carries from the moment the scheduler puts it on a worker until
 /// that worker reports it started.
@@ -70,6 +80,10 @@ pub struct Task {
     pub started_at: Option<SystemTime>,
     pub ended_at: Option<SystemTime>,
     pub updated_at: Option<SystemTime>,
+    /// The principal of the change [`updated_at`](Self::updated_at) dates: the caller whose
+    /// call made it, or [`super::SERVICE_PRINCIPAL`] for a change the service's own
+    /// reconciliation or scheduling made. `None` until something has changed the task.
+    pub updated_by: Option<String>,
 }
 
 impl Task {
@@ -91,7 +105,39 @@ impl Task {
             started_at: None,
             ended_at: None,
             updated_at: None,
+            updated_by: None,
         }
+    }
+
+    /// Record that `by` moved this task's run status to `status` at `at`.
+    ///
+    /// Every change this service makes to a task's run status goes through here, so the
+    /// task always dates the change and names the principal that made it — which is what
+    /// `updatedAt`/`updatedBy` report ("the date and time the resource was updated" and
+    /// "the user or system that updated this resource").
+    pub fn record_run_status(&mut self, status: &str, by: &str, at: SystemTime) {
+        self.run_status = status.to_string();
+        self.stamp_update(by, at);
+    }
+
+    /// Date and attribute a change to this task that is not a move of its run status on its
+    /// own — the progress a worker reports about the run it is in, say.
+    pub fn stamp_update(&mut self, by: &str, at: SystemTime) {
+        self.updated_at = Some(at);
+        self.updated_by = Some(by.to_string());
+    }
+
+    /// Whether an update asking this task's run status to become `target` can move it.
+    ///
+    /// A task whose run is over ([`Task::terminal`]) is not re-run, a task nothing can ever
+    /// run ([`super::TASK_RUN_STATUS_NOT_COMPATIBLE`]) cannot be moved into a run either,
+    /// and a task already carrying the asked-for status has nothing to move. Every other
+    /// task the update moves — and the ones it does not are what it reports as SKIPPED (see
+    /// [`Step::apply_task_run_status`]).
+    pub fn updatable_to(&self, target: &str) -> bool {
+        !self.terminal()
+            && self.run_status != super::TASK_RUN_STATUS_NOT_COMPATIBLE
+            && self.run_status != target
     }
 
     /// Whether this task is waiting for a worker.
@@ -122,6 +168,16 @@ pub struct Step {
     pub step_id: String,
     pub name: String,
     pub lifecycle_status: String,
+    /// What the move into [`lifecycle_status`](Self::lifecycle_status) did, as
+    /// `lifecycleStatusMessage` ("a message that describes the lifecycle of the step")
+    /// reports it. `None` for a step no update has been applied to.
+    pub lifecycle_status_message: Option<String>,
+    /// When the update [`lifecycle_status`](Self::lifecycle_status) describes was applied;
+    /// `None` for a step no update has been applied to.
+    pub updated_at: Option<SystemTime>,
+    /// The principal that applied that update: the caller whose call asked for it, or
+    /// [`super::SERVICE_PRINCIPAL`] for one the service's own reconciliation made.
+    pub updated_by: Option<String>,
     /// The names of the step's own environments, in declared order.
     pub environments: Vec<String>,
     /// The step's tasks, in the order its parameter space enumerates them.
@@ -143,14 +199,56 @@ impl Step {
         aggregate_run_status(&tasks).unwrap_or_else(|| job_run_status.to_string())
     }
 
-    /// How many of this step's tasks carry each run status, empty for a step that holds no
-    /// task.
+    /// How many of this step's tasks carry each run status.
+    ///
+    /// A complete histogram over the run statuses a task can be in (see
+    /// [`task_run_status_counts`]), so the counts always sum to the step's task count.
     pub fn task_run_status_counts(&self) -> HashMap<String, i32> {
-        let mut counts: HashMap<String, i32> = HashMap::new();
-        for task in &self.tasks {
-            *counts.entry(task.run_status.clone()).or_default() += 1;
+        task_run_status_counts(self.tasks.iter())
+    }
+
+    /// Apply an update of this step's tasks to `target`, as the service applying it at `at`
+    /// on behalf of `by`, and record it on the step.
+    ///
+    /// Every task the update can move ([`Task::updatable_to`]) carries `target` afterwards
+    /// and dates the change; the rest are SKIPPED. The step itself records what the update
+    /// did: it lands in [`STEP_LIFECYCLE_UPDATE_SUCCEEDED`], dates the update and names its
+    /// principal, and its message states the status asked for and the three tallies of the
+    /// tasks — updated, failed to update, skipped. A step that holds no task has no task
+    /// update to report, so nothing is recorded for it.
+    pub fn apply_task_run_status(&mut self, target: &str, by: &str, at: SystemTime) {
+        if self.tasks.is_empty() {
+            return;
         }
-        counts
+        let mut updated = 0usize;
+        let mut skipped = 0usize;
+        for task in &mut self.tasks {
+            if task.updatable_to(target) {
+                task.record_run_status(target, by, at);
+                updated += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        // Nothing can fail to update: a move this store makes to a task it holds always
+        // lands, so a task the update did not move is one it skipped.
+        let failed = 0usize;
+        self.lifecycle_status = STEP_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
+        self.lifecycle_status_message = Some(format!(
+            "Tasks updated to {target}: {updated}. Tasks failed to update: {failed}. \
+             Tasks skipped: {skipped}."
+        ));
+        self.stamp_update(by, at);
+    }
+
+    /// Date and attribute a change to this step or to one of its tasks.
+    ///
+    /// Every path that changes a task goes through here as well as through the task, so what
+    /// the step reports as `updatedAt`/`updatedBy` is the last change made anywhere under
+    /// it — a change to a task is a change to the step that holds it.
+    pub fn stamp_update(&mut self, by: &str, at: SystemTime) {
+        self.updated_at = Some(at);
+        self.updated_by = Some(by.to_string());
     }
 
     /// How many times a run of one of this step's tasks has failed and been re-queued.
@@ -180,12 +278,23 @@ impl Step {
         }
         self.tasks.iter().filter_map(|task| task.ended_at).max()
     }
+}
 
-    /// When something last changed one of this step's tasks, which is when the step itself
-    /// last changed.
-    pub fn updated_at(&self) -> Option<SystemTime> {
-        self.tasks.iter().filter_map(|task| task.updated_at).max()
+/// How many of `tasks` carry each run status, as `taskRunStatusCounts` reports it.
+///
+/// `TaskRunStatusCounts` is `map<TaskRunStatus, Integer>` and carries an entry for EVERY
+/// status of that enum ([`TASK_RUN_STATUS_VALUES`], the model's own value list), zero for a
+/// status none of the tasks is in: the key set is the enum rather than whatever is non-zero,
+/// so a reader can index any status and the counts sum to the task count.
+pub fn task_run_status_counts<'a>(tasks: impl Iterator<Item = &'a Task>) -> HashMap<String, i32> {
+    let mut counts: HashMap<String, i32> = TASK_RUN_STATUS_VALUES
+        .iter()
+        .map(|status| ((*status).to_string(), 0))
+        .collect();
+    for task in tasks {
+        *counts.entry(task.run_status.clone()).or_default() += 1;
     }
+    counts
 }
 
 /// What one task costs the budgets that bound this store's work, beside its parameters: a
@@ -241,6 +350,11 @@ impl ComAmazonawsDeadlineDeadlineState {
                 step_id,
                 name: declared.name.clone(),
                 lifecycle_status: STEP_LIFECYCLE_CREATE_COMPLETE.to_string(),
+                // Nothing has been applied to a step the job's creation just minted, so it
+                // describes no update and dates none.
+                lifecycle_status_message: None,
+                updated_at: None,
+                updated_by: None,
                 environments: declared.environments.clone(),
                 tasks,
             });
@@ -267,6 +381,11 @@ impl ComAmazonawsDeadlineDeadlineState {
                 step_id,
                 name: step.name.clone(),
                 lifecycle_status: STEP_LIFECYCLE_CREATE_COMPLETE.to_string(),
+                // The copy is a step of a job of its own, with nothing of the source job's
+                // run — or of the updates applied to it — carried over.
+                lifecycle_status_message: None,
+                updated_at: None,
+                updated_by: None,
                 environments: step.environments.clone(),
                 tasks,
             });
@@ -289,12 +408,11 @@ impl Job {
     /// How many of this job's tasks carry each run status, or `None` for a job that holds no
     /// task at all — a job whose template declared no step has no counts to report, which
     /// is not the same as reporting zero of each.
+    ///
+    /// A job that holds tasks reports the complete histogram over the statuses a task can be
+    /// in, exactly as a step does (see [`task_run_status_counts`]).
     pub fn task_run_status_counts(&self) -> Option<HashMap<String, i32>> {
-        let mut counts: HashMap<String, i32> = HashMap::new();
-        for task in self.tasks() {
-            *counts.entry(task.run_status.clone()).or_default() += 1;
-        }
-        (!counts.is_empty()).then_some(counts)
+        (self.tasks().next().is_some()).then(|| task_run_status_counts(self.tasks()))
     }
 
     /// How many times a run of one of this job's tasks has failed and been re-queued.

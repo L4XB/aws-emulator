@@ -1347,26 +1347,17 @@ fn unique_id(prefix: &str) -> String {
 /// A UUID in the random (version 4) form, which is what the model documents at the end of
 /// `assumedRoleUser.assumeRoleId`: `eks-<clustername>-<podname>-<random UUID>`.
 ///
-/// Rendered here from [`random_bytes`] rather than taken from a generator crate, because
-/// this crate's ids need to be unique within one emulator process, not reproducible, and
-/// the version and variant nibbles are the only structure a v4 UUID has.
+/// The bytes stay this crate's — [`random_bytes`], so the ids are unique within one
+/// emulator process rather than reproducible — and only their LAYOUT comes from
+/// [`::service_common::uuid_from_random_bytes`], the workspace's one rendering of 16
+/// opaque bytes as a version-4 UUID, which takes both the version and variant bits and
+/// the hyphenated text form from the maintained `uuid` crate. So neither mask nor group
+/// boundary is spelled out here to drift from that one.
 pub fn random_uuid() -> String {
-    let bytes = random_bytes(16);
-    let mut hex = String::with_capacity(36);
-    for (index, byte) in bytes.iter().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            hex.push('-');
-        }
-        // Version 4 in the high nibble of byte 6, variant 0b10 in the high bits of
-        // byte 8, as a random UUID renders them.
-        let byte = match index {
-            6 => (byte & 0x0f) | 0x40,
-            8 => (byte & 0x3f) | 0x80,
-            _ => *byte,
-        };
-        write!(&mut hex, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    hex
+    let bytes: [u8; 16] = random_bytes(16)
+        .try_into()
+        .expect("random_bytes answers the length it was asked for");
+    ::service_common::uuid_from_random_bytes(bytes)
 }
 
 /// `len` lowercase hex characters of [`random_bytes`] — the form EKS association ids and

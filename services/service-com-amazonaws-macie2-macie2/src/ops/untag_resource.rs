@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: REMOVES from the tag set the addressed resource holds in
+//! [`crate::state`] exactly the keys the request names — a key it names is dropped, a key
+//! it does not name keeps the value it had — so every reader of that resource's tags
+//! (`GetCustomDataIdentifier`, `GetFindingsFilter`, `GetAllowList`,
+//! `DescribeClassificationJob`, `GetMember`) reports the reduced set. Naming a key the
+//! resource does not carry removes nothing and is still a success, so repeating the call
+//! leaves the same set. A request naming NO key at all is refused 400, and so is one whose
+//! `resourceArn` is not an ARN or names no resource of the addressed region — the two
+//! refusals the resource-tagging layer in front of this service answers for itself.
 //!
 //! ## Shape of an operation
 //!
@@ -57,6 +57,36 @@
 //! * `tagKeys` (__listOf__string) **required** — One or more tags (keys) to remove from the
 //!   resource. In an HTTP request to remove multiple tags, append the tagKeys parameter and
 //!   argument for each tag to remove, separated by an ampersand (&).
+//!
+//! ## Errors
+//!
+//! The model lists NONE for this operation
+//! (`smithy_query(query="operation",operation="UntagResource")` reports `errors: []`).
+//! Two of the refusals below are answered by the RESOURCE-TAGGING layer in front of this
+//! service, whose classes no model declares and which are therefore answered through
+//! [`crate::scaffolded::Scaffolded`] rather than through a modelled variant; the other two
+//! are shapes this SERVICE models and nearly every other operation of it declares, widened
+//! onto the error enum through `extra_errors`:
+//!
+//! * `ValidationException` (HTTP 400) — the request names no tag key at all. `tagKeys` is
+//!   required and carries its keys in the query string, where an EMPTY value names no key
+//!   and is therefore no different from the parameter being absent — a form the REST
+//!   router's required-binding match settles before any operation is named, which
+//!   `crate::service` states in these same words
+//!   ([`crate::state::missing_parameter_message`]). Decided from the request alone, so it
+//!   is decided before any state is read and nothing is written.
+//! * `BadRequestException` (HTTP 400) — `resourceArn` is not an ARN at all, which the
+//!   layer refuses in its own fixed sentence before any resource is looked up
+//!   ([`crate::scaffolded::Scaffolded::malformed_resource_arn`]).
+//! * `NotFoundException` (HTTP 400) — `resourceArn` IS an ARN and names no resource this
+//!   service holds in the addressed region, resolved through the one tag-plane resolution
+//!   ([`crate::state::ComAmazonawsMacie2Macie2State::resource_tags_mut`]) and refused as
+//!   that same layer refuses it
+//!   ([`crate::scaffolded::Scaffolded::tagged_resource_not_found`]). A region where Macie
+//!   was never enabled holds no resource either, so a call addressed there is this
+//!   refusal: the layer resolves the ARN and has nothing else to report.
+//! * `InternalServerException` (HTTP 500) — the one server-side failure this handler can
+//!   meet: a store it cannot reach.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -69,12 +99,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-macie2-macie2.json");
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `UntagResourceError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.macie2#UntagResource")]
+// here — hence the `UntagResourceError` alias below. This operation declares NONE of
+// its own, so each variant is widened in through `extra_errors`; see the module docs
+// for what each one answers.
+#[smithy_macros::operation_error(
+    "com.amazonaws.macie2#UntagResource",
+    extra_errors = [
+        "InternalServerException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum UntagResourceErrorModeled {
+    /// Declared on the service, not on this operation: the store this removal writes to
+    /// could not be reached.
+    InternalServerException(InternalServerException),
+    /// Declared on the service, not on this operation: the request names no tag key.
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -128,18 +169,803 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(UntagResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Macie resource store is unavailable on this engine".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // The keys the request names: one per `tagKeys` value it carries. A value that
+        // is EMPTY names none — a tag key carries at least one character, which is what
+        // the documented maximum of 128 characters on a tag key counts — and an empty
+        // query value is how a request that names the parameter without naming a key
+        // looks on the wire, so the two are one request.
+        let named: Vec<&String> = input
+            .tag_keys
+            .iter()
+            .filter(|key| !key.is_empty())
+            .collect();
+        // `tagKeys` is required, so a request naming no key at all is refused, naming the
+        // parameter it is missing — the same words `crate::service` states for the form
+        // of that request which carries no `tagKeys` parameter at all, where the REST
+        // router's required-binding match leaves it before any operation is named.
+        // Decided from the request alone, so it is decided before the store is read and
+        // nothing is written.
+        if named.is_empty() {
+            return Err(UntagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::missing_parameter_message(
+                        crate::state::TAG_KEYS_PARAMETER,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A `resourceArn` that is not an ARN at all is a value the caller has to correct,
+        // and the layer that fronts this tagging surface states so in its own fixed
+        // sentence — before any resource is looked up, because there is nothing to look
+        // up. The value is read by the tree's one ARN parse; an ARN that IS one and names
+        // no resource is the layer's other refusal, further down.
+        if ::service_common::arn::parse(&input.resource_arn).is_none() {
+            return Err(crate::scaffolded::Scaffolded::malformed_resource_arn());
+        }
+
+        let region = crate::state::request_region(ctx);
+        let mut state = store.lock();
+
+        // A resource's tags live ON the resource, so the removal edits the one set that
+        // resource's own read reports; an ARN naming no resource of this region has no
+        // such set, and there is nothing to remove a key from — which is the second
+        // refusal the layer in front of this surface answers for itself. A region where
+        // Macie was never enabled holds no resource, so a call addressed there resolves
+        // to nothing here too.
+        let Some(tags) = state.resource_tags_mut(&region, &input.resource_arn) else {
+            return Err(crate::scaffolded::Scaffolded::tagged_resource_not_found());
+        };
+
+        // Removal is a set difference on the set the resource holds TODAY: a key the
+        // request names goes, every key it does not name keeps its value, and a key the
+        // resource never carried drops nothing — which is what makes the call repeatable.
+        // The model constrains `tagKeys` in no way, and a key outside what a tag may
+        // contain is simply a key no resource carries, so no key is refused here.
+        for key in named {
+            tags.remove(key);
+        }
+
+        Ok(UntagResourceOutput {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `UntagResource` end to end, through the production `MultiServiceRouter`
+    //! with this service mounted on one shared engine: every case dispatches a
+    //! real `restJson1` request, so what is pinned is the HTTP behaviour and the
+    //! tags a later READ of the resource reports — never a handler called
+    //! directly.
+    //!
+    //! The rule each table states, over a SET of inputs rather than one request:
+    //!
+    //! * a removal drops exactly the keys the request names from the tag set of
+    //!   the resource its ARN addresses, whichever type of Macie resource that
+    //!   is, and leaves every other key with the value it had;
+    //! * a key the resource does not carry drops nothing, so repeating the call
+    //!   leaves the same set;
+    //! * a request naming no key at all is refused 400 with the parameter it is
+    //!   missing, and writes nothing;
+    //! * a `resourceArn` that is not an ARN, and an ARN that names no resource
+    //!   of the addressed region, each earn the refusal the tagging layer in
+    //!   front of this service states for it, and write nothing.
+
+    use std::collections::BTreeMap;
+
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use crate::service::test_emulator::{call, emulator, enable, encoded, error_code, error_message};
+
+    /// The region most cases sign for; it must reach every minted ARN.
+    const REGION: &str = "us-west-2";
+
+    /// A second region, for the cases that pin the per-region scope of a
+    /// resource and of a Macie session.
+    const OTHER_REGION: &str = "eu-west-1";
+
+    /// How the service refuses a request that names no tag key: the missing
+    /// query-string parameter, in brackets. Written out here rather than read
+    /// from the crate, so this expectation can fail.
+    const MISSING_TAG_KEYS_MESSAGE: &str = "[tagKeys]";
+
+    /// How the layer fronting this tagging surface refuses an ARN it resolved to
+    /// no resource. The whole sentence is fixed text, so it is spelled out here
+    /// rather than built from the request.
+    const NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
+    /// How the layer fronting this tagging surface refuses a `resourceArn` it
+    /// cannot read as an ARN. Fixed text, naming nothing of the request, and
+    /// written out here rather than read from the crate so this expectation can
+    /// fail.
+    const BAD_ARN_MESSAGE: &str = "Invalid input resource arn: bad syntax";
+
+    /// Remove `keys` from the tags of `resource_arn`, in `region` — the request
+    /// `UntagResource`'s `@http` binding describes: the ARN in the path, and
+    /// one `tagKeys` query parameter per key to remove.
+    async fn untag(
+        router: &MultiServiceRouter,
+        region: &str,
+        resource_arn: &str,
+        keys: &[&str],
+    ) -> (u16, Value) {
+        let query: Vec<String> = keys
+            .iter()
+            .map(|key| format!("tagKeys={}", encoded(key)))
+            .collect();
+        let mut uri = format!("/tags/{}", encoded(resource_arn));
+        if !query.is_empty() {
+            uri.push('?');
+            uri.push_str(&query.join("&"));
+        }
+        call(router, region, "DELETE", &uri, "").await
+    }
+
+    /// The tags `uri` reports, as a read of that resource carries them: the
+    /// modelled `TagMap`, or no map at all once a resource carries no tag.
+    async fn reported_tags(
+        router: &MultiServiceRouter,
+        region: &str,
+        uri: &str,
+        case: &str,
+    ) -> BTreeMap<String, String> {
+        let (status, record) = call(router, region, "GET", uri, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a read of the tagged resource must answer 200, got {status} \
+             with {record:?}"
+        );
+        let Some(tags) = record["tags"].as_object() else {
+            return BTreeMap::new();
+        };
+        tags.iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: a tag value is a string, got {value:?}")
+                        })
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every kind of resource a Macie tagging call can address: each one is
+    /// minted carrying `tags`, and each one's own read reports them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        CustomDataIdentifier,
+        FindingsFilter,
+        AllowList,
+        ClassificationJob,
+        Member,
+    }
+
+    /// One minted resource: the ARN a tagging call addresses it by, and the URI
+    /// its own read is at.
+    struct Minted {
+        arn: String,
+        read_uri: String,
+    }
+
+    impl Kind {
+        /// Mint one resource of this kind in `region`, carrying `tags`, with
+        /// `seed` keeping the ids and the names of two resources of one case
+        /// apart.
+        async fn mint(
+            self,
+            router: &MultiServiceRouter,
+            region: &str,
+            seed: usize,
+            tags: &[(&str, &str)],
+            case: &str,
+        ) -> Minted {
+            let tag_map: Value = tags
+                .iter()
+                .map(|(key, value)| (key.to_string(), Value::String(value.to_string())))
+                .collect::<serde_json::Map<String, Value>>()
+                .into();
+            match self {
+                Self::CustomDataIdentifier => {
+                    let reply = self
+                        .create(
+                            router,
+                            region,
+                            "/custom-data-identifiers",
+                            &json!({
+                                "name": format!("identifier-{seed}"),
+                                "regex": "[0-9]{3}-[0-9]{2}",
+                                "tags": tag_map,
+                            }),
+                            case,
+                        )
+                        .await;
+                    let id = text(&reply, "customDataIdentifierId", case);
+                    let read_uri = format!("/custom-data-identifiers/{id}");
+                    // This create reports no ARN, so the one the resource
+                    // carries is read off the resource itself.
+                    let (status, record) = call(router, region, "GET", &read_uri, "").await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: a read of the minted identifier must answer 200, \
+                         got {status} with {record:?}"
+                    );
+                    Minted {
+                        arn: text(&record, "arn", case),
+                        read_uri,
+                    }
+                }
+                Self::FindingsFilter => {
+                    let reply = self
+                        .create(
+                            router,
+                            region,
+                            "/findingsfilters",
+                            &json!({
+                                "action": "NOOP",
+                                "name": format!("filter-{seed}"),
+                                "findingCriteria": { "criterion": {} },
+                                "tags": tag_map,
+                            }),
+                            case,
+                        )
+                        .await;
+                    Minted {
+                        arn: text(&reply, "arn", case),
+                        read_uri: format!("/findingsfilters/{}", text(&reply, "id", case)),
+                    }
+                }
+                Self::AllowList => {
+                    let reply = self
+                        .create(
+                            router,
+                            region,
+                            "/allow-lists",
+                            &json!({
+                                "clientToken": format!("token-{seed}"),
+                                "name": format!("list-{seed}"),
+                                "criteria": { "regex": "[a-z]+" },
+                                "tags": tag_map,
+                            }),
+                            case,
+                        )
+                        .await;
+                    Minted {
+                        arn: text(&reply, "arn", case),
+                        read_uri: format!("/allow-lists/{}", text(&reply, "id", case)),
+                    }
+                }
+                Self::ClassificationJob => {
+                    let reply = self
+                        .create(
+                            router,
+                            region,
+                            "/jobs",
+                            &json!({
+                                "clientToken": format!("token-{seed}"),
+                                "jobType": "ONE_TIME",
+                                "name": format!("job-{seed}"),
+                                "s3JobDefinition": {
+                                    "bucketDefinitions": [{
+                                        "accountId": ::engine::emulator_account_id(),
+                                        "buckets": ["sensitive-data"],
+                                    }],
+                                },
+                                "tags": tag_map,
+                            }),
+                            case,
+                        )
+                        .await;
+                    Minted {
+                        arn: text(&reply, "jobArn", case),
+                        read_uri: format!("/jobs/{}", text(&reply, "jobId", case)),
+                    }
+                }
+                Self::Member => {
+                    let account = member_account(seed);
+                    let reply = self
+                        .create(
+                            router,
+                            region,
+                            "/members",
+                            &json!({
+                                "account": {
+                                    "accountId": account,
+                                    "email": format!("member-{seed}@example.com"),
+                                },
+                                "tags": tag_map,
+                            }),
+                            case,
+                        )
+                        .await;
+                    Minted {
+                        arn: text(&reply, "arn", case),
+                        read_uri: format!("/members/{account}"),
+                    }
+                }
+            }
+        }
+
+        /// Dispatch one create, requiring the documented 200.
+        async fn create(
+            self,
+            router: &MultiServiceRouter,
+            region: &str,
+            uri: &str,
+            body: &Value,
+            case: &str,
+        ) -> Value {
+            let (status, reply) = call(router, region, "POST", uri, &body.to_string()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: minting a {self:?} must answer 200, got {status} with {reply:?}"
+            );
+            reply
+        }
+    }
+
+    /// A twelve-digit account id of its own for each association a case makes,
+    /// none of them the caller's own account (which `CreateMember` refuses).
+    fn member_account(seed: usize) -> String {
+        format!("1111222233{seed:02}")
+    }
+
+    /// One string member of a reported body.
+    fn text(body: &Value, member: &str, case: &str) -> String {
+        body[member]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: {member} must be reported, got {body:?}"))
+            .to_string()
+    }
+
+    /// `pairs` as the tag set a read must report.
+    fn expected(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    /// The tags every row below mints its resource with.
+    const MINTED_TAGS: [(&str, &str); 3] = [("owner", "security"), ("tier", "1"), ("env", "test")];
+
+    /// One removal: the resource it addresses, the keys it names, and the tag
+    /// set the resource's own read must report afterwards.
+    struct Row {
+        case: &'static str,
+        kind: Kind,
+        minted: &'static [(&'static str, &'static str)],
+        removed: &'static [&'static str],
+        remaining: &'static [(&'static str, &'static str)],
+    }
+
+    /// A removal drops exactly the keys the request names, whichever kind of
+    /// Macie resource its ARN addresses.
+    ///
+    /// The rows differ along everything the rule generalises over: the kind of
+    /// resource, how many keys one request names, whether a named key is one the
+    /// resource carries, whether it names the same key twice, and whether it
+    /// empties the set.
+    #[tokio::test]
+    async fn a_removal_drops_exactly_the_keys_the_request_names() {
+        let rows: Vec<Row> = vec![
+            Row {
+                case: "one of a custom data identifier's three tags",
+                kind: Kind::CustomDataIdentifier,
+                minted: &MINTED_TAGS,
+                removed: &["tier"],
+                remaining: &[("owner", "security"), ("env", "test")],
+            },
+            Row {
+                case: "two of a findings filter's three tags at once",
+                kind: Kind::FindingsFilter,
+                minted: &MINTED_TAGS,
+                removed: &["owner", "env"],
+                remaining: &[("tier", "1")],
+            },
+            Row {
+                case: "every tag an allow list carries",
+                kind: Kind::AllowList,
+                minted: &MINTED_TAGS,
+                removed: &["owner", "tier", "env"],
+                remaining: &[],
+            },
+            Row {
+                case: "a key a classification job does not carry",
+                kind: Kind::ClassificationJob,
+                minted: &MINTED_TAGS,
+                removed: &["absent"],
+                remaining: &MINTED_TAGS,
+            },
+            Row {
+                case: "one key a member carries beside one it does not",
+                kind: Kind::Member,
+                minted: &MINTED_TAGS,
+                removed: &["owner", "absent"],
+                remaining: &[("tier", "1"), ("env", "test")],
+            },
+            Row {
+                case: "the same key named twice in one request",
+                kind: Kind::CustomDataIdentifier,
+                minted: &MINTED_TAGS,
+                removed: &["env", "env"],
+                remaining: &[("owner", "security"), ("tier", "1")],
+            },
+            Row {
+                case: "a key of a resource that carries no tag at all",
+                kind: Kind::FindingsFilter,
+                minted: &[],
+                removed: &["owner"],
+                remaining: &[],
+            },
+            Row {
+                case: "a key whose value is empty text",
+                kind: Kind::AllowList,
+                minted: &[("owner", ""), ("tier", "1")],
+                removed: &["owner"],
+                remaining: &[("tier", "1")],
+            },
+            Row {
+                case: "an empty value beside a key the resource carries",
+                kind: Kind::ClassificationJob,
+                minted: &MINTED_TAGS,
+                removed: &["", "tier"],
+                remaining: &[("owner", "security"), ("env", "test")],
+            },
+        ];
+
+        let router = emulator();
+        enable(&router, REGION).await;
+
+        for (seed, row) in rows.iter().enumerate() {
+            let minted = row
+                .kind
+                .mint(&router, REGION, seed, row.minted, row.case)
+                .await;
+            let (status, reply) = untag(&router, REGION, &minted.arn, row.removed).await;
+            assert_eq!(
+                status, 204,
+                "case {:?}: UntagResource must answer its modelled 204, got {status} with \
+                 {reply:?}",
+                row.case
+            );
+
+            let actual = reported_tags(&router, REGION, &minted.read_uri, row.case).await;
+            assert_eq!(
+                actual,
+                expected(row.remaining),
+                "case {:?}: expected the tags {:?} to be left, got {actual:?}",
+                row.case,
+                expected(row.remaining)
+            );
+        }
+    }
+
+    /// Removing a key is repeatable: the second call answers the same success
+    /// and leaves the same set, because a key the resource no longer carries
+    /// drops nothing.
+    #[tokio::test]
+    async fn repeating_a_removal_leaves_the_same_set() {
+        let router = emulator();
+        enable(&router, REGION).await;
+
+        for (seed, kind) in [
+            Kind::CustomDataIdentifier,
+            Kind::FindingsFilter,
+            Kind::AllowList,
+            Kind::ClassificationJob,
+            Kind::Member,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let case = format!("{kind:?} untagged twice");
+            let minted = kind.mint(&router, REGION, seed, &MINTED_TAGS, &case).await;
+            for attempt in 1..=3 {
+                let (status, reply) = untag(&router, REGION, &minted.arn, &["owner", "env"]).await;
+                assert_eq!(
+                    status, 204,
+                    "case {case:?}: attempt {attempt} must answer 204, got {status} with {reply:?}"
+                );
+                let actual = reported_tags(&router, REGION, &minted.read_uri, &case).await;
+                assert_eq!(
+                    actual,
+                    expected(&[("tier", "1")]),
+                    "case {case:?}: attempt {attempt} must leave the keys it did not name, \
+                     got {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// A request that names no tag key is refused 400 with the parameter it is
+    /// missing, and leaves the tags it addressed alone.
+    ///
+    /// The rows are the forms a request with no key takes on the wire: no query
+    /// string at all, the parameter with an empty value, and that twice over —
+    /// an empty query value never becomes a parameter.
+    #[tokio::test]
+    async fn a_request_naming_no_tag_key_is_refused_and_writes_nothing() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        let minted = Kind::CustomDataIdentifier
+            .mint(&router, REGION, 0, &MINTED_TAGS, "no tag key named")
+            .await;
+        let absent_arn = format!(
+            "arn:aws:macie2:{REGION}:{}:custom-data-identifier/00000000-0000-0000-0000-000000000000",
+            ::engine::emulator_account_id()
+        );
+
+        let rows: Vec<(&str, String)> = vec![
+            (
+                "no query string at all",
+                format!("/tags/{}", encoded(&minted.arn)),
+            ),
+            (
+                "the parameter with an empty value",
+                format!("/tags/{}?tagKeys=", encoded(&minted.arn)),
+            ),
+            (
+                "the parameter with an empty value twice",
+                format!("/tags/{}?tagKeys=&tagKeys=", encoded(&minted.arn)),
+            ),
+            (
+                "no key named, and an ARN naming no resource either",
+                format!("/tags/{}", encoded(&absent_arn)),
+            ),
+        ];
+
+        for (case, uri) in rows {
+            let (status, reply) = call(&router, REGION, "DELETE", &uri, "").await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a request naming no tag key must be refused 400, got {status} \
+                 with {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                "ValidationException",
+                "case {case:?}: the refusal must be the modelled ValidationException, \
+                 got {reply:?}"
+            );
+            assert_eq!(
+                error_message(&reply),
+                MISSING_TAG_KEYS_MESSAGE,
+                "case {case:?}: expected the refusal {MISSING_TAG_KEYS_MESSAGE:?}, got {reply:?}"
+            );
+
+            let actual = reported_tags(&router, REGION, &minted.read_uri, case).await;
+            assert_eq!(
+                actual,
+                expected(&MINTED_TAGS),
+                "case {case:?}: a refused request must write nothing, got {actual:?}"
+            );
+        }
+    }
+
+    /// An ARN that names no resource of the addressed region is refused with the
+    /// tagging layer's own not-found class, and the resources it does not name
+    /// keep their tags.
+    ///
+    /// The rows differ along how an ARN fails to name a resource: an id nothing
+    /// carries, the right resource in another region, a resource that was
+    /// deleted, a resource type this service has none of, another service's
+    /// resource, and a region where Macie was never enabled. Each row IS an ARN
+    /// — a value that is not one earns the bad-syntax refusal instead, which
+    /// [`a_resource_arn_that_is_no_arn_is_refused`] states.
+    #[tokio::test]
+    async fn an_arn_naming_no_resource_of_the_region_is_refused() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+
+        let here = Kind::FindingsFilter
+            .mint(&router, REGION, 0, &MINTED_TAGS, "the filter of this region")
+            .await;
+        let elsewhere = Kind::FindingsFilter
+            .mint(
+                &router,
+                OTHER_REGION,
+                1,
+                &MINTED_TAGS,
+                "the filter of another region",
+            )
+            .await;
+        let deleted = Kind::AllowList
+            .mint(&router, REGION, 2, &MINTED_TAGS, "the list that is deleted")
+            .await;
+        let (status, reply) = call(&router, REGION, "DELETE", &deleted.read_uri, "").await;
+        assert_eq!(
+            status, 200,
+            "the delete that sets up the deleted-resource row must answer 200, got {status} \
+             with {reply:?}"
+        );
+
+        let account = ::engine::emulator_account_id();
+        let rows: Vec<(&str, String)> = vec![
+            (
+                "an id no resource of the region carries",
+                format!("arn:aws:macie2:{REGION}:{account}:findings-filter/nothing-here"),
+            ),
+            (
+                "a resource of another region",
+                elsewhere.arn.clone(),
+            ),
+            ("a resource that was deleted", deleted.arn.clone()),
+            (
+                "a resource type this service mints no ARN for",
+                format!("arn:aws:macie2:{REGION}:{account}:nothing-of-the-kind/abc123"),
+            ),
+            (
+                "another service's ARN",
+                "arn:aws:s3:::a-bucket/findings-filter/abc123".to_string(),
+            ),
+            (
+                "a resource of a region where Macie was never enabled",
+                format!(
+                    "arn:aws:macie2:{}:{account}:findings-filter/nothing-here",
+                    "ap-south-1"
+                ),
+            ),
+        ];
+
+        for (case, arn) in rows {
+            let (status, reply) = untag(&router, REGION, &arn, &["owner"]).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: an ARN naming no resource of this region must be refused 400, \
+                 got {status} with {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                "NotFoundException",
+                "case {case:?}: the refusal must be the tagging layer's NotFoundException, \
+                 got {reply:?}"
+            );
+            assert_eq!(
+                error_message(&reply),
+                NOT_FOUND_MESSAGE,
+                "case {case:?}: expected the refusal {NOT_FOUND_MESSAGE:?}, got {reply:?}"
+            );
+        }
+
+        for (case, region, resource) in [
+            ("the filter of this region", REGION, &here),
+            ("the filter of another region", OTHER_REGION, &elsewhere),
+        ] {
+            let actual = reported_tags(&router, region, &resource.read_uri, case).await;
+            assert_eq!(
+                actual,
+                expected(&MINTED_TAGS),
+                "case {case:?}: a refused removal must leave every tag where it was, \
+                 got {actual:?}"
+            );
+        }
+    }
+
+    /// A `resourceArn` that is not an ARN at all is refused 400 with the fixed
+    /// sentence the layer fronting this tagging surface states for it, before
+    /// any resource is resolved — so the refusal does not depend on whether a
+    /// resource, or a Macie session, exists.
+    ///
+    /// The rows differ along how a value fails to be an ARN: it carries no ARN
+    /// fields at all, too few of them, another scheme, or leaves one of the
+    /// fields the grammar requires empty.
+    #[tokio::test]
+    async fn a_resource_arn_that_is_no_arn_is_refused() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        let minted = Kind::CustomDataIdentifier
+            .mint(&router, REGION, 0, &MINTED_TAGS, "a value that is no ARN")
+            .await;
+
+        let rows: Vec<(&str, &str)> = vec![
+            ("a bare resource id", "227efdf0-148e-4858-839b-30b9a4d4cf77"),
+            ("a resource type and an id", "custom-data-identifier/abc123"),
+            (
+                "an ARN cut short",
+                "arn:aws:macie2:us-west-2:000000000000",
+            ),
+            (
+                "another scheme",
+                "urn:aws:macie2:us-west-2:000000000000:member/111122223333",
+            ),
+            (
+                "no service field",
+                "arn:aws::us-west-2:000000000000:member/111122223333",
+            ),
+            (
+                "no resource field",
+                "arn:aws:macie2:us-west-2:000000000000:",
+            ),
+        ];
+
+        for (case, value) in rows {
+            // Signed for a region with a session and for one without, so what the
+            // refusal rests on is the value and nothing else.
+            for region in [REGION, OTHER_REGION] {
+                let (status, reply) = untag(&router, region, value, &["owner"]).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?} in {region:?}: a value that is no ARN must be refused 400, \
+                     got {status} with {reply:?}"
+                );
+                assert_eq!(
+                    error_code(&reply),
+                    "BadRequestException",
+                    "case {case:?} in {region:?}: the refusal must be the tagging layer's \
+                     BadRequestException, got {reply:?}"
+                );
+                assert_eq!(
+                    error_message(&reply),
+                    BAD_ARN_MESSAGE,
+                    "case {case:?} in {region:?}: expected the refusal {BAD_ARN_MESSAGE:?}, \
+                     got {reply:?}"
+                );
+            }
+        }
+
+        let actual = reported_tags(&router, REGION, &minted.read_uri, "a value that is no ARN")
+            .await;
+        assert_eq!(
+            actual,
+            expected(&MINTED_TAGS),
+            "a refused removal must leave every tag where it was, got {actual:?}"
+        );
+    }
+
+    /// A removal addressed to a region where Macie was never enabled resolves to
+    /// no resource there: that region holds none, so the layer's not-found class
+    /// is the answer, and the resource of the region that DOES hold one keeps its
+    /// tags.
+    #[tokio::test]
+    async fn a_removal_in_a_region_that_holds_no_resource_is_refused() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        let minted = Kind::CustomDataIdentifier
+            .mint(&router, REGION, 0, &MINTED_TAGS, "no session in the region")
+            .await;
+
+        // The same id, addressed in a region whose session the caller never
+        // enabled: nothing of Macie exists there, so the ARN names no resource.
+        let elsewhere = minted.arn.replace(REGION, OTHER_REGION);
+        let (status, reply) = untag(&router, OTHER_REGION, &elsewhere, &["owner"]).await;
+        assert_eq!(
+            status, 400,
+            "a call in a region that holds no such resource must be refused 400, got {status} \
+             with {reply:?}"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "NotFoundException",
+            "the refusal must be the tagging layer's NotFoundException, got {reply:?}"
+        );
+        assert_eq!(
+            error_message(&reply),
+            NOT_FOUND_MESSAGE,
+            "expected the refusal {NOT_FOUND_MESSAGE:?}, got {reply:?}"
+        );
+
+        let actual = reported_tags(&router, REGION, &minted.read_uri, "no session in the region")
+            .await;
+        assert_eq!(
+            actual,
+            expected(&MINTED_TAGS),
+            "a refused removal must leave every tag where it was, got {actual:?}"
+        );
     }
 }

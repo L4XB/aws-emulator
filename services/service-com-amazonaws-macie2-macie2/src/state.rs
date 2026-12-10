@@ -83,8 +83,14 @@ pub mod bounded_pattern;
 
 pub mod allow_lists;
 
+/// How a tagging call's `resourceArn` names ONE Macie resource, and the tag
+/// set of that resource such a call edits — the tags themselves live on the
+/// record each resource's own read reports them from.
+pub mod tagging;
+
 pub use allow_lists::{AllowList, AllowListCriterion};
 pub use constraint_refusal::*;
+pub use tagging::{missing_parameter_message, TAG_KEYS_PARAMETER};
 
 /// Region used when a request carries no SigV4 credential scope to read one
 /// from (an unsigned in-process call), matching the emulator's default region.

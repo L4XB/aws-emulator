@@ -28,6 +28,9 @@
 //!   operations need a Macie session in the region the request names;
 //! * `UpdateFindingsFilter` edits exactly the settings the request names and
 //!   leaves every other one as it was;
+//! * `UntagResource` removes exactly the tag keys the request names from the
+//!   filter its ARN addresses, so a read reports the reduced set, and a refused
+//!   removal leaves every tag where it was;
 //! * a retried create carrying the same `clientToken` replays the one filter
 //!   that token minted.
 
@@ -824,6 +827,241 @@ async fn a_retried_create_replays_the_filter_its_client_token_minted() {
                 "case {case:?}: {id:?} must be readable after the retried create, got {status}"
             );
         }
+    }
+}
+
+/// The URI `UntagResource` addresses one resource's tags at, with the ARN
+/// percent-encoded: the ARN carries both `:` and `/`, and `resourceArn` is a
+/// non-greedy `@httpLabel`, so neither may travel raw. Encoded through the one
+/// encoder this tree depends on.
+fn tags_uri(resource_arn: &str, keys: &[&str]) -> String {
+    let encoded = |value: &str| {
+        ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC)
+            .to_string()
+    };
+    let mut uri = format!("/tags/{}", encoded(resource_arn));
+    let query: Vec<String> = keys
+        .iter()
+        .map(|key| format!("tagKeys={}", encoded(key)))
+        .collect();
+    if !query.is_empty() {
+        uri.push('?');
+        uri.push_str(&query.join("&"));
+    }
+    uri
+}
+
+/// Remove `keys` from the tags of `resource_arn` in `region`.
+async fn untag(
+    router: &MultiServiceRouter,
+    region: &str,
+    resource_arn: &str,
+    keys: &[&str],
+) -> (u16, Value) {
+    call_in(router, region, "DELETE", &tags_uri(resource_arn, keys), "").await
+}
+
+/// The tags a read of the filter `id` reports, as a sorted map — absent
+/// altogether once the filter carries none.
+async fn reported_tags(
+    router: &MultiServiceRouter,
+    region: &str,
+    id: &str,
+    case: &str,
+) -> BTreeMap<String, String> {
+    let (status, filter) = read(router, region, id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetFindingsFilter must answer 200, got {status} with {filter:?}"
+    );
+    let Some(tags) = filter["tags"].as_object() else {
+        return BTreeMap::new();
+    };
+    tags.iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                value
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: a tag value is a string"))
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// One removal of this suite's table: the keys the request names, and the tags
+/// a read of the filter must report afterwards.
+struct Removal {
+    case: &'static str,
+    removed: &'static [&'static str],
+    remaining: &'static [(&'static str, &'static str)],
+}
+
+/// `UntagResource` removes exactly the keys the request names from the tag set
+/// the filter its ARN addresses carries, so `GetFindingsFilter` reports the
+/// reduced set; a key the filter does not carry removes nothing, which is what
+/// makes the call repeatable.
+///
+/// The rows differ along what the rule generalises over: which of the stored
+/// keys the request names, how many it names, whether it names one the filter
+/// never carried, and whether it empties the set.
+#[tokio::test]
+async fn untagging_a_filter_removes_exactly_the_keys_the_request_names() {
+    let router = emulator();
+    enable_in(&router, REGION, "{}").await;
+
+    let stored = json!({ "owner": "security", "tier": "1", "env": "test" });
+    let rows: Vec<Removal> = vec![
+        Removal {
+            case: "one of the three keys",
+            removed: &["tier"],
+            remaining: &[("owner", "security"), ("env", "test")],
+        },
+        Removal {
+            case: "two keys at once",
+            removed: &["owner", "env"],
+            remaining: &[("tier", "1")],
+        },
+        Removal {
+            case: "every key the filter carries",
+            removed: &["owner", "tier", "env"],
+            remaining: &[],
+        },
+        Removal {
+            case: "a key the filter never carried",
+            removed: &["absent"],
+            remaining: &[("owner", "security"), ("tier", "1"), ("env", "test")],
+        },
+        Removal {
+            case: "one key it carries beside one it does not",
+            removed: &["owner", "absent"],
+            remaining: &[("tier", "1"), ("env", "test")],
+        },
+    ];
+
+    for Removal {
+        case,
+        removed,
+        remaining,
+    } in rows
+    {
+        let body = json!({
+            "action": "NOOP",
+            "name": format!("filter-for-{}", removed.join("-")),
+            "findingCriteria": { "criterion": {} },
+            "tags": stored,
+        });
+        let (id, arn) = create_ok(&router, REGION, &body, case).await;
+
+        // Twice over: a key the filter no longer carries removes nothing, so the
+        // second call answers the same success and leaves the same set.
+        for attempt in 1..=2 {
+            let (status, reply) = untag(&router, REGION, &arn, removed).await;
+            assert_eq!(
+                status, 204,
+                "case {case:?}: attempt {attempt} of UntagResource must answer its modelled \
+                 204, got {status} with {reply:?}"
+            );
+            let expected: BTreeMap<String, String> = remaining
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            let actual = reported_tags(&router, REGION, &id, case).await;
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: attempt {attempt} must leave the tags {expected:?}, \
+                 got {actual:?}"
+            );
+        }
+    }
+}
+
+/// A removal the tagging surface refuses leaves every tag where it was: a
+/// request that names no key at all is refused with the parameter it is missing,
+/// a `resourceArn` that is not an ARN with the layer's bad-syntax refusal, and
+/// an ARN naming no resource of the region with that layer's not-found refusal.
+#[tokio::test]
+async fn a_refused_removal_states_what_was_wrong_and_writes_nothing() {
+    let router = emulator();
+    enable_in(&router, REGION, "{}").await;
+
+    let stored = json!({ "owner": "security", "tier": "1" });
+    let body = json!({
+        "action": "ARCHIVE",
+        "name": "filter-with-tags",
+        "findingCriteria": { "criterion": {} },
+        "tags": stored,
+    });
+    let (id, arn) = create_ok(&router, REGION, &body, "a refused removal").await;
+
+    // Each row is one refusal class of this surface, with the status, the wire
+    // code and the whole sentence written out here rather than read from the
+    // crate.
+    let rows: Vec<(&str, String, u16, &str, &str)> = vec![
+        (
+            "no tagKeys parameter at all",
+            tags_uri(&arn, &[]),
+            400,
+            "ValidationException",
+            "[tagKeys]",
+        ),
+        (
+            "a tagKeys parameter naming no key",
+            format!("{}?tagKeys=", tags_uri(&arn, &[])),
+            400,
+            "ValidationException",
+            "[tagKeys]",
+        ),
+        (
+            "a resourceArn that is not an ARN",
+            tags_uri(&id, &["owner"]),
+            400,
+            "BadRequestException",
+            "Invalid input resource arn: bad syntax",
+        ),
+        (
+            "an ARN naming no filter of this region",
+            tags_uri(&expected_arn(REGION, "nothing-here"), &["owner"]),
+            400,
+            "NotFoundException",
+            "Resource was not found",
+        ),
+        (
+            "the filter of another region",
+            tags_uri(&expected_arn(OTHER_REGION, &id), &["owner"]),
+            400,
+            "NotFoundException",
+            "Resource was not found",
+        ),
+    ];
+
+    for (case, uri, status_expected, code, message) in rows {
+        let (status, reply) = call_in(&router, REGION, "DELETE", &uri, "").await;
+        assert_eq!(
+            status, status_expected,
+            "case {case:?}: expected {status_expected}, got {status} with {reply:?}"
+        );
+        assert_eq!(
+            error_code(&reply),
+            code,
+            "case {case:?}: expected the refusal code {code:?}, got {reply:?}"
+        );
+        assert_eq!(
+            error_message(&reply),
+            message,
+            "case {case:?}: expected the refusal {message:?}, got {reply:?}"
+        );
+
+        let actual = reported_tags(&router, REGION, &id, case).await;
+        assert_eq!(
+            actual,
+            BTreeMap::from([
+                ("owner".to_string(), "security".to_string()),
+                ("tier".to_string(), "1".to_string()),
+            ]),
+            "case {case:?}: a refused removal must write nothing, got {actual:?}"
+        );
     }
 }
 

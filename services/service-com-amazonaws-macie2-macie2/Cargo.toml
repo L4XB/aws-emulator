@@ -45,6 +45,10 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# Percent-encoding, to write a Macie resource ARN into the non-greedy `@httpLabel`
+# the tagging operations address one resource by: the ARN carries both `:` and
+# `/`, so a suite sends it through this crate rather than a hand-rolled escape.
+percent-encoding = "2"
 # An allow list's `s3WordsList` criteria name an object of this emulator's own
 # object store, so the suite that drives the allow-list loop end to end mounts
 # Amazon S3 beside this service on ONE engine: the objects a criterion resolves

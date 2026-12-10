@@ -41,9 +41,18 @@
 //! Where this emulator stops short of the real service, it stops honestly: a real
 //! `GetMedia` holds the connection open and keeps streaming new fragments, while this
 //! one ends the session at the newest fragment persisted when the call arrived and
-//! hands back the token that resumes there. The
-//! stream-level/expired-token refusal the modelled `NotAuthorizedException` (401) carries
-//! is not modelled here and is filed as its own gap issue.
+//! hands back the token that resumes there.
+//!
+//! That token is a RESUMPTION CREDENTIAL this service issued, not a value a caller composes,
+//! and a credential has a window: a token is presentable for the span
+//! [`crate::state::CONTINUATION_TOKEN_LIFETIME`] states, counted from the instant it was
+//! minted, which the token itself carries ([`crate::state::continuation_token`]). A read
+//! presenting one past that span is refused with the class the model declares for exactly
+//! that — `NotAuthorizedException` (401), "The caller is not authorized to perform an
+//! operation on the given stream, or the token has expired" — before the cursor is placed on
+//! the stream, so an expired credential never resumes a session and is never answered as
+//! text this service cannot decode. A token inside its window resumes where it was minted,
+//! whatever the log's own cursors have done since.
 //!
 //! A session that STOPS on an error reports it where `GetMediaOutput$Payload` says such an
 //! error is reported — in the payload, as the `AWS_KINESISVIDEO_ERROR_CODE` /
@@ -255,6 +264,30 @@ fn invalid_fragment_number(after: &str) -> GetMediaError {
 fn resource_not_found(message: impl Into<String>) -> GetMediaError {
     GetMediaErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message.into()),
+    })
+    .into()
+}
+
+/// The sentence a read presenting a continuation token whose window has closed is refused
+/// with: the modelled class's own documented sentence
+/// (`smithy_query(query="shape", shape="NotAuthorizedException")`), without the status-code
+/// prefix that documentation leads with — the status is the response's own, and this crate
+/// states the other such sentence the same way ([`crate::service::wrong_endpoint::MESSAGE`]).
+///
+/// Fixed text end to end: a token, a stream name or an ARN from the request reaches it
+/// nowhere, so a refusal tells a caller that the credential it presented is no longer current
+/// and nothing about the stream behind it.
+pub const EXPIRED_CONTINUATION_TOKEN_MESSAGE: &str =
+    "The caller is not authorized to perform an operation on the given stream, or the token \
+     has expired.";
+
+/// `NotAuthorizedException` (HTTP 401) — the modelled refusal of a read whose presented
+/// credential is no longer current: the class declared for the caller not being authorized
+/// on the given stream "or the token has expired", answered for a continuation token this
+/// service minted whose window has closed ([`crate::state::CONTINUATION_TOKEN_LIFETIME`]).
+fn expired_continuation_token() -> GetMediaError {
+    GetMediaErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(EXPIRED_CONTINUATION_TOKEN_MESSAGE.to_string()),
     })
     .into()
 }
@@ -1157,6 +1190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and this one can take the store to give the connection back ([`OpenReadSession`]).
         let mut session = OpenReadSession::none(state.clone());
 
+        // The instant this call is answered at, read ONCE: the window of a continuation token
+        // the request presented is measured against it, and it is the instant every token
+        // this session hands out is minted at — so one call reads one clock and cannot admit
+        // a credential it would then mint as already expired.
+        let now = ::std::time::SystemTime::now();
+
         let mut store = state.lock();
 
         // Resolve the stream, the cursor the selector names, and how much of the
@@ -1270,6 +1309,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // stream) names no chunk.
                 "CONTINUATION_TOKEN" => {
                     let token = selector.continuation_token.as_deref().unwrap_or_default();
+                    // A token is a credential this service issued for a window of its own,
+                    // so whether it is still current is decided BEFORE it is placed on the
+                    // log: one this service minted for this stream whose window has closed
+                    // is refused with the class the model declares for an expired token,
+                    // whatever has become of the fragment it named.
+                    if store.continuation_token_has_expired(token, &stream.arn, now) {
+                        return Err(expired_continuation_token());
+                    }
                     match store.continuation(token, &stream.arn) {
                         Some(index) => SessionStart::At(index),
                         // A cursor of THIS log whose fragment has since been dropped
@@ -1422,7 +1469,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tokens: Vec<String> = resume_positions
             .iter()
             .map(|resume_at| {
-                store.record_continuation(&stream_arn, stream_id, start.saturating_add(*resume_at))
+                store.record_continuation(
+                    &stream_arn,
+                    stream_id,
+                    start.saturating_add(*resume_at),
+                    now,
+                )
             })
             .collect();
 

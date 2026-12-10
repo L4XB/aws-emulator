@@ -34,16 +34,20 @@
 //! log its own way. `GetMedia` itself
 //! never appends a fragment and never creates a stream.
 //!
-//! One concern of that state lives in its own file beside this one, because it is a rule of
-//! its own rather than a thing produced to a stream: the per-stream rate a `GetMedia` caller
-//! is served at, which this operation publishes for itself ([`read_rate`]).
+//! Two concerns of that state live in their own files beside this one, because each is a rule
+//! of its own rather than a thing produced to a stream: the per-stream rate a `GetMedia`
+//! caller is served at, which this operation publishes for itself ([`read_rate`]), and the
+//! continuation token a session hands back — what it says about itself and the window it may
+//! be presented in ([`continuation_token`]).
 
+mod continuation_token;
 mod read_rate;
 
+pub use continuation_token::*;
 pub use read_rate::*;
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state as control_plane;
 use ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state as archive;
@@ -130,18 +134,20 @@ pub struct MediaStream {
     /// one.
     ///
     /// Keyed by position, so re-reading the same fragments answers the token already minted
-    /// there, and this log holds at most one cursor per fragment it still holds plus the one
-    /// that resumes at its end — which is what bounds the cursors by the media they
-    /// describe.
+    /// there while that token's own window is still open ([`Self::cursor_at`]), and this log
+    /// holds at most one cursor per fragment it still holds plus the one that resumes at its
+    /// end — which is what bounds the cursors by the media they describe.
     cursors: BTreeMap<u64, String>,
     /// The last cursor id handed out over this log; the next one is one higher. It is the
     /// number a continuation token's text carries
     /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::record_continuation`]).
     ///
     /// Minted from `1` upwards and never reused, so a token's text names the cursor it was
-    /// minted for whatever the positions in this log have done since — and an id this log
-    /// handed out but no longer holds is how a live log recognises a cursor of its own whose
-    /// fragment has gone ([`Self::minted_cursor_is_gone`]).
+    /// minted for whatever the positions in this log have done since — and an id below it is
+    /// how a live log recognises a cursor of its OWN, whether or not it still holds that
+    /// cursor ([`Self::minted_cursor_of_this_log`]): the token states its own mint instant, so
+    /// a cursor whose window has closed is told from one whose fragment has gone
+    /// ([`Self::minted_cursor_has_expired`], [`Self::minted_cursor_is_gone`]).
     next_cursor_id: u64,
     /// When this log was last written, as a sequence number this store hands out: higher
     /// is more recent. It is what picks the log to drop when the store is holding as many
@@ -223,20 +229,30 @@ impl MediaStream {
         self.dropped.saturating_add(index as u64)
     }
 
-    /// The token that resumes this log at `index`: the one already minted there, or a newly
-    /// minted one when no cursor has been handed out at that position yet.
+    /// The token that resumes this log at `index`, handed out at `now`: the one already
+    /// minted there while its own window is still open, else a newly minted one — which is
+    /// the position a cursor nobody has been handed yet is in, and the one whose window has
+    /// closed since.
+    ///
+    /// A token is only ever handed to a client inside its own window
+    /// ([`MintedCursor::is_live_at`]), so an expired cursor is re-minted rather than handed
+    /// out again: the client would otherwise be given a resumption credential it could not
+    /// present. The expired text stays readable as the cursor of this log it was
+    /// ([`Self::minted_cursor_has_expired`]), because it states its own mint instant.
     ///
     /// A cursor past the end of the log names no chunk, so `index` is clamped to the log:
     /// the caller resolved it against this same log, and the clamp keeps a future caller
     /// from minting a token that resumes nowhere.
-    fn cursor_at(&mut self, index: usize) -> String {
+    fn cursor_at(&mut self, index: usize, now: SystemTime) -> String {
         let position = self.position_of(index.min(self.fragments.len()));
         if let Some(held) = self.cursors.get(&position) {
-            return held.clone();
+            if minted_cursor(held, self.id).is_some_and(|cursor| cursor.is_live_at(now)) {
+                return held.clone();
+            }
         }
         let minted = self.next_cursor_id;
         self.next_cursor_id = minted.saturating_add(1);
-        let token = continuation_token_text(self.id, minted);
+        let token = continuation_token_text(self.id, minted, now);
         self.cursors.insert(position, token.clone());
         token
     }
@@ -261,9 +277,32 @@ impl MediaStream {
     /// one), as against text no cursor of this log was ever minted under, which names
     /// nothing at all.
     fn minted_cursor_is_gone(&self, token: &str) -> bool {
-        continuation_cursor_id(token, self.id)
-            .is_some_and(|id| (1..self.next_cursor_id).contains(&id))
+        self.minted_cursor_of_this_log(token).is_some()
             && !self.cursors.values().any(|held| held == token)
+    }
+
+    /// Whether `token` is a cursor THIS log handed out whose window has closed by `now`: a
+    /// resumption credential of this stream that is no longer current, as against text no
+    /// cursor of this log was ever minted under.
+    ///
+    /// Decided from the token alone, because a token states the instant it was minted
+    /// ([`continuation_token`]): it holds for a cursor this log still holds and for one it has
+    /// re-minted or dropped since, so a window that has closed stays closed however the log's
+    /// own cursors have moved.
+    fn minted_cursor_has_expired(&self, token: &str, now: SystemTime) -> bool {
+        self.minted_cursor_of_this_log(token)
+            .is_some_and(|cursor| !cursor.is_live_at(now))
+    }
+
+    /// What `token` says about itself, when it is a cursor id THIS log has handed out.
+    ///
+    /// A token is minted from the log's own id and a cursor id that log never reuses
+    /// ([`Self::cursor_at`]), so a live log can tell a cursor of its own from text that was
+    /// never minted here — including text shaped like one of its tokens naming an id it has
+    /// not handed out, which names nothing.
+    fn minted_cursor_of_this_log(&self, token: &str) -> Option<MintedCursor> {
+        minted_cursor(token, self.id)
+            .filter(|cursor| (1..self.next_cursor_id).contains(&cursor.cursor_id))
     }
 }
 
@@ -852,12 +891,14 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     }
 
     /// The token that resumes the stream `stream_arn` identifies at
-    /// `next_fragment_index`, recording the cursor on that stream's log so the next request
-    /// resolves it from state.
+    /// `next_fragment_index`, minted at `now` and recorded on that stream's log so the next
+    /// request resolves it from state.
     ///
-    /// Recorded at the POSITION the index names, so re-reading the same fragments answers
-    /// the same token instead of growing the store on every call. The text satisfies the
-    /// modelled `ContinuationToken` (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
+    /// Recorded at the POSITION the index names, so re-reading the same fragments inside the
+    /// cursor's own window answers the same token instead of growing the store on every call,
+    /// and a cursor whose window has closed is re-minted there rather than handed out again
+    /// ([`MediaStream::cursor_at`]). The text satisfies the modelled `ContinuationToken`
+    /// (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
     ///
     /// `next_fragment_index` is an index into the log AS IT IS NOW. What the log records is
     /// the absolute position that index names, and every mutation of the log renumbers the
@@ -874,11 +915,63 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         stream_arn: &str,
         stream_id: u64,
         next_fragment_index: usize,
+        now: SystemTime,
     ) -> String {
         self.streams.get_mut(stream_arn).map_or_else(
-            || continuation_token_text(stream_id, 0),
-            |stream| stream.cursor_at(next_fragment_index),
+            || continuation_token_text(stream_id, 0, now),
+            |stream| stream.cursor_at(next_fragment_index, now),
         )
+    }
+
+    /// Whether `token` is a cursor this service minted for the stream `stream_arn`
+    /// identifies whose window has closed by `now`.
+    ///
+    /// A continuation token may be presented for [`CONTINUATION_TOKEN_LIFETIME`] from the
+    /// instant it was minted, and the token states that instant
+    /// ([`continuation_token`]), so this holds whether or not the log still holds the cursor
+    /// — which is what lets a read refuse an expired credential with the class the model
+    /// declares for it instead of resuming, reporting a fragment that has gone, or reading it
+    /// as text this service cannot decode.
+    ///
+    /// `false` for a stream this store holds no log for: with no log there is no id to
+    /// recognise a token of this stream by, so such a token is indistinguishable from one
+    /// this service never minted.
+    pub fn continuation_token_has_expired(
+        &self,
+        token: &str,
+        stream_arn: &str,
+        now: SystemTime,
+    ) -> bool {
+        self.streams
+            .get(stream_arn)
+            .is_some_and(|stream| stream.minted_cursor_has_expired(token, now))
+    }
+
+    /// The cursor `token` names on the log of the stream `stream_arn` identifies, re-minted as
+    /// though it had been handed out `by` earlier, and the text a client holding it would
+    /// present; `None` when that log holds no such cursor.
+    ///
+    /// A token's window runs from the instant it was minted and nothing here sleeps for it, so
+    /// this is the state a client that paused between two reads would have found, reached
+    /// without pausing — the same reason this store refills a stream's read capacity on
+    /// demand ([`refill_read_rates`](Self::refill_read_rates)). It serves nothing and resolves
+    /// nothing: the cursor keeps naming the position it was minted for, and only the instant
+    /// it says it was minted at moves.
+    pub fn aged_continuation_cursor(
+        &mut self,
+        token: &str,
+        stream_arn: &str,
+        by: Duration,
+    ) -> Option<String> {
+        let stream = self.streams.get_mut(stream_arn)?;
+        let position = *stream
+            .cursors
+            .iter()
+            .find(|(_, held)| held.as_str() == token)
+            .map(|(position, _)| position)?;
+        let aged = stream.minted_cursor_of_this_log(token)?.minted_earlier(stream.id, by);
+        stream.cursors.insert(position, aged.clone());
+        Some(aged)
     }
 
     /// The INDEX a previously minted token resumes at in the log of the stream
@@ -955,25 +1048,6 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
             metered.refilled(at);
         }
     }
-}
-
-/// The fixed head every continuation token this service mints carries.
-const CONTINUATION_TOKEN_PREFIX: &str = "kvm";
-
-/// The text of the cursor `cursor_id` of the log `stream_id`: the one spelling of a
-/// continuation token, so what is minted and what is recognised later cannot drift apart.
-/// It satisfies the modelled `ContinuationToken` (`^[a-zA-Z0-9_\.\-]+$`, 1..128).
-fn continuation_token_text(stream_id: u64, cursor_id: u64) -> String {
-    format!("{CONTINUATION_TOKEN_PREFIX}-{stream_id}-{cursor_id}")
-}
-
-/// The cursor id `token` names, when it is one [`continuation_token_text`] would have
-/// minted for the log `stream_id`; `None` for any other text, including a token minted for
-/// another log of this store and an id written in another way than this service writes it.
-fn continuation_cursor_id(token: &str, stream_id: u64) -> Option<u64> {
-    let stated = token.strip_prefix(&format!("{CONTINUATION_TOKEN_PREFIX}-{stream_id}-"))?;
-    let cursor_id: u64 = stated.parse().ok()?;
-    (cursor_id.to_string() == stated).then_some(cursor_id)
 }
 
 /// The one stream a `GetMedia` request addresses: its IDENTITY as the Kinesis Video

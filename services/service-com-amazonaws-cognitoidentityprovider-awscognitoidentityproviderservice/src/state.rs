@@ -3400,6 +3400,21 @@ fn registered_destination(attribute: &str) -> &str {
     }
 }
 
+/// The message a confirmation refuses a value another user of the pool already holds
+/// as its alias with: an account holding that value already exists.
+///
+/// The fixed text names the ATTRIBUTE the value belongs to and no stored value, in the
+/// words a message names that attribute by ([`registered_destination`]) — so the
+/// refusal says which of the request's values collided without disclosing whose account
+/// holds it. RECORDED: a confirmation whose `email` is another user's verified alias is
+/// refused `An account with the email already exists.`
+pub fn alias_already_exists_message(attribute: &str) -> String {
+    format!(
+        "An account with the {} already exists.",
+        registered_destination(attribute)
+    )
+}
+
 /// The message an `InvalidParameterException` carries for a request whose
 /// `DesiredDeliveryMediums` asks for a medium no address the create carries or
 /// the pool holds can reach ([`undeliverable_medium`]).

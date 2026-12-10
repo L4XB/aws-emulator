@@ -523,7 +523,16 @@ async fn a_duplicate_alias_confirmation_names_its_error_shape() {
         )
         .await;
 
-        // The control: the same confirmation, asking for the migration, is served.
+        // The control: the same confirmation, asking for the migration, is served — on a
+        // code issued AFTER the refusal, because the refused confirmation spent the one it
+        // accepted (`crate::alias_refusal_spends_the_accepted_code`).
+        ok(
+            &router,
+            "ResendConfirmationCode",
+            &json!({ "ClientId": &client_id, "Username": SECOND_USER }),
+        )
+        .await;
+        let fresh_code = outstanding_code(&engine, &user_pool_id, SECOND_USER);
         each_served_call_names_no_error_shape(
             &router,
             vec![(
@@ -532,7 +541,7 @@ async fn a_duplicate_alias_confirmation_names_its_error_shape() {
                 json!({
                     "ClientId": &client_id,
                     "Username": SECOND_USER,
-                    "ConfirmationCode": &second_code,
+                    "ConfirmationCode": &fresh_code,
                     "ForceAliasCreation": true,
                 }),
             )],

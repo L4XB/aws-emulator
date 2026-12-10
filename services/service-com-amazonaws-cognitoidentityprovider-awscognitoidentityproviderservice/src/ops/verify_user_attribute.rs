@@ -272,10 +272,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the holder keeps the alias it confirmed.
         let moves_alias = pool.is_alias_attribute(&attribute);
         let writes_a_new_value = user.pending_attributes.contains_key(&attribute);
-        if moves_alias
-            && writes_a_new_value
-            && pool.alias_taken(&attribute, &confirmed, &username)
-        {
+        let taken =
+            moves_alias && writes_a_new_value && pool.alias_taken(&attribute, &confirmed, &username);
+
+        // The presented code was ACCEPTED, and accepting a code is what SPENDS it — the
+        // same rule `ConfirmSignUp` applies, for the same reason: the value is gone from
+        // the moment a call matched it, including the call that is then refused because
+        // the value would take an alias another user holds, which is the pool's namespace
+        // rather than a parameter of the request the caller can correct. A later call
+        // presenting it finds nothing outstanding
+        // ([`crate::state::EXPIRED_CODE_MESSAGE`]).
+        let purpose = crate::state::CodePurpose::AttributeVerification(attribute.clone());
+        guard
+            .pool_mut(&user_pool_id)
+            .and_then(|pool| pool.user_mut(&username))
+            .ok_or_else(internal_error)?
+            .consume_code(&purpose);
+        if taken {
             return Err(alias_exists());
         }
 
@@ -295,10 +308,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             user.attributes
                 .insert(flag.to_string(), crate::state::FLAG_CONFIRMED.to_string());
         }
-        // The code is accepted ONCE: presenting it again finds nothing outstanding.
-        user.consume_code(&crate::state::CodePurpose::AttributeVerification(
-            attribute,
-        ));
         user.user_last_modified_date = now;
 
         Ok(VerifyUserAttributeOutput {})

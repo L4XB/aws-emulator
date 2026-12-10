@@ -380,15 +380,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // takes the value from EVERY other holder of it
             // ([`crate::state::UserPool::alias_holder_keys`]), which is the same set the
             // administrative attribute writes demote.
-            let migrate_from = if pool.is_alias_attribute(&attribute) {
-                let holders = pool.alias_holder_keys(&attribute, &destination, &username);
-                if !holders.is_empty() && !input.force_alias_creation {
-                    return Err(alias_exists(&attribute));
-                }
-                holders
-            } else {
-                Vec::new()
-            };
+            let claim = pool.is_alias_attribute(&attribute).then(|| {
+                pool.alias_holder_keys(&attribute, &destination, &username)
+            });
+            let taken = claim
+                .as_ref()
+                .is_some_and(|holders| !holders.is_empty() && !input.force_alias_creation);
+
+            // The presented code was ACCEPTED, and accepting a code is what SPENDS it: the
+            // value is gone from the moment a call matched it, so nothing else can be
+            // confirmed with it. That holds for the call that is then REFUSED because the
+            // value would take an alias another user holds as well — that condition is the
+            // pool's namespace rather than a parameter of the request the caller can
+            // correct and present the same code with. RECORDED: re-presenting the code such
+            // a refusal spent, even asking for the alias to be migrated, is refused as a
+            // code there is none of ([`crate::state::EXPIRED_CODE_MESSAGE`]), so the
+            // confirmation has to be answered with a code issued AFTER it.
+            guard
+                .pool_mut(&user_pool_id)
+                .and_then(|pool| pool.user_mut(&username))
+                .ok_or_else(internal_error)?
+                .consume_code(&purpose);
+            if taken {
+                return Err(alias_exists(&attribute));
+            }
+            let migrate_from = claim.unwrap_or_default();
 
             let pool = guard.pool_mut(&user_pool_id).ok_or_else(internal_error)?;
             // The migrated alias is no longer the previous holders': each value stays, but
@@ -413,8 +429,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 user.attributes
                     .insert(flag.to_string(), crate::state::FLAG_CONFIRMED.to_string());
             }
-            // The code is accepted ONCE: presenting it again finds nothing outstanding.
-            user.consume_code(&crate::state::CodePurpose::SignUpConfirmation);
             user.user_last_modified_date = now;
 
             // The sign-up is confirmed, so the pool's post-confirmation trigger has
@@ -587,13 +601,12 @@ fn user_not_found() -> ConfirmSignUpError {
 }
 
 /// This operation's `AliasExistsException` for a value another user of the pool
-/// already holds as its alias. The message names the attribute and no stored value,
-/// so it reports which value collided without disclosing whose.
+/// already holds as its alias, worded as Amazon Cognito words it
+/// ([`crate::state::alias_already_exists_message`]): the message names the attribute
+/// and no stored value, so it reports which value collided without disclosing whose.
 fn alias_exists(attribute: &str) -> ConfirmSignUpError {
     ConfirmSignUpErrorModeled::AliasExistsException(AliasExistsException {
-        message: Some(format!(
-            "An account with the given {attribute} already exists."
-        )),
+        message: Some(crate::state::alias_already_exists_message(attribute)),
     })
     .into()
 }

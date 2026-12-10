@@ -1395,11 +1395,13 @@ async fn confirming_a_sign_up_migrates_an_alias_only_when_the_request_asks() {
                 *expected_error,
                 "case {case:?}: expected error code {expected_error}, got {payload}"
             );
-            // The refusal wrote nothing: the code still stands and so does the holder's
-            // alias.
+            // The refusal wrote nothing to either account — but the code it ACCEPTED is
+            // spent by that very call, so the holder's alias stands and the confirmation
+            // has to be answered with a code issued after it
+            // (`crate::alias_refusal_spends_the_accepted_code`).
             assert!(
-                outstanding_code(&engine, &user_pool_id, &username, &purpose).is_some(),
-                "case {case:?}: a refused confirmation does not spend the code"
+                outstanding_code(&engine, &user_pool_id, &username, &purpose).is_none(),
+                "case {case:?}: a confirmation that accepted the code spends it"
             );
         }
         let holder = stored_attributes(&setup, &user_pool_id, "holder").await;

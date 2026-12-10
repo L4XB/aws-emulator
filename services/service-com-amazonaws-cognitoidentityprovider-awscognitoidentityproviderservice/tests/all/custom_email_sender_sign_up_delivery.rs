@@ -62,7 +62,7 @@ const SIGN_UP_SOURCE: &str = "CustomEmailSender_SignUp";
 
 /// The one sentence `ConfirmSignUp` refuses a value that would take another user's alias with
 /// (`AliasExistsException`).
-const ALIAS_TAKEN_MESSAGE: &str = "An account with the given email already exists.";
+const ALIAS_TAKEN_MESSAGE: &str = "An account with the email already exists.";
 
 /// The one sentence a code that is not the outstanding one is refused with
 /// (`CodeMismatchException`).

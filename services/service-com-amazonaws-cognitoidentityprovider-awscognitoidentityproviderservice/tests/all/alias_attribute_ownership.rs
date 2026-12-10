@@ -406,9 +406,23 @@ async fn a_confirmed_duplicate_sign_up_moves_the_alias_to_the_claiming_user() {
             "case {case:?}: a refused confirmation moves nothing, got {unmoved}"
         );
 
-        // Asking for the migration claims the alias for the confirming user.
+        // Asking for the migration claims the alias for the confirming user — on a code
+        // issued AFTER the refusal, because the refused confirmation spent the one it
+        // accepted (`crate::alias_refusal_spends_the_accepted_code`).
+        let (resent_status, resent) = dispatch(
+            &emulator,
+            Addressing::Anonymous,
+            "ResendConfirmationCode",
+            &json!({ "ClientId": client_id, "Username": SECOND_USER }),
+        )
+        .await;
+        assert_eq!(
+            resent_status, 200,
+            "case {case:?}: the resend must succeed, got {resent_status} with {resent}"
+        );
+        let fresh_code = outstanding_code(&engine, &user_pool_id, SECOND_USER);
         let (claimed_status, claimed) =
-            confirm_sign_up(&emulator, &client_id, SECOND_USER, &second_code, true).await;
+            confirm_sign_up(&emulator, &client_id, SECOND_USER, &fresh_code, true).await;
         assert_eq!(
             claimed_status, 200,
             "case {case:?}: the forced confirmation must succeed, got {claimed_status} \

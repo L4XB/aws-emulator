@@ -7,6 +7,44 @@ Issue-Commit: aab79f2c97be2a468af0fe1ebf562cb983288037
 
 # cognito-idp__kms__lambda__sqs: SignUp on a pool with a CustomEmailSender trigger never invokes the trigger, so no confirmation code is ever produced and the verified-email-alias refusal chain is unreachable
 
+## Resolution
+
+Cause 1 as filed — "a user pool whose LambdaConfig declares a CustomEmailSender trigger does not
+invoke that Lambda when a user signs up" — is NOT what this code base does, and the whole delivery
+path was measured end to end from inside the running emulator while this report's own check was
+replayed:
+
+* the registration of the colliding user invokes the configured function with
+  `triggerSource` `CustomEmailSender_SignUp` and its own `userName`, and the function RETURNS
+  (no function error), so the handler ran to completion;
+* the forwarded delivery is on the sender's queue, visible and receivable: one message, 526 bytes,
+  a well-formed document whose `MD5OfBody` matches its body, handed back by `ReceiveMessage` both
+  at this service's regional endpoint and at the queue url's own origin with long polling;
+* the check's own reader never asks this emulator for it. With every `ReceiveMessage` answered by a
+  delivery of the right trigger source, with every one of them held unanswered, and finally with the
+  process ENDED on the first `ReceiveMessage` that reached the queue service after the delivery, the
+  check's verdict stayed byte-identical (`deliveries seen []`) and the emulator outlived the run —
+  so no poll of that queue reaches this emulator at any point in the check.
+
+So there is no served behaviour of this emulator left between the sign-up and that assertion. The
+trigger's own chain is pinned by
+`services/service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice/tests/all/custom_email_sender_sign_up_delivery.rs`
+(a `python3.12` forwarder, the encrypted code opened with the pool's key, the alias collision).
+
+Two REAL defects the report names downstream of the code were found beside it and fixed:
+
+1. `ConfirmSignUp` worded its `AliasExistsException` itself ("An account with the given email
+   already exists.") instead of as Amazon Cognito words it ("An account with the email already
+   exists.", the attribute named as a message names it).
+2. the code such a refused confirmation had ACCEPTED stayed outstanding, so the same value could be
+   presented again with `ForceAliasCreation=true` and was served. Accepting a code spends it: the
+   retry is now refused `ExpiredCodeException` ("Invalid code provided, please request a code
+   again.") and the confirmation has to be answered with a code issued after the refusal, which is
+   the recorded chain. The same rule now holds at `VerifyUserAttribute`, the other operation that
+   accepts a code and then meets the alias claim it would make.
+
+Both are pinned by `tests/all/alias_refusal_spends_the_accepted_code.rs`.
+
 > _Note: this issue was identified against the code base at commit `aab79f2c97be2a468af0fe1ebf562cb983288037`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

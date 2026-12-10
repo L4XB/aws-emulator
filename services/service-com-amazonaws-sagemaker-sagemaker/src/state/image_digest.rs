@@ -95,6 +95,13 @@ pub(super) fn reference_into_this_registry<'image>(
     let Some((authority, path)) = image.split_once('/') else {
         return ::std::borrow::Cow::Borrowed(image);
     };
+    // A reference that already NAMES a registry — in its host, the spelling AWS publishes, or
+    // in the first segment of its path, the spelling a published `repositoryUri` carries over
+    // an address this emulator answers on — is one Amazon ECR's own reading follows as it
+    // stands; rewriting it would make the registry's own labels part of a repository name.
+    if ecr_store::registry_pull::parse_registry_reference(image).is_some() {
+        return ::std::borrow::Cow::Borrowed(image);
+    }
     let region = match published_region {
         Some(region) => region.to_string(),
         None if addresses_this_emulator(ctx, authority) => super::request_region(ctx),

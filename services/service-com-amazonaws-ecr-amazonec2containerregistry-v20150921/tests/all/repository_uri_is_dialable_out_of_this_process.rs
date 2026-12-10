@@ -48,8 +48,9 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    at, emulator_served_at_with_engine, given_layer_in_region, ok_in_region,
-    registry_connect_and_get, registry_region_served_at, REGISTRY_ID,
+    assert_published_registry_namespace, at, dialled_repository_reference,
+    emulator_served_at_with_engine, given_layer_in_region, ok_in_region, registry_connect_and_get,
+    registry_region_served_at, REGISTRY_ID,
 };
 
 /// The DNS zone RFC 6761 reserves for the loopback interface, together with every name under it
@@ -146,19 +147,20 @@ fn addressable_out_of_this_process(host: &str) -> bool {
 }
 
 /// Assert that `uri` — a `Repository$repositoryUri` — is an address a client can dial followed by
-/// the repository `name` as its path, and answer the authority a client would dial.
+/// the registry's own identity and the repository `name`, and answer the authority a client would
+/// dial.
 fn assert_dialable(case: &str, uri: &str, name: &str) -> String {
     assert!(
         !uri.contains("://"),
         "case {case:?}: a container reference carries no scheme, got {uri:?}"
     );
-    let (authority, path) = uri.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}")
-    });
+    let (authority, namespace, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the repository's own name as the path of {uri:?}, got {path:?}"
+        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, \
+         got {path:?}"
     );
+    assert_published_registry_namespace(case, &namespace);
     let lowered = authority.to_ascii_lowercase();
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES
@@ -167,20 +169,20 @@ fn assert_dialable(case: &str, uri: &str, name: &str) -> String {
         "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
          is in a zone AWS publishes its own endpoints in"
     );
-    let host = ::service_common::data_plane_addressing::host_only(authority);
+    let host = ::service_common::data_plane_addressing::host_only(&authority);
     assert!(
         addressable_out_of_this_process(host),
         "case {case:?}: expected the host of {uri:?} to be an address a client out of this \
          process can open a connection to — the interface the core binds its listeners on — got \
          {host:?}, which no client resolves"
     );
-    let port = ::service_common::data_plane_addressing::addressed_port(Some(authority));
+    let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority));
     assert!(
         port.is_some_and(|port| (1..=65_535).contains(&port)),
         "case {case:?}: expected the port the socket serving the repository's registry answers \
          on, so {uri:?} is dialable as it stands, got {port:?}"
     );
-    authority.to_string()
+    authority
 }
 
 // ---------------------------------------------------------------------------

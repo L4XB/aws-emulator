@@ -49,8 +49,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_served_at_with_engine,
-    given_layer_in_region, published_registry_authority, registry_get, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
+    published_registry_authority, published_registry_namespace, registry_get, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are a sibling suite's list, imported rather
@@ -252,28 +253,33 @@ fn assert_repository_address(
     region: &str,
     name: &str,
 ) -> String {
-    let (authority, path) = uri
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+    let (authority, namespace, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
+        "case {case:?}: expected the path of {uri:?} to end in the repository name {name:?}, got \
          {path:?}"
     );
     assert_eq!(
         authority,
         published_registry_authority(engine, region),
-        "case {case:?}: expected the authority of {uri:?} to be the name published for the \
+        "case {case:?}: expected the authority of {uri:?} to be the address published for the \
          registry this account owns in {region:?} — nothing of the host the caller addressed \
          ({:?}) — got {authority:?}",
         pairing.reached
     );
-    assert_published_registry_authority(case, authority);
-    // WHICH registry holds the repository is reported BESIDE the address rather than spelled
-    // into it ([`crate::repository_registry_uri`] reads that identity back), so there is
+    assert_published_registry_authority(case, &authority);
+    assert_eq!(
+        namespace,
+        published_registry_namespace(region),
+        "case {case:?}: expected {uri:?} to name the registry this account owns in {region:?}, \
+         got {namespace:?}"
+    );
+    assert_published_registry_namespace(case, &namespace);
+    // WHICH registry holds the repository is reported BESIDE the address as well
+    // ([`crate::repository_registry_uri`] reads that identity back), so there is
     // nothing of the arrival host left in the value: the authority asserted above is the one
     // serving the registry the record is held in, and nothing else.
-    authority.to_string()
+    authority
 }
 
 /// The authority of the registry URL `url` a `docker login` of that caller is pointed at,

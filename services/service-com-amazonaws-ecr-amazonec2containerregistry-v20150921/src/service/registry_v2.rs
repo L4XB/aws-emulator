@@ -268,6 +268,29 @@ pub(super) fn registry_v2_target(path: &str) -> Option<RegistryV2Target> {
     })
 }
 
+/// WHICH registry a `/v2` request addresses and WHICH repository of it, read off the name the
+/// path carried and the Region the address it arrived at named.
+///
+/// A published `Repository$repositoryUri` is an address this emulator answers a registry at
+/// followed by that registry's own labels and the repository's name
+/// (`crate::state::registry_namespace`), because no address of this emulator can carry those
+/// labels — so a client that composed its reference on the value it was handed asks for a path
+/// whose FIRST segment names the registry. Where it does, that is the registry the request
+/// addresses and the rest of the path is the repository
+/// (`crate::state::registry_qualified_path`); the labels have to name this emulator's own
+/// account, since a path naming another account's registry names no repository here. Every
+/// other path is a repository name of its own — "can be specified with namespace levels" — in
+/// the registry the ADDRESS the request arrived at names, which is what a client dialling the
+/// address alone addresses.
+fn addressed_repository(region: String, repository_name: &str) -> (String, String) {
+    match crate::state::registry_qualified_path(repository_name) {
+        Some((namespace, repository)) if namespace.registry_id == crate::state::registry_id() => {
+            (namespace.region.to_ascii_lowercase(), repository.to_string())
+        }
+        _ => (region, repository_name.to_string()),
+    }
+}
+
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Serve one request to this registry's Docker Registry v2 endpoint.
     ///
@@ -323,29 +346,35 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             RegistryV2Target::Manifest {
                 repository_name,
                 reference,
-            } => self.serve_manifest(
-                &state,
-                req,
-                &AddressedRepository {
-                    region: &region,
-                    name: repository_name,
-                },
-                reference,
-                &principal_arn,
-                now,
-            ),
+            } => {
+                let (region, name) = addressed_repository(region, repository_name);
+                self.serve_manifest(
+                    &state,
+                    req,
+                    &AddressedRepository {
+                        region: &region,
+                        name: &name,
+                    },
+                    reference,
+                    &principal_arn,
+                    now,
+                )
+            }
             RegistryV2Target::Blob {
                 repository_name,
                 digest,
-            } => serve_blob(
-                &state,
-                req,
-                &AddressedRepository {
-                    region: &region,
-                    name: repository_name,
-                },
-                digest,
-            ),
+            } => {
+                let (region, name) = addressed_repository(region, repository_name);
+                serve_blob(
+                    &state,
+                    req,
+                    &AddressedRepository {
+                        region: &region,
+                        name: &name,
+                    },
+                    digest,
+                )
+            }
             RegistryV2Target::Unserved => registry_unsupported(),
         }
     }

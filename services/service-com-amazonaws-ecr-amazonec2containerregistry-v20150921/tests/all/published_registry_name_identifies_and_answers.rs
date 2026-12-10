@@ -49,9 +49,10 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_served_at_with_engine,
-    given_layer_in_region, ok_in_region, published_registry_authority, registry_connect_and_get,
-    registry_get, registry_region_served_at,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
+    ok_in_region, published_registry_authority, published_registry_namespace,
+    registry_connect_and_get, registry_get, registry_region_served_at,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -201,15 +202,20 @@ async fn every_published_uri_names_the_registry_that_holds_the_repository() {
                 )
                 .await;
                 let uri = text(&case, &created, "/repository/repositoryUri");
-                let (authority, path) = uri
-                    .split_once('/')
-                    .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+                let (authority, namespace, path) = dialled_repository_reference(&case, &uri);
                 assert_eq!(
                     path, name,
-                    "case {case:?}: expected the path of {uri:?} to be the repository's own \
+                    "case {case:?}: expected the path of {uri:?} to end in the repository's own \
                      name, got {path:?}"
                 );
-                assert_names_the_registry(&case, &engine, authority, region);
+                assert_published_registry_namespace(&case, &namespace);
+                assert_eq!(
+                    namespace,
+                    published_registry_namespace(region),
+                    "case {case:?}: expected {uri:?} to name the registry of {region:?} holding \
+                     it, got {namespace:?}"
+                );
+                assert_names_the_registry(&case, &engine, &authority, region);
                 // The one authority the engine recorded for that registry, so no reader of the
                 // member composes a second one.
                 assert_eq!(

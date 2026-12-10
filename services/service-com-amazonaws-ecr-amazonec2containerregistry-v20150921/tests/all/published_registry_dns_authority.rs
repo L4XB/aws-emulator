@@ -46,9 +46,11 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_served_at_with_engine, emulator_with_engine,
-    given_layer_in_region, ok_in_region, published_registry_authority, registry_connect_and_get,
-    registry_get, registry_region_served_at, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_served_at_with_engine, emulator_with_engine,
+    given_layer_in_region, ok_in_region, published_registry_authority,
+    published_registry_namespace, registry_connect_and_get, registry_get,
+    registry_region_served_at, REGISTRY_ID,
 };
 
 /// One registry's Region, and the partition that Region belongs to — which is what a value
@@ -139,19 +141,23 @@ fn assert_published(
     name: &str,
 ) -> String {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
-    let (authority, path) = uri
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to be the repository's own name, got \
+        "case {case:?}: expected the path of {uri:?} to end in the repository's own name, got \
          {path:?}"
+    );
+    assert_published_registry_namespace(case, &namespace);
+    assert_eq!(
+        namespace,
+        published_registry_namespace(region),
+        "case {case:?}: expected {uri:?} to name the registry holding {name:?}, got {namespace:?}"
     );
     // An address this emulator answers at, and the registry it answers for there is the one
     // holding the repository: one socket per Region, so the address is the identity a consumer
     // resolves the reference by.
-    assert_published_registry_authority(case, authority);
-    let served = registry_region_served_at(engine, authority);
+    assert_published_registry_authority(case, &authority);
+    let served = registry_region_served_at(engine, &authority);
     assert_eq!(
         served.as_deref(),
         Some(region),
@@ -173,7 +179,7 @@ fn assert_published(
         "case {case:?}: expected the ARN beside {uri:?} to name the Region holding the \
          repository, got {arn:?}"
     );
-    authority.to_string()
+    authority
 }
 
 /// Push one image into `repository` of `region`'s registry through the documented sequence, and

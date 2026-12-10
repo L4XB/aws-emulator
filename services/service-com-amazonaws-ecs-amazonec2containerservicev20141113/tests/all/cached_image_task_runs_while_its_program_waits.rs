@@ -241,7 +241,9 @@ async fn execution_role(router: &MultiServiceRouter, name: &str, case: &str) -> 
 }
 
 /// Register the two pull through cache rules the rows pull through, create the ONE cache
-/// repository a client makes itself, and answer the authority Amazon ECR published it under.
+/// repository a client makes itself, and answer the PREFIX Amazon ECR published it under — the
+/// address serving the registry and that registry's own identity, which is everything a
+/// published `repositoryUri` carries ahead of the repository's own name.
 ///
 /// Every other cache repository is left absent: a repository under a rule's prefix is minted by
 /// the FIRST pull of a reference into it, which is what those rows exercise.
@@ -273,20 +275,26 @@ async fn seed_registry(router: &MultiServiceRouter, case: &str) -> String {
     )
     .await;
     let uri = string(&created["repository"], "repositoryUri", case);
-    let (authority, path) = uri.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: expected a repositoryUri carrying a registry host, got {uri:?}")
-    });
-    assert_eq!(
-        path, PRE_CREATED_REPOSITORY,
-        "case {case:?}: expected the repositoryUri's path to be the repository name, got {uri:?}"
+    let prefix = uri
+        .strip_suffix(&format!("/{PRE_CREATED_REPOSITORY}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a repositoryUri ending in the repository name, got \
+                 {uri:?}"
+            )
+        });
+    assert!(
+        prefix.contains(".dkr.ecr."),
+        "case {case:?}: expected the published prefix to name the registry holding the \
+         repository, got {uri:?}"
     );
-    authority.to_string()
+    prefix.to_string()
 }
 
 /// The image reference one row's container names.
-fn image_of(row: &Row, published_authority: &str) -> String {
+fn image_of(row: &Row, published_prefix: &str) -> String {
     let authority = match row.spelling {
-        Spelling::Published => published_authority.to_string(),
+        Spelling::Published => published_prefix.to_string(),
         Spelling::AwsPublished => format!("{ACCOUNT}.dkr.ecr.{SIGNED_REGION}.amazonaws.com"),
     };
     format!("{authority}/{}:{}", row.repository, row.tag)
@@ -299,12 +307,12 @@ async fn place(
     index: usize,
     row: &Row,
     execution_role_arn: &str,
-    published_authority: &str,
+    published_prefix: &str,
 ) -> String {
     let case = row.case;
     let mut container = json!({
         "name": CONTAINER,
-        "image": image_of(row, published_authority),
+        "image": image_of(row, published_prefix),
         "essential": true,
         "command": row.command,
     });
@@ -452,14 +460,14 @@ fn assert_up(task: &Value, row: &Row, when: &str) {
 async fn a_task_on_a_cached_image_runs_while_its_program_waits() {
     let router = emulator_with_ecr_and_iam();
     create_cluster(&router, CLUSTER, "the cluster every row's task is placed into").await;
-    let published_authority = seed_registry(&router, "the registry's records").await;
+    let published_prefix = seed_registry(&router, "the registry's records").await;
     let role = execution_role(&router, "cachedimagepull", "the execution role").await;
 
     // Every row's task is placed up front, so each row's clock-owed start runs beside the
     // others rather than one row's after another's.
     let mut placed: Vec<String> = Vec::new();
     for (index, row) in ROWS.iter().enumerate() {
-        placed.push(place(&router, index, row, &role, &published_authority).await);
+        placed.push(place(&router, index, row, &role, &published_prefix).await);
     }
 
     // The rows whose program does not end: each task settles at RUNNING, having pulled.

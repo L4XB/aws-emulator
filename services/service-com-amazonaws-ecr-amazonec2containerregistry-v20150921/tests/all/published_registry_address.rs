@@ -59,9 +59,11 @@ use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedServ
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, at, endpoint_host, given_layer, given_layer_in_region, ok,
-    ok_in_region, published_registry_authority, published_repository_uri, registry_get,
-    registry_host_in, ANNOUNCED_REGISTRY_ENDPOINT, REGION, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, endpoint_host, given_layer, given_layer_in_region, ok,
+    ok_in_region, published_registry_authority, published_registry_namespace,
+    published_repository_uri, registry_get, registry_host_in, ANNOUNCED_REGISTRY_ENDPOINT, REGION,
+    REGISTRY_ID,
 };
 
 /// One endpoint a caller reaches this emulator on: where the endpoint travels (the `Host`
@@ -326,27 +328,27 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
                  {created_uri:?}"
             );
 
-            // The two parts a reader splits the value into: the address it dials, and the
-            // repository path it composes a tag, a digest or a registry v2 path on.
-            let (authority, path) = created_uri
-                .split_once('/')
-                .unwrap_or_else(|| panic!("case {case:?}: {created_uri:?} names no path"));
+            // The parts a reader splits the value into: the address it dials, the registry
+            // identity it reads, and the repository path it composes a tag, a digest or a
+            // registry v2 path on.
+            let (authority, namespace, path) = dialled_repository_reference(&case, &created_uri);
             assert_eq!(
                 authority,
                 published_registry_authority(&engine, REGION),
                 "case {case:?}: expected the authority of {created_uri:?} to be the one \
                  publishing the registry holding it, got {authority:?}"
             );
-            assert_published_registry_authority(&case, authority);
+            assert_published_registry_authority(&case, &authority);
             assert_ne!(
                 authority,
                 registry_host_in(REGION),
                 "case {case:?}: {created_uri:?} names the host AWS publishes for this \
                  registry, which nothing here answers on"
             );
+            assert_published_registry_namespace(&case, &namespace);
             assert_eq!(
                 path, name,
-                "case {case:?}: expected the path of {created_uri:?} to be the repository \
+                "case {case:?}: expected the path of {created_uri:?} to end in the repository \
                  name {name:?}, got {path:?}"
             );
 
@@ -675,21 +677,27 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                     "case {case:?}: expected CreateRepository to publish {expected:?}, got \
                      {created_uri:?}"
                 );
-                let (authority, path) = created_uri
-                    .split_once('/')
-                    .unwrap_or_else(|| panic!("case {case:?}: {created_uri:?} names no path"));
+                let (authority, namespace, path) =
+                    dialled_repository_reference(&case, &created_uri);
                 assert_eq!(
                     path, name,
-                    "case {case:?}: expected the path of {created_uri:?} to be the repository \
-                     name {name:?}, got {path:?}"
+                    "case {case:?}: expected the path of {created_uri:?} to end in the \
+                     repository name {name:?}, got {path:?}"
                 );
                 assert_eq!(
                     authority,
                     published_registry_authority(&engine, region),
-                    "case {case:?}: expected the name published for the registry holding the \
+                    "case {case:?}: expected the address published for the registry holding the \
                      repository, got {authority:?}"
                 );
-                assert_published_registry_authority(&case, authority);
+                assert_published_registry_authority(&case, &authority);
+                assert_eq!(
+                    namespace,
+                    published_registry_namespace(region),
+                    "case {case:?}: expected {created_uri:?} to name the registry holding the \
+                     repository, got {namespace:?}"
+                );
+                assert_published_registry_namespace(&case, &namespace);
 
                 // The registry that HOLDS the repository is recoverable from the address
                 // itself, and reported BESIDE it off the stored record too: the owning
@@ -736,7 +744,7 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                         .await;
                 let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
                 let (status, answered) =
-                    registry_get(&router, authority, "/v2/", &token, None).await;
+                    registry_get(&router, &authority, "/v2/", &token, None).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: the registry API must answer at the published address \
@@ -852,9 +860,10 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
                  answers this caller at, got {dialled:?}"
             );
             assert_eq!(
-                path, name,
-                "case {case:?}: expected the repository name as the path of {created_uri:?}, \
-                 got {path:?}"
+                path,
+                format!("{}/{name}", published_registry_namespace(region)),
+                "case {case:?}: expected the registry's own identity and the repository name as \
+                 the path of {created_uri:?}, got {path:?}"
             );
 
             let token = text(&case, &issued, "/authorizationData/0/authorizationToken");

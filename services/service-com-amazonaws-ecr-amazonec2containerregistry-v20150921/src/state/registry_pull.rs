@@ -407,33 +407,43 @@ fn cross_account_refusal(
 /// for every other reference — one in another account's registry, in another registry
 /// altogether, or a bare name a container runtime resolves against a public registry.
 ///
-/// The form is the one the Amazon ECR User Guide gives for a pull:
-/// `<account>.dkr.ecr.<region>.amazonaws.com/<repository>[:<tag>|@<digest>]`, so the
-/// Region and the repository are read out of the reference itself. A reference naming no
-/// tag and no digest asks for [`DEFAULT_IMAGE_TAG`].
+/// Both spellings that name a registry are read ([`parse_registry_reference`]): the form the
+/// Amazon ECR User Guide gives for a pull,
+/// `<account>.dkr.ecr.<region>.amazonaws.com/<repository>[:<tag>|@<digest>]`, and the value
+/// this registry PUBLISHES, which carries the same labels in the first segment of its path over
+/// an address this emulator answers that registry at — so the Region and the repository are
+/// read out of the reference itself either way. A reference naming no tag and no digest asks
+/// for [`DEFAULT_IMAGE_TAG`].
 #[must_use]
 pub fn parse_reference(image: &str) -> Option<RegistryReference> {
     let (addressed_registry, reference) = parse_registry_reference(image)?;
     (addressed_registry == registry_id()).then_some(reference)
 }
 
-/// The registry a pull reference ADDRESSES — the account id its host names — and the
+/// The registry a pull reference ADDRESSES — the account id it names — and the
 /// reference into it, for a path addressing ANY account's Amazon ECR registry; `None` for a
 /// path that addresses no Amazon ECR registry at all (another registry altogether, or a bare
 /// name a container runtime resolves against a public registry).
 ///
-/// The same reading [`parse_reference`] takes, with the account the host names REPORTED
+/// The same reading [`parse_reference`] takes, with the account the reference names REPORTED
 /// rather than held to the account this registry serves: a caller that has to tell a
 /// reference into another account's registry from one that addresses no registry — a compute
 /// service deciding whether the image a request names is one it can pull — reads the registry
-/// out of the path here rather than walking the host itself.
+/// out of the path here rather than walking the labels itself.
 ///
-/// The form is the one the Amazon ECR User Guide gives for a pull:
-/// `<account>.dkr.ecr.<region>.amazonaws.com/<repository>[:<tag>|@<digest>]`, so the account,
-/// the Region and the repository are read out of the reference itself
-/// ([`registry_host_parts`] for the host). A reference carrying the ADDRESS this registry
-/// announced instead (`super::registry_address`) names no Region of its own — one endpoint
-/// serves every Region's registry — so a caller that holds one brings it into this form for
+/// TWO spellings name a registry, and this is the one reading of both. A reference a client
+/// wrote by hand is in the form the Amazon ECR User Guide gives for a pull,
+/// `<account>.dkr.ecr.<region>.amazonaws.com/<repository>[:<tag>|@<digest>]`, where the HOST
+/// carries the labels ([`registry_host_parts`]). A reference composed on what this registry
+/// PUBLISHED carries them in the first segment of the PATH instead
+/// (`super::registry_qualified_path`), because an address of this emulator can carry no
+/// registry's labels — and that spelling is read only for a reference addressed to an ADDRESS
+/// of this emulator (`super::addresses_this_emulator`), since the labels inside the path of a
+/// reference into a registry of somebody else's name what that registry holds rather than what
+/// this one does. Either way the account,
+/// the Region and the repository are read out of the reference itself. A reference carrying an
+/// ADDRESS of this emulator and nothing else names no Region of its own — one endpoint serves
+/// every Region's registry — so a caller that holds one brings it into one of these forms for
 /// the Region it is resolving in before asking (the compute services'
 /// `reference_into_this_registry`). A reference naming no tag and no digest asks for
 /// [`DEFAULT_IMAGE_TAG`].
@@ -441,10 +451,16 @@ pub fn parse_reference(image: &str) -> Option<RegistryReference> {
 pub fn parse_registry_reference(image: &str) -> Option<(String, RegistryReference)> {
     let (host, path) = image.trim().split_once('/')?;
     let lowercased = host.to_ascii_lowercase();
-    let (addressed_registry, region) = registry_host_parts(&lowercased)
-        .map(|parts| (parts.registry_id.to_string(), parts.region.to_string()))?;
-    let reference = reference_into(region, path)?;
-    Some((addressed_registry, reference))
+    if let Some(parts) = registry_host_parts(&lowercased) {
+        let reference = reference_into(parts.region.to_ascii_lowercase(), path)?;
+        return Some((parts.registry_id.to_string(), reference));
+    }
+    if !super::addresses_this_emulator(&lowercased) {
+        return None;
+    }
+    let (namespace, repository) = super::registry_qualified_path(path)?;
+    let reference = reference_into(namespace.region.to_ascii_lowercase(), repository)?;
+    Some((namespace.registry_id.to_string(), reference))
 }
 
 /// The repository and the tag or digest the PATH part of a pull reference names, in the
@@ -1134,6 +1150,39 @@ mod tests {
                     "{}.dkr.ecr.us-east-1.amazonaws.com.cn/app:1",
                     registry_id()
                 ),
+                names: None,
+            },
+            Row {
+                // The value this registry PUBLISHES: an address it answers on, that registry's
+                // own labels as the first path segment, and the repository after them.
+                case: "a reference composed on the value this registry published",
+                image: format!("127.0.0.1:38189/{}.dkr.ecr.us-east-1/app:1", registry_id()),
+                names: Some(tagged("app", "1")),
+            },
+            Row {
+                case: "that value with a namespaced repository and no tag",
+                image: format!(
+                    "[::1]:38190/{}.dkr.ecr.us-east-1/team/app",
+                    registry_id()
+                ),
+                names: Some(tagged("team/app", DEFAULT_IMAGE_TAG)),
+            },
+            Row {
+                case: "a published value naming another account's registry",
+                image: "127.0.0.1:38189/123456789012.dkr.ecr.us-east-1/app:1".to_string(),
+                names: None,
+            },
+            Row {
+                // The labels inside the PATH of a reference into somebody else's registry name
+                // what THAT registry holds: the address ahead of them is not this emulator's,
+                // so no repository of this registry answers for it.
+                case: "registry labels in the path of a third-party registry's reference",
+                image: format!("quay.io/{}.dkr.ecr.us-east-1/app:1", registry_id()),
+                names: None,
+            },
+            Row {
+                case: "registry labels in the path of a public gallery reference",
+                image: format!("public.ecr.aws/{}.dkr.ecr.us-east-1/app:1", registry_id()),
                 names: None,
             },
             Row {

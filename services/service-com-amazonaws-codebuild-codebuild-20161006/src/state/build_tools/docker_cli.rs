@@ -66,6 +66,11 @@ const ECR_HOST_INFIX: &str = ".dkr.ecr.";
 /// See [`ECR_HOST_INFIX`].
 const ECR_HOST_SUFFIX: &str = ".amazonaws.com";
 
+/// How many digits the account id an Amazon ECR registry is named by carries, as
+/// `Repository$registryId`'s own pattern `^[0-9]{12}$` bounds it — the first label of a
+/// registry's name, wherever that name is written ([`path_registry`]).
+const ECR_ACCOUNT_ID_DIGITS: usize = 12;
+
 /// The command that asks the daemon about itself: "docker info: display system-wide
 /// information". It takes no operand, and its one option (`--format`) decides the FORM of what
 /// it writes, which this program performs nothing of.
@@ -489,24 +494,25 @@ fn pushed(tools: &BuildTools, reference: &str) -> ProgramOutcome {
             DOCKER_FAILED,
         );
     }
-    // WHICH registry: the Region the host names when it is one Amazon ECR publishes, and
-    // otherwise the Region the build itself runs in — the endpoint this emulator serves its
-    // registries at names no Region, and one registry of this account serves each.
-    let region = registry_region(&registry).unwrap_or_else(|| tools.region.clone());
-    let repository_arn = BuildTools::repository_arn(&region, &reference.repository);
+    // WHICH registry and WHICH repository of it: the Region the host names when it is one
+    // Amazon ECR publishes, the Region the reference's own PATH names when it was composed on
+    // a published `Repository$repositoryUri`, and otherwise the Region the build itself runs in
+    // ([`addressed_repository`]).
+    let (region, repository) = addressed_repository(tools, &registry, &reference.repository);
+    let repository_arn = BuildTools::repository_arn(&region, &repository);
     // A repository is reached only where a policy in force allows it, and TWO documents can
     // allow one: the role's own identity-based policies and the repository's own
     // resource-based policy, which is what shares a repository with a principal that has no
     // identity-based grant — and what withholds it from one that has, when a statement of it
     // denies. The document is read once, through the service that owns it, and then decides
     // every action the push performs.
-    let shared = tools.repository_policy(&region, &reference.repository);
+    let shared = tools.repository_policy(&region, &repository);
     for action in PUSH_ACTIONS {
         if let Some(denial) = tools.withheld_with_shared(action, &repository_arn, shared.as_ref()) {
             return tools.refused(DOCKER_PROGRAM, &format!("denied: {denial}"), DOCKER_FAILED);
         }
     }
-    match uploaded(tools, &region, &reference, &image) {
+    match uploaded(tools, &region, &repository, &reference, &image) {
         Ok(digest) => {
             let mut written = vec![format!(
                 "The push refers to repository [{registry}/{}]",
@@ -564,15 +570,14 @@ fn pulled(tools: &BuildTools, reference: &str) -> ProgramOutcome {
             DOCKER_FAILED,
         );
     };
-    // WHICH registry: the Region the host names when it is one Amazon ECR publishes, and
-    // otherwise the Region the build itself runs in — the same reading a push takes of the
-    // host it addresses.
-    let region = registry_region(&registry).unwrap_or_else(|| tools.region.clone());
-    let repository_arn = BuildTools::repository_arn(&region, &reference.repository);
+    // WHICH registry and WHICH repository of it, read exactly as a push reads them
+    // ([`addressed_repository`]).
+    let (region, repository) = addressed_repository(tools, &registry, &reference.repository);
+    let repository_arn = BuildTools::repository_arn(&region, &repository);
     // The two documents that can allow a pull of this repository decide it together, exactly
     // as they decide a push: the role's own identity-based policies and the repository's own
     // resource-based policy, read once through the service that owns it.
-    let shared = tools.repository_policy(&region, &reference.repository);
+    let shared = tools.repository_policy(&region, &repository);
     for action in PULL_ACTIONS {
         if let Some(denial) = tools.withheld_with_shared(action, &repository_arn, shared.as_ref()) {
             return tools.refused(DOCKER_PROGRAM, &format!("denied: {denial}"), DOCKER_FAILED);
@@ -631,19 +636,20 @@ fn pulled(tools: &BuildTools, reference: &str) -> ProgramOutcome {
 fn uploaded(
     tools: &BuildTools,
     region: &str,
+    repository: &str,
     reference: &Reference,
     image: &LocalImage,
 ) -> Result<String, String> {
     // Every blob the manifest references has to be in the repository before the manifest is
     // pushed: "after you upload the image layers, the PutImage API is called once".
     for (blob, _digest) in ::std::iter::once(image.config_blob()).chain(image.layer_blobs()) {
-        pushed_blob(tools, region, &reference.repository, blob)?;
+        pushed_blob(tools, region, repository, blob)?;
     }
     tools.made(|| async {
         match tools
             .ecr(region)
             .put_image()
-            .repository_name(&reference.repository)
+            .repository_name(repository)
             .image_manifest(image.manifest())
             .image_manifest_media_type(container_image::MANIFEST_MEDIA_TYPE)
             .image_tag(&reference.tag)
@@ -666,7 +672,7 @@ fn uploaded(
                     .as_service_error()
                     .is_some_and(|service| service.is_image_already_exists_exception()) =>
             {
-                delivered(tools, region, reference, image).await
+                delivered(tools, region, repository, reference, image).await
             }
             Err(error) => Err(service_answered("PutImage", &error)),
         }
@@ -682,6 +688,7 @@ fn uploaded(
 async fn delivered(
     tools: &BuildTools,
     region: &str,
+    repository: &str,
     reference: &Reference,
     image: &LocalImage,
 ) -> Result<String, String> {
@@ -689,7 +696,7 @@ async fn delivered(
     let served = tools
         .ecr(region)
         .batch_get_image()
-        .repository_name(&reference.repository)
+        .repository_name(repository)
         .image_ids(
             ::aws_sdk_ecr::types::ImageIdentifier::builder()
                 .image_tag(&reference.tag)
@@ -810,6 +817,58 @@ fn registry_region(host: &str) -> Option<String> {
     let (_, after) = host.split_once(ECR_HOST_INFIX)?;
     let region = after.strip_suffix(ECR_HOST_SUFFIX)?;
     (!region.is_empty() && !region.contains('.')).then(|| region.to_string())
+}
+
+/// WHICH registry of this emulator a reference addresses and WHICH repository of it: the
+/// Region, and the repository name inside that registry.
+///
+/// Three readings, in the order a registry client's own reference settles them:
+///
+/// * the HOST names the Region when it is one Amazon ECR publishes
+///   ([`registry_region`]), and the whole path is then the repository;
+/// * otherwise the first segment of the PATH may name the registry, which is what a reference
+///   composed on a published `Repository$repositoryUri` carries — no address this emulator
+///   answers on can carry a registry's labels, so they travel there — and the Region it names
+///   is the registry the reference addresses, with the rest of the path the repository
+///   ([`path_registry`]);
+/// * otherwise the reference names no Region of its own — an address serving every registry —
+///   and the Region the build itself runs in is the one its push and its pull address.
+fn addressed_repository(tools: &BuildTools, registry: &str, path: &str) -> (String, String) {
+    if let Some(region) = registry_region(registry) {
+        return (region, path.to_string());
+    }
+    if let Some((region, repository)) = path_registry(path) {
+        return (region, repository.to_string());
+    }
+    (tools.region.clone(), path.to_string())
+}
+
+/// The Region the FIRST PATH SEGMENT of a reference names, and the repository that follows it,
+/// or `None` for a path whose first segment names no registry — which is every path written
+/// under a repository name of its own.
+///
+/// The segment is a registry's own identity: the owning account's 12-digit id, the two fixed
+/// labels ([`ECR_HOST_INFIX`]) and the Region, with the DNS suffix AWS publishes after it where
+/// a client wrote the registry's whole host as the segment and nothing at all where it wrote
+/// what a published `Repository$repositoryUri` carries — nothing is resolved at a path segment,
+/// so no zone is needed to read one.
+fn path_registry(path: &str) -> Option<(String, &str)> {
+    let (segment, repository) = path.split_once('/')?;
+    if repository.is_empty() {
+        return None;
+    }
+    // A host is case-insensitive and so are the labels a registry is named by, wherever they
+    // are written: the segment is lower-cased before the fixed labels are matched, so this
+    // reading cannot answer differently from the one the registry itself states.
+    let lowered = segment.to_ascii_lowercase();
+    let (account, after) = lowered.split_once(ECR_HOST_INFIX)?;
+    if account.len() != ECR_ACCOUNT_ID_DIGITS
+        || !account.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let region = after.strip_suffix(ECR_HOST_SUFFIX).unwrap_or(after);
+    (!region.is_empty() && !region.contains('.')).then(|| (region.to_string(), repository))
 }
 
 /// An image REFERENCE: `[<registry>/]<repository>[:<tag>]`, as a command line writes one.
@@ -940,6 +999,78 @@ mod tests {
             assert!(
                 Reference::parse(written).is_none(),
                 "case {case:?}: expected no reference for {written:?}"
+            );
+        }
+    }
+
+    /// One row of [`the_first_path_segment_may_name_the_registry_a_reference_addresses`]: the
+    /// case, the path a reference carries, and the Region and the repository that path names
+    /// where it names a registry at all.
+    type PathRow = (
+        &'static str,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+
+    /// RULE: which registry of this emulator a reference addresses is read off the labels the
+    /// reference carries — in its HOST, the spelling AWS publishes, or in the FIRST SEGMENT OF
+    /// ITS PATH, the spelling a published `Repository$repositoryUri` carries over an address
+    /// this emulator answers on — and what follows those labels is the repository.
+    ///
+    /// The rows differ along what the rule generalises over: whether the labels carry the DNS
+    /// suffix AWS publishes, how deep the repository path under them is, the case the labels
+    /// are written in, and the paths that name no registry at all (a repository's own name
+    /// components, an account label that is no account id, the labels missing).
+    #[test]
+    fn the_first_path_segment_may_name_the_registry_a_reference_addresses() {
+        // (case, path, the Region and the repository it names)
+        let rows: Vec<PathRow> = vec![
+            (
+                "the identity a published repository URI carries",
+                "000000000000.dkr.ecr.us-west-2/app",
+                Some(("us-west-2", "app")),
+            ),
+            (
+                "that identity over a namespaced repository",
+                "000000000000.dkr.ecr.eu-west-1/team/app",
+                Some(("eu-west-1", "team/app")),
+            ),
+            (
+                "the registry host AWS publishes, written as a segment",
+                "000000000000.dkr.ecr.ap-south-1.amazonaws.com/app",
+                Some(("ap-south-1", "app")),
+            ),
+            (
+                "the labels in another case",
+                "000000000000.DKR.ECR.US-EAST-2/app",
+                Some(("us-east-2", "app")),
+            ),
+            ("a repository of its own", "team/app", None),
+            ("one name", "app", None),
+            (
+                "an account label that is no account id",
+                "00000000000.dkr.ecr.us-west-2/app",
+                None,
+            ),
+            (
+                "the labels with no repository after them",
+                "000000000000.dkr.ecr.us-west-2/",
+                None,
+            ),
+            (
+                "a Region label carrying a dot",
+                "000000000000.dkr.ecr.us.west.2/app",
+                None,
+            ),
+        ];
+        for (case, path, expected) in rows {
+            let named = path_registry(path);
+            let named = named
+                .as_ref()
+                .map(|(region, repository)| (region.as_str(), *repository));
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected {expected:?} out of {path:?}, got {named:?}"
             );
         }
     }

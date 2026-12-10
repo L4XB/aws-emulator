@@ -40,7 +40,7 @@ use crate::query_wire::{form_encode, opt_element, outputs_of, physical_ids_of};
 
 // The reading of an announced repository URI is the sibling suite's, imported rather than
 // re-derived, so the two cannot drift on what makes an address one this emulator answers at.
-use crate::cloudformation_registry_backed_task_definition::announced_repository_path;
+use crate::cloudformation_registry_backed_task_definition::announced_repository_name;
 
 /// The `X-Amz-Target` prefix Amazon ECR's model fixes, and the signing name that routes a
 /// request to it (`sigv4Name: ecr`, service shape `AmazonEC2ContainerRegistry_V20150921`,
@@ -465,7 +465,7 @@ async fn a_stack_publishes_the_repository_values_amazon_ecr_itself_reports() {
         // the repository's own name as its path.
         let held_uri = held["repositoryUri"].as_str().unwrap_or_default().to_string();
         assert_eq!(
-            announced_repository_path(&held_uri),
+            announced_repository_name(&held_uri),
             Some(repository.as_str()),
             "case {:?}: expected Amazon ECR to report an address it answers registry requests \
              at followed by {repository:?}, got {held_uri:?}",

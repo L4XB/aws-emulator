@@ -48,8 +48,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_with_engine, ok_in_region,
-    published_repository_uri, registry_host_in, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_with_engine, ok_in_region, published_repository_uri,
+    registry_host_in, REGISTRY_ID,
 };
 
 /// The upstream the rules below cache from, and the `UpstreamRegistry` that URL belongs to:
@@ -278,18 +279,17 @@ fn assert_published_uri(
         row.region
     );
 
-    // The two halves a container client splits the value into.
-    let (authority, path) = uri
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+    // The halves a container client splits the value into.
+    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, repository,
-        "case {case:?}: expected the path of {uri:?} to be the repository name \
+        "case {case:?}: expected the path of {uri:?} to end in the repository name \
          {repository:?}, got {path:?}"
     );
+    assert_published_registry_namespace(case, &namespace);
     // An address this emulator answers on rather than the host AWS serves this registry at,
     // which resolves nowhere near this process.
-    assert_published_registry_authority(case, authority);
+    assert_published_registry_authority(case, &authority);
     assert_ne!(
         authority,
         registry_host_in(row.region),
@@ -298,7 +298,7 @@ fn assert_published_uri(
         row.region
     );
 
-    authority.to_string()
+    authority
 }
 
 /// `DescribeRepositories` for the row's repository, read in the Region holding it.

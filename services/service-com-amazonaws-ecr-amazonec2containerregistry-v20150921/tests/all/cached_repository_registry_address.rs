@@ -38,8 +38,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_with_engine, ok_in_region,
-    published_registry_authority, registry_get, registry_host_in, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_with_engine, ok_in_region,
+    published_registry_authority, published_registry_namespace, registry_get, registry_host_in,
+    REGISTRY_ID,
 };
 
 /// The upstream these rules cache from, and the `UpstreamRegistry` that URL belongs to:
@@ -186,25 +188,25 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
         .await;
         let uri = reported_uri(case, &described);
         let expected = format!(
-            "{}/{repository}",
-            published_registry_authority(&engine, mirror.region)
+            "{}/{}/{repository}",
+            published_registry_authority(&engine, mirror.region),
+            published_registry_namespace(mirror.region)
         );
         assert_eq!(
             uri, expected,
             "case {case:?}: expected the mirror to be published at {expected:?}, got {uri:?}"
         );
 
-        // The two parts a container client splits the value into: the authority it dials,
-        // and the path after the first `/`, which is exactly the repository's own name — the
-        // rule's prefix and the cached path, however many segments each carries.
-        let (authority, path) = uri
-            .split_once('/')
-            .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+        // The parts a container client splits the value into: the authority it dials, the
+        // registry it reads, and the rest of the path, which is exactly the repository's own
+        // name — the rule's prefix and the cached path, however many segments each carries.
+        let (authority, namespace, path) = dialled_repository_reference(case, &uri);
         assert_eq!(
             path, repository,
-            "case {case:?}: expected the path of {uri:?} to be the repository name \
+            "case {case:?}: expected the path of {uri:?} to end in the repository name \
              {repository:?}, got {path:?}"
         );
+        assert_published_registry_namespace(case, &namespace);
 
         // The registry that HOLDS the mirror is what the response reports BESIDE the address
         // as well, off the stored record.
@@ -233,7 +235,7 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
         // The authority is an address this emulator answers on, which is what makes the
         // address one a client on this machine can dial: never the host AWS serves this
         // registry at, and never any other name in a zone AWS publishes its own endpoints in.
-        assert_published_registry_authority(case, authority);
+        assert_published_registry_authority(case, &authority);
         assert_ne!(
             authority,
             registry_host_in(mirror.region),
@@ -248,8 +250,8 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
         let token = token_for(&router, case, mirror.region).await;
         let (status, served) = registry_get(
             &router,
-            authority,
-            &format!("/v2/{path}/manifests/{}", mirror.tag),
+            &authority,
+            &format!("/v2/{namespace}/{path}/manifests/{}", mirror.tag),
             &token,
             None,
         )
@@ -362,8 +364,9 @@ async fn a_cached_repositorys_published_uri_does_not_move_with_the_endpoint_that
                 describe_at(&router, &case, endpoint.host, mirror.region, &repository).await;
             let uri = reported_uri(&case, &described);
             let expected = format!(
-                "{}/{repository}",
-                published_registry_authority(&engine, mirror.region)
+                "{}/{}/{repository}",
+                published_registry_authority(&engine, mirror.region),
+                published_registry_namespace(mirror.region)
             );
             assert_eq!(
                 uri, expected,

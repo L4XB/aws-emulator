@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::cloudformation_registry_backed_task_definition::{
-    announced_repository_path, aws_registry_uri, build_router, created_repository_name, deploy,
+    announced_repository_name, aws_registry_uri, build_router, created_repository_name, deploy,
     ecr, ecs,
 };
 use super::query_wire::outputs_of;
@@ -46,7 +46,7 @@ use super::query_wire::outputs_of;
 /// the registered revision as naming a registry at all.
 ///
 /// Every value of the registered revision that names a registry must name the address Amazon
-/// ECR ASSIGNED the repository ([`announced_repository_path`]): one naming any other registry
+/// ECR ASSIGNED the repository ([`announced_repository_name`]): one naming any other registry
 /// host is a stand-in the deployment never re-pointed, and no image pinned to it is one this
 /// registry holds — nothing here answers for that host at all.
 const REGISTRY_LABELS_MARK: &str = ".dkr.ecr.";
@@ -342,7 +342,7 @@ async fn every_property_that_consumes_the_repository_holds_the_address_ecr_assig
             .unwrap_or_default()
             .to_string();
         assert_eq!(
-            announced_repository_path(&assigned),
+            announced_repository_name(&assigned),
             Some(repository.as_str()),
             "case {:?}: expected Amazon ECR to publish the repository at an address it answers \
              registry requests at, got {reported}",

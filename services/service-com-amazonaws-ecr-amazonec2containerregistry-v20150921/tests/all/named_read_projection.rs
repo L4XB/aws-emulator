@@ -42,8 +42,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, call, call_in_region, emulator, emulator_with_engine, ok,
-    ok_in_region, published_registry_authority, REGION,
+    assert_published_registry_authority, assert_published_registry_namespace, call,
+    call_in_region, dialled_repository_reference, emulator, emulator_with_engine, ok,
+    ok_in_region, published_registry_authority, published_registry_namespace, REGION,
 };
 
 /// The repositories every projection case reads, in the order the store holds them in —
@@ -135,22 +136,27 @@ fn assert_published_uri(
         "case {case:?}: expected {arn:?} to name the Region holding the repository"
     );
 
-    let (authority, path) = uri
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to be the repository's own name"
+        "case {case:?}: expected the path of {uri:?} to end in the repository's own name"
     );
     // The authority is the ADDRESS of the registry that holds the repository: this account's
-    // registry in the Region this very response's ARN names, which is what a client dials.
+    // registry in the Region this very response's ARN names, which is what a client dials, and
+    // the segment after it carries that registry's own labels.
     assert_eq!(
         authority,
         published_registry_authority(engine, arn_region),
         "case {case:?}: expected the authority of {uri:?} to be the address published for the \
          registry holding it, got {authority:?}"
     );
-    assert_published_registry_authority(case, authority);
+    assert_published_registry_authority(case, &authority);
+    assert_eq!(
+        namespace,
+        published_registry_namespace(arn_region),
+        "case {case:?}: expected {uri:?} to name the registry holding it, got {namespace:?}"
+    );
+    assert_published_registry_namespace(case, &namespace);
 }
 
 #[tokio::test]

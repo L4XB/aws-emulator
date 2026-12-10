@@ -3,11 +3,11 @@
 //! The addresses a repository and a `docker login` are published at where BOTH endpoints move:
 //! the one a caller REACHED this emulator on and the one this emulator is SERVED at.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
-//! the registry holding the repository at — that registry's own NAME over the socket answering
-//! for it —
+//! The rule under test: **`Repository$repositoryUri` is the ADDRESS this emulator publishes
+//! the registry holding the repository at — the socket answering for it —
 //! followed
-//! by `/` and the repository's own name, whichever endpoint the caller reached; the URL a
+//! by `/`, that registry's own documented labels and the repository's own name, whichever
+//! endpoint the caller reached; the URL a
 //! `docker login` is pointed at is the
 //! endpoint this emulator answers THAT caller's registry requests at (the endpoint the caller
 //! reached, whenever a `/v2` request addressed there reaches this registry, and otherwise the
@@ -36,7 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at_with_engine,
-    published_registry_authority, registry_get, REGISTRY_ID,
+    published_repository_prefix, published_registry_authority, registry_get, REGISTRY_ID,
 };
 
 /// One pairing of the two endpoints: where this emulator is SERVED, the `Host` a caller
@@ -194,7 +194,7 @@ async fn the_repository_uri_is_the_address_serving_its_registry() {
                 .await;
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
                 let authority = published_registry_authority(&engine, region);
-                let expected = format!("{authority}/{name}");
+                let expected = format!("{}/{name}", published_repository_prefix(&engine, region));
                 assert_eq!(
                     created_uri, expected,
                     "case {case:?}: expected CreateRepository to publish {expected:?}, got \

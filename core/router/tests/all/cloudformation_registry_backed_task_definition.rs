@@ -332,6 +332,23 @@ pub(crate) fn announced_repository_path(uri: &str) -> Option<&str> {
     (!authority.is_empty() && !path.is_empty() && !names_aws).then_some(path)
 }
 
+/// The repository's OWN NAME inside the URI Amazon ECR announced for it
+/// ([`announced_repository_path`]), and `None` for a value of any other form.
+///
+/// The path of a published URI carries the registry's own documented labels ahead of the
+/// repository's name — the owning account's registry id, the fixed `dkr` and `ecr` labels and
+/// the Region — because the authority is an ADDRESS this emulator answers on and no such
+/// address can carry them. A consumer therefore reads which registry holds the repository off
+/// the first segment and the repository's own name off the rest.
+///
+/// `pub(crate)` for the same reason [`announced_repository_path`] is: the sibling suites read
+/// the same rule, so it is stated once.
+pub(crate) fn announced_repository_name(uri: &str) -> Option<&str> {
+    let path = announced_repository_path(uri)?;
+    let (named, name) = path.split_once('/')?;
+    (named.contains(".dkr.ecr.") && !name.is_empty()).then_some(name)
+}
+
 /// The registry host AWS publishes for this account and Region, followed by `repository`:
 /// the STAND-IN CloudFormation can compose for the repository's `RepositoryUri` attribute
 /// before the owning service's create has answered, which a template may equally spell out
@@ -611,12 +628,12 @@ async fn a_stacks_registry_and_its_task_definition_exist_in_the_services_that_ow
         }
 
         // The URI Amazon ECR publishes for the repository: the address it answers registry
-        // requests at, followed by the repository's own name, so a client composes a tag or a
-        // digest on what it was handed. The stack publishes one for the
-        // repository it created too, and the two must agree.
+        // requests at, the registry's own labels and then the repository's own name, so a
+        // client composes a tag or a digest on what it was handed. The stack publishes one for
+        // the repository it created too, and the two must agree.
         let published_uri = held["repositoryUri"].as_str().unwrap_or_default().to_string();
         assert_eq!(
-            announced_repository_path(&published_uri),
+            announced_repository_name(&published_uri),
             Some(repository.as_str()),
             "case {:?}: expected Amazon ECR to publish {repository:?} at an address it answers \
              registry requests at, got {published_uri:?}",

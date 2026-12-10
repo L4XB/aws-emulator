@@ -5,10 +5,12 @@
 //!
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations") is read by splitting it on the first `/`: ahead
-//! of that `/` is the AUTHORITY a client resolves and DIALS — the registry's own name, the owning
-//! account's registry id followed by the fixed `dkr` and `ecr` labels and the Region, over the
-//! zone and the port of an address this emulator answers that registry at — and behind it is
-//! exactly the repository's own `repositoryName`. WHICH registry holds the repository is reported
+//! of that `/` is the AUTHORITY a client resolves and DIALS — an address this emulator answers
+//! that registry at, the host the core bound the socket serving it on and that socket's port —
+//! and behind it the registry's OWN NAME, the owning account's registry id followed by the fixed
+//! `dkr` and `ecr` labels and the Region, which no address this emulator answers on can carry,
+//! and then exactly the repository's own `repositoryName`. WHICH registry holds the repository is
+//! reported
 //! BESIDE the value as well, by `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
 //! the Region `Repository$repositoryArn` names, both properties of the repository's own record —
 //! so the ENDPOINT the read arrived on moves none of it, and the authority handed back is that
@@ -447,15 +449,17 @@ struct Resolved {
 }
 
 /// Read `uri` the way a consumer of `Repository$repositoryUri` does — split it on the first `/`,
-/// take the authority ahead of that `/` as the registry to resolve and dial and the path behind it
-/// as the repository — beside the identity `account` and `region` the same response reported, and
+/// take the authority ahead of that `/` as the registry to resolve and dial, the first segment
+/// behind it as the registry it NAMES and the rest as the repository — beside the identity
+/// `account` and `region` the same response reported, and
 /// answer what that recovers, panicking with the case when the value is no such authority.
 ///
-/// Every structural requirement of the value is asserted here: a repository name behind the first
-/// `/`; an authority naming its registry by the documented labels — the 12-digit registry id, then
-/// the two fixed labels, then the Region — over a zone that leads back to the interface this
-/// emulator binds its listeners on; the port that address answers on; and never a name in a zone
-/// AWS publishes its own endpoints in.
+/// Every structural requirement of the value is asserted here: an authority that is an ADDRESS
+/// of the interface this emulator binds its listeners on, with the port that address answers on,
+/// and never a name in a zone AWS publishes its own endpoints in; then the registry's own
+/// documented labels — the 12-digit registry id, the two fixed labels and the Region — which no
+/// address this emulator answers on can carry and which therefore travel in the path; then the
+/// repository's own name.
 fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
     let (authority, path) = uri
         .split_once('/')
@@ -469,7 +473,7 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| lowered.ends_with(suffix)),
-        "case {case:?}: expected a name in a zone this emulator answers in, got {authority:?}, \
+        "case {case:?}: expected an address this emulator answers on, got {authority:?}, \
          which is in a zone AWS publishes its own endpoints in"
     );
     let (host, port) = match authority.rsplit_once(':') {
@@ -477,41 +481,47 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         None => (authority, None),
     };
     let named = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = named == LOOPBACK_ZONE
+        || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+        || named
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
     assert!(
-        named.ends_with(&format!(".{LOOPBACK_ZONE}")) && port.is_some_and(|port| port > 0),
-        "case {case:?}: expected the registry's own name in the zone that resolves to the \
-         interface this emulator binds its listeners on, with the port it answers on, got \
-         {authority:?} in {uri:?}"
+        loopback && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+         on, with the port it answers on, got {authority:?} in {uri:?}"
     );
-    // The labels a consumer reads the registry off: the registry id, the two fixed labels and the
-    // Region, ahead of the zone.
-    let labels: Vec<&str> = named.split('.').collect();
-    let [registry_label, dkr, ecr, region_label, zone @ ..] = labels.as_slice() else {
+    // The labels a consumer reads the registry off, which travel in the path: the registry id,
+    // the two fixed labels and the Region.
+    let (registry_named, repository) = registry_qualified(path).unwrap_or_else(|| {
         panic!(
-            "case {case:?}: expected the registry id, {:?}, {:?}, the Region and a zone in \
-             {authority:?}",
+            "case {case:?}: expected the registry's own labels and then the repository name \
+             behind the authority of {uri:?}, got {path:?}"
+        )
+    });
+    let labels: Vec<&str> = registry_named.split('.').collect();
+    let [registry_label, dkr, ecr, region_label] = labels.as_slice() else {
+        panic!(
+            "case {case:?}: expected the registry id, {:?}, {:?} and the Region in \
+             {registry_named:?}",
             REGISTRY_HOST_LABELS[0], REGISTRY_HOST_LABELS[1]
         )
     };
     assert_eq!(
         [*dkr, *ecr],
         REGISTRY_HOST_LABELS,
-        "case {case:?}: expected the fixed registry labels in {authority:?}, got {:?}",
+        "case {case:?}: expected the fixed registry labels in {registry_named:?}, got {:?}",
         [*dkr, *ecr]
-    );
-    assert!(
-        !zone.is_empty(),
-        "case {case:?}: expected a zone behind the Region of {authority:?}"
     );
     assert_eq!(
         *registry_label, account,
         "case {case:?}: expected the registry id reported beside {uri:?} ({account:?}) as the \
-         first label of {authority:?}, got {registry_label:?}"
+         first label of {registry_named:?}, got {registry_label:?}"
     );
     assert_eq!(
         *region_label, region,
         "case {case:?}: expected the Region holding the repository ({region:?}) in \
-         {authority:?}, got {region_label:?}"
+         {registry_named:?}, got {region_label:?}"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),
@@ -525,17 +535,37 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
     Resolved {
         account: account.to_string(),
         region: region.to_string(),
-        repository: path.to_string(),
+        repository: repository.to_string(),
         authority: authority.to_string(),
     }
 }
 
-/// The repository name a container reference addresses: the path behind the first `/` with any
-/// tag or digest removed, the way a reader of `ContainerDefinition$image` takes it.
+/// The registry a published repository PATH names and the repository inside it, or `None` for a
+/// path naming no registry at all.
+///
+/// A published `Repository$repositoryUri` carries the registry's own documented labels as the
+/// FIRST path segment, because no address this emulator answers on can carry them, so a
+/// consumer reads which registry holds the repository there and takes the rest as the
+/// repository's own name — which may itself carry `/` as a namespace path.
+fn registry_qualified(path: &str) -> Option<(&str, &str)> {
+    let (segment, repository) = path.split_once('/')?;
+    let labels: Vec<&str> = segment.split('.').collect();
+    let names_a_registry = labels.len() >= 4
+        && labels[0].len() == ACCOUNT_ID_DIGITS
+        && labels[0].chars().all(|digit| digit.is_ascii_digit())
+        && [labels[1], labels[2]] == REGISTRY_HOST_LABELS;
+    (names_a_registry && !repository.is_empty()).then_some((segment, repository))
+}
+
+/// The repository name a container reference addresses: the path behind the first `/` — with the
+/// registry's own labels taken off it where the reference carries them
+/// ([`registry_qualified`]) — and any tag or digest removed, the way a reader of
+/// `ContainerDefinition$image` takes it.
 fn referenced_repository(case: &str, reference: &str) -> String {
     let (_authority, path) = reference.split_once('/').unwrap_or_else(|| {
         panic!("case {case:?}: expected a registry host in the reference {reference:?}")
     });
+    let path = registry_qualified(path).map_or(path, |(_named, repository)| repository);
     // A digest is appended with `@`, a tag with `:` after the last path segment; a repository
     // name carries neither character.
     let without_digest = path.split('@').next().unwrap_or(path);

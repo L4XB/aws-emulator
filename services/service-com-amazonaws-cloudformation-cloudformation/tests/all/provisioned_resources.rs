@@ -1078,7 +1078,9 @@ fn repository_arn(name: &str) -> String {
 /// DIALS: its authority half is an
 /// address this emulator answers registry requests on, and never a
 /// name under a zone AWS publishes its own endpoints in ([`AWS_ENDPOINT_DNS_SUFFIXES`]),
-/// which resolves nowhere near this process. A repository this stack PROVISIONS reports
+/// which resolves nowhere near this process. What follows the authority is the registry's own
+/// identity and then the repository's own name, since no address this emulator answers on can
+/// carry a registry's labels. A repository this stack PROVISIONS reports
 /// whatever that registry answered (`Fn::GetAtt <repository>.RepositoryUri` is read off the
 /// create), so these rows assert the FORM rather than one authority.
 fn announced_repository_path(value: &str) -> Option<&str> {
@@ -1091,9 +1093,13 @@ fn announced_repository_path(value: &str) -> Option<&str> {
 }
 
 /// Whether `value` is the URI Amazon ECR announced for the repository `name`
-/// ([`announced_repository_path`]).
+/// ([`announced_repository_path`]): the repository's own name ENDS the path, after the
+/// identity of the registry holding it.
 fn is_repository_uri(value: &str, name: &str) -> bool {
-    announced_repository_path(value) == Some(name)
+    announced_repository_path(value).is_some_and(|path| {
+        path.strip_suffix(name)
+            .is_some_and(|ahead| ahead.ends_with('/') && ahead.contains(".dkr.ecr."))
+    })
 }
 
 /// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
@@ -1397,7 +1403,9 @@ fn cases() -> Vec<Case> {
                     "<the registry labels this emulator publishes it under>/warehouse-registry-<id>",
                     |value| {
                         announced_repository_path(value)
-                            .and_then(|path| path.strip_prefix("warehouse-registry-"))
+                            .and_then(|path| path.rsplit_once('/'))
+                            .filter(|(ahead, _name)| ahead.contains(".dkr.ecr."))
+                            .and_then(|(_ahead, name)| name.strip_prefix("warehouse-registry-"))
                             .is_some_and(|id| {
                                 !id.is_empty() && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
                             })

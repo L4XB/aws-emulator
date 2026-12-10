@@ -6,8 +6,9 @@
 //!
 //! The rule under test: **the URI Amazon ECR reports for a repository is the AUTHORITY this
 //! emulator serves the registry holding it at — the `host:port` of that registry's own socket,
-//! never the address the emulator's own API is reached at — followed by `/` and
-//! the repository's own name as the path; and every value another service derives from the URI
+//! never the address the emulator's own API is reached at — followed by `/`, that registry's own
+//! documented labels and then
+//! the repository's own name; and every value another service derives from the URI
 //! carries the same authority.** `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations", so a container
 //! client splits it on the first `/` and DIALS what is ahead of it: the value is usable only if
@@ -16,8 +17,10 @@
 //! (`<account>.dkr.ecr.<region>.amazonaws.com` resolves
 //! at genuine AWS infrastructure, so a client handed one leaves the emulated environment
 //! carrying the credential its `docker login` was issued), nor as that layout over another
-//! zone, which no client of this emulator resolves.
-//! WHICH registry holds the repository is said by the ADDRESS, one socket per registry, and
+//! zone, which no client of this emulator resolves — which is why those labels travel in the
+//! PATH instead, where nothing is resolved.
+//! WHICH registry holds the repository is said by the ADDRESS, one socket per registry, by the
+//! labels after it, and
 //! reported BESIDE it by `registryId` and the ARN, read off the
 //! stored record. That is the rule the owning crate states and its own suites pin
 //! (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`:
@@ -390,7 +393,8 @@ fn authority_and_path<'uri>(case: &str, uri: &'uri str) -> (&'uri str, &'uri str
 
 /// Assert that `uri` is the URI an Amazon ECR registry publishes for `repository`, as the rule
 /// this suite states reads it: an address serving the registry holding it — a host leading back
-/// to this emulator, on a port of its own — and the repository's own name as the path.
+/// to this emulator, on a port of its own — then that registry's own documented labels, and the
+/// repository's own name at the end of the path.
 fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
     let (authority, path) = authority_and_path(case, uri);
     // An authority a client on this machine resolves and opens a connection to, as it stands:
@@ -428,9 +432,24 @@ fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
         "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
          resolves at genuine AWS infrastructure"
     );
+    // The registry holding the repository is NAMED in the first segment of the path, because no
+    // address this emulator answers on can carry a registry's documented labels; the
+    // repository's own name ends the path.
+    let (named, name) = path.split_once('/').unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the registry's own labels and then the repository name in \
+             the path of {uri:?}, got {path:?}"
+        )
+    });
+    assert!(
+        named.contains(".dkr.ecr."),
+        "case {case:?}: expected the registry holding {repository:?} to be named in the path of \
+         {uri:?}, got {named:?}"
+    );
     assert_eq!(
-        path, repository,
-        "case {case:?}: expected the repository's own name as the path of {uri:?}, got {path:?}"
+        name, repository,
+        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, \
+         got {name:?}"
     );
 }
 

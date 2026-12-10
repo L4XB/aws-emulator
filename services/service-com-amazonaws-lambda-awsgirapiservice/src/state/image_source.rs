@@ -311,8 +311,8 @@ impl<'a> EcrImageRef<'a> {
         let (authority, path) = image_uri.split_once('/')?;
         // The AWS-hosted spelling first, so a registry host this emulator is also reached
         // at keeps naming the account and the Region it spells out.
-        let registry = match aws_registry(authority) {
-            Some(registry) => Some(registry),
+        let (registry, path) = match aws_registry(authority) {
+            Some(registry) => (Some(registry), path),
             // A host is case-insensitive, so the address a client was handed is matched
             // however it was written back.
             None
@@ -320,7 +320,22 @@ impl<'a> EcrImageRef<'a> {
                     .iter()
                     .any(|known| known.eq_ignore_ascii_case(authority)) =>
             {
-                None
+                // A reference composed on `Repository$repositoryUri` carries the registry's
+                // own labels in the FIRST PATH SEGMENT, because no address this emulator
+                // answers on can carry them: Amazon ECR's own reading of that segment says
+                // which registry such a reference addresses, and the repository follows it.
+                match ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_qualified_path(path) {
+                    Some((named, repository)) => (
+                        Some(AwsRegistry {
+                            registry_id: named.registry_id,
+                            region: named.region,
+                        }),
+                        repository,
+                    ),
+                    // An address carrying no such labels names no Region of its own, and the
+                    // reference is resolved in the function's.
+                    None => (None, path),
+                }
             }
             None => return None,
         };

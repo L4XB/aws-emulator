@@ -36,7 +36,8 @@ use serde_json::{json, Value};
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_with_engine, given_layer_in_region,
-    ok_in_region, published_registry_authority, registry_connect_and_get,
+    ok_in_region, published_registry_authority, published_registry_namespace,
+    registry_connect_and_get,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -177,9 +178,10 @@ async fn a_client_dials_the_published_repository_address_and_is_served_the_regis
                 .split_once('/')
                 .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
             assert_eq!(
-                path, name,
-                "case {case:?}: expected the path of {uri:?} to be the repository's own name, \
-                 got {path:?}"
+                path,
+                format!("{}/{name}", published_registry_namespace(region)),
+                "case {case:?}: expected the path of {uri:?} to name the registry holding it and \
+                 then the repository's own name, got {path:?}"
             );
             // The published authority is this registry's own, as the engine recorded it.
             assert_eq!(

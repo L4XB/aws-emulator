@@ -55,8 +55,10 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_with_engine, given_layer_in_region,
-    ok_in_region, published_registry_authority, registry_connect_and_get, registry_get,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_with_engine, given_layer_in_region, ok_in_region,
+    published_registry_authority, published_registry_namespace, registry_connect_and_get,
+    registry_get,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -146,14 +148,20 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 /// documented registry layout (`crate::wire::assert_published_registry_authority`).
 fn assert_published_address(case: &str, row: &Row, reported: &Value, pointer: &str) -> String {
     let uri = text(case, reported, &format!("{pointer}/repositoryUri"));
-    let (authority, path) = uri
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {case:?}: expected <authority>/<name>, got {uri:?}"));
+    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, row.repository,
-        "case {case:?}: expected the repository's own name as the path of {uri:?}, got {path:?}"
+        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, got \
+         {path:?}"
     );
-    assert_published_registry_authority(case, authority);
+    assert_published_registry_authority(case, &authority);
+    assert_published_registry_namespace(case, &namespace);
+    assert_eq!(
+        namespace,
+        published_registry_namespace(row.region),
+        "case {case:?}: expected {uri:?} to name the registry holding the repository, got \
+         {namespace:?}"
+    );
 
     // WHICH registry holds the repository, off the response that carried the address: the
     // owning account, and the Region the record is held in.
@@ -173,7 +181,7 @@ fn assert_published_address(case: &str, row: &Row, reported: &Value, pointer: &s
          repository ({:?}), got {arn:?}",
         row.region
     );
-    authority.to_string()
+    authority
 }
 
 /// Push one image into `row`'s repository through the documented sequence, and answer the

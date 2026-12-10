@@ -1,13 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The AUTHORITY a repository is published at, read label by label: it NAMES the registry
+//! The value a repository is published at, read label by label: it NAMES the registry
 //! holding the repository, and it is an address this emulator ANSWERS that registry at.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` is the repository's own
-//! registry's DNS name — the owning account's 12-digit registry id, then the fixed labels `dkr`
-//! and `ecr`, then that registry's Region, then at least one zone label — written over the zone
-//! and the port of an address this emulator answers that registry at, with the repository's own
-//! name as the whole path after the first `/`.**
+//! The rule under test: **`Repository$repositoryUri` carries the repository's own
+//! registry's documented labels — the owning account's 12-digit registry id, then the fixed
+//! labels `dkr` and `ecr`, then that registry's Region — as the FIRST PATH SEGMENT, after an
+//! address this emulator answers that registry at, with the repository's own
+//! name as the rest of the path.**
+//!
+//! ```text
+//! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
+//! ```
+//!
+//! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
+//! image `push` and `pull` operations", and the registry URL format AWS documents beside it
+//! (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
+//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is what fixes the label ordering. A
+//! consumer READS those labels — everything that derives a task-definition image, a
+//! Lambda `ImageUri`, a buildspec push target or a cross-account check from the value recovers
+//! the owning account and the Region from them — and DIALS the authority ahead of them, which is
+//! why the labels travel in the path while the authority is an address this emulator answers on:
+//! no host it answers on can carry them, and a name composed out of them resolves nowhere near
+//! this process, least of all in the zone AWS serves its own registries in.
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -43,8 +58,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::wire::{
-    at, emulator_with_engine, given_layer_in_region, ok_in_region, published_registry_authority,
-    registry_connect_and_get, registry_region_served_at, REGISTRY_HOST_LABELS, REGISTRY_ID,
+    assert_published_registry_authority, at, dialled_repository_reference, emulator_with_engine,
+    given_layer_in_region, ok_in_region, published_registry_authority, registry_connect_and_get,
+    registry_region_served_at, REGISTRY_HOST_LABELS, REGISTRY_ID,
 };
 
 /// The DNS suffixes AWS publishes its OWN endpoints under, spelled out here rather than imported
@@ -106,11 +122,12 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Walk the authority of `uri` — a `Repository$repositoryUri` — label by label against the rule,
-/// assert the path is exactly `repository`, and answer the authority a client would dial.
+/// Walk the registry identity `uri` carries — a `Repository$repositoryUri` — label by label
+/// against the rule, assert the path ends in exactly `repository`, and answer the authority a
+/// client would dial.
 ///
 /// `registry_id` is the account reported BESIDE the value on the same response
-/// (`Repository$registryId`), so the first label and that member cannot disagree.
+/// (`Repository$registryId`), so the identity's first label and that member cannot disagree.
 fn assert_names_its_registry(
     case: &str,
     uri: &str,
@@ -122,65 +139,59 @@ fn assert_names_its_registry(
         !uri.contains("://"),
         "case {case:?}: a container reference carries no scheme, got {uri:?}"
     );
-    let (authority, path) = uri.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}")
-    });
+    let (authority, namespace, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         path, repository,
-        "case {case:?}: expected the repository's own whole name as the path of {uri:?}, got \
-         {path:?}"
+        "case {case:?}: expected the repository's own whole name at the end of the path of \
+         {uri:?}, got {path:?}"
     );
-    let host = ::service_common::data_plane_addressing::host_only(authority);
-    let labels: Vec<&str> = host.split('.').collect();
-    let [first, dkr, ecr, region_label, zone @ ..] = labels.as_slice() else {
+    // The authority is DIALLED, so it is an address this emulator answers on rather than a name.
+    assert_published_registry_authority(case, &authority);
+    let labels: Vec<&str> = namespace.split('.').collect();
+    let [first, dkr, ecr, region_label] = labels.as_slice() else {
         panic!(
-            "case {case:?}: expected the registry id, {:?}, {:?}, the Region and a zone in the \
-             authority of {uri:?}, got the host {host:?}",
+            "case {case:?}: expected the registry id, {:?}, {:?} and the Region in the registry \
+             identity of {uri:?}, got {namespace:?}",
             REGISTRY_HOST_LABELS[0], REGISTRY_HOST_LABELS[1]
         )
     };
     assert_eq!(
         *first, registry_id,
         "case {case:?}: expected the registry id reported beside it ({registry_id:?}) as the \
-         first label of {host:?}, got {first:?}"
+         first label of {namespace:?}, got {first:?}"
     );
     assert_eq!(
         first.len(),
         12,
-        "case {case:?}: expected a 12-digit registry id as the first label of {host:?}, got \
+        "case {case:?}: expected a 12-digit registry id as the first label of {namespace:?}, got \
          {first:?}"
     );
     assert!(
         first.chars().all(|digit| digit.is_ascii_digit()),
-        "case {case:?}: expected a 12-digit registry id as the first label of {host:?}, got \
+        "case {case:?}: expected a 12-digit registry id as the first label of {namespace:?}, got \
          {first:?}"
     );
     assert_eq!(
         [*dkr, *ecr],
         REGISTRY_HOST_LABELS,
-        "case {case:?}: expected the fixed registry labels after the registry id of {host:?}, \
-         got {:?}",
+        "case {case:?}: expected the fixed registry labels after the registry id of \
+         {namespace:?}, got {:?}",
         [*dkr, *ecr]
     );
     assert_eq!(
         *region_label, region,
         "case {case:?}: expected the Region holding the repository as the fourth label of \
-         {host:?}, got {region_label:?}"
+         {namespace:?}, got {region_label:?}"
     );
-    assert!(
-        !zone.is_empty() && zone.iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected at least one zone label after the Region in {host:?}, got \
-         {zone:?}"
-    );
-    let lowered = host.to_ascii_lowercase();
+    let lowered = namespace.to_ascii_lowercase();
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| lowered.ends_with(suffix)),
-        "case {case:?}: expected the labels over a zone leading back to this emulator, got \
-         {host:?}, which is in a zone AWS publishes its own endpoints in"
+        "case {case:?}: expected the registry's labels and no zone at all, got {namespace:?}, \
+         which is in a zone AWS publishes its own endpoints in"
     );
-    authority.to_string()
+    authority
 }
 
 /// Assert that `authority` is the one this emulator publishes the registry of `region` at and

@@ -5,11 +5,12 @@
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
 //! `Repository$repositoryUri` as an ADDRESS this emulator answers the registry holding it at
-//! — that registry's own NAME over the socket serving it — followed by `/` and the
+//! — the address of the socket serving it — followed by `/`, that registry's own documented
+//! labels and the
 //! repository's own
 //! name; the value is composed in ONE place,
 //! so the single-repository bodies, every element of a multi-repository page and the echo a
-//! delete answers with carry one and the same authority.** The member says what the value is
+//! delete answers with carry one and the same prefix.** The member says what the value is
 //! for ("The URI for the repository. You can use this URI for container image `push` and `pull`
 //! operations"):
 //!
@@ -19,8 +20,9 @@
 //!
 //! so a container client splits it on the first `/` and OPENS A CONNECTION to what is ahead of
 //! it, which is why that authority has to be one this emulator answers at.
-//! WHICH registry holds the repository is said twice over: the authority serves that one
-//! registry, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
+//! WHICH registry holds the repository is said three times over: the authority serves that one
+//! registry, the labels after it name the owning account and the Region, and
+//! `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
 //! the Region `Repository$repositoryArn` names are reported BESIDE it, both off the stored
 //! record.
 //!
@@ -45,8 +47,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator_served_at, emulator_served_at_with_engine,
-    given_layer, ok, published_registry_authority, registry_get, REGION, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator_served_at, emulator_served_at_with_engine, given_layer,
+    ok, published_repository_prefix, registry_get, REGION, REGISTRY_ID,
 };
 
 /// How many digits `Repository$registryId` carries, as its own pattern `^[0-9]{12}$` bounds it.
@@ -93,11 +96,12 @@ async fn login_token(router: &MultiServiceRouter, case: &str) -> String {
     text(case, &issued, "/authorizationData/0/authorizationToken")
 }
 
-/// Assert that the `Repository` at `pointer` in `body` publishes `name` at `published` — the
-/// address serving the registry holding it — with the repository's own name as the path, and the
-/// registry holding it reported beside the address.
+/// Assert that the `Repository` at `pointer` in `body` publishes `name` under `published` — the
+/// address serving the registry holding it followed by that registry's own identity — with the
+/// repository's own name at the end of the path, and the registry holding it reported beside the
+/// value.
 ///
-/// Answers the authority it was published at, so a caller can compare two serialization paths
+/// Answers the prefix it was published under, so a caller can compare two serialization paths
 /// against each other as well as against the endpoint.
 fn assert_published(
     case: &str,
@@ -107,20 +111,20 @@ fn assert_published(
     published: &str,
 ) -> String {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
-    let (authority, path) = uri
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
+    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to be the repository's own name \
+        "case {case:?}: expected the path of {uri:?} to end in the repository's own name \
          {name:?}, got {path:?}"
     );
+    let prefix = format!("{authority}/{namespace}");
     assert_eq!(
-        authority, published,
-        "case {case:?}: expected {uri:?} to be published under the name of the registry \
-         holding it, {published:?}, got {authority:?}"
+        prefix, published,
+        "case {case:?}: expected {uri:?} to be published under the address serving the registry \
+         holding it and that registry's own identity, {published:?}, got {prefix:?}"
     );
-    assert_published_registry_authority(case, authority);
+    assert_published_registry_authority(case, &authority);
+    assert_published_registry_namespace(case, &namespace);
 
     // The registry that HOLDS the repository, reported beside the address off the same record.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));
@@ -137,7 +141,7 @@ fn assert_published(
         "case {case:?}: expected the ARN of the repository this address names, {expected_arn:?}, \
          got {arn:?}"
     );
-    authority.to_string()
+    prefix
 }
 
 /// RULE: every response shape that carries a `Repository` publishes it at the address serving
@@ -173,7 +177,7 @@ async fn every_repository_shaped_response_publishes_the_registry_holding_it() {
             .await;
             answered.push((name, created, named));
         }
-        let published = published_registry_authority(&engine, REGION);
+        let published = published_repository_prefix(&engine, REGION);
         let mut created_authorities = Vec::new();
         for (name, created, named) in &answered {
             let case = format!("{case}, repository {name}");

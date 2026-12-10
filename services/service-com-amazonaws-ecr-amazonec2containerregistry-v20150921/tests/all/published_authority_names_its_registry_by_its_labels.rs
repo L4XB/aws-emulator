@@ -36,8 +36,9 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, at, emulator, given_layer_in_region, ok_in_region,
-    registry_host_in, REGISTRY_ID,
+    assert_published_registry_authority, assert_published_registry_namespace, at,
+    dialled_repository_reference, emulator, given_layer_in_region, ok_in_region, registry_host_in,
+    REGISTRY_ID,
 };
 
 /// The two fixed labels every Amazon ECR registry host carries between the owning account's id
@@ -90,26 +91,26 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// Assert that `published` — a `Repository$repositoryUri` — names its registry by the documented
-/// labels, is an address this emulator answers at, and carries the repository `name` as its path.
+/// labels, is addressed at an address this emulator answers at, and ends in the repository
+/// `name`.
 fn assert_published_as_an_address(case: &str, member: &str, published: &str, name: &str) {
-    let (authority, path) = published.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: {member} carries no repository path: {published:?}")
-    });
+    let (authority, namespace, path) = dialled_repository_reference(case, published);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {member} to be the repository's own name {name:?}, \
-         got {path:?}"
+        "case {case:?}: expected the path of {member} to end in the repository's own name \
+         {name:?}, got {path:?}"
     );
     assert!(
-        authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
+        namespace.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
         "case {case:?}: expected {member} to name the registry holding the repository by the \
          documented labels ({REGISTRY_LABEL_RUN:?}), which is what a client reads the owning \
          account and the Region back out of, got {published:?}"
     );
-    // The form the shared harness pins for every published authority: the registry's own labels
-    // over a zone leading back to the interface this emulator binds its listeners on, with the
-    // port serving that registry.
-    assert_published_registry_authority(case, authority);
+    // The forms the shared harness pins for every published value: an address this emulator
+    // answers that registry at, carrying the port serving it, and the registry's own labels
+    // after it.
+    assert_published_registry_authority(case, &authority);
+    assert_published_registry_namespace(case, &namespace);
 }
 
 // ---------------------------------------------------------------------------

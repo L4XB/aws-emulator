@@ -36,9 +36,11 @@
 //! the boundary row, an image whose entry point this emulator knows none of, for which no
 //! program is invented.
 //!
-//! The SECOND half of configuring that process is pinned by the sibling suite
-//! [`super::zz_array_probe`], which drives this one's harness over an ARRAY job: the variables
-//! AWS Batch itself SETS in a job's container, the index among them.
+//! The SECOND half of configuring that process — the variables AWS Batch itself SETS in a
+//! job's container (its id, its attempt, its queue, its compute environment and, for an array
+//! child, its index) — is pinned in the crate that OWNS them, by
+//! `services/service-com-amazonaws-batch-awsbatchv20160810/tests/all/reserved_job_variables_in_a_container.rs`
+//! and the two suites beside it that drive what the index and the attempt number decide.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -651,34 +653,6 @@ async fn container_lines(router: &MultiServiceRouter, case: &str, detail: &Value
         .collect()
 }
 
-/// Look again until the container of `detail`'s attempt has delivered a line naming `name`,
-/// and answer every line it delivered then.
-///
-/// A container writes its output as it runs and the driver delivers it, so the lines are
-/// waited FOR rather than assumed to be there the instant the job settles.
-pub(crate) async fn lines_until_written(
-    router: &MultiServiceRouter,
-    case: &str,
-    detail: &Value,
-    name: &str,
-) -> Vec<String> {
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        let lines = container_lines(router, case, detail).await;
-        if lines
-            .iter()
-            .any(|line| line.starts_with(&format!("{name}:")))
-        {
-            return lines;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected a line naming {name} in the job's own stream, got {lines:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
 /// How one row's job must end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ends {
@@ -899,8 +873,4 @@ async fn a_batch_jobs_container_runs_the_entry_point_its_image_declares() {
         }
     }
 }
-
-/// An image whose own entry point this emulator knows none of, so the `command` a definition
-/// carries is the program itself — which is how a job declares a SHELL program.
-pub(crate) const SHELL_IMAGE: &str = "registry.example.com/simparity/shard-worker:1";
 

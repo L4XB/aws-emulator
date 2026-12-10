@@ -21,9 +21,12 @@
 //! and not to the ordering.
 //!
 //! Beside the routing, the READINESS the sequence depends on — a role usable the moment IAM
-//! creates it, and copies made without a settling wait — is pinned by
-//! `zzz_probe_replication_provisioning`, which drives it on an AUTHENTICATING router; this
-//! suite states the routing rule alone.
+//! creates it, and copies made without a settling wait — is what the suites that drive a
+//! just-created role through `sts:AssumeRole` and sign their next call with the minted session
+//! already depend on (`apigateway_control_plane_role_authorization`,
+//! `apigatewaymanagementapi_manage_connections_authorization` and
+//! `aoss_identity_policy_gates_every_control_plane_operation` each do it on an AUTHENTICATING
+//! router); this suite states the routing rule alone.
 //!
 //! Two crates have to agree for this to hold (IAM holds the role and the grant, S3 resolves
 //! that role per write and performs the copies), so the suite lives here and drives the

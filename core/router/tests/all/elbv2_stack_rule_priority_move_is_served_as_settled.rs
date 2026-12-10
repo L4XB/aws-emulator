@@ -45,9 +45,8 @@ use crate::query_wire::{elements, members_of, opt_element, outputs_of};
 ///
 /// Every wait is on a CONDITION; the deadline is only the backstop that turns something nothing
 /// will ever satisfy into a readable failure instead of a hang, so it is generous. `pub(crate)`
-/// for the reason [`template`] is: the sibling leg
-/// [`crate::zz_elbv2_rule_priority_collision_probe`] waits on the same estate, and a second
-/// spelling of either span could drift from this one.
+/// for the reason [`template`] is: another leg of this target waiting on the same estate would
+/// otherwise spell either span a second time, and the copy could drift from this one.
 pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 pub(crate) const LOOK: Duration = Duration::from_millis(100);
 
@@ -175,10 +174,9 @@ fn served(row: &Row, moved: i64, rendered: &'static str) -> &'static str {
 /// and the attachment that puts it on the VPC, an internet-facing Application Load Balancer, its
 /// HTTP listener answering a fixed 404 by default, and the two rules that compete for [`PATH`].
 ///
-/// `pub(crate)` for the reason [`settled`] is: the sibling leg
-/// [`crate::zz_elbv2_rule_priority_collision_probe`] deploys the same estate to ask what the
-/// address it published answers when it is addressed the other way, and a second spelling of the
-/// template would make the two legs talk about different estates.
+/// `pub(crate)` for the reason [`settled`] is: another leg of this target deploying the same
+/// estate would otherwise spell the template a second time, which would make the two legs talk
+/// about different estates.
 pub(crate) fn template(first_priority: i64, first_body: &str, second_priority: i64) -> String {
     format!(
         "Resources:

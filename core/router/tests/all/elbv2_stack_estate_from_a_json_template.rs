@@ -19,12 +19,12 @@
 //!
 //! The rows are the four operations themselves — create, refused update, accepted update,
 //! delete — each with the status it settles in and the answer the published address then gives.
-//! What this suite adds to the two that already drive this estate is the last row and the
-//! declaration form: `zz_elbv2_stack_probe` drives the first three operations from a YAML
-//! template with the short-form intrinsics, and `elbv2_stack_update_drives_its_declared_estate`
-//! spans WHICH KIND of change a deployment states on a router assembled in process — neither
-//! tears the estate down, and a teardown is observable only against a REAL socket, which is the
-//! one thing it has to CLOSE. The sequence is driven in full rather than from a freshly created
+//! What this suite adds to the one that already drives this estate is the last row and the
+//! declaration form: it carries the whole sequence from a YAML template with the short-form
+//! intrinsics, while `elbv2_stack_update_drives_its_declared_estate` spans WHICH KIND of change
+//! a deployment states on a router assembled in process — that one does not tear the estate
+//! down, and a teardown is observable only against a REAL socket, which is the one thing it has
+//! to CLOSE. The sequence is driven in full rather than from a freshly created
 //! estate because it is one state machine: the release has to follow a rollback and an applied
 //! update, as the deployment a client runs does.
 //!

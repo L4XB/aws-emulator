@@ -54,9 +54,9 @@ const TEST_FILE_NAME: &str = "ELBAccessLogTestFile";
 
 /// The whole emulator over one engine, exactly as the binary assembles it.
 ///
-/// `pub(crate)` because the sibling suite that drives one of these deployments end to end
-/// (`zz_elbv2_access_log_stack_probe`) assembles the emulator and calls the two services'
-/// wires the same way: ONE assembly and ONE caller for the pair, so they cannot drift.
+/// `pub(crate)` because another leg of this target driving one of these deployments end to end
+/// assembles the emulator and calls the two services' wires the same way: ONE assembly and ONE
+/// caller, so no second spelling of either can drift from this one.
 pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: std::sync::Arc<engine::InMemoryEngine> =
         std::sync::Arc::new(engine::InMemoryEngine::new());

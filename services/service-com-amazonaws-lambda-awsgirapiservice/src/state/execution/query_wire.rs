@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Binding one AWS SDK call to the AWS QUERY wire, and reading that wire's answer back.
+//! Binding one AWS SDK call to a form-encoded `Action` wire, and reading that wire's answer
+//! back.
 //!
-//! Some AWS APIs are published over TWO wires. A service whose model declares an AWS JSON
-//! protocol and carries the `awsQueryCompatible` modifier
-//! (`smithy_query(query="service_info")`) kept the form-encoded `Action` surface it moved off,
-//! because the SDK generations released before that move speak it: such a client sends a
-//! `POST` of an `application/x-www-form-urlencoded` body whose `Action` field names the
-//! operation and whose other fields carry the input, and reads an XML document back
-//! (`<{Operation}Response><{Operation}Result>…`, `<ErrorResponse><Error><Code>…` for a
-//! refusal). WHICH wire a run's calls travel on is the SDK the runtime it happens in bundles
-//! ([`super::aws_api::BundledSdk`]); what that wire LOOKS like is this module.
+//! TWO AWS protocols bind a request this way, and this module binds both ([`Dialect`]): the
+//! `awsQuery` surface some APIs are published over BESIDE an AWS JSON one, and the `ec2Query`
+//! protocol Amazon EC2's own model declares. A client of either sends a `POST` of an
+//! `application/x-www-form-urlencoded` body whose `Action` field names the operation and whose
+//! other fields carry the input, and reads an XML document back
+//! (`<{Operation}Response><{Operation}Result>…`, `<ErrorResponse><Error><Code>…` for a refusal
+//! on the one; `<{Operation}Response>…`, `<Response><Errors><Error><Code>…` on the other).
+//!
+//! A service whose model declares an AWS JSON protocol and carries the `awsQueryCompatible`
+//! modifier (`smithy_query(query="service_info")`) kept the form-encoded `Action` surface it
+//! moved off, because the SDK generations released before that move speak it, so WHICH of its
+//! two wires a run's calls travel on is the SDK the runtime it happens in bundles
+//! ([`super::aws_api::BundledSdk`]). A service whose model declares a query protocol outright
+//! has this wire alone, whatever SDK generation calls it.
 //!
 //! Nothing here is a per-operation table. The called service's own Smithy model — the same
 //! file that service's emulator crate is generated from, embedded by [`super::aws_api`] — says
@@ -18,14 +24,19 @@
 //! travels under `@xmlName` where it carries one and under its own name otherwise, a list
 //! marked `@xmlFlattened` travels as `Name.N` and one that is not as `Name.member.N`, and a map
 //! as `Name.N.<key>`/`Name.N.<value>` or `Name.entry.N.<key>`/`…`, with the key and value
-//! elements named by the map's own members. Reading the answer is the same walk in reverse, so
-//! what the guest reads back are the output shape's own member names — the SAME document the
-//! JSON wire hands it — whatever the XML called each one.
+//! elements named by the map's own members. The `ec2Query` dialect states the same two
+//! questions differently, and only for a REQUEST: an input member travels under
+//! `@ec2QueryName` where it carries one and otherwise under its `@xmlName` or its own name with
+//! the first letter capitalised, and every collection travels flattened. Reading the answer is
+//! the same walk in reverse, so what the guest reads back are the output shape's own member
+//! names — the SAME document the JSON wire hands it — whatever the XML called each one.
 //!
 //! An operation the model does not hold, an input member it does not declare, or a value that
 //! cannot be laid out is reported as a call that was NOT MADE, naming it, rather than sent with
 //! a field guessed at or dropped: a dropped member would make a call that did something other
-//! than what the handler asked for.
+//! than what the handler asked for. Nothing here is a list of OPERATIONS either: every
+//! operation the called service's model declares is bound by this one walk, because what binds
+//! a request is the protocol that model declares rather than the operation the call names.
 //!
 //! What bounds these walks is the documents they walk. The input document is already capped in
 //! size by the seam that carries it ([`super::aws_api::MAX_REQUEST_BYTES`]) and the answer by
@@ -47,6 +58,10 @@ use super::rest_json::{encoded, member_trait, target, Model};
 /// The trait that says what a value is CALLED on this wire, where it is not called by its own
 /// member name.
 const XML_NAME: &str = "smithy.api#xmlName";
+
+/// The trait that says what an INPUT member is called on the `ec2Query` dialect, which is the
+/// one name such a member travels under there.
+const EC2_QUERY_NAME: &str = "aws.protocols#ec2QueryName";
 
 /// The trait that says a collection travels WITHOUT its wrapper element.
 const XML_FLATTENED: &str = "smithy.api#xmlFlattened";
@@ -71,9 +86,10 @@ const MAP_KEY: &str = "key";
 const MAP_VALUE: &str = "value";
 
 /// The elements this wire's own envelope carries: the result of a served call, and the error of
-/// a refused one.
+/// a refused one, which the `ec2Query` dialect nests inside one element of its own.
 const RESULT_SUFFIX: &str = "Result";
 const ERROR_ELEMENT: &str = "Error";
+const ERRORS_ELEMENT: &str = "Errors";
 const CODE_ELEMENT: &str = "Code";
 const MESSAGE_ELEMENT: &str = "Message";
 
@@ -88,6 +104,62 @@ const MAX_DEPTH: usize = 32;
 /// A value the model types as nothing, for the recursion steps that have no member traits to
 /// read — a list's elements, which carry the element shape's layout and not a member's.
 const NO_MEMBER: Value = Value::Null;
+
+/// WHICH of the two form-encoded `Action` protocols one call travels on.
+///
+/// Both carry the operation in an `Action` field of an `application/x-www-form-urlencoded` body
+/// and answer an XML document. They differ in what an INPUT member is called, how a collection
+/// is laid out in a request, and what the envelope around a served answer and around a refusal
+/// is — and in nothing else, so one walk over the called service's model serves both. Which one
+/// a service speaks is its own model's protocol trait's to say
+/// ([`aws_api::Protocol`]); for a service that publishes an AWS JSON API beside its query one it
+/// is also the SDK generation that decides whether the call travels here at all
+/// ([`aws_api::BundledSdk`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// `awsQuery`: an input member travels under `@xmlName` or its own name, a collection is
+    /// flattened only where the model marks it, a served answer's members sit inside the
+    /// `<{Operation}Result>` element of the response and a refusal in `<ErrorResponse><Error>`.
+    AwsQuery,
+    /// `ec2Query`: an input member travels under `@ec2QueryName`, else under its `@xmlName` or
+    /// its own name with the first letter capitalised; every collection travels flattened; a
+    /// served answer's members sit directly in the response element, and a refusal in
+    /// `<Response><Errors><Error>`.
+    Ec2Query,
+}
+
+impl Dialect {
+    /// The field name one INPUT member's value travels under, where it is not nested inside
+    /// another member's.
+    fn field_name(self, name: &str, member: &Value) -> String {
+        match self {
+            Self::AwsQuery => wire_name(name, member).to_string(),
+            Self::Ec2Query => member_trait(member, EC2_QUERY_NAME)
+                .and_then(Value::as_str)
+                .map_or_else(|| capitalised(wire_name(name, member)), ToString::to_string),
+        }
+    }
+
+    /// Whether a collection travels WITHOUT its wrapper segment in a REQUEST: every collection
+    /// does on the `ec2Query` dialect, and on the `awsQuery` one only one the model marks
+    /// ([`flattened`]).
+    fn flattens(self, model: &Model, shape: &str, member: &Value) -> bool {
+        match self {
+            Self::AwsQuery => flattened(model, shape, member),
+            Self::Ec2Query => true,
+        }
+    }
+}
+
+/// `text` with its first letter capitalised, which is how the `ec2Query` dialect names an input
+/// member that carries no name of its own for this wire.
+fn capitalised(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
 
 /// The parsed model of the service `token` names, parsed once per process per service.
 ///
@@ -121,8 +193,13 @@ fn flattened(model: &Model, shape: &str, member: &Value) -> bool {
 }
 
 /// Bind `operation` of the service `token` names, carrying `input` as the operation's input
-/// document keyed by its own member names, to the form-encoded body this wire carries.
-pub fn bound(token: &str, operation: &str, input: &Value) -> Result<Vec<u8>, String> {
+/// document keyed by its own member names, to the form-encoded body `dialect` carries.
+pub fn bound(
+    token: &str,
+    operation: &str,
+    input: &Value,
+    dialect: Dialect,
+) -> Result<Vec<u8>, String> {
     let model = model(token).ok_or_else(|| format!("no model of {token} is held here"))?;
     let shape = model
         .operation(operation)
@@ -134,7 +211,8 @@ pub fn bound(token: &str, operation: &str, input: &Value) -> Result<Vec<u8>, Str
         .unwrap_or_default()
         .to_string();
     let mut fields: Vec<(String, String)> = Vec::new();
-    write_structure(model, &input_shape, input, None, 0, &mut fields)?;
+    let laying = Laying { model, dialect };
+    write_structure(&laying, &input_shape, input, None, 0, &mut fields)?;
     // The operation and the API version the request names: an AWS Query request names the
     // operation in its `Action` field and the version of the API it is for beside it, which is
     // the version the service's own model declares.
@@ -151,10 +229,18 @@ pub fn bound(token: &str, operation: &str, input: &Value) -> Result<Vec<u8>, Str
     Ok(body.into_bytes())
 }
 
+/// What the walk that lays a REQUEST out carries throughout: the called service's own model,
+/// which says where every value belongs, and the dialect it is being laid out for, which says
+/// what each is called and how a collection travels.
+struct Laying<'a> {
+    model: &'a Model,
+    dialect: Dialect,
+}
+
 /// Lay the members of one structure out as fields of the form, under `prefix` for a structure
 /// that is itself a member's value.
 fn write_structure(
-    model: &Model,
+    laying: &Laying<'_>,
     shape: &str,
     value: &Value,
     prefix: Option<&str>,
@@ -170,7 +256,7 @@ fn write_structure(
             prefix.unwrap_or("the input")
         )
     })?;
-    let members = model.members(shape);
+    let members = laying.model.members(shape);
     // A member the operation does not declare is NOT dropped: the call would then do something
     // other than what the handler asked for, so it is reported as a call that was not made.
     let undeclared: Vec<&str> = carried
@@ -189,19 +275,19 @@ fn write_structure(
         let Some(one) = carried.get(name).filter(|one| !one.is_null()) else {
             continue;
         };
-        let wire = wire_name(name, member);
+        let wire = laying.dialect.field_name(name, member);
         let key = match prefix {
             Some(prefix) => format!("{prefix}.{wire}"),
-            None => wire.to_string(),
+            None => wire,
         };
-        write_value(model, target(member), member, one, &key, depth + 1, out)?;
+        write_value(laying, target(member), member, one, &key, depth + 1, out)?;
     }
     Ok(())
 }
 
 /// Lay ONE value out as the field, or the run of fields, the wire carries it in.
 fn write_value(
-    model: &Model,
+    laying: &Laying<'_>,
     shape: &str,
     member: &Value,
     value: &Value,
@@ -212,17 +298,16 @@ fn write_value(
     if depth > MAX_DEPTH {
         return Err("the input document nests deeper than one request may carry".to_string());
     }
+    let model = laying.model;
     match model.kind(shape) {
-        "structure" | "union" => {
-            write_structure(model, shape, value, Some(key), depth, out)
-        }
+        "structure" | "union" => write_structure(laying, shape, value, Some(key), depth, out),
         "list" | "set" => {
             let elements = value
                 .as_array()
                 .ok_or_else(|| format!("the value of {key} is not a list"))?;
             let entry = model.shape(shape).and_then(|shape| shape.get("member"));
             let element_shape = entry.map(target).unwrap_or_default().to_string();
-            let base = if flattened(model, shape, member) {
+            let base = if laying.dialect.flattens(model, shape, member) {
                 key.to_string()
             } else {
                 format!(
@@ -232,7 +317,7 @@ fn write_value(
             };
             for (at, one) in elements.iter().enumerate() {
                 write_value(
-                    model,
+                    laying,
                     &element_shape,
                     &NO_MEMBER,
                     one,
@@ -254,7 +339,7 @@ fn write_value(
             let value_name =
                 value_member.map_or(MAP_VALUE, |member| wire_name(MAP_VALUE, member));
             let value_shape = value_member.map(target).unwrap_or_default().to_string();
-            let flat = flattened(model, shape, member);
+            let flat = laying.dialect.flattens(model, shape, member);
             for (at, (entry_key, entry_value)) in entries.iter().enumerate() {
                 let base = if flat {
                     format!("{key}.{}", at + 1)
@@ -263,7 +348,7 @@ fn write_value(
                 };
                 out.push((format!("{base}.{key_name}"), entry_key.clone()));
                 write_value(
-                    model,
+                    laying,
                     &value_shape,
                     value_member.unwrap_or(&NO_MEMBER),
                     entry_value,
@@ -313,7 +398,7 @@ fn scalar_text(kind: &str, value: &Value, key: &str) -> Result<String, String> {
 /// An answer this walk cannot read — an operation the model does not hold, a document that is
 /// not this wire's envelope — is answered as the empty document rather than as text no SDK can
 /// read: the call WAS served, and nothing of the answer is invented for it.
-pub fn read(token: &str, operation: &str, body: &str) -> String {
+pub fn read(token: &str, operation: &str, body: &str, dialect: Dialect) -> String {
     let empty = || "{}".to_string();
     let Some(model) = model(token) else {
         return empty();
@@ -332,11 +417,28 @@ pub fn read(token: &str, operation: &str, body: &str) -> String {
     let Ok(root) = read_document(body.as_bytes()) else {
         return empty();
     };
-    // The members sit inside this wire's own result element; a document that carries them at
-    // its root is read there, so an envelope without it is read the same way.
-    let result = format!("{operation}{RESULT_SUFFIX}");
-    let carried = root.child(&result).unwrap_or(&root);
-    Value::Object(structure_of(model, output_shape, carried, 0)).to_string()
+    Value::Object(structure_of(
+        model,
+        output_shape,
+        carried(&root, operation, dialect),
+        0,
+    ))
+    .to_string()
+}
+
+/// The element one served answer of `dialect` carries the output's members in: inside the
+/// `awsQuery` envelope's own result element, and directly in the response element on the
+/// `ec2Query` dialect, which has no such wrapper.
+///
+/// A document that carries the members at its root is read there either way, so an envelope
+/// without the wrapper is read the same way.
+fn carried<'a>(root: &'a Element, operation: &str, dialect: Dialect) -> &'a Element {
+    match dialect {
+        Dialect::AwsQuery => root
+            .child(&format!("{operation}{RESULT_SUFFIX}"))
+            .unwrap_or(root),
+        Dialect::Ec2Query => root,
+    }
 }
 
 /// What a REFUSAL this wire carries states: the error CODE it names the class by, and the
@@ -355,14 +457,12 @@ pub struct Refused {
 
 /// The refusal an answer of this wire carries, or `None` for a body that is not one.
 ///
-/// This protocol's error envelope is `<ErrorResponse><Error>…</Error>…`, so the error is the
-/// root's own `Error` element — and a document that IS that element is read the same way.
-pub fn refusal(body: &str) -> Option<Refused> {
+/// The `awsQuery` envelope is `<ErrorResponse><Error>…</Error>…`, so the error is the root's own
+/// `Error` element; the `ec2Query` one is `<Response><Errors><Error>…`, one element deeper. A
+/// document that IS that error element is read the same way on either.
+pub fn refusal(body: &str, dialect: Dialect) -> Option<Refused> {
     let root = read_document(body.as_bytes()).ok()?;
-    let error = match root.name == ERROR_ELEMENT {
-        true => &root,
-        false => root.child(ERROR_ELEMENT)?,
-    };
+    let error = error_element(&root, dialect)?;
     let mut members: BTreeMap<String, String> = BTreeMap::new();
     let mut code = String::new();
     let mut message = String::new();
@@ -380,6 +480,18 @@ pub fn refusal(body: &str) -> Option<Refused> {
         message,
         members,
     })
+}
+
+/// The element one refusal of `dialect` states its class in, wherever that dialect's envelope
+/// puts it ([`refusal`]).
+fn error_element(root: &Element, dialect: Dialect) -> Option<&Element> {
+    if root.name == ERROR_ELEMENT {
+        return Some(root);
+    }
+    match dialect {
+        Dialect::AwsQuery => root.child(ERROR_ELEMENT),
+        Dialect::Ec2Query => root.child(ERRORS_ELEMENT)?.child(ERROR_ELEMENT),
+    }
 }
 
 /// The error SHAPE of the service `token` names whose class is named by the legacy code
@@ -652,6 +764,17 @@ mod tests {
               }
             },
             "Wrapped": { "target": "probe#Names" },
+            "Renamed": {
+              "target": "smithy.api#String",
+              "traits": {
+                "aws.protocols#ec2QueryName": "Reported",
+                "smithy.api#xmlName": "renamed"
+              }
+            },
+            "Lowered": {
+              "target": "smithy.api#String",
+              "traits": { "smithy.api#xmlName": "lowered" }
+            },
             "Attributes": {
               "target": "probe#Attributes",
               "traits": {
@@ -721,14 +844,28 @@ mod tests {
     }
 
     /// The fields of one laid-out request, as `name=value` pairs in the order written.
-    fn fields(input: &Value) -> Vec<String> {
+    fn fields(input: &Value, dialect: Dialect) -> Vec<String> {
         let model = probe();
+        let laying = Laying {
+            model: &model,
+            dialect,
+        };
         let mut out: Vec<(String, String)> = Vec::new();
-        write_structure(&model, "probe#SendRequest", input, None, 0, &mut out)
+        write_structure(&laying, "probe#SendRequest", input, None, 0, &mut out)
             .expect("the probe input lays out");
         out.into_iter()
             .map(|(name, value)| format!("{name}={value}"))
             .collect()
+    }
+
+    /// Whether `laid_out` holds exactly the fields `expected` names, whatever order they were
+    /// written in.
+    fn same_fields(laid_out: &[String], expected: &[&str]) -> bool {
+        let mut held = laid_out.to_vec();
+        held.sort();
+        let mut wanted: Vec<String> = expected.iter().map(ToString::to_string).collect();
+        wanted.sort();
+        held == wanted
     }
 
     #[test]
@@ -760,18 +897,71 @@ mod tests {
                 ::serde_json::json!({ "Entries": [{ "Body": "hello", "Size": 5 }] }),
                 vec!["Entry.1.Body=hello", "Entry.1.Size=5"],
             ),
+            (
+                "a member named for this wire by @xmlName",
+                ::serde_json::json!({ "Lowered": "x" }),
+                vec!["lowered=x"],
+            ),
+            (
+                "a member the ec2Query dialect renames, which this one does not",
+                ::serde_json::json!({ "Renamed": "y" }),
+                vec!["renamed=y"],
+            ),
         ];
 
         for (case, input, expected) in rows {
-            let laid_out = fields(&input);
-            let expected: Vec<String> = expected.into_iter().map(ToString::to_string).collect();
-            let mut sorted = laid_out.clone();
-            sorted.sort();
-            let mut wanted = expected.clone();
-            wanted.sort();
-            assert_eq!(
-                sorted, wanted,
-                "case {case}: expected the fields {wanted:?}, got {laid_out:?}"
+            let laid_out = fields(&input, Dialect::AwsQuery);
+            assert!(
+                same_fields(&laid_out, &expected),
+                "case {case}: expected the fields {expected:?}, got {laid_out:?}"
+            );
+        }
+    }
+
+    /// The `ec2Query` dialect names an input member by its `@ec2QueryName`, else by its
+    /// `@xmlName` or its own name with the first letter capitalised, and flattens EVERY
+    /// collection — whatever the model marks.
+    #[test]
+    fn the_ec2_dialect_names_and_flattens_an_input_its_own_way() {
+        // (case, the input a client sent, the fields the ec2Query wire must carry)
+        let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+            (
+                "a member carrying no name for this wire at all",
+                ::serde_json::json!({ "Url": "https://host/one", "Delay": 10 }),
+                vec!["Delay=10", "Url=https://host/one"],
+            ),
+            (
+                "a member named only by @xmlName, capitalised",
+                ::serde_json::json!({ "Lowered": "x" }),
+                vec!["Lowered=x"],
+            ),
+            (
+                "a member carrying @ec2QueryName, which wins over its @xmlName",
+                ::serde_json::json!({ "Renamed": "y" }),
+                vec!["Reported=y"],
+            ),
+            (
+                "a list the model marks flattened",
+                ::serde_json::json!({ "Names": ["All", "Policy"] }),
+                vec!["Name.1=All", "Name.2=Policy"],
+            ),
+            (
+                "a list the model does NOT mark flattened, which travels flattened here",
+                ::serde_json::json!({ "Wrapped": ["one", "two"] }),
+                vec!["Wrapped.1=one", "Wrapped.2=two"],
+            ),
+            (
+                "a list of structures, each member of an element named this way too",
+                ::serde_json::json!({ "Entries": [{ "Body": "hello", "Size": 5 }] }),
+                vec!["Entry.1.Body=hello", "Entry.1.Size=5"],
+            ),
+        ];
+
+        for (case, input, expected) in rows {
+            let laid_out = fields(&input, Dialect::Ec2Query);
+            assert!(
+                same_fields(&laid_out, &expected),
+                "case {case}: expected the fields {expected:?}, got {laid_out:?}"
             );
         }
     }
@@ -780,15 +970,23 @@ mod tests {
     fn a_member_the_operation_does_not_declare_is_no_call_at_all() {
         let input = ::serde_json::json!({ "Url": "https://queue/one", "Nonsense": "x" });
         let model = probe();
-        let mut out: Vec<(String, String)> = Vec::new();
-        let refused = write_structure(&model, "probe#SendRequest", &input, None, 0, &mut out);
-        assert!(
-            refused
-                .as_ref()
-                .err()
-                .is_some_and(|detail| detail.contains("Nonsense")),
-            "case an undeclared member: expected the layout to name it, got {refused:?}"
-        );
+        for dialect in [Dialect::AwsQuery, Dialect::Ec2Query] {
+            let laying = Laying {
+                model: &model,
+                dialect,
+            };
+            let mut out: Vec<(String, String)> = Vec::new();
+            let refused =
+                write_structure(&laying, "probe#SendRequest", &input, None, 0, &mut out);
+            assert!(
+                refused
+                    .as_ref()
+                    .err()
+                    .is_some_and(|detail| detail.contains("Nonsense")),
+                "case {dialect:?} with an undeclared member: expected the layout to name it, \
+                 got {refused:?}"
+            );
+        }
     }
 
     #[test]
@@ -818,21 +1016,75 @@ mod tests {
         );
     }
 
+    /// Each dialect's own ENVELOPE around a served answer: the members sit inside the result
+    /// element on `awsQuery` and directly in the response element on `ec2Query`, and either is
+    /// read back as the output shape's own members.
+    #[test]
+    fn each_dialects_envelope_is_read_where_that_dialect_puts_the_members() {
+        // (case, the dialect, the answer the service wrote)
+        let rows = [
+            (
+                "the awsQuery envelope, members inside its result element",
+                Dialect::AwsQuery,
+                "<SendResponse><SendResult><Id>m-1</Id><Count>2</Count></SendResult>\
+                 <ResponseMetadata><RequestId>r-1</RequestId></ResponseMetadata></SendResponse>",
+            ),
+            (
+                "the ec2Query envelope, members directly in the response element",
+                Dialect::Ec2Query,
+                "<SendResponse><Id>m-1</Id><Count>2</Count><requestId>r-1</requestId>\
+                 </SendResponse>",
+            ),
+        ];
+        let model = probe();
+        for (case, dialect, body) in rows {
+            let root = read_document(body.as_bytes()).expect("the probe answer parses");
+            let read = Value::Object(structure_of(
+                &model,
+                "probe#SendResult",
+                carried(&root, "Send", dialect),
+                0,
+            ));
+            assert_eq!(
+                read,
+                ::serde_json::json!({ "Id": "m-1", "Count": 2 }),
+                "case {case}: expected the output shape's own members, got {read}"
+            );
+        }
+    }
+
     #[test]
     fn a_refusal_of_this_wire_states_its_code_and_its_sentence() {
-        let body = "<ErrorResponse><Error><Type>Sender</Type><Code>Probe.NoSuchThing</Code>\
-                    <Message>The specified thing does not exist.</Message></Error>\
-                    <RequestId>r-2</RequestId></ErrorResponse>";
-        let refused = refusal(body).expect("the probe refusal parses");
-        assert_eq!(
-            (refused.code.as_str(), refused.message.as_str()),
+        // (case, the dialect, the refusal the service wrote in that dialect's envelope)
+        let rows = [
             (
-                "Probe.NoSuchThing",
-                "The specified thing does not exist."
+                "the awsQuery error envelope",
+                Dialect::AwsQuery,
+                "<ErrorResponse><Error><Type>Sender</Type><Code>Probe.NoSuchThing</Code>\
+                 <Message>The specified thing does not exist.</Message></Error>\
+                 <RequestId>r-2</RequestId></ErrorResponse>",
             ),
-            "case the probe refusal: expected the code and the sentence the document carries, \
-             got {refused:?}"
-        );
+            (
+                "the ec2Query error envelope, one element deeper",
+                Dialect::Ec2Query,
+                "<Response><Errors><Error><Code>Probe.NoSuchThing</Code>\
+                 <Message>The specified thing does not exist.</Message></Error></Errors>\
+                 <RequestID>r-2</RequestID></Response>",
+            ),
+        ];
+        for (case, dialect, body) in rows {
+            let refused =
+                refusal(body, dialect).unwrap_or_else(|| panic!("case {case}: {body} parses"));
+            assert_eq!(
+                (refused.code.as_str(), refused.message.as_str()),
+                (
+                    "Probe.NoSuchThing",
+                    "The specified thing does not exist."
+                ),
+                "case {case}: expected the code and the sentence the document carries, got \
+                 {refused:?}"
+            );
+        }
         assert_eq!(
             error_named_by_query_code(&probe(), "Probe.NoSuchThing"),
             Some("Absent"),
@@ -842,21 +1094,36 @@ mod tests {
 
     #[test]
     fn an_answer_this_wire_did_not_word_carries_no_refusal() {
-        // (case, the text an answer carried)
+        // (case, the dialect the answer is read as, the text it carried)
         let rows = [
-            ("text that is no document at all", "not xml at all <"),
-            ("an element left open", "<ErrorResponse><Error>"),
-            ("a document of another shape", "<SendResponse><SendResult/></SendResponse>"),
+            ("text that is no document at all", Dialect::AwsQuery, "not xml at all <"),
+            ("an element left open", Dialect::AwsQuery, "<ErrorResponse><Error>"),
+            (
+                "a document of another shape",
+                Dialect::AwsQuery,
+                "<SendResponse><SendResult/></SendResponse>",
+            ),
             (
                 "an envelope naming no code",
+                Dialect::AwsQuery,
                 "<ErrorResponse><Error><Type>Sender</Type></Error></ErrorResponse>",
             ),
+            (
+                "the ec2Query envelope of a SERVED call",
+                Dialect::Ec2Query,
+                "<SendResponse><Id>m-1</Id><requestId>r-1</requestId></SendResponse>",
+            ),
+            (
+                "an ec2Query error envelope naming no code",
+                Dialect::Ec2Query,
+                "<Response><Errors><Error><Message>why</Message></Error></Errors></Response>",
+            ),
         ];
-        for (case, body) in rows {
+        for (case, dialect, body) in rows {
             assert!(
-                refusal(body).is_none(),
+                refusal(body, dialect).is_none(),
                 "case {case}: expected no refusal at all, got {:?}",
-                refusal(body)
+                refusal(body, dialect)
             );
         }
     }

@@ -208,6 +208,27 @@ enum Wire {
     AwsQuery,
 }
 
+/// The DIALECT of the form-encoded `Action` wire one call travels on, or `None` for a call that
+/// travels on no such wire at all.
+///
+/// Two things put a call here, and both are read off the called service and the run rather
+/// than off the operation: a service whose own model declares `ec2Query` is called that way by
+/// every client there is, and a service that published an AWS Query API beside its AWS JSON one
+/// is called that way by a client of the SDK generation released before the move
+/// ([`BundledSdk::wire`]). Either way the request is laid out from that service's own model, so
+/// every operation the model declares is callable ([`super::query_wire`]).
+///
+/// The called service's own PROTOCOL is read first and the SDK generation second, in that order:
+/// what a service's model declares is the wire every client of it speaks, and a generation's
+/// older surface is a second wire only for a service that has one.
+fn query_dialect(wire: Wire, protocol: &Protocol) -> Option<super::query_wire::Dialect> {
+    match (protocol, wire) {
+        (Protocol::Ec2Query, _) => Some(super::query_wire::Dialect::Ec2Query),
+        (_, Wire::AwsQuery) => Some(super::query_wire::Dialect::AwsQuery),
+        (_, Wire::AsTheModelDeclares) => None,
+    }
+}
+
 /// How a request to one service is bound to HTTP, which its model's protocol trait decides.
 #[derive(Debug)]
 pub enum Protocol {
@@ -273,9 +294,11 @@ pub enum Protocol {
     /// events — and drives a stack of its own through, built by the client this crate holds for
     /// it ([`super::aws_cloudformation`]).
     CloudFormationQuery,
-    /// Amazon EC2's `ec2Query`: a form-encoded `Action` answered with an XML document, for the
-    /// service a handler reads a SECURITY GROUP's rules through and revokes or authorizes them
-    /// on, built by the client this crate holds for it ([`super::aws_ec2`]).
+    /// Amazon EC2's `ec2Query`: a form-encoded `Action` answered with an XML document, built
+    /// from that service's own model for EVERY operation it declares, exactly as the `awsQuery`
+    /// surface above is — the two differ only in what an input member is called, how a
+    /// collection is laid out and what the envelopes are
+    /// ([`super::query_wire::Dialect::Ec2Query`]).
     Ec2Query,
 }
 
@@ -833,22 +856,26 @@ pub const APIS: &[Api] = &[
     // `services/service-com-amazonaws-ec2-amazonec2/smithy-model/
     // com-amazonaws-ec2-amazonec2.json`: ec2Query, sigv4Name `ec2`, endpointPrefix `ec2`,
     // sdkId `EC2`. Its operations carry their input as the parameters of a form-encoded
-    // `Action` and answer an XML document, so the request is built by [`super::aws_ec2`].
+    // `Action` and answer an XML document, so the request is laid out from that same model
+    // ([`super::query_wire`], the `ec2Query` dialect) — one binding for every operation the
+    // model declares, exactly as the AWS JSON services above are bound once for all of theirs.
     //
-    // A SECURITY GROUP's own rules are what a handler that polices a network changes, and what
-    // the provider of a CloudFormation custom resource over a VPC exists to change: the
-    // provider's create revokes the rules the VPC's default group came with and its delete
-    // authorizes them again. A handler that cannot reach this service answers such a request
-    // with a failure, and the stack that declared the resource rolls back.
+    // Amazon EC2 is the service a handler reads the NETWORK and the MACHINES it runs beside
+    // from and acts on: the VPCs, subnets, security groups, instances, volumes, images and
+    // tags of the account. A handler that polices a network changes a security group's own
+    // rules, the provider of a CloudFormation custom resource over a VPC exists to revoke and
+    // authorize them, and a discovery or remediation handler reads whichever of those resources
+    // its job is about — so what it may call is whatever this service models, not a short list
+    // of them.
     Api {
         sdk_token: "ec2",
         signing_name: "ec2",
         endpoint_prefix: "ec2",
         model: Some(EC2_MODEL),
         protocol: Protocol::Ec2Query,
-        // The answer of such a call is read by that client out of the XML the service sent,
-        // and the document this seam hands the guest is built from the output members it
-        // reported ([`super::aws_ec2`]); none of them carries bytes.
+        // The answer of such a call is read out of the XML the service sent, member by member
+        // off the output shape the model declares ([`super::query_wire::read`]), which states
+        // every value in the form a JSON body carries it in; none of them carries bytes.
         answer_model: None,
     },
     // com-amazonaws-rdsdata-rdsdataservice.json`: restJson1, sigv4Name `rds-data`,
@@ -2520,7 +2547,11 @@ impl AwsAccess {
         body: &str,
     ) -> Result<Answer, Refusal> {
         match api.protocol {
-            Protocol::AwsJson { .. } | Protocol::RestJson(_) => {
+            // The protocols whose request this seam binds itself, from the called service's own
+            // model: the two JSON ones, and Amazon EC2's `ec2Query`, whose form-encoded
+            // `Action` is laid out by [`super::query_wire`] for every operation that model
+            // declares.
+            Protocol::AwsJson { .. } | Protocol::RestJson(_) | Protocol::Ec2Query => {
                 dispatch(
                     &self.callback,
                     api,
@@ -2620,17 +2651,6 @@ impl AwsAccess {
             }
             Protocol::CloudFormationQuery => {
                 super::aws_cloudformation::call(
-                    &self.callback,
-                    self.identity.as_ref(),
-                    region,
-                    operation,
-                    body,
-                    self.trace_header.as_deref(),
-                )
-                .await
-            }
-            Protocol::Ec2Query => {
-                super::aws_ec2::call(
                     &self.callback,
                     self.identity.as_ref(),
                     region,
@@ -3092,16 +3112,16 @@ async fn built(
     if let Some(trace) = trace_header {
         builder = builder.header(super::trace_context::TRACE_HEADER, trace);
     }
-    let sent_body = match (wire, &api.protocol) {
-        // The AWS QUERY surface of an API published over two wires: the operation travels as
-        // the `Action` field of a form-encoded body with the input laid out in the fields
-        // beside it, and the answer is an XML document ([`super::query_wire`]). It is the SDK
-        // GENERATION this run's runtime bundles that puts the call here, so nothing of the
-        // service's own table above changes.
-        (Wire::AwsQuery, _) => {
+    let sent_body = match (query_dialect(wire, &api.protocol), wire, &api.protocol) {
+        // A form-encoded `Action` wire: the operation travels as the `Action` field of the body
+        // with the input laid out in the fields beside it, and the answer is an XML document
+        // ([`super::query_wire`]). WHICH dialect, and whether the call is here at all, is the
+        // called service's model and the run's own SDK generation ([`query_dialect`]) — never
+        // the operation, so every operation that model declares is bound by this one arm.
+        (Some(dialect), _, _) => {
             let input = ::serde_json::from_str::<::serde_json::Value>(body)
                 .unwrap_or(::serde_json::Value::Null);
-            let laid_out = super::query_wire::bound(api.sdk_token, operation, &input)
+            let laid_out = super::query_wire::bound(api.sdk_token, operation, &input, dialect)
                 .map_err(Sent::NotMade)?;
             builder = builder
                 .method("POST")
@@ -3113,6 +3133,7 @@ async fn built(
             laid_out
         }
         (
+            None,
             Wire::AsTheModelDeclares,
             Protocol::AwsJson {
                 target_prefix,
@@ -3133,7 +3154,7 @@ async fn built(
             }
             body.as_bytes().to_vec()
         }
-        (Wire::AsTheModelDeclares, Protocol::RestJson(rest)) => {
+        (None, Wire::AsTheModelDeclares, Protocol::RestJson(rest)) => {
             // The input document the guest sent is keyed by the operation's own member
             // names; where each belongs on the wire is that service's model's to say.
             let input = ::serde_json::from_str::<::serde_json::Value>(body)
@@ -3154,18 +3175,7 @@ async fn built(
         // CloudFront's by the one [`super::aws_cloudfront`] holds and Amazon SNS's by the one
         // [`super::aws_sns`] holds, which is where a call to each is dispatched
         // ([`AwsAccess::dispatched`]): no request to them is built here.
-        (
-            Wire::AsTheModelDeclares,
-            Protocol::S3Rest
-            | Protocol::CloudFrontRest
-            | Protocol::SesQuery
-            | Protocol::SnsQuery
-            | Protocol::StsQuery
-            | Protocol::IamQuery
-            | Protocol::RdsQuery
-            | Protocol::CloudFormationQuery
-            | Protocol::Ec2Query,
-        ) => {
+        (None, _, _) => {
             return Err(Sent::NotMade(format!(
                 "{} binds its requests with its own protocol rather than with a JSON one",
                 api.sdk_token
@@ -3209,36 +3219,44 @@ async fn read(
         return Err(Sent::TooLarge);
     }
     let answered = String::from_utf8_lossy(payload).into_owned();
-    // The refusal an AWS QUERY answer carries, for a call that travelled that wire and was
-    // refused: that wire names the class in its own XML document rather than in the headers an
-    // AWS JSON answer carries it in, so this is where such a refusal's code and message come
-    // from ([`super::query_wire`]).
-    let refused_on_the_query_wire = match (wire, (200..300).contains(&status)) {
-        (Wire::AwsQuery, false) => super::query_wire::refusal(&answered),
+    // The dialect of the form-encoded `Action` wire this call travelled on, where it travelled
+    // on one: what the envelope around a served answer and around a refusal is, is that
+    // dialect's ([`super::query_wire`]).
+    let dialect = query_dialect(wire, &api.protocol);
+    // The refusal a QUERY answer carries, for a call that travelled such a wire and was
+    // refused: those wires name the class in their own XML document rather than in the headers
+    // an AWS JSON answer carries it in, so this is where such a refusal's code and message come
+    // from.
+    let refused_on_the_query_wire = match (dialect, (200..300).contains(&status)) {
+        (Some(dialect), false) => super::query_wire::refusal(&answered, dialect),
         _ => None,
     };
-    // The class an SDK raises that refusal as is the error SHAPE the called service declares
-    // for the code the document named, and the code it REPORTS is that legacy code itself —
-    // which is the vocabulary a client of this wire matches on.
-    let (error_type, query_error_code) = match &refused_on_the_query_wire {
-        Some(refused) => (
+    // The class an SDK raises that refusal as, and the code it REPORTS for it. On the
+    // `awsQuery` surface of a service that also publishes an AWS JSON API the class is the
+    // error SHAPE that service declares for the legacy code the document named, and the code is
+    // that legacy code itself, which is the vocabulary a client of that wire matches on. A
+    // service whose model declares a query protocol outright names no second vocabulary: the
+    // `<Code>` the answer carried IS the class every SDK reports it as.
+    let (error_type, query_error_code) = match (&refused_on_the_query_wire, dialect) {
+        (Some(refused), Some(super::query_wire::Dialect::AwsQuery)) => (
             super::query_wire::error_shape(api.sdk_token, &refused.code),
             Some(refused.code.clone()),
         ),
-        None => (error_type, query_error_code),
+        (Some(refused), _) => (Some(refused.code.clone()), None),
+        (None, _) => (error_type, query_error_code),
     };
     // A REST-bound answer carries its output members where that operation's own model says,
     // so what the guest reads back is the output document keyed by those members' own names.
     // A REFUSAL is left exactly as the service worded it: its code and message are the
     // service's own, and the SDK raises them as they are.
-    let body = match (wire, &api.protocol, status) {
-        // An answer of the AWS Query wire is an XML document: a served call's output members
+    let body = match (dialect, &api.protocol, status) {
+        // An answer of a query wire is an XML document: a served call's output members
         // are read back under their own names, and a refusal is stated in the two members the
         // SDK the guest calls reads a refusal's code and message from.
-        (Wire::AwsQuery, _, 200..=299) => {
-            super::query_wire::read(api.sdk_token, operation, &answered)
+        (Some(dialect), _, 200..=299) => {
+            super::query_wire::read(api.sdk_token, operation, &answered, dialect)
         }
-        (Wire::AwsQuery, _, _) => match &refused_on_the_query_wire {
+        (Some(_), _, _) => match &refused_on_the_query_wire {
             Some(refused) => {
                 let mut document = ::serde_json::Map::new();
                 document.insert("Code".to_string(), refused.code.clone().into());
@@ -3250,7 +3268,7 @@ async fn read(
             }
             None => answered,
         },
-        (_, Protocol::RestJson(rest), 200..=299) => super::rest_json::read(
+        (None, Protocol::RestJson(rest), 200..=299) => super::rest_json::read(
             rest,
             operation,
             status,
@@ -3816,7 +3834,8 @@ mod tests {
                      entry",
                     api.sdk_token
                 ),
-                // Amazon EC2's `ec2Query`, the same way, in `super::super::aws_ec2`.
+                // Amazon EC2's `ec2Query`, bound from its own model by
+                // `super::super::query_wire`.
                 super::Protocol::Ec2Query => assert_eq!(
                     api.signing_name, "ec2",
                     "case {:?}: expected Amazon EC2's own signing name on its protocol entry",

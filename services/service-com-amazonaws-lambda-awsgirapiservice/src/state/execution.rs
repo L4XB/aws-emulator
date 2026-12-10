@@ -266,22 +266,23 @@ mod aws_rds;
 /// its resources, its outputs and its events — and drives a stack of its own through.
 mod aws_cloudformation;
 
-/// The Amazon EC2 half of it, for the same reason: that service's model declares `ec2Query`,
-/// so a request to it is a form-encoded action answered with an XML document — and it is what
-/// a handler that tightens or restores a security group's own rules calls, which is the whole
-/// of what a custom resource over a VPC's default group does.
-mod aws_ec2;
-
 /// What every half of that seam bound by an AWS SDK CLIENT shares: how a call's input document
 /// is read, what the answer carried, and how a refusal is handed back.
 mod sdk_call;
 
+/// The Amazon EC2 half of that seam, which binds nothing of its own: that service's model
+/// declares `ec2Query`, so a request to it is a form-encoded action answered with an XML
+/// document, laid out from that model for EVERY operation it declares by [`query_wire`] — and
+/// what this module holds is that claim checked against the model a call is bound from.
+mod aws_ec2;
+
 /// Binding one of those calls to HTTP for a service whose protocol is `restJson1`.
 pub mod rest_json;
 
-/// Binding one of those calls to the AWS QUERY wire — the surface an API published over two
-/// wires keeps for the SDK generations released before it moved — and reading that wire's XML
-/// answer back.
+/// Binding one of those calls to a form-encoded `Action` wire — the `awsQuery` surface an API
+/// published over two wires keeps for the SDK generations released before it moved, and the
+/// `ec2Query` protocol Amazon EC2's own model declares — and reading that wire's XML answer
+/// back.
 mod query_wire;
 
 /// WHICH values of an answered call an SDK MATERIALISES rather than hand over as the text or

@@ -16,7 +16,7 @@
 //! [`crate::cache_data_plane`]: the cache is created over the service's own wire and the
 //! session is opened on the address its describe published.
 
-use crate::cache_data_plane::{command, endpoint_of, open, Resp};
+use crate::cache_data_plane::{command, endpoint_of, open_in_vpc, Resp};
 use crate::harness::{cluster_create_params, params, poll_until, Emulator, REGION};
 
 /// The wrong-type refusal the engine answers a command sent against a key holding another
@@ -67,7 +67,7 @@ async fn a_key_holds_one_data_type_and_refuses_the_commands_of_another() {
     let emulator = Emulator::new();
     let (address, port) = available_cache(&emulator, "value-types").await;
     let case = "data types";
-    let mut session = open(case, &address, &port).await;
+    let mut session = open_in_vpc(&emulator, case, &address, &port).await;
 
     let rows: &[(&str, &[&str], Resp)] = &[
         // A hash, read and written per field.
@@ -238,7 +238,7 @@ async fn a_repeated_name_cannot_ask_one_command_for_an_unbounded_answer() {
     let emulator = Emulator::new();
     let (address, port) = available_cache(&emulator, "reply-bound").await;
     let case = "reply ceiling";
-    let mut session = open(case, &address, &port).await;
+    let mut session = open_in_vpc(&emulator, case, &address, &port).await;
 
     // One value large enough that a handful of copies of it is past the ceiling, and small
     // enough to be written by one command.

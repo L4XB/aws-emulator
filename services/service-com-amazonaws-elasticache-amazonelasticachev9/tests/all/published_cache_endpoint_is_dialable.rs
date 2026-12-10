@@ -5,15 +5,14 @@
 //!
 //! RULE: an endpoint a service publishes for a resource is an address a connection to that
 //! resource is accepted at, dialled exactly as it was published — with nothing resolving,
-//! rewriting or re-spelling it on the way. A cache in NO VPC of the account is published at the
-//! address its own socket answers on, which a client of the machine this emulator runs on dials
-//! over an ordinary socket. Each node of a cache placed in the account's VPC is published at an
-//! ENDPOINT of its own, carrying the port of its own socket — so N nodes are N endpoints a client
-//! reaches N different backends at — and one client that dials one is code this emulator runs
-//! inside that VPC, which reaches it through the register of the planes this emulator serves. A
-//! SERVERLESS cache is reached through a VPC endpoint in the account's own subnets, so its
-//! endpoints are reached the same way — each carrying the port its ENGINE listens on for that
-//! role, which is the port the published pair is dialled at here.
+//! rewriting or re-spelling it on the way. Each node of a cache cluster or a replication group
+//! is published at an ENDPOINT of its own, carrying the port the cache's engine accepts
+//! connections on (`Port`, or the engine's own default) at an address of that node's own — so N
+//! nodes are N endpoints a client reaches N different backends at — and the client that dials one
+//! is code this emulator runs inside the cache's VPC, which reaches it through the register of the
+//! planes this emulator serves. A SERVERLESS cache is reached through a VPC endpoint in the
+//! account's own subnets, so its two endpoints are reached the same way, each carrying the pair
+//! the socket serving its role answers at.
 //!
 //! The rows span what the rule generalises over: WHICH kind of cache published the endpoint (a
 //! cache cluster's node endpoint, a replication group's primary and its members' node
@@ -28,35 +27,30 @@
 //! withdrawn from the user group attached to a replication group, whose `AUTH` the running
 //! engine then refuses until the group holds it again.
 //!
-//! Every client here is this crate's own one ([`crate::cache_data_plane`]): a socket of this
-//! machine dialled at the published address ([`crate::cache_data_plane::open`] /
-//! [`crate::cache_data_plane::open_tls`], which assert that the published host is the interface
-//! the core binds its listeners on), and a connection opened through the register of the planes
-//! this emulator serves ([`crate::cache_data_plane::open_in_vpc`] /
-//! [`crate::cache_data_plane::open_tls_in_vpc`], which assert that the EXACT published authority
-//! is the one this cache's own plane is held under) — so a published endpoint nothing answers at
-//! fails there. What this suite adds to its siblings ([`crate::cache_data_plane`],
-//! [`crate::rbac_revocation_flow`], [`crate::cache_data_consequences`]) is the BREADTH: every
-//! endpoint every kind of cache publishes, dialled at once.
+//! Every client here is this crate's own one ([`crate::cache_data_plane`]): a connection opened
+//! through the register of the planes this emulator serves
+//! ([`crate::cache_data_plane::open_in_vpc`] / [`crate::cache_data_plane::open_tls_in_vpc`],
+//! which assert that the EXACT published authority is the one this cache's own plane is held
+//! under) — so a published endpoint nothing answers at fails there. What this suite adds to its
+//! siblings ([`crate::cache_data_plane`], [`crate::rbac_revocation_flow`],
+//! [`crate::cache_data_consequences`]) is the BREADTH: every endpoint every kind of cache
+//! publishes, dialled at once.
 //!
-//! WHICH client reaches a placed cache, stated plainly, because the choice above is a
-//! consequence of the addressing and not of this suite: a node of a cache in the account's VPC is
-//! published at an endpoint of its own, at the address its socket is bound on — or, where the
-//! core's bind takes every local address of the interface (`0.0.0.0`), at an address of that node's
-//! own in the loopback block, which a socket of the HOST is accepted at there as well. Either way
-//! the register of the planes this emulator serves holds that endpoint, which is how the code this
-//! emulator runs inside that VPC reaches one, and that is the client this suite drives for a placed
-//! cache; [`crate::published_cache_endpoint_answers_a_host_socket`] drives the other end of it,
-//! a socket of this machine dialled at the published endpoint. A cache in no VPC publishes the
-//! address its socket is bound on and is reached over a socket by anything on this machine, which
-//! is the row the socket client still drives here.
+//! WHICH client reaches a cache, stated plainly, because the choice above is a consequence of the
+//! addressing and not of this suite: a cache cluster's and a replication group's endpoints carry
+//! the port the cache's engine accepts connections on, which is no port of this process's own
+//! sockets, so the register of the planes this emulator serves is what a connection to the exact
+//! published pair is accepted through — the way the code this emulator runs inside the cache's
+//! VPC, the vantage point such an endpoint is reachable from at all, opens one. A SERVERLESS
+//! cache's two endpoints carry the pairs their own sockets answer at, which a socket of this
+//! machine dials as well ([`crate::serverless_cache_endpoint_answers_a_host_socket`] drives that
+//! end of it).
 
 use std::collections::BTreeSet;
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
 use crate::cache_data_plane::{
-    command, endpoint_of, node_endpoint, open, open_in_vpc, open_tls, open_tls_in_vpc, Resp,
-    Session,
+    command, endpoint_of, node_endpoint, open_in_vpc, open_tls_in_vpc, Resp, Session,
 };
 use crate::harness::{assert_own_endpoint, params, poll_until, Emulator, Reply, REGION};
 
@@ -101,11 +95,6 @@ struct Row {
     extra: &'static [(&'static str, &'static str)],
     /// Whether the cache is placed in [`SUBNET_GROUP`], which puts it in the account's VPC.
     placed: bool,
-    /// Whether the endpoints this cache publishes are reachable only from INSIDE the account's
-    /// VPC: a cache placed in a cache subnet group, and a SERVERLESS cache, which ElastiCache
-    /// reaches through a VPC endpoint in the account's own subnets whatever the create named.
-    /// Such an endpoint is dialled through the register of the planes this emulator serves.
-    inside_the_vpc: bool,
     /// Whether a client of this cache speaks TLS from the first byte.
     tls: bool,
     /// How many nodes the cache runs, and so how many distinct endpoints it must publish.
@@ -119,7 +108,6 @@ const ROWS: &[Row] = &[
         id: "dialable-cluster",
         extra: &[("Engine", "redis"), ("NumCacheNodes", "1")],
         placed: true,
-        inside_the_vpc: true,
         tls: false,
         nodes: 1,
     },
@@ -129,7 +117,6 @@ const ROWS: &[Row] = &[
         id: "dialable-vpc-less",
         extra: &[("Engine", "valkey"), ("NumCacheNodes", "1")],
         placed: false,
-        inside_the_vpc: false,
         tls: false,
         nodes: 1,
     },
@@ -139,7 +126,6 @@ const ROWS: &[Row] = &[
         id: "dialable-group",
         extra: &[("Engine", "redis"), ("NumCacheClusters", "2")],
         placed: true,
-        inside_the_vpc: true,
         tls: false,
         nodes: 2,
     },
@@ -153,7 +139,6 @@ const ROWS: &[Row] = &[
             ("TransitEncryptionEnabled", "true"),
         ],
         placed: true,
-        inside_the_vpc: true,
         tls: true,
         nodes: 1,
     },
@@ -168,7 +153,6 @@ const ROWS: &[Row] = &[
             ("ReplicasPerNodeGroup", "0"),
         ],
         placed: true,
-        inside_the_vpc: true,
         tls: false,
         nodes: 3,
     },
@@ -178,41 +162,34 @@ const ROWS: &[Row] = &[
         id: "dialable-serverless",
         extra: &[("Engine", "valkey")],
         placed: false,
-        inside_the_vpc: true,
         tls: true,
         nodes: 1,
     },
 ];
 
-/// Open a session on `address`:`port` the way a client reaches THIS cache: a socket of this
-/// machine to exactly what the control plane published for a cache whose endpoints are reachable
-/// from this machine, and a connection through the register of the planes this emulator serves
-/// for a cache reached from INSIDE the account's VPC — which is how the code this emulator runs
-/// inside that VPC, the only vantage point such an endpoint is reachable from, opens one. The TLS
-/// handshake goes on top of either for a cache whose wire is encrypted.
+/// Open a session on `address`:`port` the way a client reaches THIS cache: a connection through
+/// the register of the planes this emulator serves, which is how the code this emulator runs
+/// inside the account's VPC — the vantage point a cache endpoint is reachable from — opens one.
+/// The TLS handshake goes on top of it for a cache whose wire is encrypted.
 ///
-/// The dial is the assertion: each of this crate's own clients requires the published address to
-/// be one a connection to this cache is accepted at — [`open`] the interface the core binds its
-/// listeners on, and [`open_in_vpc`] the exact authority the register holds this cache's own
-/// plane under — and then speaks RESP on it, so an endpoint carrying an address nothing answers
-/// at, or a port nothing accepts a connection on, fails there: the one thing a published
-/// endpoint must never be. `what` names the member the endpoint was read from, so such a failure
-/// says WHICH endpoint was unreachable.
+/// The dial is the assertion: this crate's own client requires the published pair to be one a
+/// connection to this cache is accepted at — [`open_in_vpc`] asserts the EXACT published
+/// authority is the one the register holds this cache's own plane under — and then speaks RESP on
+/// it, so an endpoint carrying an address nothing answers at, or a port nothing accepts a
+/// connection on, fails there: the one thing a published endpoint must never be. `what` names the
+/// member the endpoint was read from, so such a failure says WHICH endpoint was unreachable.
 async fn dialed(
     emulator: &Emulator,
     case: &str,
     what: &str,
     address: &str,
     port: &str,
-    inside_the_vpc: bool,
     tls: bool,
 ) -> Session {
     let dialing = format!("{case}: {what}");
-    match (inside_the_vpc, tls) {
-        (true, true) => open_tls_in_vpc(emulator, &dialing, address, port).await,
-        (true, false) => open_in_vpc(emulator, &dialing, address, port).await,
-        (false, true) => open_tls(&dialing, address, port).await,
-        (false, false) => open(&dialing, address, port).await,
+    match tls {
+        true => open_tls_in_vpc(emulator, &dialing, address, port).await,
+        false => open_in_vpc(emulator, &dialing, address, port).await,
     }
 }
 
@@ -361,7 +338,7 @@ async fn every_endpoint_a_cache_publishes_is_dialled_as_published_and_answers_re
         for (what, address, port) in &endpoints {
             assert_own_endpoint(row.case, what, address, Some(port));
             let mut session =
-                dialed(&emulator, row.case, what, address, port, row.inside_the_vpc, row.tls)
+                dialed(&emulator, row.case, what, address, port, row.tls)
                     .await;
             let answered = command(row.case, &mut session, &["PING"]).await;
             assert_eq!(
@@ -437,7 +414,6 @@ async fn a_cluster_restored_from_a_snapshot_serves_what_the_source_held_at_the_e
         "CacheNodes[0].Endpoint",
         &address,
         &port,
-        true,
         false,
     )
     .await;
@@ -534,7 +510,6 @@ async fn a_cluster_restored_from_a_snapshot_serves_what_the_source_held_at_the_e
         "CacheNodes[0].Endpoint",
         &address,
         &port,
-        true,
         false,
     )
     .await;
@@ -743,7 +718,6 @@ async fn auth(
         "NodeGroups[0].PrimaryEndpoint",
         address,
         port,
-        true,
         true,
     )
     .await;

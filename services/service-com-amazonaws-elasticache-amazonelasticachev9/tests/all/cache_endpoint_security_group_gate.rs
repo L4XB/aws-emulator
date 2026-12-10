@@ -47,7 +47,7 @@ use ::aws_sdk_ec2::types::IpPermission;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::cache_data_plane::{dialed_in_vpc_from, node_endpoint, open, Session};
+use crate::cache_data_plane::{dialed_in_vpc_from, node_endpoint, open_in_vpc, Session};
 use crate::harness::{params, poll_until, Emulator, REGION};
 use service_com_amazonaws_elasticache_amazonelasticachev9::state::ec2_cache_node_interfaces::{
     interface_description, CACHE_INTERFACE_REQUESTER,
@@ -399,7 +399,13 @@ async fn a_cache_in_no_vpc_of_the_account_is_guarded_by_no_security_group() {
     // account, carrying no rule, can make it unreachable.
     let emulator = Emulator::new();
     let (address, port) = served_cluster(&emulator, "gate-vpc-less", None).await;
-    let mut session = open("a cluster in no VPC of the account", &address, &port).await;
+    let mut session = open_in_vpc(
+        &emulator,
+        "a cluster in no VPC of the account",
+        &address,
+        &port,
+    )
+    .await;
     let answer = answered(&mut session, &["PING"]).await;
     assert_eq!(
         answer.as_deref(),

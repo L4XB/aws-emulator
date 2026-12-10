@@ -8,13 +8,11 @@
 //! node (`Endpoint$Address`, "the DNS hostname of the cache node", with `Endpoint$Port`) is one
 //! a connection to THAT node is accepted at and no two nodes of the account publish one
 //! endpoint: the session opened at a node's endpoint is served by that node itself and by no
-//! other. The ADDRESS it carries is the node's own as well wherever an address of its own
-//! accepts a connection at all — where the core's bind takes every local address of the
-//! interface, which is the axis the reading's own table covers
-//! (`state::cache_data_plane`'s unit test) — and otherwise the address the node's own socket
-//! answers on, which a client of this machine dials, with the node's own port telling it apart
-//! from its siblings. A cache in no VPC of the account sits behind no interface of it and keeps
-//! the address its own socket answers on.
+//! other. Every node of one cache answers on the one port that cache's engine accepts
+//! connections on, so what tells the nodes apart is the ADDRESS each of them is published at:
+//! its own in the loopback block the core bound the node's socket on, derived from that socket's
+//! own port (`state::cache_data_plane`'s unit test covers the reading), or — for a node of a
+//! cache in the account's VPC — the DNS hostname of its own the VPC's resolver answers with it.
 //!
 //! WHICH node answers at an endpoint is asked of the engine itself — `CLUSTER MYID`, "the node
 //! id", which a session reports for the node it is on — so the fan-out is measured by what the
@@ -30,10 +28,10 @@
 //! membership reading are therefore that suite's, read from there rather than copied.
 //!
 //! Every assertion goes over a wire: the control-plane reads are `awsQuery` requests through the
-//! production router, and every RESP session is opened at the endpoint the control plane
-//! published — through the register of the data planes this emulator serves for a cache of the
-//! VPC, which is how a client inside that VPC reaches one, and over a socket of this machine for
-//! a cache that is in no VPC. Nothing here sleeps and nothing reaches into the service's state.
+//! production router, and every RESP session is opened at the exact endpoint the control plane
+//! published, through the register of the data planes this emulator serves — which is how a
+//! client inside the cache's VPC reaches one. Nothing here sleeps and nothing reaches into the
+//! service's state.
 //!
 //! [`crate::cluster_mode_slot_routing`] owns the keyspace half of the partition: a `-MOVED` to
 //! the owning node, and a `-CROSSSLOT` refusal for a command whose keys straddle the shards.
@@ -43,7 +41,7 @@ use std::collections::BTreeMap;
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::cache_data_plane::{command, node_endpoint, open, open_in_vpc, Resp, Session};
+use crate::cache_data_plane::{command, node_endpoint, open_in_vpc, Resp, Session};
 use crate::harness::Emulator;
 use crate::vpc_node_addresses_and_interface_release::{
     available_cache, members_of, Row, ROWS, SUBNET_GROUP,
@@ -54,13 +52,10 @@ use crate::vpc_node_addresses_and_interface_release::{
 const KEYSPACE_SLOTS: u32 = state::KEYSPACE_SLOTS as u32;
 
 /// Open a RESP session at the endpoint `member` published, the way a client of THAT cache
-/// reaches it: through the register of the planes this emulator serves for a cache of the
-/// account's VPC, and over a socket of this machine for a cache in no VPC of it.
+/// reaches it: through the register of the planes this emulator serves, which is what answers
+/// the exact pair the control plane published.
 async fn session_at(emulator: &Emulator, row: &Row, address: &str, port: &str) -> Session {
-    match row.placed {
-        true => open_in_vpc(emulator, row.case, address, port).await,
-        false => open(row.case, address, port).await,
-    }
+    open_in_vpc(emulator, row.case, address, port).await
 }
 
 /// One entry of a `CLUSTER SLOTS` reply: the slots the shard serves, and the `host:port` of each

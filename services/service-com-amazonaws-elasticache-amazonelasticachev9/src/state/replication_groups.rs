@@ -484,8 +484,8 @@ fn in_vpc_node_endpoint(
     })
 }
 
-/// The socket this emulator serves `member` on, for a group placed in a VPC of the account —
-/// and `None` for a group in no VPC of it, or a member this emulator serves no socket for.
+/// The endpoint this emulator publishes `member` at, for a group placed in a VPC of the account
+/// — and `None` for a group in no VPC of it, or a member this emulator serves no socket for.
 ///
 /// The PORT a published name carries comes from here: the port the client of that node reaches
 /// it on, which is the one the member's own endpoint already carries.
@@ -666,7 +666,7 @@ impl NodeGroupRecord {
     /// The endpoint a WRITER of this shard connects to.
     ///
     /// It is the address of the member currently holding the primary role: where this
-    /// emulator serves that member's data plane, the socket it answers on
+    /// emulator serves that member's data plane, the endpoint it publishes for it
     /// ([`CacheClusterRecord::served_endpoint`]), because a published endpoint has to be
     /// one a client can reach. A group this emulator serves no data plane for is published
     /// at the address of its own the `master.` name ElastiCache gives that endpoint derives
@@ -733,7 +733,8 @@ impl NodeGroupRecord {
 /// ([`in_vpc_node_endpoint`]): a client inside the VPC resolves the name, and what the VPC's
 /// resolver answers is the address of whichever member holds the role at the instant the query
 /// is asked — which is what makes the writer endpoint follow a promoted replica without the
-/// published value changing.
+/// published value changing. A connection opened to the name itself is routed the same way
+/// ([`crate::state::role_routing`]).
 fn in_vpc_role_endpoint(
     group: &ReplicationGroupRecord,
     member: &NodeGroupMemberRecord,
@@ -752,8 +753,8 @@ fn in_vpc_role_endpoint(
     })
 }
 
-/// The address this emulator's own socket for the member cluster `member` answers on, or
-/// `None` when it serves no data plane for it.
+/// The endpoint this emulator publishes the member cluster `member` at, or `None` when it
+/// serves no data plane for it.
 fn served_member_endpoint(
     member: &NodeGroupMemberRecord,
     clusters: &BTreeMap<String, CacheClusterRecord>,

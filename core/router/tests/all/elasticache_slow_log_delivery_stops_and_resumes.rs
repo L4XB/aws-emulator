@@ -339,7 +339,7 @@ fn a_slow_log_delivery_stops_when_it_is_withdrawn_and_resumes_when_it_is_asked_f
         .stack_size(BOOT_STACK_SIZE)
         .spawn(|| {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
+            let mut router = build_router(Arc::clone(&engine));
             router.set_request_authentication(false);
             // `enable_all`, which is what the emulator's own boot path builds: creating a
             // cache opens its socket through the core, and binding one needs the runtime's
@@ -350,7 +350,8 @@ fn a_slow_log_delivery_stops_when_it_is_withdrawn_and_resumes_when_it_is_asked_f
                 .expect("a current-thread runtime");
             runtime.block_on(async {
                 let (address, port) = planted(&router, "the cache under test").await;
-                let mut session = Session::open("the cache under test", &address, port).await;
+                let mut session =
+                    Session::open(&engine, "the cache under test", &address, port).await;
 
                 // ARM ONE: the delivery the cache was created with is carrying.
                 let active = &ARMS[0];

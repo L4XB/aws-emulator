@@ -37,9 +37,9 @@ use std::time::Duration;
 use aws_emulator_router::{build_router, InMemoryEngine};
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticache_amazonelasticachev9::state::dialable_data_planes::DialablePlanes;
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 use super::query_wire::{block_of, element, form_encode};
 
@@ -290,32 +290,55 @@ impl Resp {
     }
 }
 
+/// What a RESP session runs on: the client end of a connection opened to the cache's own plane.
+pub(crate) trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
 /// A RESP session on the address the control plane published for a cache.
 pub(crate) struct Session {
-    conn: TcpStream,
+    conn: Box<dyn Stream>,
 }
 
 impl Session {
-    /// Open a plaintext session on `address:port`.
+    /// Open a plaintext session on `address:port`, exactly as the control plane published it.
     ///
-    /// The assertion is what pins the endpoint to this machine: the core binds its resource
-    /// listeners on the operator-chosen interface, loopback by default, so the address a
-    /// cache publishes is this machine's own — and that is the address dialled.
-    pub(crate) async fn open(case: &str, address: &str, port: u16) -> Self {
+    /// A cache cluster's and a replication group's endpoints carry the port the cache's ENGINE
+    /// accepts connections on (`Port`, or the engine's own default), which is no port of this
+    /// process's own sockets, so the pair they publish is reached through the register of the
+    /// planes this emulator serves — the way the code this emulator runs inside the cache's VPC
+    /// opens a connection to one. The EXACT published authority has to be the one this cache's
+    /// own plane is held under, which is asserted before the dial: an endpoint carrying anything
+    /// else fails here, naming what it published.
+    pub(crate) async fn open(
+        engine: &Arc<InMemoryEngine>,
+        case: &str,
+        address: &str,
+        port: u16,
+    ) -> Self {
+        let planes = DialablePlanes::of(&**engine)
+            .expect("the engine vends the register of the data planes this emulator serves");
+        let served = planes.served_by(&format!("{address}:{port}"));
         assert_eq!(
-            address, "127.0.0.1",
-            "case {case:?}: the published endpoint must be this machine's loopback address, \
-             got {address:?}"
+            served.as_deref(),
+            Some("elasticache"),
+            "case {case:?}: the published endpoint {address}:{port} must be open as an address \
+             this service serves a cache at, got {served:?}"
         );
-        let conn = TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "case {case:?}: the published endpoint {address}:{port} must accept a \
-                     connection, got {error}"
-                )
-            });
-        Self { conn }
+        let dialed = planes.dialable(address, port).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the published endpoint {address}:{port} must be an address this \
+                 emulator serves a cache at"
+            )
+        });
+        let conn = dialed.plane.dial(None).await.unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: the published endpoint {address}:{port} must accept a connection, \
+                 got {error}"
+            )
+        });
+        Self {
+            conn: Box::new(conn),
+        }
     }
 
     /// Send one command as the array of bulk strings every client library sends, and read the
@@ -681,7 +704,12 @@ async fn available_group(
 
 /// Stand the row's cache up and answer the session a client has on it, with the node that
 /// executes its commands: `(session, cache cluster id, cache node id)`.
-async fn driven_cache(router: &MultiServiceRouter, row: &Row, depth: &str) -> (Session, String, String) {
+async fn driven_cache(
+    engine: &Arc<InMemoryEngine>,
+    router: &MultiServiceRouter,
+    row: &Row,
+    depth: &str,
+) -> (Session, String, String) {
     logs(
         router,
         "CreateLogGroup",
@@ -697,7 +725,7 @@ async fn driven_cache(router: &MultiServiceRouter, row: &Row, depth: &str) -> (S
         Kind::ReplicationGroupMember => available_group(router, row.case, row.id, &extra).await,
     };
     (
-        Session::open(row.case, &address, port).await,
+        Session::open(engine, row.case, &address, port).await,
         cluster,
         node,
     )
@@ -873,7 +901,7 @@ fn each_cache_records_the_commands_its_threshold_makes_slow_and_delivers_them_wh
         .stack_size(BOOT_STACK_SIZE)
         .spawn(|| {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
+            let mut router = build_router(Arc::clone(&engine));
             router.set_request_authentication(false);
             // `enable_all`, which is what the emulator's own boot path builds: creating a
             // cache opens its socket through the core, and binding one needs the runtime's
@@ -887,7 +915,8 @@ fn each_cache_records_the_commands_its_threshold_makes_slow_and_delivers_them_wh
                     // The depth every row but the depth test's own runs under: the engine's
                     // own default for `slowlog-max-len`, which is what the published catalog
                     // states for it.
-                    let (mut session, cluster, node) = driven_cache(&router, row, "128").await;
+                    let (mut session, cluster, node) =
+                        driven_cache(&engine, &router, row, "128").await;
                     let case = row.case;
 
                     // A cache serves commands whatever its slow log is doing.
@@ -1031,7 +1060,7 @@ fn the_depth_parameter_bounds_what_the_slow_log_keeps_and_not_what_was_delivered
         .stack_size(BOOT_STACK_SIZE)
         .spawn(|| {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
+            let mut router = build_router(Arc::clone(&engine));
             router.set_request_authentication(false);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1049,7 +1078,7 @@ fn the_depth_parameter_bounds_what_the_slow_log_keeps_and_not_what_was_delivered
                 const DEPTH: usize = 2;
                 let case = ROW.case;
                 let (mut session, cluster, node) =
-                    driven_cache(&router, &ROW, &DEPTH.to_string()).await;
+                    driven_cache(&engine, &router, &ROW, &DEPTH.to_string()).await;
                 let keys: Vec<String> = (1..=5).map(|index| format!("depth-{index}")).collect();
                 for key in &keys {
                     assert_eq!(

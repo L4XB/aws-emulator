@@ -14,8 +14,9 @@
 //! auth token, a user of its user group) — and the recorded `SET`/`GET` over a cluster
 //! endpoint is one row of it.
 //!
-//! Every assertion goes over a real socket the core opened for the cache, dialled at the
-//! address the control plane published; nothing reaches into the service's state.
+//! Every assertion goes over a connection opened to the exact address the control plane
+//! published, served by the RESP server the core runs for that cache's own socket; nothing
+//! reaches into the service's state.
 
 use std::sync::Arc;
 
@@ -61,20 +62,23 @@ impl Resp {
     }
 }
 
-/// Open a plaintext RESP session on the address the control plane published.
+/// Open a plaintext RESP session on the address the control plane published, over an ordinary
+/// socket of THIS MACHINE.
 ///
-/// The assertion is what pins the endpoint to this machine: the core binds its listeners
-/// on the operator-chosen interface, loopback by default, so a cache published at the address
-/// its own socket answers on is published at this machine's own loopback address — and a cache
-/// whose node is published by NAME is published under the zone RFC 6761 reserves for that same
-/// interface (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's
-/// one reading of that question), which a client RESOLVES to it. Either way what is dialled is
-/// the interface the published address names, at the published port. Every cache this emulator
-/// serves is published there under that bind, wherever it was placed
-/// ([`crate::published_cache_endpoint_answers_a_host_socket`] dials each of them over this very
-/// client); a cache of the account's VPC whose node was given an address of its OWN, which
-/// happens where the bind takes every local address of the interface, is reached through
-/// [`open_in_vpc`] instead.
+/// The client of a cache whose endpoint publishes the pair its own SOCKET answers at — a
+/// serverless cache's two roles, whose port no request configures
+/// ([`crate::serverless_cache_endpoint_answers_a_host_socket`] dials both over this very
+/// client). The assertion is what pins the endpoint to this machine: the core binds its
+/// listeners on the operator-chosen interface, loopback by default, so such an endpoint is
+/// published at this machine's own loopback address — and one published by NAME is published
+/// under the zone RFC 6761 reserves for that same interface
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's one
+/// reading of that question), which a client RESOLVES to it.
+///
+/// A CACHE CLUSTER's and a replication group's endpoints publish the port their own `Port`
+/// configured for the cache engine, which is no port of this process's own sockets, so they are
+/// reached through [`open_in_vpc`] instead — the vantage point an ElastiCache cache endpoint is
+/// reachable from at all.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(address),
@@ -429,7 +433,7 @@ async fn a_cache_is_reached_at_the_address_it_publishes() {
     ];
     for (id, extra) in cases {
         let (address, port) = cluster_endpoint(&emulator, id, extra).await;
-        let mut session = open(id, &address, &port).await;
+        let mut session = open_in_vpc(&emulator, id, &address, &port).await;
         assert_eq!(
             command(id, &mut session, &["PING"]).await,
             Resp::Status("PONG".to_string()),
@@ -536,7 +540,7 @@ async fn the_commands_a_client_sends_read_the_keyspace_they_wrote() {
     let emulator = Emulator::new();
     let (address, port) = cluster_endpoint(&emulator, "command-surface", &[("Engine", "valkey")])
         .await;
-    let mut session = open("command-surface", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "command-surface", &address, &port).await;
 
     // The axis: the command, and the reply the engine answers it with. Each row is
     // (case, command, expected reply) over a keyspace the rows before it built.
@@ -742,17 +746,18 @@ async fn a_replication_groups_members_share_one_keyspace_and_only_the_primary_ta
         "the group",
     );
     assert_ne!(
-        primary_port, reader_port,
-        "the primary and the reader are different members, so they answer on different sockets"
+        (&primary_address, &primary_port),
+        (&reader_address, &reader_port),
+        "the primary and the reader are different members, so they answer at different endpoints"
     );
 
-    let mut writer = open("primary", &primary_address, &primary_port).await;
+    let mut writer = open_in_vpc(&emulator, "primary", &primary_address, &primary_port).await;
     assert_eq!(
         command("primary", &mut writer, &["SET", "replicated", "written-on-the-primary"]).await,
         Resp::Status("OK".to_string()),
         "the primary endpoint must take a write"
     );
-    let mut reader = open("reader", &reader_address, &reader_port).await;
+    let mut reader = open_in_vpc(&emulator, "reader", &reader_address, &reader_port).await;
     assert_eq!(
         command("reader", &mut reader, &["GET", "replicated"]).await,
         Resp::Bulk("written-on-the-primary".to_string()),
@@ -840,7 +845,7 @@ async fn a_cache_with_an_auth_token_serves_nothing_until_a_client_authenticates_
 
     // The axis: what the session sends before its first command. A cache behind a token
     // serves nothing until the right one arrives.
-    let mut session = open_tls("before auth", &address, &port).await;
+    let mut session = open_tls_in_vpc(&emulator, "before auth", &address, &port).await;
     let unauthenticated = command("before auth", &mut session, &["GET", "key"]).await;
     assert_eq!(
         unauthenticated.error_code(),
@@ -889,14 +894,14 @@ async fn a_cache_with_an_auth_token_serves_nothing_until_a_client_authenticates_
             "case {case}: the token update must be accepted, got {} {}",
             modified.status, modified.body
         );
-        let mut session = open_tls(case, &address, &port).await;
+        let mut session = open_tls_in_vpc(&emulator, case, &address, &port).await;
         assert_eq!(
             command(case, &mut session, &["AUTH", token]).await,
             Resp::Status("OK".to_string()),
             "case {case}: the token the update named must authenticate"
         );
         if let Some(earlier) = still_live {
-            let mut old = open_tls(case, &address, &port).await;
+            let mut old = open_tls_in_vpc(&emulator, case, &address, &port).await;
             assert_eq!(
                 command(case, &mut old, &["AUTH", earlier]).await,
                 Resp::Status("OK".to_string()),
@@ -904,7 +909,7 @@ async fn a_cache_with_an_auth_token_serves_nothing_until_a_client_authenticates_
             );
         }
         if let Some(dropped) = no_longer_live {
-            let mut old = open_tls(case, &address, &port).await;
+            let mut old = open_tls_in_vpc(&emulator, case, &address, &port).await;
             let answered = command(case, &mut old, &["AUTH", dropped]).await;
             assert_eq!(
                 answered.error_code(),
@@ -932,7 +937,7 @@ async fn a_command_frame_that_is_not_a_flat_multibulk_is_a_protocol_error() {
         ("an element that is not a bulk string", "*1\r\n:7\r\n"),
     ];
     for (case, bytes) in cases {
-        let mut session = open(case, &address, &port).await;
+        let mut session = open_in_vpc(&emulator, case, &address, &port).await;
         session
             .write_all(bytes.as_bytes())
             .await
@@ -955,7 +960,7 @@ async fn a_command_frame_that_is_not_a_flat_multibulk_is_a_protocol_error() {
     }
     // The cache is still serving every other client: one bad frame ends its own session
     // and nothing else.
-    let mut session = open("after the bad frames", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "after the bad frames", &address, &port).await;
     assert_eq!(
         command("after the bad frames", &mut session, &["PING"]).await,
         Resp::Status("PONG".to_string()),
@@ -1327,7 +1332,7 @@ async fn a_full_cache_makes_room_by_the_policy_its_parameter_group_names() {
             &[("Engine", "redis"), ("CacheParameterGroupName", &group_name)],
         )
         .await;
-        let mut session = open(id, &address, &port).await;
+        let mut session = open_in_vpc(&emulator, id, &address, &port).await;
         assert_eq!(
             command(id, &mut session, &["CONFIG", "GET", "maxmemory-policy"]).await,
             Resp::Array(vec![
@@ -1389,26 +1394,27 @@ async fn a_full_cache_makes_room_by_the_policy_its_parameter_group_names() {
     }
 }
 
-/// Open a fresh TLS session on `address`:`port` and `AUTH` as `user`, looking again until
-/// the reply's error code is `expected` — `None` for an accepted one — or a generous
-/// deadline passes.
+/// Open a fresh TLS session at the `(address, port)` the group published and `AUTH` as
+/// `user`, looking again until the reply's error code is `expected` — `None` for an accepted
+/// one — or a generous deadline passes.
 ///
 /// The one place this suite waits for a membership change to be in force on the data plane,
 /// and it waits for the CONDITION rather than for a time: the control plane is NOT read in
 /// between, so the only thing that can change a session's verdict is the data plane
 /// materialising the change the clock owes the user group when the command arrives.
 async fn auth_until(
+    emulator: &Emulator,
     case: &str,
-    address: &str,
-    port: &str,
+    endpoint: (&str, &str),
     user: &str,
     secret: &str,
     expected: Option<&str>,
     description: &str,
 ) -> Resp {
+    let (address, port) = endpoint;
     let deadline = std::time::Instant::now() + SESSION_VERDICT_DEADLINE;
     loop {
-        let mut session = open_tls(case, address, port).await;
+        let mut session = open_tls_in_vpc(emulator, case, address, port).await;
         let answered = command(case, &mut session, &["AUTH", user, secret]).await;
         if answered.error_code() == expected {
             return answered;
@@ -1564,9 +1570,9 @@ async fn a_user_group_change_decides_access_to_the_replication_group_it_is_attac
     // the clock owes the group when the command arrives.
     for (case, id, secret) in members {
         let accepted = auth_until(
+            &emulator,
             case,
-            &address,
-            &port,
+            (&address, &port),
             id,
             secret,
             None,
@@ -1594,9 +1600,9 @@ async fn a_user_group_change_decides_access_to_the_replication_group_it_is_attac
             removed.status, removed.body
         );
         let refused = auth_until(
+            &emulator,
             case,
-            &address,
-            &port,
+            (&address, &port),
             id,
             secret,
             Some("WRONGPASS"),
@@ -1616,7 +1622,7 @@ async fn a_user_group_change_decides_access_to_the_replication_group_it_is_attac
             .find(|(_, other, _)| *other != id)
             .copied()
             .expect("the table holds a second member");
-        let mut other = open_tls(other_case, &address, &port).await;
+        let mut other = open_tls_in_vpc(&emulator, other_case, &address, &port).await;
         let still_accepted = command(other_case, &mut other, &["AUTH", other_id, other_secret])
             .await;
         assert_eq!(
@@ -1638,9 +1644,9 @@ async fn a_user_group_change_decides_access_to_the_replication_group_it_is_attac
             restored.status, restored.body
         );
         let reaccepted = auth_until(
+            &emulator,
             case,
-            &address,
-            &port,
+            (&address, &port),
             id,
             secret,
             None,
@@ -1671,7 +1677,7 @@ async fn a_user_group_change_decides_access_to_the_replication_group_it_is_attac
 async fn the_socket_a_cache_was_served_on_closes_with_the_cache() {
     let emulator = Emulator::new();
     let (address, port) = cluster_endpoint(&emulator, "leaving", &[("Engine", "redis")]).await;
-    let mut session = open("leaving", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "leaving", &address, &port).await;
     assert_eq!(
         command("leaving", &mut session, &["PING"]).await,
         Resp::Status("PONG".to_string()),
@@ -1711,7 +1717,7 @@ const QUOTED_ARGUMENT_BYTES: usize = 128;
 async fn a_refusal_quotes_the_words_the_client_sent_on_one_line() {
     let emulator = Emulator::new();
     let (address, port) = cluster_endpoint(&emulator, "quoting", &[("Engine", "redis")]).await;
-    let mut session = open("quoting", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "quoting", &address, &port).await;
     // One argument past what the refusal quotes, so the row below reads where it stops.
     let long_argument = "a".repeat(QUOTED_ARGUMENT_BYTES * 2);
     let quoted_prefix = "a".repeat(QUOTED_ARGUMENT_BYTES);

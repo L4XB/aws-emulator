@@ -23,7 +23,7 @@
 //! Every assertion goes over a real socket the core opened for the cache, dialled at the
 //! address the control plane published; nothing reaches into the service's state.
 
-use crate::cache_data_plane::{command, endpoint_of, open, Resp, Session};
+use crate::cache_data_plane::{command, endpoint_of, open_in_vpc, Resp, Session};
 use crate::harness::{params, poll_until, Emulator, REGION};
 
 /// The parameter-group family of the version line every cluster below runs — one of
@@ -147,7 +147,7 @@ pub(crate) async fn session_on(
         "CacheNodes/CacheNode/Endpoint/Port",
         case,
     );
-    open(case, &address, &port).await
+    open_in_vpc(emulator, case, &address, &port).await
 }
 
 /// The entries `SLOWLOG GET` reports, each as the arguments of the command it recorded.

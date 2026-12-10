@@ -22,7 +22,7 @@
 //! the command surface that reads them. Every assertion goes over a real socket the core
 //! opened for the cache, dialled at the address the control plane published.
 
-use crate::cache_data_plane::{command, endpoint_of, open, Resp, Session};
+use crate::cache_data_plane::{command, endpoint_of, open_in_vpc, Resp, Session};
 use crate::cache_slow_log::{recording_parameter_group, session_on, EVERY_COMMAND};
 use crate::harness::{params, poll_until, Emulator, REGION};
 
@@ -352,8 +352,9 @@ async fn every_member_of_a_group_answers_the_family_out_of_its_own_nodes_log() {
         "NodeGroup/ReaderEndpoint/Port",
         case,
     );
-    let mut primary = open("the primary", &primary_address, &primary_port).await;
-    let mut reader = open("the replica", &reader_address, &reader_port).await;
+    let mut primary =
+        open_in_vpc(&emulator, "the primary", &primary_address, &primary_port).await;
+    let mut reader = open_in_vpc(&emulator, "the replica", &reader_address, &reader_port).await;
     assert_eq!(
         command("the primary", &mut primary, &["SET", "shared", "written-on-the-primary"]).await,
         Resp::Status("OK".to_string()),

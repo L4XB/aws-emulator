@@ -6,13 +6,14 @@
 //! RULE 1 — a cache placed in a cache subnet group runs in the account's VPC and is reachable
 //! only from INSIDE it, and each of its nodes is reached at an endpoint of its OWN: the
 //! endpoint the control plane publishes for a node (`Endpoint$Address` / `Endpoint$Port`, "the
-//! information required for client programs to connect to a cache node") names the interface
-//! this emulator's listeners are bound on and the port the core assigned that node's own
-//! socket — so a group created with N node groups publishes N endpoints that reach N different
-//! backends, and one endpoint wearing every shard's name (the flat keyspace) is exactly what
-//! that rules out. Each node also holds one interface of its own in a subnet of the group it
-//! was placed in, which is its presence in the account's network. A cache in NO cache subnet
-//! group sits in no VPC of the account, so it keeps the address its own socket answers at.
+//! information required for client programs to connect to a cache node") names an address of
+//! that node's own on the interface this emulator's listeners are bound on, beside the port the
+//! cache's engine accepts connections on — so a group created with N node groups publishes N
+//! endpoints that reach N different backends, and one endpoint wearing every shard's name (the
+//! flat keyspace) is exactly what that rules out. Each node also holds one interface of its own
+//! in a subnet of the group it was placed in, which is its presence in the account's network. A
+//! cache in NO cache subnet group sits in no VPC of the account and holds no interface there,
+//! and its nodes are published at addresses of their own just the same.
 //!
 //! WHICH address a node's endpoint carries is the subject of
 //! [`crate::published_cache_endpoint_is_dialable`]: it is always one a connection to that
@@ -37,7 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::cache_data_plane::{command, node_endpoint, open, open_in_vpc, Resp};
+use crate::cache_data_plane::{command, node_endpoint, open_in_vpc, Resp};
 use crate::harness::{params, poll_until, Emulator, Reply, REGION};
 
 /// The node type every cache in this suite runs on.
@@ -301,12 +302,20 @@ async fn every_node_publishes_an_address_of_its_own_in_its_vpc() {
                     row.case
                 );
             } else {
-                // A cache in no VPC of the account keeps the address its own socket answers
-                // at, which is this machine's own loopback address.
-                assert_eq!(
-                    address, "127.0.0.1",
-                    "case {:?}: a cache in no VPC must publish the address its socket answers \
-                     at, got {address:?}",
+                // A cache in no VPC of the account is published at an address of its own in
+                // the loopback block too: every node of one cache answers on the one port its
+                // engine accepts connections on, so the address is what tells the nodes of
+                // the account apart.
+                let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|error| {
+                    panic!(
+                        "case {:?}: {member} must publish an address, got {address:?}: {error}",
+                        row.case
+                    )
+                });
+                assert!(
+                    parsed.is_loopback(),
+                    "case {:?}: a cache in no VPC must be published on the interface this \
+                     emulator's listeners are bound on, got {address:?}",
                     row.case
                 );
             }
@@ -324,13 +333,10 @@ async fn every_node_publishes_an_address_of_its_own_in_its_vpc() {
                     row.case
                 );
             }
-            // And the published endpoint is one a client really reaches this node at: a cache
-            // of the VPC through the register of served planes, as code inside that VPC does,
-            // and a cache of no VPC over a socket of this machine.
-            let mut session = match row.placed {
-                true => open_in_vpc(&emulator, row.case, &address, &port).await,
-                false => open(row.case, &address, &port).await,
-            };
+            // And the published endpoint is one a client really reaches this node at: the
+            // exact pair, through the register of served planes, as the code this emulator
+            // runs inside the cache's VPC opens one.
+            let mut session = open_in_vpc(&emulator, row.case, &address, &port).await;
             let answered = command(row.case, &mut session, &["PING"]).await;
             assert_eq!(
                 answered,

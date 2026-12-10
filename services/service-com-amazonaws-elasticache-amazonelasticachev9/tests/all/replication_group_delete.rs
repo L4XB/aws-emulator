@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::{service, state};
 
-use crate::cache_data_plane::{command, endpoint_of, open, Resp};
+use crate::cache_data_plane::{command, endpoint_of, open_in_vpc, Resp};
 use crate::harness::{
     assert_refusal, every_pending_change_due_in, params, poll_until, release_pending_changes,
     Emulator, Reply, HELD_OUT_OF_REACH, REGION,
@@ -809,7 +809,7 @@ async fn retaining_the_primary_keeps_the_cluster_and_the_data_it_held() {
         "CacheNodes/CacheNode/Endpoint/Port",
         "the retained primary",
     );
-    let mut session = open("retain-rg", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "retain-rg", &address, &port).await;
     assert_eq!(
         command("retain-rg", &mut session, &["SET", "kept", "value"]).await,
         Resp::Status("OK".to_string()),
@@ -859,7 +859,7 @@ async fn retaining_the_primary_keeps_the_cluster_and_the_data_it_held() {
         "CacheNodes/CacheNode/Endpoint/Port",
         "the retained primary",
     );
-    let mut session = open("retain-rg", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "retain-rg", &address, &port).await;
     assert_eq!(
         command("retain-rg", &mut session, &["GET", "kept"]).await,
         Resp::Bulk("value".to_string()),

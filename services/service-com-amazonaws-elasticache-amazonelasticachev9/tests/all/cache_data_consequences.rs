@@ -30,7 +30,7 @@
 //! production emulator mounts, and the data plane over a real socket the core opened,
 //! dialled at the address that control plane published.
 
-use crate::cache_data_plane::{command, endpoint_of, open, open_tls_in_vpc, Resp, Session};
+use crate::cache_data_plane::{command, endpoint_of, open_in_vpc, open_tls_in_vpc, Resp, Session};
 use crate::harness::{params, poll_until, Emulator, Reply, REGION};
 
 /// One key a flow writes before a snapshot or a failover.
@@ -498,7 +498,7 @@ async fn a_scaled_shard_moves_its_primary_role_and_keeps_the_data_written_before
     );
 
     // What the failover must not lose, written at the primary endpoint the group published.
-    let mut session = open("as created", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "as created", &address, &port).await;
     write_all("as created", &mut session, &rows).await;
     assert_reads_back("as created", &mut session, &rows, &["never-written"]).await;
 
@@ -588,7 +588,7 @@ async fn a_scaled_shard_moves_its_primary_role_and_keeps_the_data_written_before
         "PrimaryEndpoint/Port",
         "the shard's primary endpoint after the failover",
     );
-    let mut session = open("after the failover", &address, &port).await;
+    let mut session = open_in_vpc(&emulator, "after the failover", &address, &port).await;
     assert_reads_back("after the failover", &mut session, &rows, &["never-written"]).await;
     // And the promoted member takes writes, which is what holding the primary role means.
     let accepted = command(
@@ -697,7 +697,7 @@ async fn a_cache_cluster_restored_from_a_snapshot_holds_the_data_set_it_captured
     // The source cluster, and the data a client puts in it over the wire its published
     // endpoint answers on.
     let (address, port) = cache_cluster(&emulator, "snap-origin", &[]).await;
-    let mut origin = open("snap-origin", &address, &port).await;
+    let mut origin = open_in_vpc(&emulator, "snap-origin", &address, &port).await;
     write_all("snap-origin", &mut origin, &rows).await;
 
     // A snapshot of a cluster nothing was written to is the counter-row: a cluster restored
@@ -754,7 +754,7 @@ async fn a_cache_cluster_restored_from_a_snapshot_holds_the_data_set_it_captured
     ];
     for (id, snapshot_name, holds_the_table, holds_the_late_key) in cases {
         let (address, port) = cache_cluster(&emulator, id, &[("SnapshotName", snapshot_name)]).await;
-        let mut session = open(id, &address, &port).await;
+        let mut session = open_in_vpc(&emulator, id, &address, &port).await;
         if holds_the_table {
             let absent: &[&str] = if holds_the_late_key { &[] } else { &[late_key] };
             assert_reads_back(id, &mut session, &rows, absent).await;
@@ -826,7 +826,8 @@ async fn a_cache_cluster_restored_from_a_snapshot_holds_the_data_set_it_captured
     );
     let (address, port) =
         cache_cluster(&emulator, "restored-after-delete", &[("SnapshotName", "snap-early")]).await;
-    let mut after_delete = open("restored-after-delete", &address, &port).await;
+    let mut after_delete =
+        open_in_vpc(&emulator, "restored-after-delete", &address, &port).await;
     assert_reads_back(
         "restored-after-delete",
         &mut after_delete,
@@ -843,7 +844,7 @@ async fn a_replication_group_restored_from_a_snapshot_holds_the_data_set_it_capt
 
     // The source cluster and its snapshot, taken with the table's keys in it.
     let (address, port) = cache_cluster(&emulator, "rg-snap-origin", &[]).await;
-    let mut origin = open("rg-snap-origin", &address, &port).await;
+    let mut origin = open_in_vpc(&emulator, "rg-snap-origin", &address, &port).await;
     write_all("rg-snap-origin", &mut origin, &rows).await;
     cluster_snapshot(&emulator, "rg-seed-snap", "rg-snap-origin").await;
 
@@ -875,7 +876,7 @@ async fn a_replication_group_restored_from_a_snapshot_holds_the_data_set_it_capt
             "PrimaryEndpoint/Port",
             "the restored group's primary endpoint",
         );
-        let mut session = open(id, &address, &port).await;
+        let mut session = open_in_vpc(&emulator, id, &address, &port).await;
         assert_reads_back(id, &mut session, &rows, &["never-written"]).await;
     }
 
@@ -1013,7 +1014,8 @@ async fn a_cache_cluster_restore_naming_a_snapshot_this_account_does_not_hold_is
         &[("SnapshotName", "the-one-there-is")],
     )
     .await;
-    let mut session = open("restored-after-the-refusals", &address, &port).await;
+    let mut session =
+        open_in_vpc(&emulator, "restored-after-the-refusals", &address, &port).await;
     assert_eq!(
         command("restored-after-the-refusals", &mut session, &["PING"]).await,
         Resp::Status("PONG".to_string()),

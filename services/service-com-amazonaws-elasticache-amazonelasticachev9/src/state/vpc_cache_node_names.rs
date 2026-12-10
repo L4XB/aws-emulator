@@ -159,15 +159,14 @@ pub fn role_host(group: &ReplicationGroupRecord, label: &str) -> String {
 }
 
 /// The addresses a node of a group placed in a VPC of the account ANSWERS at, beside the pair
-/// its own socket does: its own published name, and the names of the group's two roles — each at
-/// the port of THIS node's socket.
+/// its own socket does: its own published name, at the port the group's endpoints carry.
 ///
 /// Every name this module publishes has to be an address a connection to that node is accepted
 /// at, which is what this records it as ([`::service_common::dialable_data_planes`], the register
-/// a client inside the VPC opens its connection through). The ROLE names are recorded on every
-/// member at that member's own port, because the published pair of a role endpoint is the role's
-/// name at the port of whichever member holds the role NOW — so a failover moves the pair to the
-/// promoted member's own socket without anything being re-recorded.
+/// a client inside the VPC opens its connection through). The names of the group's two ROLES are
+/// recorded for the GROUP rather than here ([`super::cache_data_plane::role_routing`]): neither
+/// of them names a member, and which member answers there is whichever holds the role at the
+/// instant a connection is opened.
 ///
 /// Empty for a group in no VPC of the account, for a member no group of this store holds, and
 /// for a port no socket could carry.
@@ -196,14 +195,10 @@ pub(super) fn member_authorities(
         return Vec::new();
     };
     let zone = group_zone(group);
-    [
-        node_host_in(&zone, cache_cluster_id, &member.cache_node_id),
-        role_host_in(&zone, WRITER_LABEL),
-        role_host_in(&zone, READER_LABEL),
-    ]
-    .into_iter()
-    .map(|host| addressing::host_port_authority(&host, port))
-    .collect()
+    [node_host_in(&zone, cache_cluster_id, &member.cache_node_id)]
+        .into_iter()
+        .map(|host| addressing::host_port_authority(&host, port))
+        .collect()
 }
 
 /// WHICH nodes of this service a name asked inside a VPC stands for.

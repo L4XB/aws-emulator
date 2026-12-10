@@ -528,7 +528,14 @@ async fn every_projection_of_a_replication_group_carries_the_members_the_service
         // whatever the shard's replica count, because a shard with no replica serves its
         // reads from the member holding the primary role.
         let reader = described.text("NodeGroup/ReaderEndpoint/Address");
-        let primary = described.text("NodeGroup/PrimaryEndpoint/Port");
+        // The whole pair each role publishes. The two are told apart by the ADDRESS of the
+        // member serving the role: every endpoint of one group carries the one port that
+        // group's engine accepts connections on ("the port number on which each member of the
+        // replication group accepts connections"), so the port tells no two of them apart.
+        let primary = (
+            described.text("NodeGroup/PrimaryEndpoint/Address"),
+            described.text("NodeGroup/PrimaryEndpoint/Port"),
+        );
         if row.cluster_enabled {
             assert!(
                 reader.is_none(),
@@ -543,13 +550,16 @@ async fn every_projection_of_a_replication_group_carries_the_members_the_service
                  answers on, got {reader:?}",
                 row.case
             );
-            let reads_elsewhere = described.text("NodeGroup/ReaderEndpoint/Port") != primary;
+            let reads = (
+                described.text("NodeGroup/ReaderEndpoint/Address"),
+                described.text("NodeGroup/ReaderEndpoint/Port"),
+            );
+            let reads_elsewhere = reads != primary;
             assert_eq!(
                 reads_elsewhere, row.has_replica,
-                "case {:?}: a shard reads at a replica's socket only where it has one, got \
-                 reader {:?} against primary {primary:?}",
-                row.case,
-                described.text("NodeGroup/ReaderEndpoint/Port")
+                "case {:?}: a shard reads at a replica's endpoint only where it has one, got \
+                 reader {reads:?} against primary {primary:?}",
+                row.case
             );
         }
 

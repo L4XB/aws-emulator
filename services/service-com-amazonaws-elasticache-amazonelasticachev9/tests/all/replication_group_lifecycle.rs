@@ -12,6 +12,8 @@
 //! port, zone placement, keyspace partition, page size), and a single
 //! `CreateReplicationGroup` call is only one row.
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::state;
+
 use crate::harness::{
     assert_own_endpoint, hold_pending_changes, is_own_host, params,
     poll_replication_group_available, poll_until, release_pending_changes, Emulator, RefusalCase,
@@ -413,48 +415,54 @@ async fn a_created_replication_group_is_read_back_from_persisted_state() {
             );
             if case.members.len() > 1 {
                 assert_ne!(
-                    described.text("NodeGroup/ReaderEndpoint/Port"),
-                    described.text("NodeGroup/PrimaryEndpoint/Port"),
-                    "case {case:?}: a shard with a replica reads at another member's socket than \
-                     it writes at, got {reader:?}"
+                    reader, primary_endpoint,
+                    "case {case:?}: a shard with a replica reads at another member's endpoint \
+                     than it writes at, got {reader:?}"
                 );
             } else {
                 // A shard with no replica still publishes a reader endpoint —
                 // where its reads are served from is the member holding the
                 // primary role.
                 assert_eq!(
-                    described.text("NodeGroup/ReaderEndpoint/Port"),
-                    described.text("NodeGroup/PrimaryEndpoint/Port"),
+                    reader, primary_endpoint,
                     "case {case:?}: a shard with no replica reads where it writes, got {reader:?}"
                 );
             }
         }
 
-        // Every port reported anywhere in the group is a port the emulator's own
-        // socket for that member answers on: one per member, and each reported
-        // the same wherever it appears.
+        // Every port reported anywhere in the group is the port the group's ENGINE
+        // accepts connections on — "the port number on which each member of the
+        // replication group accepts connections": the `Port` the create named, or
+        // the engine's own default where it named none — reported identically
+        // wherever an endpoint of the group appears.
         let ports = described.all("Port");
+        let engine_port = case
+            .extra
+            .iter()
+            .find(|(member, _)| *member == "Port")
+            .map(|(_, port)| (*port).to_string())
+            .unwrap_or_else(|| state::default_port(case.engine).to_string());
         assert!(
-            !ports.is_empty()
-                && ports
-                    .iter()
-                    .all(|port| port.parse::<u16>().is_ok_and(|port| port > 0)),
-            "case {case:?}: every endpoint must carry the port its member answers on, got \
-             {ports:?}"
+            !ports.is_empty() && ports.iter().all(|port| *port == engine_port),
+            "case {case:?}: every endpoint must carry the port the group's engine accepts \
+             connections on ({engine_port}), got {ports:?}"
         );
-        let distinct: std::collections::BTreeSet<&&str> = ports.iter().collect();
-        // A cluster mode ENABLED group is reached at its configuration endpoint
-        // alone, so one socket is reported; a cluster mode disabled one reports a
-        // primary and a reader endpoint per member, which is one socket each.
-        let expected_sockets = if case.cluster_enabled {
+        // WHICH backend each endpoint leads to is the ADDRESS: a cluster mode
+        // ENABLED group is reached at its configuration endpoint alone, so one
+        // address is reported; a cluster mode disabled one reports a primary and a
+        // reader endpoint per member, which is one address each.
+        let addresses: std::collections::BTreeSet<&str> =
+            described.all("Address").into_iter().collect();
+        let expected_endpoints = if case.cluster_enabled {
             1
         } else {
             case.members.len()
         };
         assert_eq!(
-            distinct.len(),
-            expected_sockets,
-            "case {case:?}: the group is reached at {expected_sockets} socket(s), got {ports:?}"
+            addresses.len(),
+            expected_endpoints,
+            "case {case:?}: the group is reached at {expected_endpoints} address(es), got \
+             {addresses:?}"
         );
 
         // The create response and the describe response must agree on every

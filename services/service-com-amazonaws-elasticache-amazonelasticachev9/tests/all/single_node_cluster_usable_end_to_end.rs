@@ -54,7 +54,7 @@
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::cache_cluster_lifecycle::subnet_group_params;
-use crate::cache_data_plane::{command, open, open_in_vpc, Resp, Session};
+use crate::cache_data_plane::{command, open_in_vpc, Resp, Session};
 use crate::harness::{assert_own_endpoint, params, poll_until, Emulator, REGION};
 
 /// The cache subnet group the placed row is created in: the account's own subnets, in two
@@ -246,13 +246,10 @@ async fn a_single_node_cluster_serves_the_endpoint_its_first_available_read_publ
 }
 
 /// A RESP session on the endpoint `row`'s cluster published, opened from the vantage point
-/// that endpoint is reachable from: a cluster PLACED in a VPC of the account publishes the
-/// address its node holds in that VPC, which a client inside the VPC reaches (the register of
-/// the data planes this emulator serves), and a cluster in no VPC publishes the address its
-/// own socket answers at, which is dialled over a real socket.
+/// that endpoint is reachable from: a cluster's node endpoint carries the port its own `Port`
+/// configured for the cache engine, which no socket of this process is bound on, so what
+/// answers the exact published pair is the register of the data planes this emulator serves —
+/// the way the code this emulator runs inside the cache's VPC reaches one.
 async fn session_on(emulator: &Emulator, row: &Row, address: &str, port: &str) -> Session {
-    match row.placed {
-        true => open_in_vpc(emulator, row.id, address, port).await,
-        false => open(row.id, address, port).await,
-    }
+    open_in_vpc(emulator, row.id, address, port).await
 }

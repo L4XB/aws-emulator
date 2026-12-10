@@ -189,9 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the channel store is unavailable".to_string()),
             })
         })?;
-        // A deleted channel flow leaves no tags behind: its tags live in the family's
-        // shared ARN-keyed directory, so they are dropped there rather than with the
-        // record.
+        // A deleted channel flow leaves no tags behind, and its ARN names no resource any
+        // more: both facts live in the family's shared ARN-keyed directory rather than with
+        // the record, so the directory is resolved before the delete.
         let tag_directory = crate::state::chime_tags(&*self.engine).ok_or_else(|| {
             DeleteChannelFlowErrorModeled::ServiceFailureException(ServiceFailureException {
                 code: Some("ServiceFailure".to_string()),
@@ -240,7 +240,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        tag_directory.lock().forget(&input.channel_flow_arn);
+        // The ARN is WITHDRAWN rather than merely forgotten — the record carries the class,
+        // the `Code` and the wording this service refuses a tagging call naming it with
+        // ([`crate::state::withdrawal_for`]) — because the member serving the next tagging
+        // call named by this ARN may be a sibling that cannot read this store, and would
+        // otherwise take the ARN at its word and report a deleted channel flow as a live,
+        // untagged one.
+        tag_directory.lock().withdraw(
+            &input.channel_flow_arn,
+            crate::state::withdrawal_for(&input.channel_flow_arn),
+        );
 
         Ok(DeleteChannelFlowOutput)
     }

@@ -2180,6 +2180,14 @@ pub use push_notification_filters::{
     push_notification_preferences_refusal, INVALID_FILTER_RULE, MAX_FILTER_RULE_BYTES,
 };
 
+/// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
+/// holds — served to this service's own callers and PUBLISHED by its deletes for the siblings
+/// that serve the same routes. See [`tagging_refusal`].
+mod tagging_refusal;
+pub use tagging_refusal::{
+    absent_tagged_resource_message, withdrawal_for, ABSENT_TAGGED_RESOURCE_CODE,
+};
+
 /// Why a request's `SubChannelId` is not admitted on the channel it addresses —
 /// [`ChannelRecord::sub_channel_admission`]'s verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

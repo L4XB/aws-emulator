@@ -472,9 +472,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|tag| (tag.key, tag.value))
             .collect();
+        let mut tag_directory = tag_directory.lock();
         if !tags.is_empty() {
-            tag_directory.lock().tag(&arn, tags);
+            tag_directory.tag(&arn, tags);
         }
+        // The channel ARN carries the `ChannelId` the caller may choose, so this create can
+        // mint an ARN an earlier `DeleteChannel` WITHDREW in the shared directory. The
+        // channel that ARN names exists again, so the withdrawal is released here — without
+        // that, a tagging call naming a live channel would keep earning the refusal its
+        // deleted namesake earned, from this service and from every sibling that serves the
+        // family's shared tagging routes.
+        tag_directory.readmit(&arn);
 
         Ok(CreateChannelOutput {
             channel_arn: Some(arn),

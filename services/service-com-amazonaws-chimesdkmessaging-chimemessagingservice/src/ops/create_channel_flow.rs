@@ -297,6 +297,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty.
         // The pairs go to the family's shared directory, which is the one place any
         // tagging call reads them from.
+        //
+        // Nothing has to be released there for this ARN the way `CreateChannel` releases a
+        // withdrawal for a `ChannelId` the caller chose: a channel flow's id is MINTED
+        // ([`crate::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState::mint_resource_id`]),
+        // so the ARN this create hands out is not one `DeleteChannelFlow` can have
+        // withdrawn.
         let tags: Vec<(String, String)> = input
             .tags
             .unwrap_or_default()

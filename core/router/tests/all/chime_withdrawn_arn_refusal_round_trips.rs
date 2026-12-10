@@ -21,7 +21,8 @@
 //! code derived from the class by the serving member is a code the owner never serves.
 //!
 //! The table spans what the rule generalises over: which member OWNS the deleted resource
-//! (Chime SDK Identity, Chime SDK Meetings), which resource type its ARN names, whether the
+//! (Chime SDK Identity, Chime SDK Messaging, Chime SDK Meetings), which resource type its ARN
+//! names, whether the
 //! delete was addressed to the resource or cascaded to it from its parent, which of the three
 //! tagging routes is called, and which member serves it — each of the five that bind the routes
 //! plus a request that names no family host at all. Every row's refusal is compared to the
@@ -63,12 +64,15 @@ const IDENTITY_HOST: &str = "identity-chime.us-east-1.amazonaws.com";
 /// The Chime SDK Meetings endpoint host, which owns the meeting below.
 const MEETINGS_HOST: &str = "meetings-chime.us-east-1.amazonaws.com";
 
+/// The Chime SDK Messaging endpoint host, which owns the channel and the channel flow below.
+const MESSAGING_HOST: &str = "messaging-chime.us-east-1.amazonaws.com";
+
 /// Every address a tagging call can be made at: the five endpoints that bind the routes, and
 /// the emulator's own address, which names no family endpoint and so reaches the family's
 /// declared tagging owner.
 const SERVING_HOSTS: [&str; 6] = [
     IDENTITY_HOST,
-    "messaging-chime.us-east-1.amazonaws.com",
+    MESSAGING_HOST,
     MEETINGS_HOST,
     "voice-chime.us-east-1.amazonaws.com",
     "media-pipelines-chime.us-east-1.amazonaws.com",
@@ -112,15 +116,32 @@ async fn call(
     path: &str,
     body: Option<&Value>,
 ) -> Reply {
+    call_as(router, method, host, path, body, None).await
+}
+
+/// [`call`] made AS an app instance identity, for the Chime SDK Messaging operations whose
+/// model binds that identity to the `x-amz-chime-bearer` header.
+async fn call_as(
+    router: &MultiServiceRouter,
+    method: &str,
+    host: &str,
+    path: &str,
+    body: Option<&Value>,
+    bearer: Option<&str>,
+) -> Reply {
     let payload = body.map_or_else(Vec::new, |value| {
         serde_json::to_vec(value).expect("a request body serializes")
     });
-    let request = http::Request::builder()
+    let mut builder = http::Request::builder()
         .method(method)
         .uri(format!("https://{host}{path}"))
         .header("host", host)
         .header("authorization", AUTHORIZATION)
-        .header("content-type", "application/json")
+        .header("content-type", "application/json");
+    if let Some(bearer) = bearer {
+        builder = builder.header("x-amz-chime-bearer", bearer);
+    }
+    let request = builder
         .body(Bytes::from(payload))
         .expect("the test request is well formed");
 
@@ -204,6 +225,11 @@ enum Subject {
     CascadedUser,
     /// `DeleteMeeting` on a meeting of Chime SDK Meetings.
     Meeting,
+    /// `DeleteChannel` on a channel of Chime SDK Messaging, created under the `ChannelId`
+    /// the caller chose.
+    Channel,
+    /// `DeleteChannelFlow` on a channel flow of Chime SDK Messaging.
+    ChannelFlow,
 }
 
 impl Subject {
@@ -212,6 +238,7 @@ impl Subject {
     fn owner_host(self) -> &'static str {
         match self {
             Self::Meeting => MEETINGS_HOST,
+            Self::Channel | Self::ChannelFlow => MESSAGING_HOST,
             _ => IDENTITY_HOST,
         }
     }
@@ -255,21 +282,63 @@ async fn created(router: &MultiServiceRouter, case: &str, subject: Subject, id: 
             );
             member(case, &created.body["Meeting"], "MeetingArn")
         }
-        _ => {
-            let instance = call(
+        // Chime SDK Messaging's own resources hang off an app instance too, so the row's
+        // parent instance is created through Chime SDK Identity and the channel or the channel
+        // flow under it through Chime SDK Messaging — as the identity its model binds to the
+        // `x-amz-chime-bearer` header.
+        Subject::Channel | Subject::ChannelFlow => {
+            let instance_arn = app_instance(router, case, id).await;
+            let bearer = format!("{instance_arn}/user/caller-{id}");
+            let (path, request, answer) = if subject == Subject::ChannelFlow {
+                (
+                    "/channel-flows",
+                    json!({
+                        "AppInstanceArn": instance_arn,
+                        "Name": format!("f-{id}"),
+                        "ClientRequestToken": format!("tf-{id}"),
+                        "Processors": [{
+                            "Name": "p1",
+                            "Configuration": { "Lambda": {
+                                "ResourceArn":
+                                    "arn:aws:lambda:us-east-1:111122223333:function:redact",
+                                "InvocationType": "ASYNC",
+                            } },
+                            "ExecutionOrder": 1,
+                            "FallbackAction": "CONTINUE",
+                        }],
+                    }),
+                    "ChannelFlowArn",
+                )
+            } else {
+                (
+                    "/channels",
+                    json!({
+                        "AppInstanceArn": instance_arn,
+                        "Name": format!("c-{id}"),
+                        "ChannelId": format!("c-{id}"),
+                        "ClientRequestToken": format!("tc-{id}"),
+                    }),
+                    "ChannelArn",
+                )
+            };
+            let created = call_as(
                 router,
                 "POST",
-                IDENTITY_HOST,
-                "/app-instances",
-                Some(&json!({ "Name": format!("ai-{id}"), "ClientRequestToken": format!("tok-{id}") })),
+                MESSAGING_HOST,
+                path,
+                Some(&request),
+                Some(&bearer),
             )
             .await;
             assert_eq!(
-                instance.refusal.status, 201,
-                "case {case:?}: expected CreateAppInstance to answer 201, got {} {:?}",
-                instance.refusal.status, instance.body
+                created.refusal.status, 201,
+                "case {case:?}: expected the create at {path} to answer 201, got {} {:?}",
+                created.refusal.status, created.body
             );
-            let instance_arn = member(case, &instance.body, "AppInstanceArn");
+            member(case, &created.body, answer)
+        }
+        _ => {
+            let instance_arn = app_instance(router, case, id).await;
             match subject {
                 Subject::AppInstance => instance_arn,
                 Subject::AppInstanceBot => {
@@ -357,6 +426,27 @@ fn member(case: &str, body: &Value, name: &str) -> String {
         .to_string()
 }
 
+/// Create the app instance a row's resource hangs off, through Chime SDK Identity, and answer
+/// its ARN.
+async fn app_instance(router: &MultiServiceRouter, case: &str, id: &str) -> String {
+    let instance = call(
+        router,
+        "POST",
+        IDENTITY_HOST,
+        "/app-instances",
+        Some(
+            &json!({ "Name": format!("ai-{id}"), "ClientRequestToken": format!("tok-{id}") }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        instance.refusal.status, 201,
+        "case {case:?}: expected CreateAppInstance to answer 201, got {} {:?}",
+        instance.refusal.status, instance.body
+    );
+    member(case, &instance.body, "AppInstanceArn")
+}
+
 /// Delete the row's resource through its owner, asserting the modelled 204.
 async fn deleted(router: &MultiServiceRouter, case: &str, subject: Subject, arn: &str) {
     let (host, path) = match subject {
@@ -384,6 +474,14 @@ async fn deleted(router: &MultiServiceRouter, case: &str, subject: Subject, arn:
                 crate::query_wire::form_encode(arn)
             ),
         ),
+        Subject::Channel => (
+            MESSAGING_HOST,
+            format!("/channels/{}", crate::query_wire::form_encode(arn)),
+        ),
+        Subject::ChannelFlow => (
+            MESSAGING_HOST,
+            format!("/channel-flows/{}", crate::query_wire::form_encode(arn)),
+        ),
         // The user is withdrawn by the cascade of its instance's delete, so the delete is
         // addressed to the INSTANCE the user's ARN hangs under.
         Subject::CascadedUser => {
@@ -400,12 +498,34 @@ async fn deleted(router: &MultiServiceRouter, case: &str, subject: Subject, arn:
             )
         }
     };
-    let reply = call(router, "DELETE", host, &path, None).await;
+    let reply = call_as(
+        router,
+        "DELETE",
+        host,
+        &path,
+        None,
+        // Chime SDK Messaging's `DeleteChannel` binds the calling identity to this header,
+        // which its model documents as the ARN of an app instance identity.
+        (subject == Subject::Channel)
+            .then(|| bearer_of(case, arn))
+            .as_deref(),
+    )
+    .await;
     assert_eq!(
         reply.refusal.status, 204,
         "case {case:?}: expected the delete of {arn} to answer 204, got {} {:?}",
         reply.refusal.status, reply.body
     );
+}
+
+/// The `x-amz-chime-bearer` identity for a request addressed to a channel: an identity under
+/// the channel's OWN app instance, which is the kind that header's member is documented to
+/// name.
+fn bearer_of(case: &str, channel_arn: &str) -> String {
+    let (instance, _channel_id) = channel_arn
+        .split_once("/channel/")
+        .unwrap_or_else(|| panic!("case {case:?}: {channel_arn} is no channel ARN"));
+    format!("{instance}/user/caller")
 }
 
 #[tokio::test]
@@ -450,6 +570,22 @@ async fn a_withdrawn_arn_earns_the_owners_whole_refusal_from_every_member_that_s
             status: 400,
             error_type: "BadRequestException",
             code: "BadRequest",
+        },
+        Case {
+            case: "a channel Chime SDK Messaging deleted",
+            id: "w6",
+            subject: Subject::Channel,
+            status: 400,
+            error_type: "BadRequestException",
+            code: "NotFound",
+        },
+        Case {
+            case: "a channel flow Chime SDK Messaging deleted",
+            id: "w7",
+            subject: Subject::ChannelFlow,
+            status: 400,
+            error_type: "BadRequestException",
+            code: "NotFound",
         },
     ];
 

@@ -184,11 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         if !state.lock().taggable(&input.resource_arn) {
             // This operation models no 404 shape, so an absent resource is refused with
-            // the modelled `BadRequestException` carrying the `NotFound` error code.
+            // the modelled `BadRequestException` carrying the `NotFound` error code — the
+            // crate's ONE statement of that refusal ([`crate::state::withdrawal_for`]
+            // publishes the same one for an ARN a delete has just released).
             return Err(TagResourceErrorModeled::BadRequestException(
                 BadRequestException {
-                    code: Some("NotFound".to_string()),
-                    message: Some(format!("resource {} does not exist", input.resource_arn)),
+                    code: Some(crate::state::ABSENT_TAGGED_RESOURCE_CODE.to_string()),
+                    message: Some(crate::state::absent_tagged_resource_message(
+                        &input.resource_arn,
+                    )),
                 },
             )
             .into());

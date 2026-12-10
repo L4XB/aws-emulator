@@ -19,8 +19,9 @@
 //! overlay model declares (`smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! The rows span what the rule generalises over: for the refused half, the FORM of a value
-//! outside the set (a portal product nothing declares, a declared value in another case, a
-//! declared value with a suffix); for the accepted half, EVERY portal of the set.
+//! outside the set (a portal product nothing declares, a served value in another case, a
+//! served value with a suffix, and a value the model snapshot declares that this service
+//! does not serve); for the accepted half, EVERY portal of the set.
 
 use std::collections::BTreeSet;
 
@@ -36,7 +37,13 @@ use crate::refused_procurement_portal_writes::{
 /// declaration order of the `ProcurementPortalName` enum this crate's input is declared
 /// from (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), which
 /// is what the front door lists when a request names a value outside the set.
-const SUPPORTED_PORTALS: &[&str] = &["ZIP", "SAP_BUSINESS_NETWORK", "JAGGAER", "COUPA", "CUSTOM"];
+const SUPPORTED_PORTALS: &[&str] = &["ZIP", "SAP_BUSINESS_NETWORK", "JAGGAER", "COUPA"];
+
+/// A value the model SNAPSHOT declares for this member and the service does not serve, so
+/// it belongs on the refused side of the table: a set this service merely rendered from the
+/// snapshot would admit it, and the service's own refusal does not advertise it
+/// (`smithy-model/LOCAL-ADDITIONS.md`).
+const UNSERVED_SNAPSHOT_PORTAL: &str = "CUSTOM";
 
 /// The member a refusal of this input names, as the wire spells it: the lowerCamelCase form
 /// of the modelled member name.
@@ -73,9 +80,15 @@ async fn a_value_outside_the_set_advertises_every_supported_portal() {
     // Rows: the forms a value outside the set takes. Each is refused with the SAME
     // advertised set, so what the message states is the service's set rather than anything
     // about the value it refused.
-    for (index, rejected) in ["NOT_A_REAL_PORTAL", "zip", "JAGGAER_TEST", "ARIBA"]
-        .into_iter()
-        .enumerate()
+    for (index, rejected) in [
+        "NOT_A_REAL_PORTAL",
+        "zip",
+        "JAGGAER_TEST",
+        "ARIBA",
+        UNSERVED_SNAPSHOT_PORTAL,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let case = format!("ProcurementPortalName={rejected:?}");
         let (status, body) = call(

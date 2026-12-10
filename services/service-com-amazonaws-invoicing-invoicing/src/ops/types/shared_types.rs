@@ -180,8 +180,11 @@ pub const LIST_INVOICE_SUMMARIES_RESOURCE_TYPE_VALUES: &[&str] = &["ACCOUNT_ID",
 pub const PROCUREMENT_PORTAL_ENV_VALUES: &[&str] = &["PROD", "TEST"];
 
 
-/// The values `ProcurementPortalName` accepts on the wire.
-pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] = &["COUPA", "CUSTOM", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
+/// The values `ProcurementPortalName` accepts on the wire — the set this service SERVES,
+/// which is the one its own refusal of this member advertises and the one its portal
+/// catalog reports (`smithy-model/LOCAL-ADDITIONS.md` records why it is not the snapshot's
+/// list verbatim).
+pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] = &["COUPA", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
 
 
 /// The values `ProcurementPortalPreferenceStatus` accepts on the wire.

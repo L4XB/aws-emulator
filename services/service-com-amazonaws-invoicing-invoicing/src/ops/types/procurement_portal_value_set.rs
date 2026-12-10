@@ -5,13 +5,14 @@
 //! `ProcurementPortalName` member admits every portal this service serves.
 //!
 //! WHY this declaration exists. The model snapshot in `smithy-model/` is kept exactly as
-//! shipped and declares a NARROWER `ProcurementPortalName` value set than the service
-//! onboards (`smithy-model/LOCAL-ADDITIONS.md` states which portals and on what evidence),
-//! and the constraint walk in front of a handler refuses a value outside the set the
-//! request's own schema carries. So this request is declared from the overlay model
+//! shipped and declares a DIFFERENT `ProcurementPortalName` value set than the service
+//! serves — it omits a portal the service onboards and lists one it refuses
+//! (`smithy-model/LOCAL-ADDITIONS.md` states which and on what evidence) — and the
+//! constraint walk in front of a handler refuses a value outside the set the request's own
+//! schema carries. So this request is declared from the overlay model
 //! (`smithy-model/local-additions.json`), which restates the snapshot's own member list,
 //! `@required` markings, string bounds and patterns, list lengths and `@idempotencyToken`
-//! and carries the whole value set on the one enum. Nothing about the wire is
+//! and carries the SERVED value set on the one enum. Nothing about the wire is
 //! hand-written: the shape id, the member names and every constraint come from that file,
 //! and the value set a refusal advertises is the order the overlay declares it in.
 //!

@@ -14,20 +14,21 @@ serializer or validator. The same mechanism is used by
 (`smithy-model/local-additions.json` + `src/ops/types/delete_v2_logging_level_types.rs`)
 and by `services/service-com-amazonaws-ssm-amazonssm`.
 
-## `ProcurementPortalName` admits a portal the snapshot does not declare
+## `ProcurementPortalName`: the set this service serves is not the snapshot's list
 
 - **What AWS does**: a procurement portal preference names its portal `ZIP`,
-  `SAP_BUSINESS_NETWORK`, `JAGGAER`, `COUPA` or `CUSTOM`, and a value outside that set is
-  refused `ValidationException` with the whole set listed in the clause — which is how a
-  caller discovers it. The recorded refusal of `CreateProcurementPortalPreference` lists
-  `ZIP`, `SAP_BUSINESS_NETWORK`, `JAGGAER` and `COUPA` in that order, and the recorded
-  create accepts each of them; the snapshot adds `CUSTOM` after them.
+  `SAP_BUSINESS_NETWORK`, `JAGGAER` or `COUPA`, and a value outside that set is refused
+  `ValidationException` with the whole set listed in the clause — which is how a caller
+  discovers it. The recorded refusal of `CreateProcurementPortalPreference` lists `ZIP`,
+  `SAP_BUSINESS_NETWORK`, `JAGGAER` and `COUPA` in that order, and the recorded create
+  accepts each of them; that refusal is the service's own statement of the set it serves,
+  so the set it advertises is the set it admits.
 - **What the snapshot declares**: `ProcurementPortalName` without `JAGGAER` (an earlier
-  snapshot declared neither it nor `ZIP`), so a request naming that portal would be
-  refused for a portal the service onboards, and a refusal would advertise a set narrower
-  than the one the service holds values to. Every value the snapshot DOES declare is in
-  the overlay as well — the overlay is a superset, never a narrowing — so a value the
-  snapshot gains (`CUSTOM`) is accepted here too.
+  snapshot declared neither it nor `ZIP`) and with `CUSTOM`, which the recorded refusal
+  does not list. So against the snapshot a request naming `JAGGAER` would be refused for a
+  portal the service onboards, a refusal would advertise a set narrower than the one the
+  service holds values to, and `CUSTOM` would be accepted where AWS refuses it — the
+  overly permissive direction, where this emulator would hide a rejection.
 - **Where it is declared**: `src/ops/types/procurement_portal_value_set.rs` — a
   HAND-WRITTEN module, declared from `src/ops/types_local/mod.rs`, because every file under
   `src/ops/types/` that carries `@generated` is rewritten from the snapshot by a model
@@ -35,12 +36,13 @@ and by `services/service-com-amazonaws-ssm-amazonssm`.
   carries the portal name from `local-additions.json`, which restates that request against
   the snapshot's own members, `@required` markings, string bounds and patterns, list
   lengths and `@idempotencyToken` so the request is read exactly as the snapshot binds it,
-  with the wider value set on the one enum, and converts into the modelled input every
+  with the served value set on the one enum, and converts into the modelled input every
   other layer of the crate speaks. The value set a caller reads off a refusal is stated in
-  the order the overlay declares it, so the added portal needs nothing beyond this
+  the order the overlay declares it, so the served set needs nothing beyond this
   declaration. The crate's `PROCUREMENT_PORTAL_NAME_VALUES`
   (`src/ops/types/shared_types.rs`) carries the same set, which is what the portal catalog
-  and the `PortalIdentifier` resolution in `src/state.rs` are derived from.
+  and the `PortalIdentifier` resolution in `src/state.rs` are derived from — one set for
+  what a write admits, what a refusal advertises and what a read reports.
 
 ## What else is in the overlay
 
@@ -53,12 +55,15 @@ each restated as the snapshot spells it.
 The overlay restates this request as the snapshot binds it, so a member the snapshot stops
 marking `@required` (`Contacts`) stops being required here as well.
 
-`tests/all/aws_supported_procurement_portals.rs` pins the wider set on the wire — every
-portal the create accepts and reads back, a value outside the set refused with the whole
-set listed in order, and the catalog reporting one portal per value — beside
+`tests/all/aws_supported_procurement_portals.rs` pins the served set on the wire — every
+portal the create accepts and reads back, a value outside the set (including the one the
+snapshot declares and the service does not serve) refused with the whole set listed in
+order, and the catalog reporting one portal per value — beside
 `tests/all/portal_value_set_advertised.rs`, which drives the correspondence between the
-set a refusal advertises and the set a create accepts. If the snapshot is ever refreshed
-with every value of the set, the local declaration should give way to it: take the create
+set a refusal advertises and the set a create accepts, and
+`tests/all/portal_set_governs_every_portal_surface.rs`, which drives that same set through
+the catalog and the `PortalIdentifier` resolution. If the snapshot is ever refreshed with
+exactly the served set, the local declaration should give way to it: take the create
 operation's `Input` and `INPUT_SCHEMA` back to the rendered shape, and delete the overlay
 along with `src/ops/types/procurement_portal_value_set.rs` and
 `src/ops/types_local/mod.rs`.

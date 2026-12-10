@@ -85,10 +85,6 @@
         "COUPA": {
           "target": "smithy.api#Unit",
           "traits": { "smithy.api#enumValue": "COUPA" }
-        },
-        "CUSTOM": {
-          "target": "smithy.api#Unit",
-          "traits": { "smithy.api#enumValue": "CUSTOM" }
         }
       }
     },

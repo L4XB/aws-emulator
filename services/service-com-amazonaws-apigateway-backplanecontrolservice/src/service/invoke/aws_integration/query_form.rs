@@ -26,10 +26,11 @@
 //! themselves are one rule, stated here.
 //!
 //! WHICH SERIALIZATION such a call is answered in is one rule too, and it is stated here
-//! beside them ([`asked_serialization`]): an integration request carries the `Accept` the
-//! integration MAPS onto it and no header this plane invents, so an api that serves its
-//! query envelope in more than one serialization answers the one the configuration asked
-//! for — and that form's own when it asked for none.
+//! beside them ([`asked_serialization`]): an `AWS` integration places the call for a client of
+//! the METHOD, which reads the answer with a JSON parser, so the integration request asks that
+//! api for `application/json` unless the configuration MAPS another `Accept` onto it — and an
+//! api that serves its query envelope in more than one serialization answers the one that ask
+//! names.
 
 use std::collections::BTreeMap;
 
@@ -44,23 +45,34 @@ use super::{mapped_header, mapped_value, unanswered};
 /// A QUERY api publishes its documents in that form's own XML and — where it also serves
 /// them as JSON, which an api that MIGRATED off the query protocol does — answers the
 /// serialization the request ASKED for. So which serialization a stage forwards is decided
-/// by this header, and this header is decided by the CONFIGURATION: API Gateway sends the
-/// headers an integration's `requestParameters` map onto the integration request, and an
-/// integration that maps none asks for nothing in particular.
+/// by this header.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
-/// The serialization the INTEGRATION asks the api to answer in: the value its
+/// The serialization an `AWS` integration request asks for when the configuration maps no
+/// `Accept` onto it.
+///
+/// API Gateway places the call for a client of the METHOD rather than for an SDK of the
+/// integrated api: that client reads the answer with a JSON parser, and the stage forwards the
+/// bytes the api answered, so the call is made asking that api for a JSON document. An api
+/// that serves its query envelope as JSON beside that form's XML therefore answers JSON
+/// through a stage whose configuration states no `Accept` of its own.
+const DEFAULT_ASKED_SERIALIZATION: &str = "application/json";
+
+/// The serialization the api is asked to answer this call in: the value the integration's
 /// `requestParameters` map onto `integration.request.header.Accept`, resolved against this
-/// call, or `None` where the configuration maps none — which is a request that asks for no
-/// serialization in particular and is answered that api's own.
+/// call, and [`DEFAULT_ASKED_SERIALIZATION`] where the configuration maps none — so a
+/// configuration that states an `Accept` decides the serialization and one that states none
+/// is answered the JSON document the gateway places the call for.
 ///
 /// The reading of what an integration maps onto a header is the plane's one
-/// ([`super::mapped_header`]); what is stated here is only WHICH header that is.
+/// ([`super::mapped_header`]); what is stated here is only WHICH header that is and what the
+/// call asks for where the configuration maps it nothing.
 pub(super) fn asked_serialization(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
-) -> Option<String> {
+) -> String {
     mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
+        .unwrap_or_else(|| DEFAULT_ASKED_SERIALIZATION.to_string())
 }
 
 /// The most bytes of an integration request this module reads as the service's wire form.
@@ -178,4 +190,93 @@ pub(super) fn form_body(parameters: &BTreeMap<String, String>) -> Vec<u8> {
         written.append_pair(field, value);
     }
     written.finish().into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    //! The serialization a call of a query api is asked for, which is the one decision of
+    //! this module that needs neither a backend nor a role.
+
+    use super::*;
+
+    /// An `AWS` integration mapping `parameters` onto the integration request.
+    fn integration(parameters: &[(&str, &str)]) -> GetIntegrationOutput {
+        GetIntegrationOutput {
+            r#type: Some("AWS".to_string()),
+            http_method: Some("POST".to_string()),
+            uri: Some("arn:aws:apigateway:us-east-1:sqs:path/000000000000/orders".to_string()),
+            request_parameters: Some(
+                parameters
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                    .collect(),
+            ),
+            ..GetIntegrationOutput::default()
+        }
+    }
+
+    /// One method request, carrying the header a mapping row reads its ask off.
+    fn call() -> MethodRequest {
+        MethodRequest::simulated(
+            Some("application/json"),
+            None,
+            TemplateInputs {
+                payload: Some(b"the order".to_vec()),
+                header: [("x-accept".to_string(), "text/xml".to_string())]
+                    .into_iter()
+                    .collect(),
+                ..TemplateInputs::default()
+            },
+            crate::service::invoke::lambda_proxy::ProxyInputs::default(),
+        )
+    }
+
+    /// RULE: the serialization a query api is asked to answer an `AWS` integration's call in
+    /// is the value the configuration MAPS onto `integration.request.header.Accept`, and the
+    /// JSON document the gateway places the call for where it maps none.
+    ///
+    /// The rows differ along how the configuration states the ask — not at all, as a static
+    /// value of either serialization, read off a header the call carries, read off one it
+    /// does not, as the empty value, and under a key spelled in another case — and along
+    /// whether another integration request header is the only one mapped.
+    #[test]
+    fn a_configuration_that_maps_no_accept_asks_for_the_json_document() {
+        const KEY: &str = "integration.request.header.Accept";
+        for (case, mapping, asked) in [
+            ("no requestParameters at all", None, DEFAULT_ASKED_SERIALIZATION),
+            (
+                "another header mapped, and no Accept",
+                Some((
+                    "integration.request.header.Content-Type",
+                    "'application/x-www-form-urlencoded'",
+                )),
+                DEFAULT_ASKED_SERIALIZATION,
+            ),
+            ("a static JSON ask", Some((KEY, "'application/json'")), "application/json"),
+            ("a static XML ask", Some((KEY, "'text/xml'")), "text/xml"),
+            (
+                "an ask read off a header the call carries",
+                Some((KEY, "method.request.header.x-accept")),
+                "text/xml",
+            ),
+            (
+                "an ask read off a header the call does not carry",
+                Some((KEY, "method.request.header.x-absent")),
+                DEFAULT_ASKED_SERIALIZATION,
+            ),
+            ("an ask whose value is empty", Some((KEY, "''")), DEFAULT_ASKED_SERIALIZATION),
+            (
+                "a key spelled in another case",
+                Some(("integration.request.header.accept", "'application/xml'")),
+                "application/xml",
+            ),
+        ] {
+            let parameters: Vec<(&str, &str)> = mapping.into_iter().collect();
+            let actual = asked_serialization(&integration(&parameters), &call());
+            assert_eq!(
+                actual, asked,
+                "case {case:?}: expected the call to ask for {asked:?}, got {actual:?}"
+            );
+        }
+    }
 }

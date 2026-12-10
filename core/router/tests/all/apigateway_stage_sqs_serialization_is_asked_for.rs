@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHICH SERIALIZATION a deployed method whose integration is of type `AWS` forwards from a
-//! QUEUE action: the one the CONFIGURATION asked that api to answer in.
+//! QUEUE action: the one the call was placed asking that api for.
 //!
-//! RULE: an `AWS` integration request carries the headers the integration MAPS onto it and no
-//! header the gateway invents, so an api that serves its documents in more than one
-//! serialization answers the one `integration.request.header.Accept` asks for — and the one
-//! its own protocol publishes when the configuration asks for none. Amazon SQS is such an
-//! api: its request form is the legacy AWS QUERY one (an `application/x-www-form-urlencoded`
-//! body whose `Action` field names the operation), whose answers are the XML documents
+//! RULE: an `AWS` integration places the call for a client of the METHOD, which reads the
+//! answer with a JSON parser, so the integration request asks the api for `application/json`
+//! unless the configuration maps another `Accept` onto it
+//! (`integration.request.header.Accept`), and an api that serves its documents in more than
+//! one serialization answers the one that ask names. Amazon SQS is such an api: its request
+//! form is the legacy AWS QUERY one (an `application/x-www-form-urlencoded` body whose
+//! `Action` field names the operation), whose answers are the XML documents
 //! `<{Action}Response><{Action}Result>…` and
 //! `<ErrorResponse><Error><Type/><Code/><Message/></Error><RequestId/></ErrorResponse>`,
 //! and a caller that asks for `application/json` is answered the same envelope as a JSON
@@ -20,10 +21,11 @@
 //! stage and the integration are API Gateway's.
 //!
 //! The rows vary what the rule generalises over: WHETHER the configuration asks for a
-//! serialization and WHERE that ask comes from (nothing at all, a static value, a method
-//! request header the call carries and the same header when it does not), crossed with the
-//! OUTCOME the api answers (a served send and a refused one, whose documents are the two
-//! forms of that envelope). Each row also pins that only the served sends reached the queue.
+//! serialization of its own and WHERE that ask comes from (nothing at all, a static value of
+//! either serialization, a method request header the call carries and the same header when it
+//! does not), crossed with the OUTCOME the api answers (a served send and a refused one,
+//! whose documents are the two forms of that envelope). Each row also pins that only the
+//! served sends reached the queue.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -41,10 +43,11 @@ use crate::events_rest_api_stage_target::{
 use crate::sqs_query_documents::{missing_parameter_sentence, SENDER_FAULT};
 
 /// The media type the query form's own documents are carried under, which is what the stage
-/// forwards for a configuration that asked for no other.
+/// forwards for a configuration that asked the api for it.
 const XML_CONTENT_TYPE: &str = "text/xml";
 
-/// The media type the same envelope is carried under for a configuration that asked for it.
+/// The media type the same envelope is carried under for a call placed asking for it, which
+/// is every call whose configuration asks for no other.
 const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The header one row's integration reads its ask off, declared on the method as an optional
@@ -289,7 +292,8 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
     let grouped =
         format!("Action=SendMessage&MessageGroupId={GROUP}&MessageBody=$util.urlEncode($input.body)");
 
-    // The four configurations the rows are sent through: each outcome with and without an ask.
+    // The four configurations the rows are sent through: each outcome with no ask of its own
+    // and with one the configuration fixes.
     let refused_unasked = queue_method(
         &router,
         &deployed,
@@ -307,6 +311,18 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             part: "refused-asked",
             template: ungrouped,
             asks_for: Some(format!("'{JSON_CONTENT_TYPE}'")),
+        },
+    )
+    .await;
+    // The configuration that asks for the form's OWN serialization, which overrides the one
+    // the gateway places a call for.
+    let refused_asked_xml = queue_method(
+        &router,
+        &deployed,
+        &Configured {
+            part: "refused-asked-xml",
+            template: ungrouped,
+            asks_for: Some(format!("'{XML_CONTENT_TYPE}'")),
         },
     )
     .await;
@@ -349,12 +365,12 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
     ));
     let rows: Vec<Row> = vec![
         Row {
-            case: "a refusal, asked for in no serialization in particular",
+            case: "a refusal placed with no ask of its own",
             route: refused_unasked,
             asked: None,
             body: "the first order",
             status: 400,
-            as_json: false,
+            as_json: true,
             refusal: missing_group.clone(),
         },
         Row {
@@ -367,21 +383,30 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             refusal: missing_group.clone(),
         },
         Row {
-            case: "a served send, asked for in no serialization in particular",
+            case: "a refusal whose configuration asks for the form's own XML",
+            route: refused_asked_xml,
+            asked: None,
+            body: "the third order",
+            status: 400,
+            as_json: false,
+            refusal: missing_group.clone(),
+        },
+        Row {
+            case: "a served send placed with no ask of its own",
             route: served_unasked,
             asked: None,
             body: "the grouped order",
             status: 200,
-            as_json: false,
+            as_json: true,
             refusal: None,
         },
         Row {
             case: "a served send whose ask the call itself carries",
             route: served_mapped.clone(),
-            asked: Some(JSON_CONTENT_TYPE),
-            body: "the mapped-ask order",
+            asked: Some(XML_CONTENT_TYPE),
+            body: "the xml-ask order",
             status: 200,
-            as_json: true,
+            as_json: false,
             refusal: None,
         },
         Row {
@@ -390,7 +415,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
             asked: None,
             body: "the unasked order",
             status: 200,
-            as_json: false,
+            as_json: true,
             refusal: None,
         },
     ];
@@ -524,7 +549,7 @@ async fn a_stage_forwards_the_serialization_its_integration_asked_for() {
     bodies.sort();
     let mut owed = vec![
         "the grouped order".to_string(),
-        "the mapped-ask order".to_string(),
+        "the xml-ask order".to_string(),
         "the unasked order".to_string(),
     ];
     owed.sort();

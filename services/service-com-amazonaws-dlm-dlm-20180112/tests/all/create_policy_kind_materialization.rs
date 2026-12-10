@@ -7,12 +7,16 @@
 //! request — a DEFAULT policy when the request names the default-policy type at
 //! the body level or states the `SIMPLIFIED` language in the configuration
 //! structure, a CUSTOM policy otherwise — and the configuration the create stores
-//! is materialized for THAT kind, never for the kind the submitted structure's own
-//! `PolicyLanguage` happens to name. So a default policy reports the language its
+//! is materialized for THAT kind. So a default policy reports the language its
 //! kind names (`PolicyDetails$PolicyLanguage`: "`SIMPLIFIED` To create a default
 //! policy", "`STANDARD` To create a custom policy") and none of the members
 //! documented `[Custom snapshot and AMI policies only]`, and every way of asking
 //! for the same kind of policy reads back ONE configuration.
+//!
+//! Every row here asks for ONE kind of policy: a request that names its kind one
+//! way and states the language of ANOTHER kind beside it asks for two kinds at
+//! once and is refused before anything is stored, which is
+//! `create_policy_language_contradiction.rs`'s rule, not this file's.
 //!
 //! Every case drives the router, so each one exercises routing, deserialization,
 //! the handler, the persisted record and serialization — the only path on which a
@@ -21,10 +25,10 @@
 //! The rows span what the rule generalises over: both members of
 //! `DefaultPolicyTypeValues` as the kind of default policy; all the ways a create
 //! may state that one kind (the body member alone, the body member beside a
-//! structure stating no language, beside a structure restating `SIMPLIFIED`,
-//! beside a structure stating the CUSTOM language, and the structure alone); and
-//! each kind of custom policy (a snapshot policy stating no language, the same one
-//! restating `STANDARD`, an AMI policy and an event-based policy).
+//! structure stating no language, beside a structure restating `SIMPLIFIED`, and
+//! the structure alone); and each kind of custom policy (a snapshot policy stating
+//! no language, the same one restating `STANDARD`, an AMI policy and an
+//! event-based policy).
 //!
 //! The optional parameters a custom snapshot or AMI policy carries, which the last
 //! three tests below pin: `PolicyDetails$Parameters` and each of its members are
@@ -288,11 +292,10 @@ fn cases() -> Vec<Case> {
             SNAPSHOT_POLICY_TYPE
         };
         let group = format!("a default {default_type} policy");
-        // The five ways to ask for this one kind of default policy. The last of
-        // them states the kind in the structure alone; the one before it states
-        // the CUSTOM language beside the body member that creates a default
-        // policy, so the kind can only come from the request's kind-naming
-        // member.
+        // The four ways to ask for this one kind of default policy. The last of
+        // them states the kind in the structure alone, through the language that
+        // asks for a default policy beside the resource type; the rest name it
+        // in the request body.
         let askings: Vec<(String, Value)> = vec![
             (
                 "naming DefaultPolicy alone".to_string(),
@@ -308,13 +311,6 @@ fn cases() -> Vec<Case> {
                 json!({
                     "DefaultPolicy": default_type,
                     "PolicyDetails": {"PolicyLanguage": DEFAULT_POLICY_LANGUAGE},
-                }),
-            ),
-            (
-                "naming DefaultPolicy beside a structure stating the custom language".to_string(),
-                json!({
-                    "DefaultPolicy": default_type,
-                    "PolicyDetails": {"PolicyLanguage": CUSTOM_POLICY_LANGUAGE},
                 }),
             ),
             (

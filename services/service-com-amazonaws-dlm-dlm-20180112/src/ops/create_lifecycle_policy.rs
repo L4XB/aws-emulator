@@ -373,6 +373,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // And the LANGUAGE a configuration of that kind of policy is written in:
+        // `PolicyDetails$PolicyLanguage` is documented "The type of policy to
+        // create", so a request stating a language other than the one the kind
+        // of policy it describes is written in states two kinds of policy at
+        // once and describes no single policy. Refused before anything is
+        // stored, the way the sibling member's contradiction already is
+        // ([`crate::state::default_policy_kind`]), rather than stamping the
+        // kind's own language over the stated one and storing a policy the
+        // caller never asked for.
+        if let Some(refusal) =
+            crate::state::stated_policy_language_violation(kind, input.policy_details.as_ref())
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // The other cross-member rules the model cannot express, and the reason
         // `InvalidRequestException` carries a `RequiredParameters` member at
         // all: which configuration members a request must state depends on the
@@ -545,16 +562,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // asks for is the one it gets: `DefaultPolicy` is the member documented
         // as creating one ("Specify the type of default policy to create"), so a
         // request naming it and no MultiAvailabilityZone class creates a default
-        // policy whichever language the structure beside it states, and the
-        // configuration stored for it is a default policy's. A request naming it
-        // BESIDE that class describes no single kind of policy and never reaches
-        // here: it is refused above, with the rest of the
-        // `[Default policies only]` parameters it states. Whether a request
-        // naming the two ways round each other should instead be refused as a
-        // pair that cannot be provided together belongs to the
-        // request-body/structure alternatives rule
-        // ([`crate::state::configuration_stated_twice`]), which this path leaves
-        // as it stands; what is fixed here is that no record is left holding a
+        // policy, and the configuration stored for it is a default policy's. A
+        // request naming it BESIDE that class describes no single kind of policy
+        // and never reaches here: it is refused above, with the rest of the
+        // `[Default policies only]` parameters it states. Neither does one whose
+        // structure states the language of ANOTHER kind of policy beside it:
+        // that pair names two kinds at once and is refused above too, so the
+        // only configuration this stamps a language onto is one that stated that
+        // same language or stated none. No record is left holding a
         // configuration whose language or type contradicts its kind.
         let mut policy_details = input
             .policy_details

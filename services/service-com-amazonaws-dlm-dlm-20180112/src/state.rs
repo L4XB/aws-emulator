@@ -540,6 +540,68 @@ impl PolicyKind<'_> {
         };
         policy_language_for(default_policy, multi_availability_zone)
     }
+
+    /// How a refusal NAMES this kind of policy, in the vocabulary the kind-only
+    /// parameter refusals already use ([`DEFAULT_POLICY_KIND`],
+    /// [`CUSTOM_POLICY_KIND`]) plus the name the class's own documentation gives
+    /// the policy it creates ("Creates a MultiAvailabilityZone policy"), so one
+    /// kind of policy is called one thing by every refusal this service words.
+    pub fn kind_name(&self) -> &'static str {
+        match *self {
+            PolicyKind::Default { .. } => DEFAULT_POLICY_KIND,
+            PolicyKind::Custom {
+                multi_availability_zone: true,
+            } => MULTI_AVAILABILITY_ZONE_POLICY_KIND,
+            PolicyKind::Custom {
+                multi_availability_zone: false,
+            } => CUSTOM_POLICY_KIND,
+        }
+    }
+}
+
+/// Why the `PolicyLanguage` a write's configuration states cannot be the
+/// language of the policy that write creates, or `None` when it states that
+/// policy's own language or states none at all.
+///
+/// `PolicyDetails$PolicyLanguage` is documented "The type of policy to create.
+/// Specify one of the following: `SIMPLIFIED` To create a default or
+/// MultiAvailabilityZone policy. `STANDARD` To create a custom policy"
+/// (`smithy_query(query="doc", shape="PolicyDetails",
+/// member="PolicyLanguage")`), so the member STATES which kind of policy the
+/// request asks for. A request that also names its kind another way — the body's
+/// `DefaultPolicy` ("Specify the type of default policy to create") or the class
+/// that "Creates a MultiAvailabilityZone policy" — and states a language that
+/// kind's configuration is not written in ([`PolicyKind::policy_language`]) asks
+/// for two kinds of policy at once, so it describes no single policy and is
+/// refused before anything is stored, exactly as a configuration whose
+/// `PolicyType` contradicts the kind asked for is ([`default_policy_kind`]).
+/// Stamping the kind's language over the stated one instead would store a policy
+/// the caller never asked for and report the member it stated nowhere.
+pub fn stated_policy_language_violation(
+    kind: PolicyKind<'_>,
+    details: Option<&PolicyDetails>,
+) -> Option<InvalidRequestException> {
+    let stated = details.and_then(|details| details.policy_language.as_deref())?;
+    let required = kind.policy_language();
+    (stated != required)
+        .then(|| policy_language_contradicts_kind(kind.kind_name(), required, stated))
+}
+
+/// The `InvalidRequestException` for a request whose configuration states a
+/// `PolicyLanguage` other than the one the kind of policy it asks for is written
+/// in. Built from the request: it names the member refused, the language that
+/// kind of policy's configuration is written in, the kind itself and the
+/// language stated — the wording the sibling member's contradiction already
+/// answers with ([`default_policy_manages_another_type`]).
+pub fn policy_language_contradicts_kind(
+    policy_kind: &str,
+    required: &str,
+    stated: &str,
+) -> InvalidRequestException {
+    invalid_request(format!(
+        "The parameter {POLICY_DETAILS_PREFIX}{POLICY_LANGUAGE_MEMBER} must be {required} for a \
+         {policy_kind} policy, but {stated} was requested."
+    ))
 }
 
 /// The kind of DEFAULT policy a request describes, or why the `PolicyType` its
@@ -2280,6 +2342,16 @@ const DEFAULT_POLICY_KIND: &str = "default";
 /// `STANDARD` as "To create a custom policy", so every policy that is not a
 /// default policy is a custom one, whichever type it manages.
 const CUSTOM_POLICY_KIND: &str = "custom";
+
+/// How a refusal names the kind of policy the class creates:
+/// `CreateLifecyclePolicyRequest$PolicyClass` documents
+/// [`MULTI_AVAILABILITY_ZONE_POLICY_CLASS`] as the class that "Creates a
+/// MultiAvailabilityZone policy". Such a policy is configured from the same
+/// members a custom policy is, and the ONE thing it differs from a classless
+/// custom policy in is the language its configuration is written in
+/// ([`policy_language_for`]), which is why a refusal about that language names
+/// it by this name rather than [`CUSTOM_POLICY_KIND`].
+const MULTI_AVAILABILITY_ZONE_POLICY_KIND: &str = "MultiAvailabilityZone";
 
 /// The `PolicyDetails` members a CUSTOM policy alone is configured from that
 /// `details` states, by their own wire names — empty when it states none.

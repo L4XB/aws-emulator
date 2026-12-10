@@ -1290,12 +1290,20 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsPcsAwsparallelcomputingserviceState>)
 }
 
-/// The current wall clock, as the `date-time` `Timestamp` the model declares.
+/// The current wall clock, as the `date-time` `Timestamp` the model declares, at the
+/// MILLISECOND resolution this service reports an instant at.
+///
+/// The resolution is the one `crate::service::wire` renders every date-time member at, so
+/// the instant a record holds is exactly the instant the member reporting it carries: a
+/// caller that reads a record back, or parses one of its instants and compares it with
+/// another, sees no digits the wire dropped.
 pub fn now_date_time() -> DateTime {
     let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    // `as_millis` is a `u128`; a clock past `i64::MAX` milliseconds is 292 million years
+    // out, and saturating there keeps a monotonically later reading later.
+    DateTime::from_millis(i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// `None` for an empty list, so an absent member stays absent on the wire.

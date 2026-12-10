@@ -44,6 +44,12 @@ mod recreate_with_a_used_client_token;
 #[path = "cluster_lifecycle/child_create_token_identity.rs"]
 mod child_create_token_identity;
 
+// HOW an instant is reported — the wire form every `createdAt`/`modifiedAt` of every
+// projection takes, and the resolution the record behind it holds — is its own suite,
+// declared the same way.
+#[path = "cluster_lifecycle/reported_instants.rs"]
+mod reported_instants;
+
 // WHICH members a create and a read report as SET because the model documents the value the
 // service applies for them, declared the same way.
 #[path = "cluster_lifecycle/documented_member_defaults.rs"]

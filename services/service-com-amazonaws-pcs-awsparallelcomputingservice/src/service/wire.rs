@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service's `awsJson1_0` responses carry a REFUSAL: the status every client
-//! error is answered with, and the body member an authorization refusal states its
-//! sentence in.
+//! How this service's `awsJson1_0` requests and responses carry an INSTANT, how a REFUSAL
+//! is framed — the status every client error is answered with — and the body member an
+//! authorization refusal states its sentence in.
 //!
-//! Both are properties of the wire protocol rather than of any one operation, so both
-//! live here once: [`PcsJsonProtocol`] is the protocol `service.rs` hands the dispatch
+//! All three are properties of the wire protocol rather than of any one operation, so all
+//! three live here once: [`PcsJsonProtocol`] is the protocol `service.rs` hands the dispatch
 //! sequence through [`smithy_server_runtime::Service::override_protocol`], so every
-//! modelled failure of every operation goes out through it and no handler mentions the
-//! rendering at all. Everything else — routing, request deserialization and every
-//! success body — is the framework's own `awsJson1_0`, delegated to unchanged.
+//! response of every operation goes out through it and no handler mentions the rendering at
+//! all. Everything else — routing, request deserialization and every success body — is the
+//! framework's own `awsJson1_0`, delegated to unchanged.
+//!
+//! ## The form an instant takes
+//!
+//! Every timestamp member this model declares — `createdAt` and `modifiedAt` on the
+//! cluster, compute node group and queue shapes and on each of their list summaries —
+//! carries `@timestampFormat("date-time")`
+//! (`smithy_query(query="shape",shape="Cluster,ClusterSummary,ComputeNodeGroup,ComputeNodeGroupSummary,Queue,QueueSummary")`),
+//! and the model declares no timestamp member of any other form. So every instant this
+//! service reports is an RFC 3339 date-time STRING rather than the epoch-seconds NUMBER the
+//! JSON protocols default to, which is what the shared seam below supplies — see
+//! [`::service_common::date_time_json`] for why a service has to ask for it.
+//!
+//! Of the renderings RFC 3339 admits, this service reports an instant at MILLISECOND
+//! precision — three fractional-second digits on every member, an instant on the second
+//! included — which is the resolution `crate::state::now_date_time` mints one at, so no
+//! digit a record holds goes unreported and none is invented.
 //!
 //! ## The status
 //!
@@ -41,9 +57,8 @@
 use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::{SerializableStruct, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeId};
-use aws_smithy_schema_server::json::JsonCodec;
 use aws_smithy_schema_server::protocol::{ProtocolError, ServerProtocol};
-use aws_smithy_schema_server::rpc::HttpRpcServerProtocol;
+use service_common::date_time_json::DateTimeAwsJson;
 
 /// The HTTP status every CLIENT error of this service is answered with.
 ///
@@ -90,12 +105,13 @@ fn with_caller_message_member(resp: Response) -> Response {
     )
 }
 
-/// This service's wire protocol: `awsJson1_0` exactly as the model declares it, with the
-/// refusal envelope this service answers — one status for the client-error class, and an
-/// authorization refusal's sentence in the member that layer reports it in.
+/// This service's wire protocol: `awsJson1_0` exactly as the model declares it, with every
+/// instant in the `date-time` form its members declare and with the refusal envelope this
+/// service answers — one status for the client-error class, and an authorization refusal's
+/// sentence in the member that layer reports it in.
 #[derive(Debug)]
 pub struct PcsJsonProtocol {
-    inner: HttpRpcServerProtocol<JsonCodec>,
+    inner: DateTimeAwsJson,
 }
 
 impl PcsJsonProtocol {
@@ -109,7 +125,7 @@ impl PcsJsonProtocol {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: aws_smithy_schema_server::AwsJson10(),
+            inner: DateTimeAwsJson::milliseconds(),
         }
     }
 }

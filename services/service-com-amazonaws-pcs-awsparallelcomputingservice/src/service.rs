@@ -35,9 +35,10 @@
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //! - `override_protocol` — the codec the modeled sequence reads and answers in. This
-//!   service serves the model's own `awsJson1_0` with the REFUSAL envelope it answers:
-//!   one status for the whole client-error class, and a refusal of the caller stating its
-//!   sentence in the member that layer reports it in. See [`wire`].
+//!   service serves the model's own `awsJson1_0` with the instant form its timestamp
+//!   members declare and the REFUSAL envelope it answers: one status for the whole
+//!   client-error class, and a refusal of the caller stating its sentence in the member
+//!   that layer reports it in. See [`wire`].
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -49,8 +50,9 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
-/// How this service's `awsJson1_0` responses carry a REFUSAL — the status every client
-/// error is answered with, and the member an authorization refusal states its sentence in.
+/// How this service's `awsJson1_0` responses carry an INSTANT and a REFUSAL — the form a
+/// date-time member takes, the status every client error is answered with, and the member an
+/// authorization refusal states its sentence in.
 ///
 /// Public: its client-error status is read by this crate's suites rather than restated.
 pub mod wire;
@@ -153,10 +155,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
         // The model-derived protocol is `awsJson1_0`, and so is this one: it delegates
-        // routing, request deserialization and every success body to the framework's own
-        // `awsJson1_0`, and differs only in the REFUSAL envelope — the status a client
-        // error is answered with, and the member a refusal of the caller carries its
-        // sentence in. See [`wire`] for both rules.
+        // routing and request deserialization to the framework's own `awsJson1_0`, and
+        // differs in the form a `date-time` member's instant takes on the wire and in the
+        // REFUSAL envelope — the status a client error is answered with, and the member a
+        // refusal of the CALLER carries its sentence in. See [`wire`] for all three rules.
         Some(&self.protocol)
     }
 }

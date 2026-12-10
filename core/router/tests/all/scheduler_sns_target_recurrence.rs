@@ -25,9 +25,21 @@
 //! states a `StartDate` the series has to open at instead. Each row is judged on the
 //! instants the SERVER named — the `<aws.scheduler.scheduled-time>` each delivery
 //! carries — rather than on how long this host took: a delivery's own scheduled time
-//! says where the series opened and how far apart its occurrences are. Nothing is
-//! compressed, so the suite polls every row's queue for the CONDITION until a generous
-//! deadline passes.
+//! says where the series opened and how far apart its occurrences are.
+//!
+//! Nothing is compressed, so every wait here is a poll for the CONDITION the suite is
+//! waiting on, and nothing it asserts is a span of this host's own clock:
+//!
+//! * the poll loop gives up after a number of LOOKS rather than past an instant
+//!   computed before the run began ([`MAX_LOOKS`]), so a loaded host is given
+//!   proportionally longer to deliver instead of being failed by a deadline it never
+//!   had a say in;
+//! * the row that states a floor ahead of its own write re-states a fresh floor when a
+//!   slow write only answers once the floor has passed ([`write_schedule`]), so its
+//!   premise is waited for rather than asserted of the host; and
+//! * the coarsest rate row below judges where a rate series opens with a whole hour of
+//!   room, so the one reading that has to bracket real time — where a series stating no
+//!   `StartDate` opens — is pinned by a row no host's load can move.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -56,25 +68,44 @@ const SNS_PRINCIPAL: &str = "sns.amazonaws.com";
 /// minute-grained row below is spaced by.
 const MINUTE: Duration = Duration::from_secs(60);
 
-/// How long the suite keeps polling for the occurrences its rows expect, past the
-/// instants those occurrences fall on: room for the clock's tick, the publish, the
-/// fan-out and the poll itself on a loaded host. Nothing is asserted about how long any
-/// of that took — this only bounds how long the suite looks.
+/// The coarsest cadence a row below states, from the same unit list
+/// (`CreateSchedule$ScheduleExpression`).
 ///
-/// Generous rather than tight on purpose, and generous by more than one cadence: a clock
-/// that woke late on a loaded host catches up to the next instant ahead rather than owing
-/// the occurrence it slept through, so a row waiting for its SECOND occurrence can have to
-/// wait out another period before one arrives. A run where every occurrence is on time
-/// reaches none of this, because each pass looks again for the CONDITION and the loop ends
-/// as soon as every row has what it is judged on.
-const DELIVERY_SLACK: Duration = Duration::from_secs(100);
+/// It is what makes the instant a rate series OPENS judgeable on its own: the rule says
+/// such a series opens at the write rather than one period later, so a first occurrence
+/// an hour past the write would be the defect and no amount of load on this host moves a
+/// delivery's own scheduled time by that much.
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
-/// How far ahead of the write the `StartDate` row states its floor: far enough that every
-/// row's setup can have run before it on a loaded host, and short enough that one poll loop
-/// can watch it. The row checks the floor is still ahead of the clock once the schedule is
-/// written, so a host slow enough to invalidate the lead says so rather than failing on the
-/// rule.
+/// How many times the suite LOOKS at every row's queue before it gives up.
+///
+/// The loop ends as soon as every row holds the occurrences it is judged on, so this is
+/// only the backstop that turns a lost delivery into a failure rather than a hang. It
+/// counts LOOKS rather than naming an instant on this host's clock on purpose: one look
+/// does the same work however loaded the host is, so a slower host spends longer per look
+/// and is given proportionally longer to deliver, instead of being failed by a span
+/// measured before the run began. Generous by several times the longest instant any row
+/// waits for — a floor stated [`START_DATE_AHEAD`] ahead, and a second occurrence one
+/// [`MINUTE`] past the first. A run where everything arrives reaches none of it, because the
+/// loop ends on the CONDITION; a run where a delivery is lost spends every look before saying
+/// so, which is minutes rather than the one pre-measured span it replaces — a slow failure,
+/// not a hang.
+const MAX_LOOKS: usize = 1_200;
+
+/// How far ahead of the write the `StartDate` row states its floor: far enough that the
+/// clock arms the schedule while the floor is still ahead of it, and short enough that one
+/// poll loop can watch the floor arrive.
 const START_DATE_AHEAD: Duration = Duration::from_secs(45);
+
+/// How many floors the `StartDate` row may state before the suite gives up on a host that
+/// cannot answer ONE write inside [`START_DATE_AHEAD`].
+///
+/// The row is judged on where its series opens relative to a floor AHEAD of the write, so
+/// a write that only answers once the floor has passed leaves it nothing to judge. That is
+/// a condition to wait for rather than something to assert of the host, so the row states
+/// a fresh floor and writes again ([`write_schedule`]); this only keeps that from looping
+/// forever.
+const START_DATE_RESTATEMENTS: usize = 10;
 
 /// How long one poll of a row's queue sleeps before looking again.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -124,6 +155,14 @@ const ROWS: &[Row] = &[
         case: "a rate of two minutes, stating no StartDate",
         expression: "rate(2 minutes)",
         period: Duration::from_secs(120),
+        start_date: false,
+        opens: Opens::Write,
+        wanted: 1,
+    },
+    Row {
+        case: "a rate of one hour, stating no StartDate",
+        expression: "rate(1 hour)",
+        period: HOUR,
         start_date: false,
         opens: Opens::Write,
         wanted: 1,
@@ -307,6 +346,55 @@ async fn scheduler(
     let status = response.status().as_u16();
     let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     (status, parsed)
+}
+
+/// Write one row's schedule, answering the two instants that BRACKET the write — the
+/// reading taken just before it and the one taken once it had answered — and the floor
+/// the row states, for the row that states one.
+///
+/// A row that states a floor ahead of its own write is judged on where its series opens
+/// relative to that floor, so the write has to ANSWER while the floor is still ahead of
+/// the clock. That is a condition rather than something to assert of the host: a write
+/// slow enough to pass the floor meanwhile is given a fresh floor and written again, which
+/// re-states the whole schedule (`UpdateSchedule`) and so re-opens its series at the floor
+/// last stated. Nothing here is decided by how long the write took.
+async fn write_schedule(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    mut body: Value,
+    states_a_floor: bool,
+) -> (SystemTime, SystemTime, Option<SystemTime>) {
+    let path = format!("/schedules/{name}");
+    for restatement in 0..START_DATE_RESTATEMENTS {
+        let floor = states_a_floor.then(|| whole_seconds_ahead(START_DATE_AHEAD));
+        if let Some(at) = floor {
+            body["StartDate"] = json!(epoch_seconds(at));
+        }
+        // Read just BEFORE the write: the series of a schedule stating no StartDate
+        // opens at the write itself, so this is the latest instant its first occurrence
+        // can fall on.
+        let written = SystemTime::now();
+        // The first write CREATES the schedule; a re-statement re-points the one already
+        // written at the floor just stated.
+        let method = if restatement == 0 { "POST" } else { "PUT" };
+        let (status, answer) = scheduler(router, method, &path, Some(body.clone())).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {method} {path} answered {status} {answer}"
+        );
+        // ...and once the write had ANSWERED: the write happened between the two, so the
+        // instant the service opened the series at is no later than this one.
+        let answered = SystemTime::now();
+        if floor.is_none_or(|at| at > answered) {
+            return (written, answered, floor);
+        }
+    }
+    panic!(
+        "case {case:?}: each of {START_DATE_RESTATEMENTS} floors stated {START_DATE_AHEAD:?} \
+         ahead of its write had already passed by the time that write answered, so this host \
+         cannot answer one write inside that lead at all"
+    );
 }
 
 /// A topic of this account with an SQS queue subscribed to it, as
@@ -518,74 +606,45 @@ async fn a_recurring_series_opens_where_it_starts_and_keeps_its_cadence() {
         )
         .await;
         let role = execution_role(&router, case, &format!("series-role-{index}"), &topic_arn).await;
-        let marker = format!("series-{index}");
+        // The schedule's own name, which is also the marker its `Target.Input` carries:
+        // what identifies a delivery on the queue as this row's.
+        let name = format!("series-{index}");
+        let marker = name.clone();
         let input = json!({ "marker": marker, "at": "<aws.scheduler.scheduled-time>" }).to_string();
-        let mut body = json!({
+        let body = json!({
             "ScheduleExpression": row.expression,
             "ScheduleExpressionTimezone": "UTC",
             "FlexibleTimeWindow": { "Mode": "OFF" },
             "State": "ENABLED",
             "Target": { "Arn": topic_arn, "RoleArn": role, "Input": input },
         });
-        let start_date = row
-            .start_date
-            .then(|| whole_seconds_ahead(START_DATE_AHEAD));
-        if let Some(start_date) = start_date {
-            body["StartDate"] = json!(epoch_seconds(start_date));
-        }
-        // Read just BEFORE the write: the series of a schedule stating no StartDate
-        // opens at the write itself, so this is the latest instant its first
-        // occurrence can fall on.
-        let written = SystemTime::now();
-        let (status, created) = scheduler(
-            &router,
-            "POST",
-            &format!("/schedules/series-{index}"),
-            Some(body),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: CreateSchedule answered {status} {created}"
-        );
-        if let Some(start_date) = start_date {
-            assert!(
-                start_date > SystemTime::now(),
-                "case {case:?}: the StartDate {:?} was already behind the clock once the \
-                 schedule was written, so this row's setup took longer than its own lead of \
-                 {START_DATE_AHEAD:?}",
-                invocation::scheduled_time_text(start_date)
-            );
-        }
+        let (written, answered, start_date) =
+            write_schedule(&router, case, &name, body, row.start_date).await;
         watching.push(Watched {
             url,
             marker,
             topic_arn,
             written,
-            answered: SystemTime::now(),
+            answered,
             start_date,
             occurrences: Vec::new(),
         });
     }
 
     // Every row's own occurrences fall inside one period of its write (for the rate
-    // rows), one period past the StartDate, or the next minute boundary and the one
-    // after it; the rest is room for the clock's tick and the two hand-overs. Each pass
-    // looks again for the CONDITION — the occurrences each row is judged on — and the
-    // deadline only bounds how long the suite looks.
-    let longest = ROWS
-        .iter()
-        .map(|row| row.period * u32::try_from(row.wanted).unwrap_or(1))
-        .max()
-        .unwrap_or(MINUTE);
-    let deadline = SystemTime::now() + START_DATE_AHEAD + longest + DELIVERY_SLACK;
-    loop {
+    // rows), at the floor the StartDate row stated, or on the minute boundaries the cron
+    // expression itself names; the rest is the clock's tick and the two hand-overs. Each
+    // pass looks again for the CONDITION — the occurrences each row is judged on — and
+    // the loop ends the moment every row holds them. The number of LOOKS is all that
+    // bounds the looking, so a host that delivers more slowly is looked at for longer
+    // rather than being failed by an instant named before the run began.
+    for _ in 0..MAX_LOOKS {
         let mut collected = true;
         for (index, watched) in watching.iter_mut().enumerate() {
             collect(&router, ROWS[index].case, watched).await;
             collected &= watched.occurrences.len() >= ROWS[index].wanted;
         }
-        if collected || SystemTime::now() >= deadline {
+        if collected {
             break;
         }
         tokio::time::sleep(POLL_INTERVAL).await;

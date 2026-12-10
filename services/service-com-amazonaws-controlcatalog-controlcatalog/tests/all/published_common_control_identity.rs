@@ -24,7 +24,7 @@
 //! the per-entry rows additionally cover an entry published under an objective whose whole
 //! set is not recorded, and every page size the set is walked with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -87,7 +87,8 @@ const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
 /// error checking and correction", "Data version control", "Data integrity and
 /// non-repudiation", "Data retention and records management policies", "Secure disposal
 /// of data", "Emergency planning", "Emergency
-/// communications systems", "Emergency training", "Crisis management planning", "Disaster
+/// communications systems", "Emergency training", "Emergency response procedures",
+/// "Crisis management planning", "Disaster
 /// recovery and planning", "High
 /// availability architecture", "Fault tolerance and redundancy", "Business continuity and
 /// planning", "Business impact analysis" and "Backup and recovery procedures and testing"
@@ -295,7 +296,7 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
             ("7s3t061xlrf2pg0ku4uc9ies2", "Emergency planning"),
             ("v4vb6zir7567vnkcna9ioze", "Emergency communications systems"),
             ("djyqf4shcydocdojrlplpu7jj", "Emergency training"),
-            ("4jj2lwgcq96fupk1uakercj4k", "Emergency contact maintenance"),
+            ("4jj2lwgcq96fupk1uakercj4k", "Emergency response procedures"),
             ("f23qb01nmegwilcco67p4dv7k", "Crisis management planning"),
         ],
     },
@@ -789,77 +790,58 @@ async fn a_common_control_mapping_names_the_librarys_published_arn() {
     }
 }
 
-/// The wording the catalog publishes for the common controls of the business continuity
-/// and recovery domain: `(published identifier, published name, the published paragraph
-/// where this project holds it)`.
+/// The common controls of the business continuity and recovery domain: `(published
+/// identifier, published name)`.
 ///
 /// Source: the Control Catalog's own published common-control library — a recorded
 /// `ListCommonControls` page narrowed to each of the three objectives that domain
 /// publishes, which is where `src/state/published_ontology.rs` carries these records from
 /// (that module's header states which entries' wording follows the publication's own and
-/// which is its subject written in the library's voice). The paragraph is `None` for a
-/// record the publication's text is not held for in this project: writing one would
-/// invent published content, so what is asserted for such a record is that it carries a
-/// paragraph of its own, which
+/// which is its subject written in the library's voice). The paragraph each row is checked
+/// against is read from the one table of published catalog text this test target holds
+/// (`published_catalog_identity::PUBLISHED_ENTRIES`), by [`published_paragraph`], rather
+/// than written a second time here; a record that table does not record a paragraph for is
+/// asserted only to carry a paragraph of its own, which
 /// [`every_common_control_row_carries_its_own_name_and_paragraph`] pins.
 ///
 /// The rows are the WHOLE domain rather than the entries one page named: three objectives,
-/// published sets of five and of three, paragraphs of one and of three sentences, and
-/// records whose published name this project holds beside one whose name it does not.
-const BUSINESS_CONTINUITY_WORDING: &[(&str, &str, Option<&str>)] = &[
-    ("7s3t061xlrf2pg0ku4uc9ies2", "Emergency planning", None),
+/// published sets of five and of three, and paragraphs of one, two, three and five
+/// sentences.
+const BUSINESS_CONTINUITY_WORDING: &[(&str, &str)] = &[
+    ("7s3t061xlrf2pg0ku4uc9ies2", "Emergency planning"),
     (
         "v4vb6zir7567vnkcna9ioze",
         "Emergency communications systems",
-        None,
     ),
-    ("djyqf4shcydocdojrlplpu7jj", "Emergency training", None),
+    ("djyqf4shcydocdojrlplpu7jj", "Emergency training"),
     (
         "4jj2lwgcq96fupk1uakercj4k",
-        "Emergency contact maintenance",
-        None,
+        "Emergency response procedures",
     ),
-    (
-        "f23qb01nmegwilcco67p4dv7k",
-        "Crisis management planning",
-        Some(
-            "Develop and implement crisis management plans detailing notification \
-             procedures and communication protocols. Regularly test procedures for \
-             effectiveness and update procedures. Notify and communicate with stakeholders \
-             and authorities during crises following established procedures.",
-        ),
-    ),
-    (
-        "44eolncpedpd3w78z60ick63v",
-        "Disaster recovery and planning",
-        Some(
-            "Create and test disaster recovery plans to restore critical systems and data. \
-             Include communication procedures to notify stakeholders and authorities in the \
-             event of a disaster.",
-        ),
-    ),
-    (
-        "23cq38u90eg87yoc8ctsc25qv",
-        "High availability architecture",
-        None,
-    ),
-    (
-        "dchokxd0zjgz3nmih9mal12jw",
-        "Fault tolerance and redundancy",
-        None,
-    ),
+    ("f23qb01nmegwilcco67p4dv7k", "Crisis management planning"),
+    ("44eolncpedpd3w78z60ick63v", "Disaster recovery and planning"),
+    ("23cq38u90eg87yoc8ctsc25qv", "High availability architecture"),
+    ("dchokxd0zjgz3nmih9mal12jw", "Fault tolerance and redundancy"),
     (
         "3rcyajov1qp7dmyuxhty4la9z",
         "Business continuity and planning",
-        None,
     ),
-    ("4ac15bmhrj54hzbgrl8dq36go", "Business impact analysis", None),
+    ("4ac15bmhrj54hzbgrl8dq36go", "Business impact analysis"),
     (
         "5nzyjix1vm9734750ghlfxew7",
         "Backup and recovery procedures and testing",
-        None,
     ),
 ];
+
+/// The paragraph the catalog publishes for the common control `identifier` names, read
+/// from the ONE table of published catalog text this test target holds, or `None` when
+/// that table does not record it.
+fn published_paragraph(identifier: &str) -> Option<&'static str> {
+    crate::published_catalog_identity::PUBLISHED_ENTRIES
+        .iter()
+        .find(|row| row.kind == COMMON_CONTROL && row.identifier == identifier)
+        .and_then(|row| row.description)
+}
 
 /// Page sizes the wording is read at: the listing's own page, and a size that splits every
 /// one of the sets below across pages so a resumed walk carries the same text.
@@ -883,7 +865,8 @@ async fn a_published_common_control_is_served_with_the_wording_published_for_its
         )
         .await;
 
-        for (identifier, name, paragraph) in BUSINESS_CONTINUITY_WORDING {
+        for (identifier, name) in BUSINESS_CONTINUITY_WORDING {
+            let paragraph = published_paragraph(identifier);
             let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
             let case = format!("common control {identifier} maxResults={page_size:?}");
             let entry = whole
@@ -904,7 +887,7 @@ async fn a_published_common_control_is_served_with_the_wording_published_for_its
             match paragraph {
                 Some(published) => assert_eq!(
                     at_path(entry, &["Description"]),
-                    Some(*published),
+                    Some(published),
                     "case {case}: expected the published paragraph {published:?}, got {:?}",
                     entry["Description"]
                 ),
@@ -961,8 +944,7 @@ async fn every_common_control_row_carries_its_own_name_and_paragraph() {
     );
 
     for member in ["Name", "Description"] {
-        let mut by_text: std::collections::BTreeMap<&str, Vec<&str>> =
-            std::collections::BTreeMap::new();
+        let mut by_text: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for item in &whole {
             let arn = at_path(item, &["Arn"])
                 .unwrap_or_else(|| panic!("case {member}: every row carries its ARN, got {item:?}"));
@@ -981,6 +963,111 @@ async fn every_common_control_row_carries_its_own_name_and_paragraph() {
                 holders.len(),
                 1,
                 "case {member} {text:?}: expected one record to carry it, got {holders:?}"
+            );
+        }
+    }
+}
+
+/// A client that WALKS the taxonomy — `ListDomains`, then each domain ARN through
+/// `ListObjectives`, then each objective ARN through `ListCommonControls` — reaches every
+/// record whose published text the catalog records, and reads that published `Name` and
+/// `Description` for it, character for character, under the ARN the catalog publishes it
+/// under.
+///
+/// The published text belongs to the record its ARN names, so a record reached this way
+/// carries the publication's own wording rather than a re-wording, a clipped sentence or a
+/// paragraph composed from the entry's subject: a client that republishes the catalog to
+/// its auditors, or that diffs it on each poll, is reading exactly those strings. This is
+/// the rule read along the third access path a client has (the two listing paths are
+/// covered above), and it checks the domain back-reference the walk arrived through at the
+/// same time.
+///
+/// The rows are every common-control row of the one published-text table whose paragraph
+/// that table records — spanning the objectives of four owning domains, paragraphs of one,
+/// two, three and five sentences, and records published under objectives whose whole set
+/// the catalog records as well as ones it does not.
+#[tokio::test]
+async fn the_taxonomy_walk_reaches_a_recorded_record_with_its_published_text() {
+    let emulator = Emulator::new();
+    let recorded: Vec<_> = crate::published_catalog_identity::PUBLISHED_ENTRIES
+        .iter()
+        .filter(|row| row.kind == COMMON_CONTROL && row.description.is_some())
+        .collect();
+    assert!(
+        !recorded.is_empty(),
+        "case table: the published catalog text table must record common-control paragraphs"
+    );
+
+    // The walk: every published domain, every objective that domain publishes, every
+    // common control that objective publishes — each listing narrowed by the ARN the
+    // previous one served, and paged so a resumed walk is covered too.
+    let mut walked: BTreeMap<String, Value> = BTreeMap::new();
+    let domains = drain(&emulator, "/domains", "Domains", None, "{}").await;
+    assert!(
+        !domains.is_empty(),
+        "case walk: the catalog must publish its domains"
+    );
+    for domain in &domains {
+        let domain_arn = at_path(domain, &["Arn"])
+            .unwrap_or_else(|| panic!("case walk: every domain carries its ARN, got {domain:?}"));
+        let objectives = drain(
+            &emulator,
+            "/objectives",
+            "Objectives",
+            Some(2),
+            &format!(r#"{{"ObjectiveFilter":{{"Domains":[{{"Arn":"{domain_arn}"}}]}}}}"#),
+        )
+        .await;
+        for objective in &objectives {
+            let objective_arn = at_path(objective, &["Arn"])
+                .unwrap_or_else(|| {
+                    panic!("case walk {domain_arn}: every objective carries its ARN, got {objective:?}")
+                })
+                .to_string();
+            for entry in common_controls_of(&emulator, &objective_arn, Some(2)).await {
+                let arn = at_path(&entry, &["Arn"])
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case walk {objective_arn}: every common control carries its ARN, \
+                             got {entry:?}"
+                        )
+                    })
+                    .to_string();
+                walked.insert(arn, entry);
+            }
+        }
+    }
+
+    for row in &recorded {
+        let arn = catalog_kind_arn(COMMON_CONTROL, row.identifier);
+        let case = format!("common control {}", row.identifier);
+        let entry = walked.get(&arn).unwrap_or_else(|| {
+            panic!(
+                "case {case}: the domain -> objective -> common control walk must reach {arn}, \
+                 reached {:?}",
+                walked.keys().collect::<Vec<_>>()
+            )
+        });
+        assert_eq!(
+            at_path(entry, &["Name"]),
+            Some(row.name),
+            "case {case}: expected the published name {:?}, got {:?}",
+            row.name,
+            entry["Name"]
+        );
+        assert_eq!(
+            at_path(entry, &["Description"]),
+            row.description,
+            "case {case}: expected the published description {:?}, got {:?}",
+            row.description,
+            entry["Description"]
+        );
+        if let Some(domain_name) = row.domain {
+            assert_eq!(
+                at_path(entry, &["Domain", "Name"]),
+                Some(domain_name),
+                "case {case}: expected the publishing domain {domain_name:?}, got {:?}",
+                entry["Domain"]
             );
         }
     }

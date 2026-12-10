@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Empty on purpose, and declared because the build script refuses a file under `tests/all/`
-//! that no `mod` names.
+//! Retired suite, intentionally empty.
 //!
-//! This file was added to read the "one header block" rule for every declaration root in the
-//! workspace, which [`super::declaration_roots_carry_no_duplicated_comment_line`] now does, for
-//! every root on disk. Its reader and the roots it reads are the sibling's
-//! too, so the test here was removed rather than kept as a second copy of them.
+//! It read the PROSE of every test-declaration root in this workspace — how many header
+//! blocks each carries — and started no router and called no service, so nothing it reported
+//! was about what the emulator answers. The declaration rules that decide whether a suite
+//! compiles and runs at all (each suite declared exactly once, each declaration naming a file
+//! that exists, every crate carrying a root that compiles its suites, every suite file being
+//! declared) are read by `all_rs_declares_each_suite_once` and `every_suite_file_is_declared`,
+//! which stay.
+//!
+//! The file is left without items because this crate's one integration-test target links
+//! every service crate, and its compiled code has to stay inside the link budget.

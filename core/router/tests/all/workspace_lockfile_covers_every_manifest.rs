@@ -84,16 +84,6 @@ pub(crate) struct LockEntry {
     pub(crate) dependencies: BTreeSet<String>,
 }
 
-impl LockEntry {
-    /// Whether this package is fetched from a registry, and so needs a checksum. A member of
-    /// this workspace and a path dependency have no source at all.
-    pub(crate) fn is_from_registry(&self) -> bool {
-        self.source
-            .as_deref()
-            .is_some_and(|source| source.starts_with("registry+"))
-    }
-}
-
 /// Every `[[package]]` the lock carries, whole and in file order.
 ///
 /// An edge is written either as the crate's name alone or, where the lock holds more than one

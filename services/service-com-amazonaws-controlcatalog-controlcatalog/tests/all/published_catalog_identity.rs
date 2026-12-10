@@ -913,30 +913,52 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         ),
     },
     // The common controls the catalog publishes under the three objectives of the business
-    // continuity and recovery domain, each under the name it publishes for that
-    // identifier. A recorded `ListCommonControls` page quotes the paragraph of the
-    // recovery-planning and the crisis-planning records in full and names the others
-    // without quoting theirs, so a paragraph is written here for exactly the two it quotes.
+    // continuity and recovery domain, each under the name and with the paragraph it
+    // publishes for that identifier, as a recorded `ListCommonControls` page narrowed to
+    // each of those objectives quotes them in full.
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "7s3t061xlrf2pg0ku4uc9ies2",
         name: "Emergency planning",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Define, implement, and maintain emergency response and evacuation plans \
+             covering physical or facility emergencies.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "v4vb6zir7567vnkcna9ioze",
         name: "Emergency communications systems",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Develop and maintain reliable emergency communication systems including \
+             notification platforms, communication protocols, and backup systems.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "djyqf4shcydocdojrlplpu7jj",
         name: "Emergency training",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Train and educate personnel for emergency situations, such as emergency \
+             response training, first aid training, or fire safety training.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "4jj2lwgcq96fupk1uakercj4k",
+        name: "Emergency response procedures",
+        domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
+        description: Some(
+            "Develop and implement emergency management, response, and evacuation plans \
+             to prepare for emergencies related to people, facilities, or physical \
+             threats and detailing notification procedures and communication protocols. \
+             Regularly test procedures for effectiveness and update procedures. Notify \
+             and communicate with stakeholders and authorities during emergencies \
+             following established procedures.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -954,35 +976,55 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "23cq38u90eg87yoc8ctsc25qv",
         name: "High availability architecture",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Design and implement systems and infrastructure, including high availability \
+             and minimal downtime.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "dchokxd0zjgz3nmih9mal12jw",
         name: "Fault tolerance and redundancy",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Design, implement, and maintain redundant systems and infrastructure with \
+             failover mechanisms to ensure fault tolerance and minimal downtime.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "3rcyajov1qp7dmyuxhty4la9z",
         name: "Business continuity and planning",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Develop and implement business continuity plans to ensure critical business \
+             functions continue operating during disruptions. Includes communication \
+             procedures to notify stakeholders and authorities. Regularly test and update \
+             plans.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "4ac15bmhrj54hzbgrl8dq36go",
         name: "Business impact analysis",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Define business impact analysis metrics for applications and systems. \
+             Specify the recovery point objective (RPO) as the maximum acceptable data \
+             loss. Specify the recovery time objective (RTO) as the maximum acceptable \
+             downtime.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "5nzyjix1vm9734750ghlfxew7",
         name: "Backup and recovery procedures and testing",
         domain: Some(BUSINESS_CONTINUITY_AND_RECOVERY),
-        description: None,
+        description: Some(
+            "Implement and maintain effective backup and recovery procedures for critical \
+             data and systems to ensure quick and complete restoration in case of \
+             disruption. Regularly update and test procedures for effectiveness.",
+        ),
     },
     // The crisis-planning record of the crisis and emergency management objective: the
     // catalog publishes it under this identifier, under this name, and with the paragraph

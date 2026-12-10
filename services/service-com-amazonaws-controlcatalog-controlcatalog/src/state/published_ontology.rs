@@ -322,32 +322,29 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "This control objective focuses on the development and maintenance of plans and procedures to mitigate the effects of and recover from a crisis or emergency, and ensure that critical business functions can continue.",
                 // The five common controls the library publishes under this objective, each
                 // under the identifier it names that record by (recorded in
-                // PUBLISHED_CATALOG_IDENTIFIERS below). Four of them carry the library's own
-                // published names, and the crisis-planning record its published paragraph as
-                // well, quoted in full from a recorded `ListCommonControls` page. The
-                // remaining identifier is served with its subject written in the library's
-                // voice, which is all an entry whose published wording this crate does not
-                // have can be served with.
+                // PUBLISHED_CATALOG_IDENTIFIERS below), under the library's own published
+                // name and with its published paragraph, each quoted in full from a recorded
+                // `ListCommonControls` page narrowed to this objective.
                 &[
                     (
                         "emergency-planning",
                         "Emergency planning",
-                        "Develop, document, and maintain plans and procedures for responding to an emergency, including the roles, responsibilities, and actions each response calls for.",
+                        "Define, implement, and maintain emergency response and evacuation plans covering physical or facility emergencies.",
                     ),
                     (
                         "emergency-communications-systems",
                         "Emergency communications systems",
-                        "Provide and maintain the systems that alert and inform personnel, customers, and authorities during an emergency.",
+                        "Develop and maintain reliable emergency communication systems including notification platforms, communication protocols, and backup systems.",
                     ),
                     (
                         "emergency-training",
                         "Emergency training",
-                        "Train personnel on the emergency plan, including evacuation routes, assembly points, and the responsibilities their role carries during an emergency.",
+                        "Train and educate personnel for emergency situations, such as emergency response training, first aid training, or fire safety training.",
                     ),
                     (
-                        "emergency-contact-maintenance",
-                        "Emergency contact maintenance",
-                        "Keep the contact details of responders, suppliers and authorities current.",
+                        "emergency-response-procedures",
+                        "Emergency response procedures",
+                        "Develop and implement emergency management, response, and evacuation plans to prepare for emergencies related to people, facilities, or physical threats and detailing notification procedures and communication protocols. Regularly test procedures for effectiveness and update procedures. Notify and communicate with stakeholders and authorities during emergencies following established procedures.",
                     ),
                     (
                         "crisis-management-planning",
@@ -369,8 +366,8 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 // under the identifier it names that record by (recorded in
                 // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name: the
                 // planning of a recovery, and the two architectural properties that let a
-                // workload survive the loss of what it runs on. The planning record carries
-                // the library's own paragraph, quoted in full from a recorded
+                // workload survive the loss of what it runs on. Each record carries the
+                // library's own paragraph, quoted in full from a recorded
                 // `ListCommonControls` page.
                 &[
                     (
@@ -381,12 +378,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "high-availability-architecture",
                         "High availability architecture",
-                        "Architect critical workloads so that they keep serving when a component, an Availability Zone, or a Region they depend on becomes unavailable.",
+                        "Design and implement systems and infrastructure, including high availability and minimal downtime.",
                     ),
                     (
                         "fault-tolerance-and-redundancy",
                         "Fault tolerance and redundancy",
-                        "Provision redundant components and capacity, so that the failure of any one of them does not interrupt a critical business function.",
+                        "Design, implement, and maintain redundant systems and infrastructure with failover mechanisms to ensure fault tolerance and minimal downtime.",
                     ),
                 ],
             ),
@@ -400,24 +397,26 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "This control objective focuses on developing and maintaining plans, procedures, and protocols that support an organization's ability to recover critical business functions in the event of a disruption, including backup and recovery and business impact analysis.",
                 // The three common controls the library publishes under this objective, each
                 // under the identifier it names that record by (recorded in
-                // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name: the
-                // continuity plan itself, the analysis its priorities come from, and the
-                // backup and recovery this objective's published paragraph names.
+                // PUBLISHED_CATALOG_IDENTIFIERS below), under the library's own name and with
+                // its published paragraph, quoted in full from a recorded
+                // `ListCommonControls` page: the continuity plan itself, the analysis its
+                // priorities come from, and the backup and recovery this objective's
+                // published paragraph names.
                 &[
                     (
                         "business-continuity-and-planning",
                         "Business continuity and planning",
-                        "Develop, document, and maintain business continuity plans and procedures that keep critical business functions operating through a disruption.",
+                        "Develop and implement business continuity plans to ensure critical business functions continue operating during disruptions. Includes communication procedures to notify stakeholders and authorities. Regularly test and update plans.",
                     ),
                     (
                         "business-impact-analysis",
                         "Business impact analysis",
-                        "Identify the business processes a disruption would affect, and the impact and loss their downtime would cause.",
+                        "Define business impact analysis metrics for applications and systems. Specify the recovery point objective (RPO) as the maximum acceptable data loss. Specify the recovery time objective (RTO) as the maximum acceptable downtime.",
                     ),
                     (
                         "backup-and-recovery-procedures-and-testing",
                         "Backup and recovery procedures and testing",
-                        "Define, document, and test procedures for backing up data and systems on a defined schedule and for restoring them from those copies.",
+                        "Implement and maintain effective backup and recovery procedures for critical data and systems to ensure quick and complete restoration in case of disruption. Regularly update and test procedures for effectiveness.",
                     ),
                 ],
             ),
@@ -1843,8 +1842,7 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "blplx8cx7l3qy5jd6eryax5e7",
     ),
     // The five common controls published under the `crisis-and-emergency-management`
-    // objective: four under the library's own names, the fifth under the remaining
-    // identifier it publishes for this objective.
+    // objective, each under the library's own name.
     (
         COMMON_CONTROL,
         "emergency-planning",
@@ -1862,7 +1860,7 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "emergency-contact-maintenance",
+        "emergency-response-procedures",
         "4jj2lwgcq96fupk1uakercj4k",
     ),
     (

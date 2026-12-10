@@ -185,17 +185,6 @@ pub(crate) fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The workspace-relative name of `path`, for a report that names the file it is about.
-///
-/// Shared with the sibling suites that report on a file of the workspace, rather than
-/// copied into each of them.
-pub(crate) fn relative(path: &Path) -> String {
-    path.strip_prefix(workspace_root())
-        .unwrap_or(path)
-        .display()
-        .to_string()
-}
-
 /// Every integration-test declaration root in the workspace: one `tests/all.rs` per
 /// service crate that has one, plus this crate's own where it has one.
 ///
@@ -312,36 +301,6 @@ pub(crate) fn declared_suite_files(declaration_root: &Path) -> Vec<PathBuf> {
         .map(|path| tests.join(path))
         .filter(|path| path.is_file())
         .collect()
-}
-
-/// Every suite file of THIS crate's `automod`-rooted `all` target: the `.rs` files beside
-/// `tests/all/main.rs`, which `automod::dir!` declares one module each. They are the files
-/// that target compiles without any declaration naming them, so a rule about what a compiled
-/// suite file may hold is read for these beside the files a declaration root names
-/// ([`declared_suite_files`]). Empty for a crate rooted at a declaration list instead.
-pub(crate) fn automod_suite_files() -> Vec<PathBuf> {
-    let all_dir = tests_dir().join("all");
-    if !all_dir.join("main.rs").is_file() {
-        return Vec::new();
-    }
-    let mut files: Vec<PathBuf> = fs::read_dir(&all_dir)
-        .unwrap_or_else(|error| panic!("read {}: {error}", all_dir.display()))
-        .map(|entry| {
-            // An entry this reader skipped would quietly shrink the set of files a rule about
-            // a compiled suite file is read for, so a directory this target compiles out of
-            // has to be readable whole \u2014 the contract `declaration_roots` keeps for a root.
-            entry
-                .unwrap_or_else(|error| panic!("read an entry of {}: {error}", all_dir.display()))
-                .path()
-        })
-        .filter(|path| {
-            path.is_file()
-                && path.extension().is_some_and(|kind| kind == "rs")
-                && path.file_name().is_some_and(|name| name != "main.rs")
-        })
-        .collect();
-    files.sort();
-    files
 }
 
 #[test]

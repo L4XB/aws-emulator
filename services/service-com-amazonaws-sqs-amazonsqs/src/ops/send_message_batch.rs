@@ -32,12 +32,15 @@
 //! unsuccessful actions, you should check for batch errors even when the call returns an
 //! HTTP status code of 200." An entry the queue takes is reported in `Successful` with
 //! its id and content digests; one it does not is reported in `Failed` with the sender's
-//! fault, the code AWS answers that condition with and the reason. Entries are enqueued
+//! fault, the code AWS answers that condition with and the reason — the RULE its value
+//! broke, which is all `BatchResultErrorEntry$Message` states ("a message explaining why
+//! the action failed on this entry"), without the clause naming the value and the
+//! parameter that a single send's refusal wraps the same rule in. Entries are enqueued
 //! in request order, so "for a FIFO queue, multiple messages within a single batch are
 //! enqueued in the order they are sent" — and on a FIFO queue that order is what makes
 //! the batch all-or-nothing: an entry it will not take refuses the whole request, with
 //! nothing enqueued, so a caller retrying that entry cannot append it after the siblings
-//! of its message group.
+//! of its message group, and that refusal is worded the way the single send words it.
 //!
 //! ## Shape of an operation
 //!
@@ -371,37 +374,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `MessageSystemAttributes` is honoured per entry, exactly as `SendMessage`
         // honours it, by `prepare` below.
         //
-        // A parameter the queue's TYPE does not take cannot be satisfied by ANY entry of
-        // this batch — every entry addresses the one queue — so it is the whole request
-        // that is refused, before anything is enqueued, exactly as `SendMessage` refuses
-        // the same parameter. This is RECORDED behaviour and not a choice: a batch one of
-        // whose entries carries a per-message delay on a FIFO queue is refused whole,
-        // with nothing enqueued, rather than answered 200 with that entry alone under
-        // `Failed`. A fault in an entry's own content (its body, a value outside a range,
-        // an absent required member) is still that entry's alone. A per-message delay of
-        // zero asks for nothing a FIFO queue does not already do, so only a positive one
-        // is a parameter the queue type does not take.
-        for entry in &input.entries {
-            let misused = if fifo {
-                entry
-                    .delay_seconds
-                    .filter(|delay| *delay > 0)
-                    .map(|delay| (delay.to_string(), sqs::DELAY_SECONDS))
-            } else {
-                entry
-                    .message_deduplication_id
-                    .clone()
-                    .map(|token| (token, "MessageDeduplicationId"))
-            };
-            if let Some((value, parameter)) = misused {
-                return Err(Scaffolded::invalid_parameter_value(sqs::invalid_parameter_message(
-                    &value,
-                    parameter,
-                    sqs::QUEUE_TYPE_PARAMETER_REASON,
-                )));
-            }
-        }
-
         // Everything each message carries counts toward the batch's payload, attributes
         // included: "all parts of the message attribute, including Name, Type, and Value,
         // are part of the message size restriction". The system attributes do not count
@@ -676,11 +648,56 @@ struct MeasuredEntry {
 ///
 /// The same refusal is reported two ways, because the queue type decides whether it is
 /// about the entry or about the request: [`reported`](Self::reported) on a standard
-/// queue, [`whole_request`](Self::whole_request) on a FIFO one.
+/// queue, [`whole_request`](Self::whole_request) on a FIFO one — and the two FORMS of the
+/// sentence differ, which is what [`RefusalWording`] carries.
 struct EntryRefusal {
     id: String,
     code: &'static str,
-    message: String,
+    wording: RefusalWording,
+}
+
+/// How one entry's refusal is worded, in each of the two forms it can be reported in.
+enum RefusalWording {
+    /// A fault in the value of a NAMED parameter. The result entry states the rule alone
+    /// ([`sqs::batch_entry_reason`]) because `BatchResultErrorEntry$Message` is "a message
+    /// explaining why the action failed on this entry", while the request-level refusal of
+    /// the same fault carries the single-send template naming the value and the parameter
+    /// ([`sqs::invalid_parameter_message`]) — so an entry hands the caller's own submitted
+    /// value back no more than AWS does.
+    Parameter {
+        value: String,
+        parameter: &'static str,
+        /// The rule the value broke, as a whole sentence carrying its terminal period.
+        reason: String,
+    },
+    /// A refusal whose sentence is the same in both forms: it states no parameter's value,
+    /// so there is nothing for the entry form to leave out — an entry's own member named
+    /// by its place in the request, a body outside the allowed character set, a message
+    /// past the queue's bound, an attribute of the message.
+    Fixed(String),
+}
+
+impl RefusalWording {
+    /// This refusal as a result ENTRY states it.
+    fn entry(&self) -> String {
+        match self {
+            Self::Parameter { reason, .. } => sqs::batch_entry_reason(reason),
+            Self::Fixed(message) => message.clone(),
+        }
+    }
+
+    /// This refusal as the refusal of the whole REQUEST states it, which is the sentence
+    /// `SendMessage` answers the same fault with.
+    fn request(&self) -> String {
+        match self {
+            Self::Parameter {
+                value,
+                parameter,
+                reason,
+            } => sqs::invalid_parameter_message(value, parameter, reason),
+            Self::Fixed(message) => message.clone(),
+        }
+    }
 }
 
 impl EntryRefusal {
@@ -691,7 +708,7 @@ impl EntryRefusal {
             id: self.id,
             sender_fault: true,
             code: self.code.to_string(),
-            message: Some(self.message),
+            message: Some(self.wording.entry()),
         }
     }
 
@@ -702,17 +719,18 @@ impl EntryRefusal {
     /// set. A value that is there but holds nothing is a value the service does not
     /// accept, which is `InvalidParameterValue`.
     fn whole_request(&self) -> SendMessageBatchError {
+        let message = self.wording.request();
         match self.code {
             MISSING_PARAMETER => Scaffolded::MissingParameter(crate::scaffolded::MissingParameter {
-                message: self.message.clone(),
+                message,
             }),
             INVALID_MESSAGE_CONTENTS => SendMessageBatchErrorModeled::InvalidMessageContents(
                 InvalidMessageContents {
-                    message: Some(self.message.clone()),
+                    message: Some(message),
                 },
             )
             .into(),
-            _ => Scaffolded::invalid_parameter_value(self.message.clone()),
+            _ => Scaffolded::invalid_parameter_value(message),
         }
     }
 }
@@ -785,12 +803,13 @@ fn prepare(
     // do not provide a MessageGroupId when sending a message to a FIFO queue, the action
     // fails." A standard queue may carry one too ("in standard queues, using
     // MessageGroupId enables fair queues"), where it identifies a tenant and orders
-    // nothing.
-    let group_id = entry.message_group_id.clone();
+    // nothing. A member holding no character supplied no value, so an empty group id takes
+    // the ABSENT branch (`sqs::supplied_value`), exactly as `SendMessage` takes it.
+    let group_id = sqs::supplied_value(entry.message_group_id.clone());
     match &group_id {
         Some(given) => {
-            if let Some(reason) = sqs::message_token_refusal("MessageGroupId", given) {
-                return Err(refused(entry, INVALID_PARAMETER_VALUE, reason));
+            if let Some(reason) = sqs::message_token_reason("MessageGroupId", given) {
+                return Err(refused_parameter(entry, given, "MessageGroupId", &reason));
             }
         }
         None if fifo => {
@@ -808,12 +827,26 @@ fn prepare(
     // enable ContentBasedDeduplication for your queue" — a SHA-256 hash of the body. "If
     // you don't provide a MessageDeduplicationId and the queue doesn't have
     // ContentBasedDeduplication set, the action fails with an error."
-    let deduplication_id = match entry.message_deduplication_id.clone() {
+    let deduplication_id = match sqs::supplied_value(entry.message_deduplication_id.clone()) {
         Some(given) => {
-            // A standard queue never reaches here: the handler refuses the whole batch
-            // for a parameter the queue type does not take, before any entry is judged.
-            if let Some(reason) = sqs::message_token_refusal("MessageDeduplicationId", &given) {
-                return Err(refused(entry, INVALID_PARAMETER_VALUE, reason));
+            // A deduplication token is a FIFO member: a standard queue takes no such
+            // parameter at all, which is this ENTRY's fault and not the request's — every
+            // other entry of the batch is still judged and taken on its own.
+            if !fifo {
+                return Err(refused_parameter(
+                    entry,
+                    &given,
+                    "MessageDeduplicationId",
+                    sqs::QUEUE_TYPE_PARAMETER_REASON,
+                ));
+            }
+            if let Some(reason) = sqs::message_token_reason("MessageDeduplicationId", &given) {
+                return Err(refused_parameter(
+                    entry,
+                    &given,
+                    "MessageDeduplicationId",
+                    &reason,
+                ));
             }
             Some(given)
         }
@@ -831,26 +864,32 @@ fn prepare(
     };
 
     // "When you set FifoQueue, you can't set DelaySeconds per message. You can set this
-    // parameter only on a queue level." A FIFO queue never reaches here carrying one:
-    // the handler refuses the whole batch for it. The queue's own value applies when the
-    // entry names none; either way the value must be inside the range the model
-    // documents for the attribute.
+    // parameter only on a queue level." What a FIFO queue cannot honour is a message held
+    // back from its group, so a POSITIVE per-message delay is a parameter that queue type
+    // does not take; a delay of zero asks for nothing the queue does not already do. The
+    // queue's own value applies when the entry names none; either way the value must be
+    // inside the range the model documents for the attribute.
     let (min_delay, max_delay) = sqs::integer_bounds(sqs::DELAY_SECONDS);
+    if let Some(requested) = entry.delay_seconds.filter(|delay| fifo && *delay > 0) {
+        return Err(refused_parameter(
+            entry,
+            &requested.to_string(),
+            sqs::DELAY_SECONDS,
+            sqs::QUEUE_TYPE_PARAMETER_REASON,
+        ));
+    }
     let delay = match entry.delay_seconds {
         Some(requested) => i64::from(requested),
         None => queue.integer(sqs::DELAY_SECONDS),
     };
     if delay < min_delay || delay > max_delay {
-        return Err(refused(
+        return Err(refused_parameter(
             entry,
-            INVALID_PARAMETER_VALUE,
-            sqs::invalid_parameter_message(
-                &delay.to_string(),
-                sqs::DELAY_SECONDS,
-                &format!(
-                    "{} must be >= {min_delay} and <= {max_delay}.",
-                    sqs::DELAY_SECONDS
-                ),
+            &delay.to_string(),
+            sqs::DELAY_SECONDS,
+            &format!(
+                "{} must be >= {min_delay} and <= {max_delay}.",
+                sqs::DELAY_SECONDS
             ),
         ));
     }
@@ -925,7 +964,8 @@ fn prepare(
     })
 }
 
-/// Report `entry` as not taken, under its own `Id`.
+/// Report `entry` as not taken, under its own `Id`, with a sentence that is the same
+/// whichever form the refusal is reported in.
 fn refused(
     entry: &SendMessageBatchRequestEntry,
     code: &'static str,
@@ -934,7 +974,26 @@ fn refused(
     EntryRefusal {
         id: entry.id.clone(),
         code,
-        message,
+        wording: RefusalWording::Fixed(message),
+    }
+}
+
+/// Report `entry` as not taken for the value it supplied for `parameter`: an entry states
+/// the rule alone, while the whole-request form of the same refusal names the value too.
+fn refused_parameter(
+    entry: &SendMessageBatchRequestEntry,
+    value: &str,
+    parameter: &'static str,
+    reason: &str,
+) -> EntryRefusal {
+    EntryRefusal {
+        id: entry.id.clone(),
+        code: INVALID_PARAMETER_VALUE,
+        wording: RefusalWording::Parameter {
+            value: value.to_string(),
+            parameter,
+            reason: reason.to_string(),
+        },
     }
 }
 

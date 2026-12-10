@@ -11,9 +11,9 @@
 //!    identical messages and receipt handles back, counts as no further delivery and
 //!    resets the visibility timeout; past the token's window the receive is a fresh one.
 //! 2. The retry is refused once the batch it named has been modified.
-//! 3. The token is bounded the way its own documentation bounds it, on either queue
-//!    type, and a standard queue — which keeps no receive attempts — serves a receive
-//!    carrying one as if it carried none.
+//! 3. The token is bounded the way its own documentation bounds it on the queue type it
+//!    applies to, and a standard queue — which keeps no receive attempts — ignores the
+//!    member and serves a receive carrying one as if it carried none.
 //! 4. A deduplication token suppresses a resend only inside its interval, and is
 //!    reusable once the interval has elapsed.
 //! 5. The per-message-group FIFO throughput limit holds only together with the
@@ -455,16 +455,17 @@ async fn an_attempt_id_replays_only_inside_its_window() {
 /// The token's own form rule — "the maximum length of ReceiveRequestAttemptId is 128
 /// characters. ReceiveRequestAttemptId can contain alphanumeric characters (a-z, A-Z,
 /// 0-9) and punctuation (!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~)" — which the member
-/// publishes whatever queue the receive addresses, and which is all a STANDARD queue
-/// does with the token: "this parameter applies only to FIFO (first-in-first-out)
-/// queues", so a standard queue has no batch to replay under it.
+/// publishes for the queue type it applies to: "this parameter applies only to FIFO
+/// (first-in-first-out) queues", so a STANDARD queue has no batch to replay under the
+/// token and judges nothing about it — it ignores the member and serves the receive as
+/// one carrying none, whatever the token says.
 #[tokio::test]
-async fn an_attempt_id_is_bounded_in_its_form_on_either_queue_type() {
+async fn an_attempt_id_is_bounded_in_its_form_only_where_it_applies() {
     let router = emulator();
     let fifo_url = create_ok(&router, "attempt-form.fifo", &fifo(&[])).await;
     let standard_url = create_ok(&router, "attempt-form", &json!({})).await;
 
-    // (case, token, accepted)
+    // (case, token, the FIFO queue takes it)
     let rows: &[(&str, String, bool)] = &[
         ("one character", "r".to_string(), true),
         (
@@ -477,7 +478,9 @@ async fn an_attempt_id_is_bounded_in_its_form_on_either_queue_type() {
             "r".repeat(MAX_MESSAGE_TOKEN_LENGTH + 1),
             false,
         ),
-        ("empty", String::new(), false),
+        // A member holding no character supplied no token at all, so there is no value
+        // whose form could be refused: the receive is served as one naming no attempt.
+        ("empty", String::new(), true),
         (
             "every punctuation character the set lists",
             "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".to_string(),
@@ -516,32 +519,18 @@ async fn an_attempt_id_is_bounded_in_its_form_on_either_queue_type() {
         }
 
         // A standard queue keeps no receive attempts — nothing there is ordered or
-        // deduplicated — so the token names no batch to replay and the receive is served
-        // as if it carried none. Its form is still the form the member publishes.
+        // deduplicated — so the token names no batch to replay and the member is ignored
+        // altogether: every token, including one the FIFO twin refuses, is served.
         let (status, answer) = receive(&router, &standard_url, Some(token), 1, None).await;
-        if *accepted {
-            assert_eq!(
-                status, 200,
-                "case standard {case}: expected HTTP 200, got {status} with {answer}"
-            );
-            assert!(
-                messages(&answer).is_empty(),
-                "case standard {case}: the empty queue hands nothing over, got {answer}"
-            );
-        } else {
-            assert_eq!(
-                (status, error_code(&answer).as_str()),
-                (400, "InvalidParameterValue"),
-                "case standard {case}: expected a 400 InvalidParameterValue, got {status} with \
-                 {answer}"
-            );
-            assert!(
-                answer["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("ReceiveRequestAttemptId")),
-                "case standard {case}: the refusal must name the member, got {answer}"
-            );
-        }
+        assert_eq!(
+            status, 200,
+            "case standard {case}: a standard queue ignores the token, so the receive must \
+             be served; got {status} with {answer}"
+        );
+        assert!(
+            messages(&answer).is_empty(),
+            "case standard {case}: the empty queue hands nothing over, got {answer}"
+        );
     }
 }
 

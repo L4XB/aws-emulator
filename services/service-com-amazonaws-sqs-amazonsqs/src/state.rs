@@ -361,6 +361,14 @@ pub const SEQUENCE_NUMBER_BASE: u128 = 10_u128.pow(19);
 /// An empty token names no group, no send and no receive attempt, so it is not one
 /// either.
 pub fn message_token_refusal(member: &str, token: &str) -> Option<String> {
+    message_token_reason(member, token)
+        .map(|reason| invalid_parameter_message(token, member, &reason))
+}
+
+/// The same rule as the SENTENCE stating it, which is what a batch result entry carries
+/// ([`batch_entry_reason`]) and what the single-send refusal above wraps in its own
+/// template: one wording of the rule for both forms of the refusal.
+pub fn message_token_reason(member: &str, token: &str) -> Option<String> {
     let length = token.chars().count();
     let within_length = (1..=MAX_MESSAGE_TOKEN_LENGTH).contains(&length);
     let printable = token
@@ -372,13 +380,9 @@ pub fn message_token_refusal(member: &str, token: &str) -> Option<String> {
     // One wording for both halves of the one rule the member publishes, because that is
     // how the rule is published: the accepted characters and the accepted length in a
     // single sentence naming the member.
-    Some(invalid_parameter_message(
-        token,
-        member,
-        &format!(
-            "{member} can only include alphanumeric and punctuation characters. 1 to \
-             {MAX_MESSAGE_TOKEN_LENGTH} in length."
-        ),
+    Some(format!(
+        "{member} can only include alphanumeric and punctuation characters. 1 to \
+         {MAX_MESSAGE_TOKEN_LENGTH} in length."
     ))
 }
 
@@ -4901,8 +4905,13 @@ pub const MESSAGE_ATTRIBUTE_DATA_TYPES: [&str; 3] = ["String", "Number", "Binary
 /// 38 digits of precision" (Amazon SQS Developer Guide, message attribute data types).
 pub const MAX_NUMBER_PRECISION_DIGITS: usize = 38;
 
-/// Where a `Number` value's decimal point may fall: the type "must be within the range
-/// -10^128 to 10^126" (the same entry), so the point stands at most 127 digits past the
-/// first one and at most 128 before it. It also bounds how many zeros writing the value
-/// out plainly can take.
-pub const NUMBER_DECIMAL_POINT_RANGE: (i64, i64) = (-128, 127);
+/// Which MAGNITUDES a `Number` value may carry, as the power of ten each bound is: the
+/// type "must be within the range -10^128 to 10^126" (the same entry), which bounds a
+/// value's magnitude to at least 10^-128 and below 10^126.
+///
+/// A non-zero value's magnitude lies in `[10^(exponent-1), 10^exponent)` for exactly one
+/// exponent ([`DecimalNumber::decimal_exponent`]), so the magnitudes the type carries are
+/// the values whose exponent is in this range — and that exponent also bounds how many
+/// zeros writing the value out plainly can take. Zero carries no magnitude and is a number
+/// of the type whatever sign and digits it was written with.
+pub const NUMBER_MAGNITUDE_EXPONENT_RANGE: (i64, i64) = (-127, 126);

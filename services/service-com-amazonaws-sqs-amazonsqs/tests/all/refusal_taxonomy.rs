@@ -244,6 +244,20 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
             message: "The request must contain the parameter MessageGroupId.".to_string(),
         },
         Row {
+            // A member holding no character supplied no value, so the same refusal: the
+            // parameter the call required was not supplied, whatever its form rule says.
+            case: "a FIFO send whose MessageGroupId carries no text",
+            operation: "SendMessage",
+            address: Address::Url("fifo"),
+            request: json!({
+                "MessageBody": "payload",
+                "MessageGroupId": "",
+                "MessageDeduplicationId": "d",
+            }),
+            code: "MissingParameter",
+            message: "The request must contain the parameter MessageGroupId.".to_string(),
+        },
+        Row {
             case: "a SetQueueAttributes whose Attributes map names nothing",
             operation: "SetQueueAttributes",
             address: Address::Url("standard"),
@@ -364,17 +378,10 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
             code: "InvalidParameterValue",
             message: invalid("7", "DelaySeconds", WRONG_QUEUE_TYPE),
         },
-        Row {
-            case: "a batch entry with a MessageDeduplicationId on a standard queue",
-            operation: "SendMessageBatch",
-            address: Address::Url("standard"),
-            request: json!({"Entries": [
-                {"Id": "plain", "MessageBody": "one"},
-                {"Id": "tokened", "MessageBody": "two", "MessageDeduplicationId": "token"},
-            ]}),
-            code: "InvalidParameterValue",
-            message: invalid("token", "MessageDeduplicationId", WRONG_QUEUE_TYPE),
-        },
+        // The same parameter in a batch entry addressed to a STANDARD queue is not a
+        // refusal of the request at all: the batch answers 200 and reports that entry in
+        // `Failed` while its siblings are taken, which is the batch's own contract
+        // (asserted in `super::batch_entry_parameter_refusals`).
         // A token outside the form its member publishes, on each member that carries one.
         Row {
             case: "a MessageGroupId one character past the token bound",
@@ -397,7 +404,10 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
             message: bad_token("tenant 7", "MessageGroupId"),
         },
         Row {
-            case: "an empty MessageDeduplicationId, which names no send attempt",
+            // A member holding no character supplied no token, so the send is answered as
+            // one naming no deduplication token at all — on a queue that derives none,
+            // that is the refusal above rather than a value of the wrong form.
+            case: "an empty MessageDeduplicationId on a queue that derives none",
             operation: "SendMessage",
             address: Address::Url("fifo"),
             request: json!({
@@ -406,7 +416,9 @@ async fn every_input_refusal_carries_a_code_this_service_has() {
                 "MessageDeduplicationId": "",
             }),
             code: "InvalidParameterValue",
-            message: bad_token("", "MessageDeduplicationId"),
+            message: "The queue should either have ContentBasedDeduplication enabled or \
+                      MessageDeduplicationId provided explicitly"
+                .to_string(),
         },
         Row {
             case: "a ReceiveRequestAttemptId one character past the token bound",

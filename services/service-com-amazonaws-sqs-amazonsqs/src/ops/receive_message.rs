@@ -381,18 +381,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `ReceiveRequestAttemptId` is a FIFO token, bounded exactly as the two a send
-        // carries: "the maximum length of ReceiveRequestAttemptId is 128 characters" out
-        // of "alphanumeric characters and punctuation". A token outside that is refused
-        // before anything is handed over.
-        if let Some(reason) = input
-            .receive_request_attempt_id
-            .as_deref()
-            .and_then(|token| sqs::message_token_refusal("ReceiveRequestAttemptId", token))
-        {
-            return Err(Scaffolded::invalid_parameter_value(reason));
-        }
-
         // `AttributeNames` is the deprecated spelling of `MessageSystemAttributeNames`;
         // a request may use either, so both select the same system attributes.
         //
@@ -410,22 +398,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let attribute_requested: Vec<String> = input.message_attribute_names.unwrap_or_default();
 
-        // "The token used for deduplication of ReceiveMessage calls", bounded exactly as
-        // its own documentation bounds it: "the maximum length of ReceiveRequestAttemptId
-        // is 128 characters. ReceiveRequestAttemptId can contain alphanumeric characters
-        // ... and punctuation".
-        let attempt_id = input.receive_request_attempt_id;
-        if let Some(given) = &attempt_id {
-            if let Some(reason) = sqs::message_token_refusal("ReceiveRequestAttemptId", given) {
-                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(reason));
-            }
-        }
-
         let store = sqs::service_state(&*self.engine).ok_or_else(|| {
             ReceiveMessageErrorModeled::UnsupportedOperation(sqs::store_unavailable())
         })?;
 
         let started = SystemTime::now();
+        // A queue url resolves in the region the request addressed: this region's queue of
+        // that name, and nothing another region holds.
+        let region = sqs::request_region(ctx.parts());
+
+        // "The token used for deduplication of ReceiveMessage calls", which "applies only
+        // to FIFO (first-in-first-out) queues": a standard queue neither replays a batch
+        // under it nor judges its form — the member means nothing there, so it is ignored
+        // entirely and the receive is served exactly as one carrying none. On a FIFO queue
+        // the token is bounded as its own documentation bounds it: "the maximum length of
+        // ReceiveRequestAttemptId is 128 characters. ReceiveRequestAttemptId can contain
+        // alphanumeric characters ... and punctuation", judged before anything is handed
+        // over. A member holding no character supplied no token
+        // (`sqs::supplied_value`), so an empty one names no receive to retry rather than
+        // being a token of the wrong form.
+        let attempt_id = sqs::supplied_value(input.receive_request_attempt_id);
+        if let Some(given) = &attempt_id {
+            let addresses_a_fifo_queue = store
+                .lock()
+                .queue_by_url(&region, &input.queue_url)
+                .is_some_and(sqs::Queue::is_fifo);
+            if addresses_a_fifo_queue {
+                if let Some(reason) = sqs::message_token_refusal("ReceiveRequestAttemptId", given) {
+                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(reason));
+                }
+            }
+        }
+
         // What the queues tell a waiting consumer: the signal every send to this store raises
         // ([`sqs::message_arrivals`]), read once because the handle does not change. A message
         // that ARRIVES while this receive is waiting ends the wait on that signal rather than on
@@ -435,9 +439,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cadence, exactly as it does for the in-process consumer of a queue
         // (`service_com_amazonaws_lambda_awsgirapiservice::state::sqs_poller`).
         let arrivals = sqs::message_arrivals(&*self.engine);
-        // A queue url resolves in the region the request addressed: this region's queue of
-        // that name, and nothing another region holds.
-        let region = sqs::request_region(ctx.parts());
         // What ANOTHER service's clock has already made due for a queue of this store is
         // handed over before this receive decides what there is to deliver: a client watching
         // a queue calls Amazon SQS and nothing else, so between its calls to the service whose

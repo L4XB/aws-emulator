@@ -200,8 +200,12 @@ async fn the_members_a_send_must_carry_follow_the_queue_type() {
 /// documentation bounds them: "the length of MessageGroupId is 128 characters" / "the
 /// maximum length of MessageDeduplicationId is 128 characters", with "alphanumeric
 /// characters and punctuation (!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~)" as the value set.
-/// The rows walk the published bound, one past it, the empty token, and characters
-/// inside and outside the set.
+/// The rows walk the published bound, one past it, and characters inside and outside the
+/// set.
+///
+/// A member holding no character is not a value this rule judges at all: it supplies the
+/// member no more than leaving it out does, so the call answers it as an ABSENT member
+/// (pinned in `super::empty_message_token_members`).
 #[tokio::test]
 async fn a_fifo_token_is_bounded_in_length_and_in_its_characters() {
     use service_com_amazonaws_sqs_amazonsqs::state::MAX_MESSAGE_TOKEN_LENGTH;
@@ -222,14 +226,6 @@ async fn a_fifo_token_is_bounded_in_length_and_in_its_characters() {
             "g".repeat(MAX_MESSAGE_TOKEN_LENGTH + 1),
             false,
         ),
-        ("empty", String::new(), false),
-        // Punctuation the value set lists, including the characters a test is least
-        // likely to try: the backtick, the backslash and the tilde.
-        (
-            "every punctuation character the set lists",
-            "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".to_string(),
-            true,
-        ),
         ("digits and mixed case", "aZ09".to_string(), true),
         ("a space, which is neither", "a b".to_string(), false),
         ("a tab, which is neither", "a\tb".to_string(), false),
@@ -237,6 +233,13 @@ async fn a_fifo_token_is_bounded_in_length_and_in_its_characters() {
             "a non-ASCII letter, which is neither",
             "grüße".to_string(),
             false,
+        ),
+        // Punctuation the value set lists, including the characters a test is least
+        // likely to try: the backtick, the backslash and the tilde.
+        (
+            "every punctuation character the set lists",
+            "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".to_string(),
+            true,
         ),
     ];
 

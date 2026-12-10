@@ -46,6 +46,38 @@ pub fn invalid_parameter_message(value: &str, parameter: &str, reason: &str) -> 
     format!("Value {value} for parameter {parameter} is invalid. Reason: {reason}")
 }
 
+/// The same fault as one ENTRY of a batch states it: the rule the entry's value broke,
+/// and nothing else.
+///
+/// A batch answers 200 and reports each entry's outcome in its own result entry, whose
+/// `Message` is "a message explaining why the action failed on this entry"
+/// (`BatchResultErrorEntry$Message`) — the rule alone, without the clause naming the value
+/// and the parameter that [`invalid_parameter_message`] wraps a single call's refusal in,
+/// and without the sentence's terminal period. RECORDED: the entry reporting a
+/// `MessageGroupId` outside its published form carries the bare rule, where the same fault
+/// on a single send carries the wrapped sentence. So an entry never hands the caller's own
+/// submitted value back, which is what makes the two forms differ.
+///
+/// `reason` is the rule as the single-send refusal states it, so the one wording of a rule
+/// serves both forms.
+pub fn batch_entry_reason(reason: &str) -> String {
+    reason.strip_suffix('.').unwrap_or(reason).to_string()
+}
+
+/// The value a request supplied for `member`, or `None` when it supplied none: text
+/// holding no character is no value.
+///
+/// A member carrying an empty value supplied that member no more than a request leaving it
+/// out did ([`absent_required_parameter`] states the same rule for a member the call
+/// requires outright), so the call takes the branch it takes for an ABSENT member: the
+/// absent-parameter refusal where the queue requires it, the derived value where the queue
+/// derives one, and no value at all where the member is simply optional. RECORDED: a FIFO
+/// send whose `MessageGroupId` holds no character is refused for the parameter it did not
+/// carry, not for the form of the value it never set.
+pub fn supplied_value(given: Option<String>) -> Option<String> {
+    given.filter(|value| !value.is_empty())
+}
+
 /// The same template for a refusal that does NOT name the value: the one to use where
 /// the value is a string whose length is the very thing being refused, so echoing it
 /// would hand an unbounded value back to the caller.

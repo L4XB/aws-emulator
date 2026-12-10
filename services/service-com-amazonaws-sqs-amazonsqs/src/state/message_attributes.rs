@@ -176,8 +176,10 @@ pub fn invalid_attribute_character_message(name: &str, character: char) -> Strin
 /// The documented rules for the type (Amazon SQS Developer Guide, message attribute data
 /// types): "numbers are positive or negative integers or floating-point numbers", "a
 /// number can have up to 38 digits of precision, and it must be within the range
-/// -10^128 to 10^126". The value is reported back as the request wrote it, never as the
-/// number it names, because that is the text the caller has to fix.
+/// -10^128 to 10^126" — a bound on the value's MAGNITUDE, so a value too large or too
+/// small to be one of those numbers is refused and nothing is enqueued for it. The value
+/// is reported back as the request wrote it, never as the number it names, because that is
+/// the text the caller has to fix.
 pub(super) fn number_value_refusal(name: &str, value: &str) -> Option<String> {
     let Some(number) = DecimalNumber::parse(value) else {
         return Some(format!(
@@ -190,11 +192,12 @@ pub(super) fn number_value_refusal(name: &str, value: &str) -> Option<String> {
              than {MAX_NUMBER_PRECISION_DIGITS} precision digits."
         ));
     }
-    let (low, high) = NUMBER_DECIMAL_POINT_RANGE;
-    if number.point < low || number.point > high {
+    if !number.within_magnitude_range() {
+        // The two bounds the magnitude has to lie between, which is the one thing the
+        // caller has to change the value by, and the value as the request wrote it.
         return Some(format!(
-            "Message (user) attribute '{name}' number value [{value}] must be within the \
-             range -10^128 to 10^126."
+            "Message (user) attribute '{name}' number value [{value}] must be between \
+             10^-128 and 10^126."
         ));
     }
     None
@@ -221,10 +224,7 @@ pub fn store_message_attributes_canonically(
             .string_value
             .as_deref()
             .and_then(DecimalNumber::parse)
-            .filter(|number| {
-                let (low, high) = NUMBER_DECIMAL_POINT_RANGE;
-                number.point >= low && number.point <= high
-            })
+            .filter(DecimalNumber::within_magnitude_range)
             .map(DecimalNumber::plain);
         if let Some(plain) = plain {
             value.string_value = Some(plain);
@@ -274,10 +274,22 @@ impl DecimalNumber {
         if !all_digits(whole) || !fraction.is_none_or(all_digits) {
             return None;
         }
+        let digits = format!("{whole}{}", fraction.unwrap_or_default());
+        // Zero carries no significant digit, so there is no digit for an exponent to move
+        // the point away from: every spelling of zero names the one number zero and is
+        // held as that number, rather than as a point an arbitrary distance from nothing.
+        // That is also what keeps the written form below bounded by the magnitude rule.
+        if digits.bytes().all(|byte| byte == b'0') {
+            return Some(Self {
+                negative,
+                digits: "0".to_string(),
+                point: 0,
+            });
+        }
         Some(Self {
-            negative,
-            digits: format!("{whole}{}", fraction.unwrap_or_default()),
             point: i64::try_from(whole.len()).ok()?.checked_add(exponent)?,
+            negative,
+            digits,
         })
     }
 
@@ -287,22 +299,52 @@ impl DecimalNumber {
         self.digits.trim_start_matches('0').len()
     }
 
+    /// The power of ten the value's magnitude stands under: the `e` for which the
+    /// magnitude lies in `[10^(e-1), 10^e)`, or `None` for zero, which stands under none
+    /// and is held with no exponent at all ([`parse`](Self::parse)).
+    ///
+    /// The digits carry the significand with the point [`point`](Self::point) digits into
+    /// them, so dropping the leading zeros — which carry no magnitude — leaves a
+    /// significand in `[0.1, 1)` scaled by exactly that power.
+    pub(super) fn decimal_exponent(&self) -> Option<i64> {
+        let significant = self.digits.trim_start_matches('0');
+        if significant.is_empty() {
+            return None;
+        }
+        let leading_zeros = i64::try_from(self.digits.len() - significant.len()).ok()?;
+        self.point.checked_sub(leading_zeros)
+    }
+
+    /// Whether the value's magnitude is one the `Number` data type carries
+    /// ([`NUMBER_MAGNITUDE_EXPONENT_RANGE`]). Zero carries no magnitude and is always one
+    /// of its numbers — and it is held with no exponent, so admitting it bounds the form
+    /// it is written in as tightly as the range bounds every other value's.
+    pub(super) fn within_magnitude_range(&self) -> bool {
+        let (low, high) = NUMBER_MAGNITUDE_EXPONENT_RANGE;
+        self.decimal_exponent()
+            .is_none_or(|exponent| exponent >= low && exponent <= high)
+    }
+
     /// The value in plain decimal notation, carrying only the digits that are part of the
     /// number: no exponent, no leading `+`, no leading zero before another digit and no
     /// trailing zero after the last significant one in the fraction — `1e3` is `1000`,
     /// `007` is `7`, `1e-3` is `0.001`, `0042.50` is `42.5` and `0.00` is `0`.
     ///
-    /// Call it only on a value inside [`NUMBER_DECIMAL_POINT_RANGE`], which is what
-    /// bounds how many zeros writing it out plainly takes.
+    /// How many zeros the written form takes is bounded by the RULE rather than by what a
+    /// request wrote: the point of a value of an admitted magnitude stands at most
+    /// [`NUMBER_MAGNITUDE_EXPONENT_RANGE`] places from the first significant digit, and
+    /// zero is held with no exponent at all ([`parse`](Self::parse)), so no exponent a
+    /// caller supplies sizes this.
     pub(super) fn plain(self) -> String {
         let digits = &self.digits;
         let length = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+        let (low, high) = NUMBER_MAGNITUDE_EXPONENT_RANGE;
+        let furthest = (-low).max(high).saturating_add(1);
+        let zeros = |count: i64| "0".repeat(usize::try_from(count.clamp(0, furthest)).unwrap_or(0));
         let written = if self.point <= 0 {
-            let zeros = "0".repeat(usize::try_from(-self.point).unwrap_or(0));
-            format!("0.{zeros}{digits}")
+            format!("0.{}{digits}", zeros(-self.point))
         } else if self.point >= length {
-            let zeros = "0".repeat(usize::try_from(self.point - length).unwrap_or(0));
-            format!("{digits}{zeros}")
+            format!("{digits}{}", zeros(self.point - length))
         } else {
             let at = usize::try_from(self.point).unwrap_or(0);
             format!("{}.{}", &digits[..at], &digits[at..])

@@ -21,6 +21,13 @@ pub mod discovery;
 /// discovery pass's inventory read — are built by.
 pub mod callback_client;
 
+/// How a refusal stated here becomes the modelled error the operation being served
+/// answers with — the one classification every handler that reaches the store maps
+/// through.
+pub mod refusal;
+
+pub use refusal::{modelled as modelled_refusal, StateRefusal};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 
@@ -128,7 +135,10 @@ pub const PROVIDER_NOT_FOUND_MESSAGE: &str = "Registered Subscription Provider n
 /// Why an operation could not be served from state.
 ///
 /// Each handler maps this onto its OWN modelled error enum (the generated enums are
-/// per-operation types), so the lookup rules themselves live here exactly once.
+/// per-operation types), so the lookup rules themselves live here exactly once — and so
+/// does the classification that carries one onto an operation's error channel
+/// ([`modelled_refusal`], over the shapes that operation names through
+/// [`StateRefusal`]).
 #[derive(Debug, Clone)]
 pub enum StateError {
     /// The addressed resource is not in the store — `ResourceNotFoundException`.

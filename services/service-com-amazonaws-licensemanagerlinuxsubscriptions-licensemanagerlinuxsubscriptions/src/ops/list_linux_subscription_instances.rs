@@ -170,7 +170,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An absent `Filters` selects every discovered instance.
         let filters = input.filters.clone().unwrap_or_default();
-        crate::state::validate_filters(&filters, FILTERED_MEMBERS).map_err(into_error)?;
+        crate::state::validate_filters(&filters, FILTERED_MEMBERS)
+            .map_err(crate::state::modelled_refusal)?;
 
         // The same discovery pass the sibling list materializes: both report from the ONE
         // store of discovered instances, so neither can be shown an inventory the other was
@@ -209,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
             input.next_token.as_deref(),
         )
-        .map_err(into_error)?;
+        .map_err(crate::state::modelled_refusal)?;
 
         Ok(ListLinuxSubscriptionInstancesOutput {
             instances: Some(page.iter().map(instance).collect()),
@@ -275,25 +276,21 @@ fn instance(record: &crate::state::DiscoveredInstanceRecord) -> Instance {
     }
 }
 
-/// Map a state-layer refusal onto this operation's own modelled error enum. This
-/// operation models no `ResourceNotFoundException`, so a lookup failure cannot arise
-/// here: only the filters and the pagination cursor are refusable, as a
-/// `ValidationException`.
-fn into_error(error: crate::state::StateError) -> ListLinuxSubscriptionInstancesError {
-    match error {
-        crate::state::StateError::NotFound(message) => {
-            ListLinuxSubscriptionInstancesErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: Some(message),
-                },
-            )
-            .into()
-        }
-        crate::state::StateError::Validation(message) => {
-            ListLinuxSubscriptionInstancesErrorModeled::ValidationException(ValidationException {
-                message: Some(message),
-            })
-            .into()
-        }
+/// The modelled shapes this operation states a state-layer refusal with, which
+/// `crate::state::modelled_refusal` classifies one onto. This operation models no
+/// `ResourceNotFoundException`, so it names only these two and a lookup failure takes
+/// the default the classification states — only the filters and the pagination cursor
+/// are refusable here, as a `ValidationException`.
+impl crate::state::StateRefusal for ListLinuxSubscriptionInstancesErrorModeled {
+    fn validation(message: String) -> Self {
+        Self::ValidationException(ValidationException {
+            message: Some(message),
+        })
+    }
+
+    fn internal_server(message: String) -> Self {
+        Self::InternalServerException(InternalServerException {
+            message: Some(message),
+        })
     }
 }

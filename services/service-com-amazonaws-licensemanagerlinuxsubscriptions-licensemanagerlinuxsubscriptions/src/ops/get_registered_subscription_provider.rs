@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle_providers(::std::time::SystemTime::now());
         let record = state
             .resolve_provider(&input.subscription_provider_arn)
-            .map_err(into_error)?;
+            .map_err(crate::state::modelled_refusal)?;
 
         // The record -> reported-members projection is stated ONCE, in
         // [`crate::state::registered_subscription_provider`], and both operations that
@@ -217,24 +217,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Map a state-layer refusal onto this operation's own modelled error enum.
-fn into_error(error: crate::state::StateError) -> GetRegisteredSubscriptionProviderError {
-    match error {
-        crate::state::StateError::NotFound(message) => {
-            GetRegisteredSubscriptionProviderErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(message),
-                },
-            )
-            .into()
-        }
-        crate::state::StateError::Validation(message) => {
-            GetRegisteredSubscriptionProviderErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(message),
-                },
-            )
-            .into()
-        }
+/// The modelled shapes this operation states a state-layer refusal with, which
+/// `crate::state::modelled_refusal` classifies one onto. This operation addresses ONE
+/// registration, and its model declares a `ResourceNotFoundException`, so that is what a
+/// lookup failure is reported as here.
+impl crate::state::StateRefusal for GetRegisteredSubscriptionProviderErrorModeled {
+    fn validation(message: String) -> Self {
+        Self::ValidationException(ValidationException {
+            message: Some(message),
+        })
+    }
+
+    fn internal_server(message: String) -> Self {
+        Self::InternalServerException(InternalServerException {
+            message: Some(message),
+        })
+    }
+
+    fn resource_not_found(message: String) -> Self {
+        Self::ResourceNotFoundException(ResourceNotFoundException {
+            message: Some(message),
+        })
     }
 }

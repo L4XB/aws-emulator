@@ -1655,6 +1655,15 @@ pub struct StoredLogAlarm {
     /// (`PutLogAlarm`) — so a write starts a span at the end of which that query's first run is
     /// owed, and every run arms the next one. The instant is stored and never slept on.
     pub query_execution_due_secs: f64,
+    /// The instant, in epoch seconds, at which this alarm's service-managed scheduled query was
+    /// CREATED, and `None` for an alarm no write of this service created.
+    ///
+    /// "When you create a log alarm, the operation creates a service-managed CloudWatch Logs
+    /// scheduled query" (`PutLogAlarm`) — so the write that first created the alarm created that
+    /// query, and a write that "replaces the previous configuration of that alarm" replaces the
+    /// query's configuration rather than creating another query, which is why the instant carries
+    /// over a replacement. CloudWatch Logs reports it as that query's creation instant.
+    pub query_created_secs: Option<f64>,
     /// The runs of that query, oldest first: what CloudWatch Logs reports as the managed query's
     /// own trigger history, held here because the alarm's `ScheduledQueryConfiguration` is the
     /// one home of that query.

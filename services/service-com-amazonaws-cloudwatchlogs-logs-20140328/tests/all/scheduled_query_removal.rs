@@ -31,7 +31,8 @@ use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
-    log_group_arn, scheduled_query_arn, ComAmazonawsCloudwatchlogsLogs20140328State,
+    log_alarm_queries::managed_scheduled_query_name, log_group_arn, scheduled_query_arn,
+    ComAmazonawsCloudwatchlogsLogs20140328State,
 };
 
 use crate::harness::{assert_minted_scheduled_query_arn, now_ms, Logs, REGION};
@@ -605,10 +606,19 @@ async fn a_delete_of_a_service_managed_query_is_refused() {
         let logs = Logs::new();
         seed_log_alarm(&logs, alarm, query_arn);
 
-        let before = logs.ok(GET, &json!({"identifier": alarm})).await;
-        let expected = managed_refusal_message(alarm);
+        // The managed query is held under the name that marks it CloudWatch-managed, and under
+        // the ARN a reader reports for it; the alarm's own name is the alarm's, so it reaches no
+        // scheduled query at all.
+        let managed = managed_scheduled_query_name(alarm);
+        let before = logs.ok(GET, &json!({"identifier": &managed})).await;
+        let expected = managed_refusal_message(&managed);
+        let reported_arn = before
+            .get("scheduledQueryArn")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: the managed query reports its ARN"))
+            .to_string();
 
-        for identifier in [alarm.to_string(), scheduled_query_arn(REGION, alarm)] {
+        for identifier in [managed.clone(), reported_arn] {
             let (code, message) = logs.refusal(DELETE, &json!({"identifier": identifier})).await;
             assert_eq!(
                 code, VALIDATION,
@@ -621,7 +631,7 @@ async fn a_delete_of_a_service_managed_query_is_refused() {
             );
         }
 
-        let after = logs.ok(GET, &json!({"identifier": alarm})).await;
+        let after = logs.ok(GET, &json!({"identifier": &managed})).await;
         assert_eq!(
             after, before,
             "case {case:?}: a refused delete leaves the managed query as the alarm states it, \

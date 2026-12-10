@@ -7,8 +7,11 @@
 //! execution status, and metadata" — which is "The ARN or name of the scheduled query", so
 //! either form resolves to the same stored query, and refuses an identifier the account holds
 //! none under. A query CloudWatch MANAGES for a log alarm is one the account holds too, and is
-//! reported from the alarm that owns it (`crate::state::log_alarm_queries`). Reporting is a
-//! read: nothing in the store changes.
+//! reported from the alarm that owns it (`crate::state::log_alarm_queries`), under the managed
+//! name that marks it so. The answer carries one member the on-disk model does not declare —
+//! `aggregationExpression` — which is why its output shape is
+//! [`super::types::GetScheduledQueryAnswer`] rather than the derived projection alone.
+//! Reporting is a read: nothing in the store changes.
 //!
 //! ## Shape of an operation
 //!
@@ -170,12 +173,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetScheduledQuery<Eng>
 {
     type Input = GetScheduledQueryInput;
-    type Output = GetScheduledQueryOutput;
+    type Output = GetScheduledQueryAnswer;
     type Error = GetScheduledQueryError;
 
     const NAME: &'static str = "GetScheduledQuery";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_SCHEDULED_QUERY_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_SCHEDULED_QUERY_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::GET_SCHEDULED_QUERY_ANSWER_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -239,34 +243,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?,
         };
 
-        Ok(GetScheduledQueryOutput {
-            scheduled_query_arn: Some(query.arn.clone()),
-            name: Some(query.name.clone()),
-            description: query.description.clone(),
-            query_language: Some(query.query_language.clone()),
-            query_string: Some(query.query_string.clone()),
-            // `logGroupIdentifiers` is `@length(min: 1)`, so a query that names no log group
-            // reports no member at all rather than an empty list.
-            log_group_identifiers: (!query.log_group_identifiers.is_empty())
-                .then(|| query.log_group_identifiers.clone()),
-            schedule_expression: Some(query.schedule_expression.clone()),
-            timezone: query.timezone.clone(),
-            start_time_offset: query.start_time_offset,
-            end_time_offset: query.end_time_offset,
-            destination_configuration: query.destination_configuration.clone(),
-            state: Some(query.state.clone()),
-            schedule_type: Some(query.schedule_type.clone()),
-            // Both members report an execution that happened, so a query no execution has been
-            // recorded for reports neither.
-            last_triggered_time: query.last_triggered_time_ms,
-            last_execution_status: query.last_execution_status.clone(),
-            schedule_start_time: query.schedule_start_time,
-            schedule_end_time: query.schedule_end_time,
-            execution_role_arn: Some(query.execution_role_arn.clone()),
-            // An instant the query's owner does not record is reported by nothing rather than
-            // invented.
-            creation_time: query.creation_time_ms,
-            last_updated_time: query.last_updated_time_ms,
+        Ok(GetScheduledQueryAnswer {
+            query: GetScheduledQueryOutput {
+                scheduled_query_arn: Some(query.arn.clone()),
+                name: Some(query.name.clone()),
+                description: query.description.clone(),
+                query_language: Some(query.query_language.clone()),
+                query_string: Some(query.query_string.clone()),
+                // `logGroupIdentifiers` is `@length(min: 1)`, so a query that names no log group
+                // reports no member at all rather than an empty list.
+                log_group_identifiers: (!query.log_group_identifiers.is_empty())
+                    .then(|| query.log_group_identifiers.clone()),
+                schedule_expression: Some(query.schedule_expression.clone()),
+                timezone: query.timezone.clone(),
+                start_time_offset: query.start_time_offset,
+                end_time_offset: query.end_time_offset,
+                destination_configuration: query.destination_configuration.clone(),
+                state: Some(query.state.clone()),
+                schedule_type: Some(query.schedule_type.clone()),
+                // Both members report an execution that happened, so a query no execution has
+                // been recorded for reports neither.
+                last_triggered_time: query.last_triggered_time_ms,
+                last_execution_status: query.last_execution_status.clone(),
+                schedule_start_time: query.schedule_start_time,
+                schedule_end_time: query.schedule_end_time,
+                execution_role_arn: Some(query.execution_role_arn.clone()),
+                // An instant the query's owner does not record is reported by nothing rather than
+                // invented.
+                creation_time: query.creation_time_ms,
+                last_updated_time: query.last_updated_time_ms,
+            },
+            // The member the model does not declare and the API answers: the expression the
+            // query's results are aggregated by, for a query whose owner states one.
+            aggregation_expression: query.aggregation_expression.clone(),
         })
     }
 }

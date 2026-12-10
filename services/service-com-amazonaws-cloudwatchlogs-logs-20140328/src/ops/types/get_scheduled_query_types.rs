@@ -52,3 +52,102 @@ pub struct GetScheduledQueryOutput {
     pub last_updated_time: Option<i64>,
 }
 
+/// `aggregationExpression` — the expression the query's results are aggregated into scalar
+/// values by — as a member of `GetScheduledQuery`'s success.
+///
+/// This on-disk model declares NO such member on `GetScheduledQueryResponse`
+/// (`smithy_query(query="operation", operation="GetScheduledQuery")`), yet the API answers one
+/// on this read, so the member schema is written here rather than derived from the model. Its
+/// shape id sits in the namespace this service's recorded members share
+/// ([`super::get_log_events_types::RECORDED_NAMESPACE`]), so it can neither claim to be modelled
+/// nor collide with a member the model may declare later, and its type is the one every
+/// expression this service reports carries (a string, as `queryString` is). Its index is the next
+/// one after the model's members, which keep the indices and the order the model gives them.
+const M_AGGREGATION_EXPRESSION: ::aws_smithy_schema::Schema =
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.cloudwatchlogs.recorded#GetScheduledQueryResponse$aggregationExpression",
+            super::get_log_events_types::RECORDED_NAMESPACE,
+            "aggregationExpression",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "aggregationExpression",
+        20,
+    );
+
+/// The whole success `GetScheduledQuery` answers with: every member the model declares on
+/// `GetScheduledQueryResponse`, plus the `aggregationExpression` the API reports beside them.
+///
+/// Written as a pair rather than as one flat structure because
+/// `#[smithy_macros::smithy(shape = ...)]` admits exactly the model's member list — a Rust field
+/// with no member behind it is a compile error — so the modelled projection keeps its derive
+/// (and with it the model's own member schemas, byte for byte) and the unmodelled member is
+/// appended by the serializer below.
+#[derive(Debug, Clone, Default)]
+pub struct GetScheduledQueryAnswer {
+    /// The modelled projection of the scheduled query.
+    pub query: GetScheduledQueryOutput,
+    /// The expression the query's results are aggregated by, for a query whose owner states one.
+    pub aggregation_expression: Option<String>,
+}
+
+impl GetScheduledQueryAnswer {
+    /// This answer's output schema: the model's own members, with their own schemas, in the
+    /// model's order, and the recorded member last.
+    ///
+    /// The shape id is `GetScheduledQueryResponse`'s, because this IS that operation's output
+    /// shape as the API answers it.
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.cloudwatchlogs#GetScheduledQueryResponse",
+            "com.amazonaws.cloudwatchlogs",
+            "GetScheduledQueryResponse",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &GetScheduledQueryOutput::M_SCHEDULED_QUERY_ARN,
+            &GetScheduledQueryOutput::M_NAME,
+            &GetScheduledQueryOutput::M_DESCRIPTION,
+            &GetScheduledQueryOutput::M_QUERY_LANGUAGE,
+            &GetScheduledQueryOutput::M_QUERY_STRING,
+            &GetScheduledQueryOutput::M_LOG_GROUP_IDENTIFIERS,
+            &GetScheduledQueryOutput::M_SCHEDULE_EXPRESSION,
+            &GetScheduledQueryOutput::M_TIMEZONE,
+            &GetScheduledQueryOutput::M_START_TIME_OFFSET,
+            &GetScheduledQueryOutput::M_END_TIME_OFFSET,
+            &GetScheduledQueryOutput::M_DESTINATION_CONFIGURATION,
+            &GetScheduledQueryOutput::M_STATE,
+            &GetScheduledQueryOutput::M_SCHEDULE_TYPE,
+            &GetScheduledQueryOutput::M_LAST_TRIGGERED_TIME,
+            &GetScheduledQueryOutput::M_LAST_EXECUTION_STATUS,
+            &GetScheduledQueryOutput::M_SCHEDULE_START_TIME,
+            &GetScheduledQueryOutput::M_SCHEDULE_END_TIME,
+            &GetScheduledQueryOutput::M_EXECUTION_ROLE_ARN,
+            &GetScheduledQueryOutput::M_CREATION_TIME,
+            &GetScheduledQueryOutput::M_LAST_UPDATED_TIME,
+            &M_AGGREGATION_EXPRESSION,
+        ],
+    );
+}
+
+/// [`GetScheduledQueryAnswer::SCHEMA`] as the operation's output schema.
+pub static GET_SCHEDULED_QUERY_ANSWER_SCHEMA: &::aws_smithy_schema::Schema =
+    &GetScheduledQueryAnswer::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GetScheduledQueryAnswer {
+    /// The modelled members exactly as the derive writes them, then the recorded one.
+    ///
+    /// Each member's wire name is taken from the member schema handed to the serializer, which is
+    /// why delegating writes the model's own names and this writes `aggregationExpression`.
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        self.query.serialize_members(serializer)?;
+        if let Some(expression) = self.aggregation_expression.as_ref() {
+            serializer.write_string(&M_AGGREGATION_EXPRESSION, expression.as_str())?;
+        }
+        Ok(())
+    }
+}
+

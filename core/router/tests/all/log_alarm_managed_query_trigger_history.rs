@@ -32,6 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::log_alarm_queries::managed_scheduled_query_name;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The harness that assembles the whole emulator, speaks to CloudWatch and SQS, wires a topic to a
@@ -312,10 +313,11 @@ async fn read_history(
         }
         let body = logs(router, case, "GetScheduledQueryHistory", &request).await;
         // "The name of the scheduled query" and "The ARN of the scheduled query": the query this
-        // history belongs to, whichever form of identifier addressed it.
+        // history belongs to, whichever form of identifier addressed it. The managed query is
+        // named for the alarm it backs, under the prefix that marks it CloudWatch-managed.
         assert_eq!(
             body["name"].as_str(),
-            Some(ALARM),
+            Some(managed_scheduled_query_name(ALARM).as_str()),
             "case {case:?}: the history names the query it is of, got {body}"
         );
         assert!(
@@ -685,7 +687,11 @@ async fn a_log_alarms_managed_query_records_each_evaluation_in_its_trigger_histo
 
     for row in reads() {
         let case = row.case;
-        let identifier = if row.by_name { ALARM.to_string() } else { arn.clone() };
+        let identifier = if row.by_name {
+            managed_scheduled_query_name(ALARM)
+        } else {
+            arn.clone()
+        };
         let start = row.start.seconds(oldest_secs, newest_secs);
         let end = row.end.seconds(oldest_secs, newest_secs);
         let wanted = expected(&frozen, start, end, row.statuses);

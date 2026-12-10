@@ -31,14 +31,54 @@ use super::{scheduled_query_name_from_identifier, ScheduledQueryRecord};
 /// the schedule belongs to the alarm CloudWatch created the query for and no caller created it.
 pub const SCHEDULE_TYPE_AWS_MANAGED: &str = "AWS_MANAGED";
 
+/// The prefix the NAME of a scheduled query CloudWatch manages carries, ahead of the name of the
+/// resource the query was created for.
+///
+/// RECORDED BEHAVIOUR: neither this service's model nor its published documentation states the
+/// name such a query is held under, and the recorded service names the query backing a log alarm
+/// by this prefix followed by that alarm's name. The prefix is what marks a scheduled query as
+/// managed by CloudWatch rather than created by a caller, so a client that enumerates scheduled
+/// queries tells the managed ones apart by it.
+pub const MANAGED_QUERY_NAME_PREFIX: &str = "aws/cloudwatch/";
+
+/// The NAME the scheduled query CloudWatch manages for the log alarm `alarm_name` is held under:
+/// [`MANAGED_QUERY_NAME_PREFIX`] and the alarm's own name, which is the only variable part.
+pub fn managed_scheduled_query_name(alarm_name: &str) -> String {
+    format!("{MANAGED_QUERY_NAME_PREFIX}{alarm_name}")
+}
+
+/// The LOG ALARM whose managed query a `ScheduledQueryIdentifier` NAMES, or `None` when the
+/// identifier is no managed query's name.
+///
+/// "The ARN or name of the scheduled query": a managed query's name is its owner's under the
+/// managed prefix ([`managed_scheduled_query_name`]), so the owner is what is left once that
+/// prefix is stripped — from the identifier itself, and from the resource segment of a
+/// scheduled-query ARN of this service's own form ([`super::scheduled_query_arn`]), which carries
+/// that name. An identifier carrying no such prefix names no managed query: the alarm's own name
+/// is the alarm's, not the query's.
+fn managed_query_owner(identifier: &str) -> Option<&str> {
+    scheduled_query_name_from_identifier(identifier).strip_prefix(MANAGED_QUERY_NAME_PREFIX)
+}
+
+/// The `endTimeOffset` a managed query reports when the alarm's schedule states none: "The
+/// offset, in seconds, before the scheduled execution time at which the query time range ends.
+/// [...] The default is 0." (`ScheduleConfiguration$EndTimeOffset`).
+const MANAGED_END_TIME_OFFSET_DEFAULT: i64 = 0;
+
 /// The service-managed scheduled query `identifier` names, or `None` when no log alarm of this
 /// account owns one under that name — including when the alarm store is not mounted at all.
 ///
-/// A `ScheduledQueryIdentifier` is "The ARN or name of the scheduled query": the managed query
-/// carries the name of the alarm it belongs to and the ARN built from that name, so both forms
-/// resolve through [`scheduled_query_name_from_identifier`], exactly as they do for a query a
-/// caller created. `region` is the one the reading request was signed for, used only for an
-/// alarm whose configuration names no ARN of its own.
+/// A `ScheduledQueryIdentifier` is "The ARN or name of the scheduled query", and both forms
+/// resolve here exactly as they resolve through the store for a query a caller created. The name
+/// form is the managed name of the alarm the query belongs to, which
+/// [`managed_query_owner`] reaches that alarm by; the ARN form is whatever ARN the query is
+/// REPORTED under — the one the alarm's own configuration names it by
+/// (`ScheduledQueryConfiguration$QueryARN`) is whatever CloudWatch minted and so need carry no
+/// segment of this service's form, which is why an identifier that is no managed name is matched
+/// against each derived query's own ARN: a reader cannot answer with an ARN it then refuses.
+///
+/// `region` is the one the reading request was signed for, used only for an alarm whose
+/// configuration names no ARN of its own.
 pub fn service_managed_scheduled_query<Eng: Send + Sync + 'static>(
     engine: &Eng,
     identifier: &str,
@@ -46,15 +86,23 @@ pub fn service_managed_scheduled_query<Eng: Send + Sync + 'static>(
 ) -> Option<ScheduledQueryRecord> {
     let state = cloudwatch::state::service_state(engine)?;
     let store = state.lock();
-    let stored = store
+    if let Some(query) = managed_query_owner(identifier)
+        .and_then(|owner| store.log_alarms.get(owner))
+        .and_then(|stored| derived(stored, region))
+        .filter(|query| query.name == identifier)
+    {
+        return Some(query);
+    }
+    store
         .log_alarms
-        .get(scheduled_query_name_from_identifier(identifier))?;
-    derived(stored, region)
+        .values()
+        .filter_map(|stored| derived(stored, region))
+        .find(|query| query.arn == identifier)
 }
 
 /// EVERY service-managed scheduled query this account holds — one per log alarm whose
-/// configuration names one — in ascending name order, which is the order the alarm's name is
-/// the query's name in.
+/// configuration names one — in ascending name order, which is the order their managed names
+/// ([`managed_scheduled_query_name`]) put them in.
 ///
 /// A reader that enumerates scheduled queries must report these beside the ones callers
 /// created, because they are scheduled queries of this account that no `CreateScheduledQuery`
@@ -129,19 +177,23 @@ fn derived(
     region: &str,
 ) -> Option<ScheduledQueryRecord> {
     let alarm = &stored.alarm;
-    let name = alarm.alarm_name.as_deref()?;
+    let alarm_name = alarm.alarm_name.as_deref()?;
     let configuration = alarm.scheduled_query_configuration.as_ref()?;
     let schedule = &configuration.schedule_configuration;
 
+    // A query CloudWatch manages is named for the alarm it was created for, under the prefix
+    // that marks it managed ([`managed_scheduled_query_name`]).
+    let name = managed_scheduled_query_name(alarm_name);
+
     let mut query = ScheduledQueryRecord::managed(
-        name,
+        &name,
         // The ARN is the one the alarm's configuration names the managed query by; an alarm
         // whose configuration carries none leaves the query named by nothing but the alarm, so
-        // the ARN that names it is the one this service builds from that name.
+        // the ARN that names it is the one this service builds from the query's own name.
         configuration
             .query_arn
             .clone()
-            .unwrap_or_else(|| super::scheduled_query_arn(region, name)),
+            .unwrap_or_else(|| super::scheduled_query_arn(region, &name)),
         // The query string the alarm evaluates, which is "the query string you provide".
         &configuration.query_string,
         &schedule.schedule_expression,
@@ -154,7 +206,20 @@ fn derived(
     // `ScheduleConfiguration` states the lookback window as offsets in seconds, which is what
     // the scheduled query's own offsets are.
     query.start_time_offset = Some(schedule.start_time_offset);
-    query.end_time_offset = schedule.end_time_offset;
+    // Both ends of that window are offsets the query HAS: a schedule stating no end offset ends
+    // its range at the execution instant, which is the documented default rather than an unknown
+    // ([`MANAGED_END_TIME_OFFSET_DEFAULT`]).
+    query.end_time_offset = Some(
+        schedule
+            .end_time_offset
+            .unwrap_or(MANAGED_END_TIME_OFFSET_DEFAULT),
+    );
+    // "The expression that defines how to aggregate query results into one or more scalar values
+    // for alarm evaluation" (`ScheduledQueryConfiguration$AggregationExpression`) is what this
+    // query aggregates with, and the alarm is required to state one — so a configuration carrying
+    // none states nothing to report.
+    query.aggregation_expression = (!configuration.aggregation_expression.is_empty())
+        .then(|| configuration.aggregation_expression.clone());
     // The RUNS of this query are the ones CloudWatch made for the alarm, held on the alarm
     // beside the configuration that describes them: "a record of a scheduled query execution,
     // including execution status, timestamp" (`TriggerHistoryRecord`), which is what
@@ -175,6 +240,16 @@ fn derived(
         .alarm_configuration_updated_timestamp
         .as_ref()
         .and_then(|stamp| stamp.to_millis().ok());
+    // "the operation creates a service-managed CloudWatch Logs scheduled query" — the write that
+    // created the alarm created this query, and the alarm keeps the instant it did
+    // (`StoredLogAlarm::query_created_secs`) in epoch seconds; a query of this service states its
+    // instants in epoch milliseconds, as its runs do.
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        query.creation_time_ms = stored
+            .query_created_secs
+            .map(|secs| (secs * 1_000.0).round() as i64);
+    }
 
     Some(query)
 }

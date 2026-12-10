@@ -56,7 +56,11 @@ pub struct OutputLogEvent {
 /// The namespace the recorded `eventId` member's own shape id sits in: NOT this service's, so
 /// nothing declared here can claim to be modelled, or collide with a member the model may
 /// declare later — a later model refresh only has to put the derive back.
-const RECORDED_NAMESPACE: &str = "com.amazonaws.cloudwatchlogs.recorded";
+///
+/// `pub(crate)` because every shape of this service whose wire carries a member the model does
+/// not declare puts its own shape id in this ONE namespace
+/// ([`super::get_scheduled_query_types`]).
+pub(crate) const RECORDED_NAMESPACE: &str = "com.amazonaws.cloudwatchlogs.recorded";
 
 /// The shape id prefix of the members the model DOES declare.
 const OUTPUT_LOG_EVENT_SHAPE: &str = "com.amazonaws.cloudwatchlogs#OutputLogEvent";

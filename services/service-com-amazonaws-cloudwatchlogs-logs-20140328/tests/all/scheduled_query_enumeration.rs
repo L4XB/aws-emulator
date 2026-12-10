@@ -34,7 +34,7 @@ use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
-    scheduled_query_arn, DEFAULT_LIST_LIMIT,
+    log_alarm_queries::managed_scheduled_query_name, scheduled_query_arn, DEFAULT_LIST_LIMIT,
 };
 
 use crate::harness::{assert_minted_scheduled_query_arn, Logs, REGION};
@@ -316,7 +316,7 @@ fn ascending_names() -> Vec<String> {
         managed()
             .iter()
             .filter(|alarm| alarm.configured)
-            .map(|alarm| alarm.name.to_string()),
+            .map(|alarm| managed_scheduled_query_name(alarm.name)),
     );
     names.sort();
     names
@@ -543,9 +543,12 @@ async fn every_held_query_is_reported_in_ascending_name_order() {
     }
 
     for alarm in managed() {
+        let managed_name = managed_scheduled_query_name(alarm.name);
         if !alarm.configured {
             assert!(
-                !names_of(&page, alarm.case).iter().any(|name| name == alarm.name),
+                !names_of(&page, alarm.case)
+                    .iter()
+                    .any(|name| *name == managed_name || name == alarm.name),
                 "case {:?}: an alarm with no scheduled query owns none to report, got {reported:?}",
                 alarm.case
             );
@@ -553,11 +556,11 @@ async fn every_held_query_is_reported_in_ascending_name_order() {
         }
 
         let case = alarm.case;
-        let query = summary_of(alarm.name, case);
+        let query = summary_of(&managed_name, case);
         let expected_arn = alarm
             .query_arn
             .map(str::to_string)
-            .unwrap_or_else(|| scheduled_query_arn(REGION, alarm.name));
+            .unwrap_or_else(|| scheduled_query_arn(REGION, &managed_name));
         assert_eq!(
             query.get("scheduledQueryArn").and_then(Value::as_str),
             Some(expected_arn.as_str()),
@@ -576,8 +579,8 @@ async fn every_held_query_is_reported_in_ascending_name_order() {
         );
         assert!(
             query.get("creationTime").is_none(),
-            "case {case:?}: the alarm records no instant of its creation, so the query reports \
-             none, got {query}"
+            "case {case:?}: this alarm was seeded rather than written, so it records no instant \
+             of its managed query's creation and the query reports none, got {query}"
         );
         assert!(
             query.get("lastUpdatedTime").and_then(Value::as_i64).is_some(),
@@ -585,7 +588,7 @@ async fn every_held_query_is_reported_in_ascending_name_order() {
         );
 
         // The listing and the single-query read derive the same query from the same alarm.
-        let read = logs.ok(GET, &json!({"identifier": alarm.name})).await;
+        let read = logs.ok(GET, &json!({"identifier": &managed_name})).await;
         for member in ["scheduledQueryArn", "name", "state", "scheduleType", "scheduleExpression"] {
             assert_eq!(
                 query.get(member).and_then(Value::as_str),
@@ -628,7 +631,13 @@ async fn the_filters_select_exactly_the_queries_carrying_their_value() {
             .filter(|alarm| alarm.configured)
             // A managed query is in the state a scheduled query starts in; nothing on the alarm
             // disables its query.
-            .map(|alarm| (alarm.name.to_string(), ENABLED, AWS_MANAGED)),
+            .map(|alarm| {
+                (
+                    managed_scheduled_query_name(alarm.name),
+                    ENABLED,
+                    AWS_MANAGED,
+                )
+            }),
     );
     held.sort_by(|left, right| left.0.cmp(&right.0));
 

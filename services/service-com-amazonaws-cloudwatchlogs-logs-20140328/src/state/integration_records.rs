@@ -150,6 +150,13 @@ pub struct ScheduledQueryRecord {
     /// `endTimeOffset` — "The time offset in seconds that defines the end of the lookback period
     /// for the query", when a call named one.
     pub end_time_offset: Option<i64>,
+    /// The expression the query's results are aggregated into scalar values by, for a query whose
+    /// owner states one — which is the query the SERVICE manages for a log alarm
+    /// (`ScheduledQueryConfiguration$AggregationExpression`,
+    /// [`super::state::log_alarm_queries`]). `None` for a query a caller created: no member of
+    /// `CreateScheduledQuery` states an aggregation, so such a query aggregates by nothing but
+    /// its own query string.
+    pub aggregation_expression: Option<String>,
     /// `destinationConfiguration` — "Configuration for where query results are delivered", as
     /// the call that wrote it stated it.
     pub destination_configuration: Option<crate::ops::types::DestinationConfiguration>,
@@ -181,9 +188,10 @@ pub struct ScheduledQueryRecord {
     /// results". Required of a create, so every stored query carries one.
     pub execution_role_arn: String,
     /// `creationTime` — "The timestamp when the scheduled query was created", in epoch
-    /// milliseconds. `None` for a query whose owner records no instant of its creation, which
-    /// is a query the SERVICE manages rather than one a create minted
-    /// ([`super::state::log_alarm_queries`]).
+    /// milliseconds: the instant the create minted the query, or, for the query the SERVICE
+    /// manages, the instant the write that created its owner created it
+    /// ([`super::state::log_alarm_queries`]). `None` only for a query whose owner records no
+    /// instant of its creation at all.
     pub creation_time_ms: Option<i64>,
     /// `lastUpdatedTime` — "The timestamp when the scheduled query was last updated", in epoch
     /// milliseconds. A query nothing has updated since it was created reports the instant it
@@ -254,6 +262,7 @@ impl ScheduledQueryRecord {
             timezone: None,
             start_time_offset: None,
             end_time_offset: None,
+            aggregation_expression: None,
             destination_configuration: None,
             state: SCHEDULED_QUERY_STATE_ENABLED.to_string(),
             // The state is set by the caller that has it ([`Self::enter_state`]), which is what

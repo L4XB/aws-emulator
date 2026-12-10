@@ -511,6 +511,17 @@ fn write_alarm(
         .map(|stored| stored.query_executions.clone())
         .unwrap_or_default();
 
+    // "When you create a log alarm, the operation creates a service-managed CloudWatch Logs
+    // scheduled query" — so this write created that query when it created the alarm, and a write
+    // that "replaces the previous configuration of that alarm" reconfigures the query that is
+    // already there rather than creating another one: the instant the query was created carries
+    // over, which is what CloudWatch Logs reports as its creation instant.
+    let query_created_secs = store
+        .log_alarms
+        .get(&input.alarm_name)
+        .and_then(|stored| stored.query_created_secs)
+        .unwrap_or(now);
+
     // WHAT this write did to the alarm's CONFIGURATION, which gates both accounts it leaves of
     // itself: the event below and the `ConfigurationUpdate` history item
     // ([`crate::state::alarm_configuration_events::log_write_operation`]).
@@ -539,6 +550,7 @@ fn write_alarm(
             // straight back still sees the alarm before any run of it.
             query_execution_due_secs: now
                 + crate::state::log_alarm_evaluation::QUERY_EXECUTION_SPAN_SECS,
+            query_created_secs: Some(query_created_secs),
             query_executions,
             query_results: Vec::new(),
         },

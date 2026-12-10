@@ -344,9 +344,17 @@ fn account_of(case: &str, arn: &str) -> String {
 }
 
 /// One row of [`each_parameters_expiration_notification_reaches_the_rule_naming_it`]: the case,
-/// the parameter's name, the lead its notification states as `(count, unit)`, and how far ahead
-/// the expiration it warns about stands.
-type Row = (&'static str, &'static str, (u32, &'static str), Duration);
+/// the parameter's name, the lead its notification states as `(count, unit)`, how far ahead
+/// the expiration it warns about stands, and the `PolicyStatus` every read of the notification
+/// then reports — decided by the instant the notification itself STATES (the expiration less
+/// its lead), not by the announcement this emulator makes within its own span of the write.
+type Row = (
+    &'static str,
+    &'static str,
+    (u32, &'static str),
+    Duration,
+    &'static str,
+);
 
 /// An hour, in seconds, as the rows below state their spans in.
 const HOUR: u64 = 60 * 60;
@@ -356,47 +364,63 @@ const HOUR: u64 = 60 * 60;
 /// for it — from [`EVENT_SOURCE`], in the parameter's own account, naming the parameter's own
 /// ARN, its name, the type it was stored as, the text of the notification as written and the
 /// [`SUCCESS`] of an action carried out — at an instant before the expiration it warns about;
-/// afterwards the notification is reported [`POLICY_FINISHED`], the expiration still ahead of
-/// the clock [`POLICY_PENDING`], and the parameter's value still reads back. One rule listing
+/// the parameter's value still reads back afterwards, and each of its policies is reported in
+/// the status the instant IT states has brought it to: [`POLICY_PENDING`] while that instant is
+/// still ahead of the clock, whether or not the envelope has already been delivered, and
+/// [`POLICY_FINISHED`] once it has passed. One rule listing
 /// several parameter names receives the envelope of each of them.
 ///
 /// The rows differ along what the rule generalises over: the COUNT the lead is stated in, the
 /// UNIT it is stated in — "in units of days or hours" (`PutParameter`'s `Policies` doc) — and
 /// how far beyond the lead the expiration itself stands, which is what decides whether the
-/// warning has anything left to warn about. Every row is written into the SAME emulator behind
+/// warning has anything left to warn about, the last row stating a lead LONGER than what is
+/// left of the parameter's life. Every row is written into the SAME emulator behind
 /// ONE rule whose pattern lists all of their names, so a notification that acts only when it is
 /// the only one stored, or an envelope carrying another parameter's name or ARN, fails the case.
 #[tokio::test]
 async fn each_parameters_expiration_notification_reaches_the_rule_naming_it() {
-    let rows: [Row; 4] = [
+    let rows: [Row; 5] = [
         (
             "a lead of one hour, two minutes short of the expiration",
             "/notifications/one-hour-lead",
             (1, "Hours"),
             Duration::from_secs(HOUR + 120),
+            POLICY_PENDING,
         ),
         (
             "the same lead stated in days, two minutes short of the expiration",
             "/notifications/one-day-lead",
             (1, "Days"),
             Duration::from_secs(24 * HOUR + 120),
+            POLICY_PENDING,
         ),
         (
             "a lead of twelve hours, against an expiration a week away",
             "/notifications/twelve-hour-lead",
             (12, "Hours"),
             Duration::from_secs(7 * 24 * HOUR),
+            POLICY_PENDING,
         ),
         (
             "a lead of two days, against an expiration a month away",
             "/notifications/two-day-lead",
             (2, "Days"),
             Duration::from_secs(30 * 24 * HOUR),
+            POLICY_PENDING,
+        ),
+        (
+            // A lead longer than what is left of the parameter's life: the instant it states is
+            // BEHIND the clock, so this is the notification that really has been applied.
+            "a lead of one hour, against an expiration two minutes away",
+            "/notifications/lead-already-due",
+            (1, "Hours"),
+            Duration::from_secs(120),
+            POLICY_FINISHED,
         ),
     ];
-    let case = "four advanced-tier parameters, each notifying ahead of its own expiration";
+    let case = "five advanced-tier parameters, each notifying ahead of its own expiration";
     let router = build_router();
-    let names: Vec<&str> = rows.iter().map(|(_, name, _, _)| *name).collect();
+    let names: Vec<&str> = rows.iter().map(|(_, name, _, _, _)| *name).collect();
     let queue = given_rule_queue(
         &router,
         case,
@@ -411,8 +435,8 @@ async fn each_parameters_expiration_notification_reaches_the_rule_naming_it() {
 
     // What each parameter was written with, kept so every assertion below is made against the
     // document the put stored rather than against a document rebuilt from the event.
-    let mut written: Vec<(String, &'static str, Value, Value)> = Vec::new();
-    for (row, name, (count, unit), expires_in) in rows {
+    let mut written: Vec<(String, &'static str, Value, Value, &'static str)> = Vec::new();
+    for (row, name, (count, unit), expires_in, reports) in rows {
         let case = format!("{case} — {row}");
         let notification = json!({
             "Type": EXPIRATION_NOTIFICATION,
@@ -437,11 +461,11 @@ async fn each_parameters_expiration_notification_reaches_the_rule_naming_it() {
             }),
         )
         .await;
-        written.push((case, name, notification, expiration));
+        written.push((case, name, notification, expiration, reports));
     }
 
-    // Every parameter's own notification, waited for by the NAME it must carry: one rule, four
-    // envelopes, each about a different parameter.
+    // Every parameter's own notification, waited for by the NAME it must carry: one rule, one
+    // envelope per parameter, each about a different one.
     let envelopes = delivered_until(&router, case, &queue, "one policy action per parameter", {
         let names = names.clone();
         move |held| {
@@ -453,7 +477,7 @@ async fn each_parameters_expiration_notification_reaches_the_rule_naming_it() {
     })
     .await;
 
-    for (row_case, name, notification, expiration) in &written {
+    for (row_case, name, notification, expiration, _) in &written {
         let case = row_case.as_str();
         let announced: Vec<&Value> = envelopes
             .iter()
@@ -544,14 +568,16 @@ async fn each_parameters_expiration_notification_reaches_the_rule_naming_it() {
         );
     }
 
-    // And from then on each parameter reports each of its policies in the status the clock
-    // brought it to: the notification applied, the expiration still ahead of the clock not.
+    // And each parameter reports each of its policies in the status the instant IT states has
+    // brought it to: the expiration is still ahead of the clock, and so is a lead whose own
+    // instant has not come round — the announcement made within this emulator's span of the
+    // write reports nothing of the parameter differently.
     let described = ssm(&router, case, "DescribeParameters", &json!({})).await;
     let held = described["Parameters"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    for (row_case, name, _, _) in &written {
+    for (row_case, name, _, _, reports) in &written {
         let case = row_case.as_str();
         let metadata = held
             .iter()
@@ -579,10 +605,7 @@ async fn each_parameters_expiration_notification_reaches_the_rule_naming_it() {
             .collect();
         let wanted = vec![
             (EXPIRATION.to_string(), POLICY_PENDING.to_string()),
-            (
-                EXPIRATION_NOTIFICATION.to_string(),
-                POLICY_FINISHED.to_string(),
-            ),
+            (EXPIRATION_NOTIFICATION.to_string(), (*reports).to_string()),
         ];
         assert_eq!(
             reported, wanted,

@@ -953,13 +953,21 @@ pub const POLICY_STATUS_FINISHED: &str = "Finished";
 /// policy to by `now`.
 ///
 /// `last_modified` is when the version carrying the document was written, which is what the
-/// instant each policy comes due at is read against ([`parameter_policies::due_actions`]): a
-/// policy the clock has reached by `now` was applied, so it reports
-/// [`POLICY_STATUS_FINISHED`], and one still ahead of the clock, or one stating no instant
-/// this reading can place, reports [`POLICY_STATUS_PENDING`]. Every read that reports
-/// policies performs what the clock owes first
-/// ([`parameter_policies::advance_parameter_policies`]), so a policy reported as finished is
-/// one whose action really was performed and announced.
+/// instant each policy comes due at is read against ([`parameter_policies::due_actions`]).
+/// The status follows the instant the policy itself STATES
+/// ([`parameter_policies::DuePolicy::stated_at`]) — the expiration's own `Timestamp`, that
+/// timestamp less the lead an expiration notification states, the write plus the period a
+/// no-change notification states — because every part of that instant is a span the CALLER
+/// asked for and keeps its value: a policy the clock has reached by `now` was applied, so it
+/// reports [`POLICY_STATUS_FINISHED`], and one whose stated instant is still ahead of the
+/// clock, or one stating no instant this reading can place, reports
+/// [`POLICY_STATUS_PENDING`]. The instant this store performs a notification's announcement
+/// at ([`parameter_policies::DuePolicy::performed_at`]) is NOT that instant: an announcement
+/// is compressed into a span an observer can wait out ([`parameter_policies::ANNOUNCE_WITHIN`])
+/// so the event it publishes can be read at all, and reporting a policy as applied at that
+/// span would tell a client that a lead of days or hours had elapsed seconds after the write.
+/// Every read that reports policies performs what the clock owes first
+/// ([`parameter_policies::advance_parameter_policies`]).
 ///
 /// A version that carries no policy document carries no policies, which is an EMPTY list
 /// rather than a missing member: every parameter has "a list of policies associated with
@@ -997,7 +1005,7 @@ pub fn inline_policies(
             let text = entry.to_string();
             let enforced = due
                 .iter()
-                .any(|held| held.policy_content == text && held.performed_at <= now);
+                .any(|held| held.policy_content == text && held.stated_at <= now);
             ParameterInlinePolicy {
                 policy_text: Some(text),
                 policy_type: entry

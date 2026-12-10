@@ -4,25 +4,29 @@
 //! end to end over the awsQuery wire with that service mounted beside CloudFormation on one
 //! engine.
 //!
-//! RULE under test: **the provider of a type whose owning service refused the call re-raises a
-//! refusal of the REQUEST as the resource-provider plugin's invalid-request exception — its
-//! wording names the TYPE the handler manages and carries the SDK exception it wrapped, which
-//! is that service's own sentence followed by its SDK's diagnostic of the call (the service as
-//! its SDK names it, the HTTP status it answered and the id of the call) — while a refusal of
-//! any OTHER class reaches the event as that service's own sentence alone.**
+//! RULE under test: **what a failed resource's event quotes is the exception ITS OWN PROVIDER
+//! raised. A provider written against the resource-provider plugin re-raises a refusal of the
+//! REQUEST as that plugin's invalid-request exception — its wording names the TYPE the handler
+//! manages and carries the SDK exception it wrapped — while a provider that passes the refusal
+//! on quotes that SDK exception alone: the owning service's own sentence followed by its SDK's
+//! diagnostic of the call (the service as its SDK names it, the HTTP status it answered and the
+//! id of the call). A refusal of any OTHER class reaches the event as that service's own
+//! sentence alone, whichever provider answered, because the plugin's wording belongs to that
+//! one exception class.**
 //!
 //! Why it matters: a client reading a rolled-back deployment diagnoses it from the failed
 //! resource's `ResourceStatusReason`. Deploy tooling, CI log scrapers and support escalations
 //! parse that field to attribute the failure to a downstream API call — which resource class
 //! failed, which service refused it and with what status — so a reason that carries only the
-//! bare sentence matches nothing and attributes the failure to nothing.
+//! bare sentence matches nothing and attributes the failure to nothing, and a reason carrying
+//! wording the type's provider never raised is attributed to the wrong class of failure.
 //!
 //! The rows differ along what the rule generalises over: WHICH type of the owning service
-//! failed (a metric filter, a subscription filter and a log stream), which call of it was
-//! refused, and the CLASS the refusal falls in — a refused request, and a resource the
-//! declaration names that service does not hold — which is what decides whether the plugin's
-//! own wording is part of the message at all. The recorded instance that led here is one row
-//! of the refused-request class; every other row is one it did not cite.
+//! failed (a log group, a metric filter, a subscription filter and a log stream), which call of
+//! it was refused, the CLASS the refusal falls in — a refused request, and a resource the
+//! declaration names that service does not hold — and WHICH of the two ways the type's own
+//! provider words a refused request. The recorded instances that led here are the log group's
+//! row and one filter's; every other row is one they did not cite.
 //!
 //! The POSITIVE CONTROL deploys the same two resources with nothing wrong with them and reads
 //! the filter back through CloudWatch Logs's own wire: the wording above is what a REFUSAL
@@ -72,16 +76,51 @@ struct Row {
     logical_id: &'static str,
     /// A fragment of the owning service's own sentence the reported message must carry.
     sentence: &'static str,
-    /// The type the plugin's invalid-request exception must name, for a row whose refusal falls
-    /// in that class — `None` for a row of any other class, whose message must then be the
-    /// service's sentence alone, with neither that wording nor a diagnostic.
-    wrapped_type: Option<&'static str>,
+    /// The exception the type's own provider raises for this refusal.
+    reported: Reported,
     /// The `HandlerErrorCode` class the refusal falls in.
     class: &'static str,
 }
 
+/// What the quoted message of one row is: the three forms a failed resource's reason takes.
+enum Reported {
+    /// The resource-provider plugin's invalid-request exception, naming the TYPE the provider
+    /// that raised it manages, around the SDK exception.
+    PluginException(&'static str),
+    /// The SDK exception alone — the owning service's sentence and its SDK's diagnostic of the
+    /// call — which is what a provider that passes a refused request on reports.
+    SdkException,
+    /// That service's own sentence alone, with neither the plugin's wording nor a diagnostic,
+    /// which is what a refusal of any other class reports.
+    Sentence,
+}
+
 fn rows() -> Vec<Row> {
     vec![
+        Row {
+            // A recorded shape of the defect: the LOG GROUP's provider passes the refused
+            // request on, so its reason carries that service's sentence and its SDK's
+            // diagnostic with none of the plugin's wording around them.
+            case: "a log group whose declared retention is outside the set that service admits",
+            stack: "logs-reason-bad-retention",
+            template: json!({"Resources": {
+                "Group": {
+                    "Type": "AWS::Logs::LogGroup",
+                    "Properties": {
+                        "LogGroupName": "logs-reason-bad-retention-group",
+                        // 4 is not a member of the catalogue `PutRetentionPolicy` admits
+                        // (`smithy_query(query="doc",shape="PutRetentionPolicyRequest",
+                        // member="retentionInDays")`).
+                        "RetentionInDays": 4
+                    }
+                }
+            }})
+            .to_string(),
+            logical_id: "Group",
+            sentence: "Invalid retention value. Valid values are: [",
+            reported: Reported::SdkException,
+            class: INVALID_REQUEST,
+        },
         Row {
             case: "a metric filter whose declared pattern that service cannot read",
             stack: "logs-reason-bad-pattern",
@@ -102,7 +141,7 @@ fn rows() -> Vec<Row> {
             .to_string(),
             logical_id: "Filter",
             sentence: "Invalid metric filter pattern",
-            wrapped_type: Some("AWS::Logs::MetricFilter"),
+            reported: Reported::PluginException("AWS::Logs::MetricFilter"),
             class: INVALID_REQUEST,
         },
         Row {
@@ -126,7 +165,7 @@ fn rows() -> Vec<Row> {
             .to_string(),
             logical_id: "Filter",
             sentence: "destinationArn must be the ARN of",
-            wrapped_type: Some("AWS::Logs::SubscriptionFilter"),
+            reported: Reported::PluginException("AWS::Logs::SubscriptionFilter"),
             class: INVALID_REQUEST,
         },
         Row {
@@ -145,7 +184,7 @@ fn rows() -> Vec<Row> {
             .to_string(),
             logical_id: "Filter",
             sentence: "The specified log group does not exist.",
-            wrapped_type: None,
+            reported: Reported::Sentence,
             class: NOT_FOUND,
         },
         Row {
@@ -163,7 +202,7 @@ fn rows() -> Vec<Row> {
             .to_string(),
             logical_id: "Stream",
             sentence: "The specified log group does not exist.",
-            wrapped_type: None,
+            reported: Reported::Sentence,
             class: NOT_FOUND,
         },
     ]
@@ -219,11 +258,27 @@ async fn a_refused_logs_resource_reports_the_exception_its_provider_raised() {
             "case {:?}: expected the {} class, got {class:?} in {reason:?}",
             row.case, row.class
         );
-        match row.wrapped_type {
-            Some(resource_type) => {
+        match row.reported {
+            Reported::PluginException(resource_type) => {
                 assert_wrapped(row.case, &quoted, resource_type, row.sentence);
             }
-            None => {
+            Reported::SdkException => {
+                assert!(
+                    quoted.contains(row.sentence),
+                    "case {:?}: expected the service's own sentence carrying {:?}, got \
+                     {quoted:?}",
+                    row.case,
+                    row.sentence
+                );
+                assert!(
+                    !quoted.contains("Invalid request provided"),
+                    "case {:?}: expected the SDK exception alone, with none of the plugin's \
+                     wording around it, got {quoted:?}",
+                    row.case
+                );
+                assert_sdk_diagnostic(row.case, &quoted, LOGS_SERVICE, REFUSED_REQUEST_STATUS);
+            }
+            Reported::Sentence => {
                 assert_eq!(
                     quoted, row.sentence,
                     "case {:?}: expected the owning service's own sentence alone, got {quoted:?}",

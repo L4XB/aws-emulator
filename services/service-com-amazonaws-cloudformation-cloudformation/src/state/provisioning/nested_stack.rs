@@ -743,29 +743,58 @@ fn settled_as_asked(status: &str) -> bool {
 }
 
 /// What the PARENT's resource reports for a nested stack that did not come up: the child's
-/// own stack id, what CloudFormation left it in, and the reason the child itself gave.
+/// own stack id and the reason the child itself gave.
 ///
 /// CloudFormation reports the EMBEDDED stack's own account of the failure, because that is
 /// where the detail is: the parent's resource failed because the stack it provisions did, and
-/// a client reading the parent is sent to the child's own status and reason. A create that
-/// did not go through is reported as the stack not having been created, and a change to a
-/// stack that exists as the stack not having been updated — which is what the status it is
-/// left in says.
+/// a client reading the parent is sent to the child's own reason. A create that did not go
+/// through is reported as the stack not having been CREATED, and a change to a stack that
+/// exists as the stack not having been UPDATED — which is what the status the child is left in
+/// says ([`failed_action_word`]).
+///
+/// The two are worded differently, and each as CloudFormation words it. For a create that did
+/// not go through the sentence is TERMINAL: it states the outcome and joins the child's own
+/// reason to it with a colon, naming no status at all — a nested stack whose create failed is
+/// never coming up, so the parent's final, immutable reason says only that and why. For a
+/// change to a stack that EXISTS the sentence states the reading the parent took instead —
+/// which status the child was in when the parent read it, and the reason it gave there —
+/// because that stack carries on: it rolls its own update back to the configuration it had,
+/// and what the parent recorded is the reading that failed its resource.
 fn embedded_failure(stack_id: &str, status: &str, reason: Option<&str>) -> String {
-    let action = if status.starts_with("UPDATE") {
-        "updated"
-    } else {
-        "created"
-    };
     let stated = reason.unwrap_or_default();
-    if stated.is_empty() {
-        return format!("Embedded stack {stack_id} was not successfully {action}. Currently in {status}");
+    let action = failed_action_word(status);
+    if action == UPDATED {
+        if stated.is_empty() {
+            return format!(
+                "Embedded stack {stack_id} was not successfully {action}. Currently in {status}"
+            );
+        }
+        return format!(
+            "Embedded stack {stack_id} was not successfully {action}. Currently in {status} with \
+             reason: {stated}"
+        );
     }
-    format!(
-        "Embedded stack {stack_id} was not successfully {action}. Currently in {status} with \
-         reason: {stated}"
-    )
+    if stated.is_empty() {
+        return format!("Embedded stack {stack_id} was not successfully {action}.");
+    }
+    format!("Embedded stack {stack_id} was not successfully {action}: {stated}")
 }
+
+/// Which of the child's own operations the parent's resource reports as not carried through,
+/// read off the status CloudFormation left the child in: a stack UPDATING itself, or rolling
+/// that update back, did not come up as the change asked, and every other status a child fails
+/// its parent in is a stack that never came up at all.
+fn failed_action_word(status: &str) -> &'static str {
+    if status.starts_with("UPDATE") {
+        UPDATED
+    } else {
+        CREATED
+    }
+}
+
+/// The two words [`failed_action_word`] answers with.
+const UPDATED: &str = "updated";
+const CREATED: &str = "created";
 
 /// The `TemplateURL` the declaration states, or the refusal for a declaration that states
 /// none: the member is required for the type, and there is no nested stack to create without
@@ -1179,5 +1208,103 @@ mod tests {
             "case \"a child still rolling its update back\": expected the child's own account \
              as it stands, got {reported:?}"
         );
+    }
+
+    /// RULE: the sentence a parent's resource records for a nested stack whose CREATE did not
+    /// go through is TERMINAL — the child's stack id, that it was not successfully created, and
+    /// the child's own reason joined to it with a colon — and names no status of the child at
+    /// all; only the sentence for a change to a stack that EXISTS reports the status the parent
+    /// read the child in.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH operation of the child's
+    /// failed (its create, its update), the status CloudFormation left it in for each — every
+    /// status a child can fail its parent in, including the ones no recorded case cited — and
+    /// whether the child stated a reason at all.
+    #[test]
+    fn a_failed_create_is_reported_as_the_terminal_embedded_sentence() {
+        use crate::state::{failed_action, resource_failure_summary, status};
+
+        const CHILD_STACK: &str =
+            "arn:aws:cloudformation:us-east-1:000000000000:stack/parent-Child-AB12/0-1";
+        // The child's own account of what failed it, as the stack that failed words it.
+        let created = resource_failure_summary(failed_action::CREATE, ["Rejected"]);        let both = resource_failure_summary(failed_action::CREATE, ["Rejected", "AlsoRejected"]);
+        let updated = resource_failure_summary(failed_action::UPDATE, ["Data"]);
+
+        let rows: &[(&str, &str, Option<&str>, String)] = &[
+            (
+                "a create rolling back, naming the child resource that failed",
+                status::ROLLBACK_IN_PROGRESS,
+                Some(&created),
+                format!("Embedded stack {CHILD_STACK} was not successfully created: {created}"),
+            ),
+            (
+                "a create whose rollback finished",
+                status::ROLLBACK_COMPLETE,
+                Some(&created),
+                format!("Embedded stack {CHILD_STACK} was not successfully created: {created}"),
+            ),
+            (
+                "a create that failed outright",
+                "CREATE_FAILED",
+                Some(&both),
+                format!("Embedded stack {CHILD_STACK} was not successfully created: {both}"),
+            ),
+            (
+                "a create rollback that could not be carried out",
+                "ROLLBACK_FAILED",
+                Some(&created),
+                format!("Embedded stack {CHILD_STACK} was not successfully created: {created}"),
+            ),
+            (
+                "a create the child stated no reason for",
+                status::ROLLBACK_COMPLETE,
+                None,
+                format!("Embedded stack {CHILD_STACK} was not successfully created."),
+            ),
+            (
+                "an update still rolling back",
+                status::UPDATE_ROLLBACK_IN_PROGRESS,
+                Some(&updated),
+                format!(
+                    "Embedded stack {CHILD_STACK} was not successfully updated. Currently in {} \
+                     with reason: {updated}",
+                    status::UPDATE_ROLLBACK_IN_PROGRESS
+                ),
+            ),
+            (
+                "an update whose rollback finished",
+                status::UPDATE_ROLLBACK_COMPLETE,
+                Some(&updated),
+                format!(
+                    "Embedded stack {CHILD_STACK} was not successfully updated. Currently in {} \
+                     with reason: {updated}",
+                    status::UPDATE_ROLLBACK_COMPLETE
+                ),
+            ),
+            (
+                "an update rollback that could not be carried out",
+                status::UPDATE_ROLLBACK_FAILED,
+                Some(&updated),
+                format!(
+                    "Embedded stack {CHILD_STACK} was not successfully updated. Currently in {} \
+                     with reason: {updated}",
+                    status::UPDATE_ROLLBACK_FAILED
+                ),
+            ),
+        ];
+        for (case, child_status, reason, expected) in rows {
+            let reported = embedded_failure(CHILD_STACK, child_status, *reason);
+            assert_eq!(
+                &reported, expected,
+                "case {case:?}: expected {expected:?}, got {reported:?}"
+            );
+            if failed_action_word(child_status) == CREATED {
+                assert!(
+                    !reported.contains(child_status),
+                    "case {case:?}: expected the terminal sentence to name no status of the \
+                     child, got {reported:?}"
+                );
+            }
+        }
     }
 }

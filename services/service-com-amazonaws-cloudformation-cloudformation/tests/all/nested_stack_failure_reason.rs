@@ -154,7 +154,7 @@ fn child_template() -> String {
 ///
 /// What is waited FOR is the CONDITION — a settled status — under the generous deadline this
 /// target shares, so a loaded host cannot decide a case.
-async fn settled_status(
+pub(crate) async fn settled_status(
     case: &str,
     router: &smithy_server_runtime::MultiServiceRouter,
     engine: &std::sync::Arc<engine::InMemoryEngine>,

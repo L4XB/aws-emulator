@@ -1235,17 +1235,48 @@ fn type_name(kind: Kind) -> &'static str {
 /// raises for it — which is what CloudFormation quotes on the failed resource's event
 /// ([`super::handler_failure_reason`]).
 ///
-/// These providers are written against the CloudFormation resource-provider plugin, so a
-/// refusal of the REQUEST is re-raised as that plugin's invalid-request exception
+/// A provider written against the CloudFormation resource-provider plugin re-raises a refusal
+/// of the REQUEST as that plugin's invalid-request exception
 /// ([`super::invalid_request_exception`]) with the TYPE the handler manages as its label: its
 /// wording carries that type and the SDK exception it wrapped — that service's own sentence
 /// plus its SDK's diagnostic of the call ([`super::sdk_message`]) — so the reason reads
-/// `Invalid request provided: AWS::Logs::MetricFilter. <the SDK exception>`. A refusal of any
-/// OTHER class is passed on as that service worded it: a group whose name is already taken, or
-/// a group a declaration names that is not there, reaches the event as that service's sentence
-/// alone.
+/// `Invalid request provided: AWS::Logs::MetricFilter. <the SDK exception>`. A provider that
+/// passes the refusal on reports that SDK exception alone, with none of the plugin's wording
+/// around it ([`words_the_plugin_exception`]).
+///
+/// A refusal of any OTHER class is passed on as that service worded it whichever provider
+/// answered: a group whose name is already taken, or a group a declaration names that is not
+/// there, reaches the event as that service's sentence alone.
 fn provider_exception(kind: Kind, refusal: Refusal) -> Refusal {
+    if !words_the_plugin_exception(kind) {
+        return refusal;
+    }
     super::invalid_request_exception(&format!("{}. ", type_name(kind)), refusal)
+}
+
+/// Whether the provider of `kind` words a refused request in the resource-provider plugin's
+/// own invalid-request exception, naming the type it manages, rather than passing the owning
+/// service's exception on as it came.
+///
+/// Which of the two a type is, is that type's provider's: it cannot be derived from the
+/// service, since one service's types are deployed by providers written independently of each
+/// other, and the same question is answered per type across this crate
+/// ([`crate::state::provisioner::Provisioner::handler_message`]). Only a recorded
+/// `ResourceStatusReason` settles it, and the recordings of these types' failures disagree:
+/// the FILTER types' reasons carry the plugin's wording around the type they manage, while the
+/// LOG GROUP's reason for a declared retention outside the set that service admits carries that
+/// service's own sentence and its SDK's diagnostic alone (in the behavioral corpus
+/// `simparity-behavioral-aws-v1`, the nested-stack platform checks of
+/// `cloudformation__cloudwatch__ecr__ecs__elbv2__logs`, whose child's reason reads `Resource
+/// handler returned message: "<that service's retention sentence> (Service: CloudWatchLogs,
+/// Status Code: 400, Request ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
+fn words_the_plugin_exception(kind: Kind) -> bool {
+    match kind {
+        Kind::LogGroup => false,
+        Kind::LogStream | Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => {
+            true
+        }
+    }
 }
 
 /// Call one Amazon CloudWatch Logs operation on the awsJson1_1 wire its model declares.

@@ -380,8 +380,13 @@ async fn the_package_calls_those_waits_gate_are_served_through_them() {
         kind.case, associated.status, associated.body
     );
     let details = associated.body["DomainPackageDetailsList"][0].clone();
-    let path = member(&details, "ReferencePath", kind.case);
-    let schema = (row.schema)(&path);
+    // The content is not on the cluster nodes while the association is still being made,
+    // so the path onto them is read from the association once the move has landed below.
+    assert!(
+        details["ReferencePath"].is_null(),
+        "case {}: an association still being made reports no ReferencePath, got {details:?}",
+        kind.case
+    );
 
     // The redundant and the concurrent change that arrive while this one is in flight are
     // refused with the modelled `ConflictException` for the whole span, which
@@ -412,6 +417,8 @@ async fn the_package_calls_those_waits_gate_are_served_through_them() {
         "case {}: expected exactly one entry for the package, got {listed_entries:?}",
         kind.case
     );
+    let path = member(mine[0], "ReferencePath", kind.case);
+    let schema = (row.schema)(&path);
 
     // === the index that association lets the domain carry ===
     created_index(&emulator, domain, row.index, &schema, row.case).await;

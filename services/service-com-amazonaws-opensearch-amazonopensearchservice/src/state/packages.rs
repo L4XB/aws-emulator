@@ -464,10 +464,12 @@ pub fn new_package_id() -> String {
     format!("pkg-{}", ::uuid::Uuid::new_v4().simple())
 }
 
-/// How this service states that a package the account already holds cannot be created
-/// again: the request asks for the package to be in a state it is already in. One fixed
-/// sentence with no variable part — it names no package, because the condition is about
-/// the create and not about which name it carried.
+/// How this service states that a request asks for a package to be in a state it is
+/// already in — a second create of a name the account already holds, and a second
+/// association of a package a domain already has at the version the call would put
+/// there. One fixed sentence with no variable part: it names neither the package nor
+/// the domain, because the condition is about the request and not about the values it
+/// carried.
 pub const PACKAGE_ALREADY_IN_DESIRED_STATE: &str = "Package is already in desired state";
 
 /// The `BaseException` payload for a create naming a package the account already holds.
@@ -664,6 +666,46 @@ impl PackageAssociation {
         )
     }
 
+    /// Whether this association already IS the state the `request` for `package` would
+    /// leave the domain in: that package's content, at the version the call would put on
+    /// the domain, already there or already on its way there, under the prerequisites
+    /// and the configuration the call carries.
+    ///
+    /// What a request asks for is a VERSION of a package's content being on the domain,
+    /// under the terms the call states for it — which is everything an association of
+    /// that package records — so all three are compared: an association that already
+    /// carries them needs nothing done to it, while one carrying an older version, other
+    /// prerequisites or another configuration is CHANGED by the call, which is what
+    /// makes a second call the way a newer version of that content, or a different
+    /// configuration for it, reaches the domain. The prerequisites are a SET — "a list of
+    /// package IDs that must be associated with the domain before the package specified
+    /// in the request can be associated", which the same ids in another order state
+    /// identically — so naming them in a different order asks for nothing new. A record
+    /// whose last transition failed, and one a dissociation has asked to remove, are NOT
+    /// this state — the content is on its way off the domain or not where it should be —
+    /// so a call that asks for it again is a change rather than a repeat.
+    pub fn is_desired_state_of(&self, package: &Package, request: &AssociationRequest) -> bool {
+        self.removal_due.is_none()
+            && self.error_details.is_none()
+            && matches!(
+                self.status.as_str(),
+                DOMAIN_PACKAGE_STATUS_ASSOCIATING | DOMAIN_PACKAGE_STATUS_ACTIVE
+            )
+            && self.package_version == package_version_label(package.version)
+            && self
+                .prerequisite_package_ids
+                .iter()
+                .collect::<BTreeSet<&String>>()
+                == request
+                    .prerequisite_package_ids
+                    .iter()
+                    .collect::<BTreeSet<&String>>()
+            && same_association_configuration(
+                self.association_configuration.as_ref(),
+                request.association_configuration.as_ref(),
+            )
+    }
+
     /// This record as `DomainPackageDetails` — the shape every operation that
     /// reports an association answers with, so an association's own answer and a
     /// later read of it cannot disagree.
@@ -685,13 +727,51 @@ impl PackageAssociation {
             // association has any.
             prerequisite_package_id_list: (!self.prerequisite_package_ids.is_empty())
                 .then(|| self.prerequisite_package_ids.clone()),
-            reference_path: package_reference_path(package),
+            // "The relative path of the package on the OpenSearch Service cluster
+            // nodes": there is such a path only while the content IS on the nodes, so
+            // an association that has not put it there yet reports none and one that
+            // has reports where it sits ([`package_reference_path`]).
+            reference_path: self
+                .in_place()
+                .then(|| package_reference_path(package))
+                .flatten(),
             // "Additional information if the package is in an error state. Null
             // otherwise." — the stored details of the transition that left this
             // association in one, and absent for every association that is not.
             error_details: self.error_details.clone(),
             association_configuration: self.association_configuration.clone(),
         }
+    }
+}
+
+/// Whether two `PackageAssociationConfiguration` containers state the same terms for an
+/// association: the same key-store access decision, under the same role where one is
+/// named.
+///
+/// Compared member by member rather than by a derived equality, because the generated
+/// shapes carry only the derives the model's codegen puts on them, and absent is NOT the
+/// same as a container stating nothing: a call that carries no configuration leaves the
+/// association without one.
+pub fn same_association_configuration(
+    held: Option<&PackageAssociationConfiguration>,
+    asked: Option<&PackageAssociationConfiguration>,
+) -> bool {
+    match (held, asked) {
+        (None, None) => true,
+        (Some(held), Some(asked)) => {
+            match (
+                held.key_store_access_option.as_ref(),
+                asked.key_store_access_option.as_ref(),
+            ) {
+                (None, None) => true,
+                (Some(held), Some(asked)) => {
+                    held.key_store_access_enabled == asked.key_store_access_enabled
+                        && held.key_access_role_arn == asked.key_access_role_arn
+                }
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -704,6 +784,10 @@ impl PackageAssociation {
 /// package's id — so the path is DERIVED from the stored package rather than
 /// invented per call. Content of any other type is loaded onto the nodes rather
 /// than referenced by an index setting, so it has no such path.
+///
+/// WHERE the content sits once it is on the nodes; WHETHER it is there yet belongs to
+/// the association that put it there ([`PackageAssociation::in_place`]), which is what
+/// decides whether a read of that association reports a path at all.
 pub fn package_reference_path(package: &Package) -> Option<String> {
     (package.package_type == PACKAGE_TYPE_TXT_DICTIONARY)
         .then(|| format!("{ANALYZERS_DIRECTORY}/{}", package.package_id))
@@ -821,6 +905,21 @@ pub fn concurrent_package_operation() -> ConflictException {
              progress for this domain."
                 .to_string(),
         ),
+    }
+}
+
+/// The `ConflictException` payload for an association request the domain's own state
+/// already satisfies: the package is on that domain, or on its way there, at the
+/// version the call would put in place ([`PackageAssociation::is_desired_state_of`]).
+///
+/// Nothing about such a request can be served — there is no change to make — so it is
+/// refused as the conflict with the state it asks for that it is, worded with the
+/// service's fixed sentence for a request that asks a package to be in a state it is
+/// already in ([`PACKAGE_ALREADY_IN_DESIRED_STATE`]), which carries no value of the
+/// request.
+pub fn package_already_in_desired_state() -> ConflictException {
+    ConflictException {
+        message: Some(PACKAGE_ALREADY_IN_DESIRED_STATE.to_string()),
     }
 }
 

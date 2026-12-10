@@ -1108,6 +1108,10 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// Call AFTER [`Self::settle_packages`] and the domain's own settling, so a
     /// package whose copy has finished and an association whose move has landed are
     /// judged in the status the clock already left them in.
+    ///
+    /// A request the domain's own state already satisfies — the package is on it, or on
+    /// its way onto it, at the version this call would put there — is refused rather
+    /// than served a second time ([`PackageAssociation::is_desired_state_of`]).
     pub fn plan_package_association(
         &self,
         domain_name: &str,
@@ -1139,6 +1143,25 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
                 &request.package_id,
                 &package.status,
             )));
+        }
+
+        // A request whose state the association ALREADY is asks for no change at all:
+        // the package's content, at the version this call would put on the domain, under
+        // the terms this call states, is on that domain or on its way onto it. Judged
+        // before the domain's other work, because it is about the one association the
+        // request names rather than about the domain, and a repeat of a call that is
+        // still landing is the same repeat as one of a call that has landed. An
+        // association carrying an OLDER version of the package's content, or other
+        // terms, is not this state, which is what makes a second call the way a newer
+        // version of that content reaches the domain.
+        if domain
+            .package_associations
+            .get(&request.package_id)
+            .is_some_and(|held| held.is_desired_state_of(&package, request))
+        {
+            return Err(AssociationRefusal::Conflict(
+                package_already_in_desired_state(),
+            ));
         }
 
         // The service runs one change to a domain's package associations at a time: a

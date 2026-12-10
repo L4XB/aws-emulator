@@ -13,9 +13,33 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// A `SystemTime` as the modelled `UpdateTimestamp` type.
+/// How many SUBSECOND digits a timestamp this service reports carries.
+///
+/// The model types these members `Timestamp` and says nothing about precision, and the
+/// protocol (`restJson1`) writes one as epoch SECONDS with a fractional part, so the
+/// resolution belongs to the service: millisecond, which is what the recorded answers
+/// of this API carry — the published package catalog this corpus replays serializes
+/// `CreatedAt` as `1745506273.179`, three decimal places. A host clock reads finer than
+/// that, so the instant is published at the service's resolution rather than at the
+/// clock's.
+const SUBSECOND_DIGITS: u32 = 3;
+
+/// A `SystemTime` as the modelled `UpdateTimestamp` type, at the resolution this
+/// service reports an instant at ([`SUBSECOND_DIGITS`]).
+///
+/// The ONE encoder for every timestamp this service's answers carry, so no shape's
+/// projection can report an instant in a different form from another's. Truncated
+/// rather than rounded, so the reported instant never moves ahead of the one the clock
+/// read.
 pub fn datetime(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let since_epoch = at
+        .duration_since(::std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let scale = 10_u32.pow(9 - SUBSECOND_DIGITS);
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        (since_epoch.subsec_nanos() / scale) * scale,
+    )
 }
 
 /// A `SystemTime` as the TEXT a member modelled a string carries an instant as:

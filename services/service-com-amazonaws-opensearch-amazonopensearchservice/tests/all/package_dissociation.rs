@@ -113,8 +113,13 @@ pub(crate) async fn packages_of_domain(
 }
 
 /// `ListDomainsForPackage`: `GET /2021-01-01/packages/{PackageID}/domains` — the other
-/// wire read path for the same records, so a case asserts the two cannot disagree.
-async fn domains_of_package(emulator: &Emulator, package_id: &str, case: &str) -> Vec<Value> {
+/// wire read path for the same records, so a case asserts the two cannot disagree. A
+/// sibling suite reads that listing through it rather than growing a second copy.
+pub(crate) async fn domains_of_package(
+    emulator: &Emulator,
+    package_id: &str,
+    case: &str,
+) -> Vec<Value> {
     let answer = emulator
         .call(
             "GET",

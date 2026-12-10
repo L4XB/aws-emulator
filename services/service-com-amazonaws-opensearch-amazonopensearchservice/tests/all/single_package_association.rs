@@ -38,7 +38,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING, PACKAGE_TYPE_TXT_DICTIONARY,
+    DOMAIN_PACKAGE_STATUS_ACTIVE, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
 };
 
 use super::domain_lifecycle::{
@@ -243,22 +243,16 @@ async fn the_named_package_is_associated_and_reported_from_the_stored_record() {
              ErrorDetails, got {reported:?}"
         );
 
-        // "The relative path of the package on the OpenSearch Service cluster nodes.
-        // This is `synonym_path` when the package is for synonym files": dictionary
-        // content is the kind an index setting names by path.
-        if package_type == PACKAGE_TYPE_TXT_DICTIONARY {
-            assert_eq!(
-                member(&reported, "ReferencePath", case),
-                format!("analyzers/{package_id}"),
-                "case {case}: a dictionary package is referenced by path, got {reported:?}"
-            );
-        } else {
-            assert!(
-                reported["ReferencePath"].is_null(),
-                "case {case}: content loaded onto the nodes has no reference path, \
-                 got {reported:?}"
-            );
-        }
+        // "The relative path of the package on the OpenSearch Service cluster nodes":
+        // the content of an association still being made is not on those nodes yet,
+        // whatever type it is, so no row of this table reports a path. Where one is
+        // reported once the content IS there is asserted by
+        // [`super::package_association_state`].
+        assert!(
+            reported["ReferencePath"].is_null(),
+            "case {case}: an association still being made reports no reference path, \
+             got {reported:?}"
+        );
 
         let prerequisites: Vec<String> = row
             .prerequisites

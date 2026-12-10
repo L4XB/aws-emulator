@@ -49,14 +49,17 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 };
 
 use super::domain_lifecycle::{
-    create_index_serving_baseline, error_code, string_member, Answer, Emulator,
-    RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    create_index_serving_baseline, error_code, poll_until, settled_domain, string_member, Answer,
+    Emulator, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 use super::index_deletion::deleted_index;
 use super::index_registry::{create as create_index, created_index, get as get_index};
 use super::index_schema_updates::{read_schema, update as update_index, updated_index};
+use super::package_association_state::{content_in_place, newer_content};
 use super::package_associations::{create_package, member, stored_status};
-use super::package_dissociation::{associate as associate_many, dissociate_many, listed_status, packages_of_domain};
+use super::package_dissociation::{
+    associate as associate_many, dissociate_many, listed_status, packages_of_domain,
+};
 
 /// `AssociatePackages` for the one package a case is about, through the wire path the
 /// sibling suite drives.
@@ -114,8 +117,11 @@ pub(crate) async fn domain_and_package(emulator: &Emulator, domain: &str, packag
     // engine serves them.
     create_index_serving_baseline(emulator, domain).await;
     // The copy span `CreatePackage` leaves the package in `COPYING` for, and the
-    // domain's own provisioning span, both fall due inside this one wait.
-    tokio::time::sleep(SETTLE_WAIT).await;
+    // domain's own provisioning span, are both owed by the clock: the case waits for
+    // THOSE conditions — the package reporting its content in place and the domain
+    // reporting nothing in flight — rather than for a stretch of time.
+    content_in_place(emulator, &package_id, package).await;
+    settled_domain(emulator, domain).await;
     package_id
 }
 
@@ -133,17 +139,37 @@ pub(crate) async fn associated(
         "case {case}: expected AssociatePackages to be accepted, got {} with {:?}",
         answer.status, answer.body
     );
+    // The content is not on the cluster nodes the instant the call returns, so the
+    // answer reports no path onto them yet: the path is what the association reports
+    // once it has put the content there.
     let details = &answer.body["DomainPackageDetailsList"][0];
-    let path = member(details, "ReferencePath", case);
-    tokio::time::sleep(SETTLE_WAIT).await;
-    let status = listed_status(emulator, domain, package_id, case).await;
+    assert!(
+        details["ReferencePath"].is_null(),
+        "case {case}: an association still being made reports no ReferencePath, got \
+         {details:?}"
+    );
+    // The move onto the nodes is owed by the clock, so the case waits for THAT
+    // condition rather than for the span the service takes over it.
+    poll_until(case, || async {
+        listed(emulator, domain, package_id, case)
+            .await
+            .is_some_and(|details| {
+                details["DomainPackageStatus"] == json!(DOMAIN_PACKAGE_STATUS_ACTIVE)
+            })
+    })
+    .await;
+    let in_place = listed(emulator, domain, package_id, case).await;
+    let status = in_place
+        .as_ref()
+        .map(|details| member(details, "DomainPackageStatus", case));
     assert_eq!(
         status.as_deref(),
         Some(DOMAIN_PACKAGE_STATUS_ACTIVE),
         "case {case}: expected the association to be in place before the case runs, got \
          {status:?}"
     );
-    path
+    let details = in_place.expect("the association is listed once it is in place");
+    member(&details, "ReferencePath", case)
 }
 
 /// One way an index's analysis settings name a file a custom package provides: which
@@ -516,7 +542,15 @@ async fn a_schema_naming_a_file_no_package_in_place_provides_is_refused_and_serv
                     status, DOMAIN_PACKAGE_STATUS_ASSOCIATING,
                     "case {case}: expected the association still being made, got {status:?}"
                 );
-                member(details, "ReferencePath", &case)
+                // An association that has not put the content on the nodes reports no
+                // path onto them, so the path the schema names comes from the same
+                // derivation the handlers report it with.
+                assert!(
+                    details["ReferencePath"].is_null(),
+                    "case {case}: an association still being made reports no ReferencePath, \
+                     got {details:?}"
+                );
+                reference_path(&emulator, &package_id, &case)
             }
         };
 
@@ -708,6 +742,15 @@ async fn a_second_change_to_the_domains_associations_is_refused_for_the_whole_sp
             .await;
             associated(&emulator, &domain, &package_id, &case).await;
 
+            // Each associate below asks for a CHANGE to the association rather than for
+            // the state the domain is already in: the version of the package's content
+            // this call would put there is a newer one, which is what a second
+            // association of the same package moves the domain onto. The refusal under
+            // test is therefore the one a change still landing makes, and not the one a
+            // request for the state already held gets (asserted by
+            // [`super::package_association_state`]).
+            newer_content(&emulator, &package_id, &case);
+
             // The change this call starts has not landed when the second writer arrives.
             let first = associate(&emulator, &domain, &package_id).await;
             assert_eq!(
@@ -717,6 +760,7 @@ async fn a_second_change_to_the_domains_associations_is_refused_for_the_whole_sp
             );
             tokio::time::sleep(delay).await;
             let second = if associates {
+                newer_content(&emulator, &package_id, &case);
                 associate(&emulator, &domain, &package_id).await
             } else {
                 dissociate(&emulator, &domain, &package_id).await
@@ -745,14 +789,18 @@ async fn a_second_change_to_the_domains_associations_is_refused_for_the_whole_sp
             }
 
             // Whatever happened, the pair settles at exactly ONE record — in place when
-            // no removal was served, and gone when one was.
-            tokio::time::sleep(SETTLE_WAIT).await;
+            // no removal was served, and gone when one was. The outcome is owed by the
+            // clock, so the case waits for it rather than for a stretch of time.
             let removed = !refused && !associates;
             let expected = if removed {
                 None
             } else {
                 Some(DOMAIN_PACKAGE_STATUS_ACTIVE)
             };
+            poll_until(&case, || async {
+                stored_status(&emulator, &domain, &package_id).as_deref() == expected
+            })
+            .await;
             let status = stored_status(&emulator, &domain, &package_id);
             assert_eq!(
                 status.as_deref(),
@@ -768,7 +816,12 @@ async fn a_second_change_to_the_domains_associations_is_refused_for_the_whole_sp
                     "case {case}: expected the solo removal to be served, got {} with {:?}",
                     solo.status, solo.body
                 );
-                tokio::time::sleep(SETTLE_WAIT).await;
+                poll_until(&case, || async {
+                    listed_status(&emulator, &domain, &package_id, &case)
+                        .await
+                        .is_none()
+                })
+                .await;
                 let gone = listed_status(&emulator, &domain, &package_id, &case).await;
                 assert_eq!(
                     gone, None,

@@ -375,11 +375,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service can cite an event id of, and an entry needs the id the published envelope
         // reports ([`crate::state::events::LifecycleEvent`]).
 
-        // The work is DONE by the time this answers — the data has been rewound — so the
-        // backtrack reports the `completed` status the member publishes for one that "has
-        // successfully been applied to" the cluster, rather than a status nothing is still
-        // working towards. `BacktrackedFrom` is the time the cluster was rewound FROM, which
-        // is now, and `BacktrackTo` the consistent time it was rewound TO.
+        // A backtrack is ASYNCHRONOUS: "the backtrack is currently pending application to or
+        // rollback from the DB cluster" is the state the request leaves it in, so this answers
+        // the `PENDING` status that member publishes and the clock owes the backtrack the
+        // `completed` it ends in ([`crate::state::BACKTRACK_STATUS_PENDING`]) — a client that
+        // waits for the backtrack to leave `PENDING` has the transition to observe, rather
+        // than a status that was settled before the call returned. `BacktrackedFrom` is the
+        // time the cluster was rewound FROM, which is now, and `BacktrackTo` the consistent
+        // time it was rewound TO.
         //
         // The backtrack is KEPT on the cluster it was performed on, which is what
         // `DescribeDBClusterBacktracks` reports from: the identifier this answer carries
@@ -391,7 +394,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requested_at: now,
             backtracked_from: now,
             backtrack_to: crate::state::backtrack_target_kept(backtracked_to),
-            status: crate::state::BACKTRACK_STATUS_COMPLETED.to_string(),
+            status: crate::state::BACKTRACK_STATUS_PENDING.to_string(),
+            pending_status: Some(crate::state::PendingStatus::in_a_moment(
+                crate::state::BACKTRACK_STATUS_COMPLETED,
+            )),
         };
         // THIS call answers the consistent instant it resolved, sub-second part and all: it
         // is the instant the cluster was rewound to, and a caller that wants the second the

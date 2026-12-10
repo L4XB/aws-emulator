@@ -52,6 +52,15 @@
 //! resolves inside the owner's own records and nowhere else. Absent for a cluster that belongs
 //! to no global database.
 //!
+//! The same gap is open on the door's SNAPSHOT EXPORT TASK record, which the recorded wire
+//! renders `Format` on — a name `smithy_query(query="shape",shape="ExportTask")` finds in none
+//! of the three models. It reports the FILE FORMAT the export writes its data in, and Amazon
+//! RDS exports a snapshot's data to Amazon S3 in Apache Parquet format, which is the format
+//! the objects an export of this door writes carry: so every export-task record publishes that
+//! one format ([`EXPORT_TASK_DATA_FORMAT`]), the same way the instance record above publishes
+//! the scope of its own flag. A client that reads the export's on-disk format off the API gets
+//! the format the objects really are, where absence leaves it guessing.
+//!
 //! The same gap is open on the door's DB INSTANCE record, which the recorded wire renders
 //! `HttpEndpointEnabled` on — a name
 //! `smithy_query(query="shape",shape="DBInstance")` finds in none of the three models
@@ -319,6 +328,18 @@ element_schema!(
     0
 );
 
+// One snapshot or cluster export task.
+element_schema!(EXPORT_TASK_FORMAT, "ExportTask", "Format", ShapeType::String, 0);
+
+/// What the format element reports on an EXPORT TASK record: Apache Parquet, the format
+/// Amazon RDS exports snapshot and cluster data to Amazon S3 in.
+///
+/// The export writes its data as Parquet objects — the on-disk form of every object an export
+/// of this door leaves in its bucket — so the element states that format for every export
+/// task, as the published scope of the export itself rather than a per-task choice: no input
+/// of `StartExportTask` names a format, so there is no per-task state behind it to read.
+const EXPORT_TASK_DATA_FORMAT: &str = "parquet";
+
 /// What the Data API HTTP endpoint element reports on a DB INSTANCE record: off, for every
 /// instance of every engine.
 ///
@@ -489,6 +510,9 @@ enum DoorRecord {
     DbClusterSnapshot,
     /// `DBInstance` — one DB instance, whatever operation answers with it.
     DbInstance,
+    /// `ExportTask` — one snapshot or cluster export task, whatever operation answers with
+    /// it.
+    ExportTask,
     /// `DBCluster` — one DB cluster, whatever operation answers with it.
     DbCluster,
 }
@@ -502,6 +526,7 @@ impl DoorRecord {
             "OrderableDBInstanceOption" => Some(Self::OrderableOption),
             "DBClusterSnapshot" => Some(Self::DbClusterSnapshot),
             "DBInstance" => Some(Self::DbInstance),
+            "ExportTask" => Some(Self::ExportTask),
             "DBCluster" => Some(Self::DbCluster),
             _ => None,
         }
@@ -543,6 +568,12 @@ impl DoorRecord {
             return vec![PublishedElement::Flag(
                 &INSTANCE_HTTP_ENDPOINT,
                 INSTANCE_HTTP_ENDPOINT_ENABLED,
+            )];
+        }
+        if self == Self::ExportTask {
+            return vec![PublishedElement::Text(
+                &EXPORT_TASK_FORMAT,
+                EXPORT_TASK_DATA_FORMAT.to_string(),
             )];
         }
         if self == Self::DbClusterSnapshot {
@@ -621,7 +652,10 @@ impl DoorRecord {
                     identity.db_instance_class.as_deref(),
                 ),
                 // Answered above, where a record of a resource leaves this function.
-                Self::DbInstance | Self::DbCluster | Self::DbClusterSnapshot => Vec::new(),
+                Self::DbInstance
+                | Self::DbCluster
+                | Self::DbClusterSnapshot
+                | Self::ExportTask => Vec::new(),
             };
         };
         match self {
@@ -663,7 +697,9 @@ impl DoorRecord {
                 ),
             ],
             // Answered above, where a record of a resource leaves this function.
-            Self::DbInstance | Self::DbCluster | Self::DbClusterSnapshot => Vec::new(),
+            Self::DbInstance | Self::DbCluster | Self::DbClusterSnapshot | Self::ExportTask => {
+                Vec::new()
+            }
         }
     }
 }
@@ -1111,7 +1147,7 @@ struct RecordIdentity {
 /// Every element schema this module can write, which is the whole set the name guard has to
 /// recognise on a record — the guard reads the names off these schemas rather than restating
 /// them, so an element added above cannot escape it.
-const PUBLISHED_ELEMENTS: [&Schema; 18] = [
+const PUBLISHED_ELEMENTS: [&Schema; 19] = [
     &VERSION_MINOR,
     &VERSION_RDS_PROXY,
     &VERSION_CLUSTER,
@@ -1130,6 +1166,7 @@ const PUBLISHED_ELEMENTS: [&Schema; 18] = [
     &CLUSTER_ACTIVITY_STREAM_STATUS,
     &CLUSTER_GLOBAL_CLUSTER_RESOURCE_ID,
     &SNAPSHOT_FULL_SIZE_IN_BYTES,
+    &EXPORT_TASK_FORMAT,
 ];
 
 impl RecordIdentity {
@@ -1813,6 +1850,32 @@ mod tests {
                 "case {case:?}: expected the instance's endpoint flag, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: every export-task record carries the format the export writes its data in,
+    /// whatever answer it is part of — the start of an export, its cancellation and the
+    /// paginated report of them all — and the record's own members are untouched.
+    #[test]
+    fn an_export_task_record_publishes_the_format_the_export_writes() {
+        for (case, scope) in [
+            ("the record the report lists", RecordScope::ClusterReport),
+            ("the record a start answers with", RecordScope::Answer),
+        ] {
+            let actual = published(DoorRecord::ExportTask, scope, None, &[]);
+            assert_eq!(
+                actual,
+                vec![("Format".to_string(), "parquet".to_string())],
+                "case {case:?}: expected the export's data format, got {actual:?}"
+            );
+        }
+        // A view whose own model declared the member would project it itself, and then this
+        // module publishes none beside it.
+        let own = published(DoorRecord::ExportTask, RecordScope::Answer, None, &["Format"]);
+        assert!(
+            own.is_empty(),
+            "case {:?}: expected no element beside the record's own member, got {own:?}",
+            "a record that wrote Format itself"
+        );
     }
 
     /// RULE: the records of the cluster READ's own output are the ones scoped as that report;

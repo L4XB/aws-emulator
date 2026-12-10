@@ -6,9 +6,11 @@
 //! The rules under test:
 //!
 //! * A backtrack is KEPT by the cluster it was performed on, so the identifier the backtrack
-//!   answered with resolves to a record that carries the same instants and status a later
-//!   read reports — a report of a cluster nothing was backtracked on is empty rather than
-//!   invented, and one cluster's backtracks are never reported under another's. The one
+//!   answered with resolves to a record that carries the same instants a later read reports —
+//!   a report of a cluster nothing was backtracked on is empty rather than
+//!   invented, and one cluster's backtracks are never reported under another's. `Status` is
+//!   the one member the CLOCK moves: a backtrack is accepted pending and settles on the
+//!   terminal status a client polling this report observes. The one
 //!   member the record keeps at its own resolution is `BacktrackTo`: the report states the
 //!   instant the backtrack rewound to as the second it falls in, whatever instant the call
 //!   resolved.
@@ -142,6 +144,33 @@ async fn report(
 /// The `<DBClusterBacktrack>` entries of a report.
 fn entries(body: &str) -> Vec<String> {
     subtrees(body, "DBClusterBacktrack")
+}
+
+/// Poll the report of `identifier` until it carries `expected` records and every one of them
+/// has settled on [`COMPLETED`], and answer the body it reported.
+///
+/// A backtrack is accepted PENDING and the clock owes it the terminal status, so a test that
+/// reads a settled status waits for that CONDITION rather than for any time to pass.
+async fn poll_until_settled(
+    router: &MultiServiceRouter,
+    case: &str,
+    identifier: &str,
+    expected: usize,
+) -> String {
+    let (body, _polls) = poll_until(
+        case,
+        &format!("{expected} settled backtrack(s) of {identifier}"),
+        || report(router, identifier, &[]),
+        |http, body| {
+            http == 200
+                && entries(body).len() == expected
+                && entries(body)
+                    .iter()
+                    .all(|entry| text(entry, "Status") == COMPLETED)
+        },
+    )
+    .await;
+    body
 }
 
 /// One backtrack's `BacktrackIdentifier`.
@@ -286,14 +315,15 @@ async fn a_performed_backtrack_reads_back_through_the_report_of_its_cluster() {
         "the report must carry one record per backtrack performed, got {listed}"
     );
     // Each record carries what the call that performed it answered: a backtrack that
-    // reported nothing of the kind would not survive this.
+    // reported nothing of the kind would not survive this. `Status` is not among them: it is
+    // the one member the CLOCK moves, since a backtrack is accepted pending and settles on
+    // the terminal status the poll below waits for.
     for (case, (answered, entry)) in performed.iter().zip(reported.iter()).enumerate() {
         for member in [
             "BacktrackIdentifier",
             "DBClusterIdentifier",
             "BacktrackedFrom",
             "BacktrackRequestCreationTime",
-            "Status",
         ] {
             let kept = text(entry, member);
             assert_eq!(
@@ -314,15 +344,19 @@ async fn a_performed_backtrack_reads_back_through_the_report_of_its_cluster() {
              {target:?} in {entry}"
         );
         assert_eq!(
-            text(entry, "Status"),
-            COMPLETED,
-            "case {case:?}: a backtrack this service applied reports the completed status, \
-             got {entry}"
-        );
-        assert_eq!(
             text(entry, "DBClusterIdentifier"),
             "emu-btr-reported",
             "case {case:?}: the record names the cluster it was performed on, got {entry}"
+        );
+    }
+    // And the clock settles each of them: a backtrack this service has applied reports the
+    // completed status, which a client polling the report is what observes.
+    let settled = poll_until_settled(&router, "the report after two backtracks", "emu-btr-reported", performed.len()).await;
+    for entry in entries(&settled) {
+        assert_eq!(
+            text(&entry, "Status"),
+            COMPLETED,
+            "a backtrack this service applied reports the completed status, got {entry}"
         );
     }
     // The two backtracks are distinct records, each under its own identifier.
@@ -367,6 +401,10 @@ async fn the_report_is_narrowed_by_the_identifier_and_by_each_published_filter()
     a_backtrackable_cluster(&router, "emu-btr-narrowed").await;
     let first = identifier_of(&backtrack(&router, "the first", "emu-btr-narrowed").await);
     let second = identifier_of(&backtrack(&router, "the second", "emu-btr-narrowed").await);
+    // The status filter below selects on the state the cluster's backtracks are IN, so the
+    // table is read once the clock has settled both of them — the condition the poll waits
+    // for, never a time.
+    poll_until_settled(&router, "the narrowed report", "emu-btr-narrowed", 2).await;
 
     // `BacktrackIdentifier` reports the one backtrack it names.
     for wanted in [&first, &second] {

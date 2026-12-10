@@ -354,6 +354,11 @@ pub struct BacktrackRecord {
     /// `pending`), in the spelling Amazon RDS reports them in
     /// ([`BACKTRACK_STATUS_COMPLETED`]).
     pub status: String,
+    /// The status change the clock owes this backtrack: a backtrack is ASYNCHRONOUS, so the
+    /// call that asks for one answers [`BACKTRACK_STATUS_PENDING`] and the clock owes it
+    /// [`BACKTRACK_STATUS_COMPLETED`] a span later ([`Self::settle`]). `None` for a backtrack
+    /// that has reached its terminal status, which owes nothing more.
+    pub pending_status: Option<PendingStatus>,
 }
 
 /// A performed backtrack's target instant as the cluster KEEPS it: the second it falls in.
@@ -369,6 +374,26 @@ pub fn backtrack_target_kept(at: ::aws_smithy_types::DateTime) -> ::aws_smithy_t
 }
 
 impl BacktrackRecord {
+    /// Apply the status change the clock has made due, exactly as every other record's
+    /// `settle` does: a backtrack the clock has finished reports the terminal status, and one
+    /// whose span has not elapsed is left as it stands, so a client polling
+    /// `DescribeDBClusterBacktracks` sees the transition out of `PENDING` rather than a
+    /// status that was settled before the call returned.
+    pub(super) fn settle(&mut self, now: Instant) {
+        let due = self
+            .pending_status
+            .as_ref()
+            .is_some_and(|pending| now >= pending.due_at);
+        if !due {
+            return;
+        }
+        if let Some(PendingChange::Status(status)) =
+            self.pending_status.take().map(|pending| pending.change)
+        {
+            self.status = status;
+        }
+    }
+
     /// This backtrack as the modelled `DBClusterBacktrack`, under the identifier the cluster
     /// it was performed on is reported by — which a rename moves, so the report always names
     /// the cluster as it stands now.
@@ -442,6 +467,13 @@ impl DbClusterRecord {
             .is_some_and(|stream| stream.settle(now, Some(&self.preferred_maintenance_window)))
         {
             self.activity_stream = None;
+        }
+        // Each backtrack this cluster has performed settles on its own clock, whatever the
+        // cluster's status is doing: a backtrack is not the cluster's status, and the span
+        // it owes is the one the call that asked for it started
+        // ([`BacktrackRecord::settle`]). Bounded by [`MAX_BACKTRACKS_PER_CLUSTER`].
+        for backtrack in &mut self.backtracks {
+            backtrack.settle(now);
         }
         while self.pending_status.as_ref().is_some_and(|p| now >= p.due_at) {
             let pending = self.pending_status.take().expect("checked just above");

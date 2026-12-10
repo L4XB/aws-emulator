@@ -55,6 +55,16 @@ pub struct RecoveryPoint {
     pub at: ::aws_smithy_types::DateTime,
     /// The copy of the instance's databases taken then, which a restore loads.
     pub storage: Arc<InstanceDatabase>,
+    /// The full size, in bytes, of the data that copy holds, summed WHERE THE COPY WAS TAKEN
+    /// — on the blocking task that took it and with no store guard held, which is the one
+    /// contract engine work of this service runs under
+    /// ([`crate::state::snapshot_data_bytes`]).
+    ///
+    /// Kept on the point because the copy never changes afterwards and because the AUTOMATED
+    /// snapshot this service publishes of that point is installed by the CLOCK, under the
+    /// store's guard, where no engine work may run: the size travels with the copy instead of
+    /// being measured again there.
+    pub data_bytes: i64,
 }
 
 /// `at` as the modelled timestamp shapes carry one: the whole microseconds of it.
@@ -102,13 +112,22 @@ impl DbInstanceRecord {
     /// Nothing is kept for an instance with automated backups off, and the points it kept
     /// before they were turned off are dropped: there is no instant such an instance can be
     /// restored to.
-    pub fn record_recovery_point(&mut self, at: ::aws_smithy_types::DateTime, storage: Arc<InstanceDatabase>) {
+    pub fn record_recovery_point(
+        &mut self,
+        at: ::aws_smithy_types::DateTime,
+        storage: Arc<InstanceDatabase>,
+        data_bytes: i64,
+    ) {
         if !self.keeps_continuous_backups() {
             self.recovery_points.clear();
             return;
         }
         let at = to_the_published_precision(at);
-        self.recovery_points.push(RecoveryPoint { at, storage });
+        self.recovery_points.push(RecoveryPoint {
+            at,
+            storage,
+            data_bytes,
+        });
         // "You can restore to a point up to the number of days specified by the
         // BackupRetentionPeriod property": a point older than that window is one this
         // instance can no longer be restored to.
@@ -171,7 +190,24 @@ pub async fn record_initial_state(record: &mut DbInstanceRecord, endpoint: Optio
     let Some(endpoint) = endpoint else { return };
     match super::capture_endpoint_storage(endpoint).await {
         Ok(Some(initial)) => {
-            record.record_recovery_point(crate::state::now_as_wire_timestamp(), initial);
+            // The size of that copy, summed beside it on a blocking task and with no store
+            // guard held, so it travels with the point rather than being measured later under
+            // the guard ([`RecoveryPoint::data_bytes`]). A size the engine could not read
+            // leaves the instance with the points it already had, exactly as a copy it could
+            // not take does.
+            match super::captured_data_bytes(Some(&initial)).await {
+                Ok(data_bytes) => record.record_recovery_point(
+                    crate::state::now_as_wire_timestamp(),
+                    initial,
+                    data_bytes,
+                ),
+                Err(error) => ::tracing::info!(
+                    operation = "DbInstanceContinuousBackup",
+                    outcome = "not-recorded",
+                    reason = %error,
+                    "the size of the data this instance came up with could not be read"
+                ),
+            }
         }
         Ok(None) => {}
         Err(error) => ::tracing::info!(
@@ -237,9 +273,19 @@ async fn record_instance_committed_state(
         return;
     }
     let source = Arc::clone(storage);
-    let captured = ::tokio::task::spawn_blocking(move || source.capture()).await;
-    let copy = match captured {
-        Ok(Ok(copy)) => Arc::new(copy),
+    // The copy AND the size of it, taken together on the blocking task: the size is engine
+    // work under the same contract the copy is ([`RecoveryPoint::data_bytes`]), and taking it
+    // here is what keeps it out of the settle pass that installs this instance's automated
+    // snapshot under the store's guard.
+    let captured = ::tokio::task::spawn_blocking(move || {
+        source.capture().map(|copy| {
+            let data_bytes = crate::state::snapshot_data_bytes(Some(&copy));
+            (copy, data_bytes)
+        })
+    })
+    .await;
+    let (copy, data_bytes) = match captured {
+        Ok(Ok((copy, data_bytes))) => (Arc::new(copy), data_bytes),
         Ok(Err(error)) => {
             ::tracing::info!(
                 operation = "DbInstanceContinuousBackup",
@@ -262,6 +308,6 @@ async fn record_instance_committed_state(
     let at = crate::state::now_as_wire_timestamp();
     let mut store = state.lock();
     if let Some(record) = store.instance_by_resource_id_mut(region, resource_id) {
-        record.record_recovery_point(at, copy);
+        record.record_recovery_point(at, copy, data_bytes);
     }
 }

@@ -264,9 +264,25 @@ impl DbClusterSnapshotRecord {
     }
 
     /// Project the stored record onto the modelled `DBClusterSnapshot` output shape.
+    ///
+    /// A COPY that has not been made yet holds no data: nothing has been written into it, so
+    /// there is no storage allocated to it and no zone its data can be restored into, and
+    /// both members report that until the copy is complete. A snapshot being taken OF a
+    /// CLUSTER reports the cluster's own instead, which Amazon RDS reads off that cluster at
+    /// the instant the call is accepted.
     pub fn to_wire(&self) -> DBClusterSnapshot {
+        // A copy of another snapshot ([`Self::source_snapshot_arn`]) that the clock has not
+        // finished making.
+        let copy_in_progress =
+            self.source_snapshot_arn.is_some() && self.status != SNAPSHOT_STATUS_AVAILABLE;
         DBClusterSnapshot {
-            availability_zones: Some(self.availability_zones.clone()),
+            // "The list of Availability Zones (AZs) where instances in the DB cluster
+            // snapshot can be restored": the zones of the cluster the snapshot holds the data
+            // of, and NONE for a copy that holds no data yet.
+            availability_zones: Some(match copy_in_progress {
+                true => Vec::new(),
+                false => self.availability_zones.clone(),
+            }),
             db_cluster_snapshot_identifier: Some(self.snapshot_identifier.clone()),
             db_cluster_identifier: Some(self.db_cluster_identifier.clone()),
             snapshot_create_time: Some(self.snapshot_create_time),
@@ -275,8 +291,11 @@ impl DbClusterSnapshotRecord {
             // The storage the snapshot holds. That size is only known once the snapshot has
             // been taken: while it is still being made the API reports the allocated
             // storage of the CLUSTER it is being taken from, and a finished snapshot of a
-            // cluster that had no DB instance in it holds no data at all.
-            allocated_storage: if self.status == SNAPSHOT_STATUS_AVAILABLE {
+            // cluster that had no DB instance in it holds no data at all. A copy still being
+            // made holds nothing, so it reports no storage rather than the source cluster's.
+            allocated_storage: if copy_in_progress {
+                Some(0)
+            } else if self.status == SNAPSHOT_STATUS_AVAILABLE {
                 Some(if self.holds_data {
                     self.allocated_storage.unwrap_or(0)
                 } else {
@@ -676,6 +695,10 @@ pub struct DbSnapshotRecord {
     pub availability_zone: String,
     pub port: i32,
     pub storage_type: String,
+    /// `VpcId`: "the VPC ID associated with the DB snapshot" — the VPC the instance the
+    /// snapshot was taken from answered in, copied here with the rest of that instance's
+    /// settings, exactly as [`DbClusterSnapshotRecord::vpc_id`] holds a cluster's.
+    pub vpc_id: String,
     /// The storage throughput the instance the snapshot was taken from was provisioned
     /// with, in MiBps, which a restore provisions again.
     pub storage_throughput: i32,
@@ -703,6 +726,48 @@ pub struct DbSnapshotRecord {
     pub snapshot_type: String,
     pub instance_create_time: ::aws_smithy_types::DateTime,
     pub snapshot_create_time: ::aws_smithy_types::DateTime,
+    /// `OriginalSnapshotCreateTime`: "the time of the `CreateDBSnapshot` operation ...
+    /// Doesn't change when the snapshot is copied", so it is the instant the snapshot this
+    /// one descends from was taken, carried forward through every copy of it.
+    ///
+    /// `None` for a snapshot that was taken OF an instance, which is the snapshot the
+    /// original operation created: its own [`Self::snapshot_create_time`] is that instant,
+    /// and no earlier one is reported for it.
+    pub original_snapshot_create_time: Option<::aws_smithy_types::DateTime>,
+    /// `SourceDBSnapshotIdentifier`: "the DB snapshot Amazon Resource Name (ARN) that the DB
+    /// snapshot was copied from", and `None` for a snapshot that was taken of an instance
+    /// rather than copied — the same relationship
+    /// [`DbClusterSnapshotRecord::source_snapshot_arn`] records on the cluster side.
+    pub source_snapshot_arn: Option<String>,
+    /// `SourceRegion`: "the Amazon Web Services Region that the DB snapshot was created in or
+    /// copied from" — the Region the snapshot this one was COPIED from lives in, which a
+    /// cross-Region copy is the whole point of. `None` for a snapshot that was taken of an
+    /// instance, which was copied from no Region.
+    pub source_region: Option<String>,
+    /// `SnapshotTarget`: "specifies where manual snapshots are stored: Dedicated Local Zones,
+    /// Amazon Web Services Outposts or the Amazon Web Services Region" — where the snapshot
+    /// itself is stored, which is the backup target of the instance it was taken from
+    /// ([`DEFAULT_BACKUP_TARGET`]) and what `CopyDBSnapshot$SnapshotTarget` configures for a
+    /// copy.
+    pub snapshot_target: String,
+    /// `IAMDatabaseAuthenticationEnabled`, as the source instance carried it: whether
+    /// "mapping of Amazon Web Services Identity and Access Management (IAM) accounts to
+    /// database accounts is enabled", which a restore of this snapshot brings back.
+    pub iam_database_authentication_enabled: bool,
+    /// `DedicatedLogVolume`, as the source instance carried it.
+    pub dedicated_log_volume: bool,
+    /// `MultiTenant`: whether the snapshot "is of a DB instance using the multi-tenant
+    /// configuration (TRUE) or the single-tenant configuration (FALSE)" — the configuration
+    /// of the instance it was taken from ([`is_multi_tenant_engine`]), which is what decides
+    /// whether it holds tenant databases at all.
+    pub multi_tenant: bool,
+    /// `FullSnapshotSizeInBytes`: the full size, in bytes, of the data [`Self::storage`]
+    /// holds, summed ONCE where the copy was taken — exactly as
+    /// [`DbClusterSnapshotRecord::data_bytes`] is, and for the same reason: the copy never
+    /// changes afterwards, so a read of the snapshot reads this number rather than walking
+    /// its data again. Zero for a snapshot that captured no storage at all and for one whose
+    /// databases were never written to.
+    pub data_bytes: i64,
     /// A COPY of the data the source instance's storage held when the snapshot was taken,
     /// taken by the engine itself ([`data_plane::sql_engine::InstanceDatabase::capture`]):
     /// this is what makes a snapshot restorable, because a restore loads it into the new
@@ -790,12 +855,15 @@ impl DbSnapshotRecord {
     /// same lock ([`ComAmazonawsRdsAmazonrdsv19State::capture_tenant_databases`]), for the
     /// same reason: the snapshot holds the tenant databases the instance had when it was
     /// taken, not the ones it has later.
+    /// `data_bytes` is the size of that copy as the same caller measured it
+    /// ([`captured_data_bytes`]), which is what the snapshot reports as its full size.
     pub fn from_instance(
         instance: &DbInstanceRecord,
         snapshot_identifier: &str,
         tags: Vec<Tag>,
         storage: Option<::std::sync::Arc<data_plane::sql_engine::InstanceDatabase>>,
         tenant_databases: Vec<SnapshotTenantDatabaseRecord>,
+        data_bytes: i64,
     ) -> Self {
         // A snapshot is taken OF the instance, so the span it owes runs from the instant that
         // instance became ready ([`provisioning_to`]).
@@ -816,12 +884,17 @@ impl DbSnapshotRecord {
             availability_zone: instance.availability_zone.clone(),
             port: instance.endpoint_port,
             storage_type: instance.storage_type.clone(),
+            // The VPC the instance answered in: one Region resolves to one VPC here, as
+            // every record of this service that reports a VPC reads it ([`region_vpc_id`]).
+            vpc_id: region_vpc_id(&instance.region),
             storage_throughput: instance.storage_throughput,
             backup_retention_period: instance.backup_retention_period,
             preferred_backup_window: instance.preferred_backup_window.clone(),
             encrypted: instance.storage_encrypted,
             kms_key_id: instance.kms_key_id.clone(),
-            iops: instance.iops,
+            // The IOPS the instance's storage DELIVERS, which is what the snapshot of that
+            // storage reports ([`reported_storage_iops`]).
+            iops: reported_storage_iops(&instance.storage_type, instance.iops),
             license_model: instance.license_model.clone(),
             option_group_name: instance.option_group_name.clone(),
             status: SNAPSHOT_STATUS_CREATING.to_string(),
@@ -830,6 +903,19 @@ impl DbSnapshotRecord {
             snapshot_type: SNAPSHOT_TYPE_MANUAL.to_string(),
             instance_create_time: instance.instance_create_time,
             snapshot_create_time: now_as_wire_timestamp(),
+            // A snapshot TAKEN of an instance is the original: it was copied from no
+            // snapshot and from no Region, and the instant it was created at is its own.
+            original_snapshot_create_time: None,
+            source_snapshot_arn: None,
+            source_region: None,
+            // Where the snapshot is stored, which is where the instance's backups go.
+            snapshot_target: instance.backup_target.clone(),
+            iam_database_authentication_enabled: instance.iam_database_authentication_enabled,
+            dedicated_log_volume: instance.dedicated_log_volume,
+            // The configuration of the instance the snapshot was taken of; only the engines
+            // that hold tenant databases run the multi-tenant one.
+            multi_tenant: is_multi_tenant_engine(&instance.engine),
+            data_bytes,
             storage,
             tenant_databases,
             // A snapshot is taken authorized for nobody: `restore` carries an account only
@@ -873,9 +959,14 @@ impl DbSnapshotRecord {
             option_group_name: self.option_group_name.clone(),
             snapshot_type: Some(self.snapshot_type.clone()),
             iops: self.iops,
-            // 0 while the snapshot is still being taken, 100 once it is available:
-            // the progress of the copy this record stands for, not a stored field.
-            percent_progress: Some(if self.status == "available" { 100 } else { 0 }),
+            // The progress of the copy this record stands for: nothing of the snapshot has
+            // been written while it is still being taken or upgraded, and the whole of it
+            // once its data has been captured — which it has for every status the snapshot
+            // reaches after that, the `deleted` a delete answers with included.
+            percent_progress: Some(match self.status.as_str() {
+                SNAPSHOT_STATUS_CREATING | SNAPSHOT_STATUS_UPGRADING => 0,
+                _ => 100,
+            }),
             storage_type: Some(self.storage_type.clone()),
             storage_throughput: Some(self.storage_throughput),
             // The automated-backup settings the source instance carried when the snapshot
@@ -887,7 +978,42 @@ impl DbSnapshotRecord {
             db_snapshot_arn: Some(self.arn()),
             dbi_resource_id: Some(self.dbi_resource_id.clone()),
             tag_list: Some(self.tags.clone()),
+            // The settings of the instance the snapshot was taken from that the snapshot
+            // reports members of its own for, each read off the copy this record holds.
+            vpc_id: Some(self.vpc_id.clone()),
+            iam_database_authentication_enabled: Some(self.iam_database_authentication_enabled),
+            dedicated_log_volume: Some(self.dedicated_log_volume),
+            multi_tenant: Some(self.multi_tenant),
+            snapshot_target: Some(self.snapshot_target.clone()),
+            // Where the snapshot was copied FROM, which only a copy carries.
+            source_db_snapshot_identifier: self.source_snapshot_arn.clone(),
+            source_region: self.source_region.clone(),
+            original_snapshot_create_time: self.original_snapshot_create_time,
+            // "The full size of the DB snapshot, in bytes": the size of the data the
+            // snapshot HOLDS, which is known once it has been taken — a snapshot still
+            // being made or copied has written none of its data yet, so it reports no size
+            // rather than the size of a copy that does not exist.
+            full_snapshot_size_in_bytes: (self.status == SNAPSHOT_STATUS_AVAILABLE)
+                .then_some(self.data_bytes),
             ..DBSnapshot::default()
+        }
+    }
+
+    /// The same projection for the envelope a call that COPIES or DELETES this snapshot
+    /// answers with, which carries one member more: `ProcessorFeatures`, "the number of CPU
+    /// cores and the number of threads per core for the DB instance class of the DB instance
+    /// when the DB snapshot was created".
+    ///
+    /// An instance running its class's own processor configuration — which is every instance
+    /// of this service, since no operation here provisions a custom one — has no feature of
+    /// its own to name, so the list is EMPTY: the member says the snapshot captured the
+    /// default configuration, where its absence says nothing at all. The paginated report of
+    /// the snapshots of a Region carries no such member, so the projection above leaves it
+    /// absent and only the single-snapshot envelope adds it.
+    pub fn to_wire_in_answer(&self) -> DBSnapshot {
+        DBSnapshot {
+            processor_features: Some(Vec::new()),
+            ..self.to_wire()
         }
     }
 }

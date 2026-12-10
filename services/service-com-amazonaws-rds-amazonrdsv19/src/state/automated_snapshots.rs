@@ -78,11 +78,17 @@ impl DbSnapshotRecord {
     /// from the DB instance to snapshots of the DB instance ... by default, tags aren't
     /// copied", which holds for the snapshots the service takes as much as for the ones a
     /// caller asks for.
+    ///
+    /// `data_bytes` is the size of that copy as the instance's own continuous backup measured
+    /// it when the copy was taken ([`data_plane::continuous_backup::RecoveryPoint::data_bytes`]):
+    /// this snapshot is installed by the CLOCK, under the store's guard, where engine work may
+    /// not run, so the size travels with the copy rather than being summed here.
     pub fn automated_of(
         instance: &DbInstanceRecord,
         snapshot_identifier: &str,
         storage: Option<::std::sync::Arc<data_plane::sql_engine::InstanceDatabase>>,
         tenant_databases: Vec<SnapshotTenantDatabaseRecord>,
+        data_bytes: i64,
     ) -> Self {
         let tags = snapshot_tags_of_source(instance.copy_tags_to_snapshot, &[], &instance.tags);
         Self {
@@ -95,6 +101,7 @@ impl DbSnapshotRecord {
                 tags,
                 storage,
                 tenant_databases,
+                data_bytes,
             )
         }
     }
@@ -181,18 +188,20 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             let snapshot_identifier = automated_snapshot_identifier(&key.1, at);
             // The data the instance's continuous backup holds: a copy taken by the engine
             // itself, so this snapshot restores the rows the instance had rather than an
-            // empty database. An instance whose engine this emulator serves no data plane
-            // for has recorded no point and the snapshot holds no copy, exactly as a manual
-            // snapshot of it holds none.
-            let storage = instance
-                .latest_recovery_point()
-                .map(|point| ::std::sync::Arc::clone(&point.storage));
+            // empty database, together with the size that backup measured where the copy was
+            // taken. An instance whose engine this emulator serves no data plane for has
+            // recorded no point and the snapshot holds no copy, exactly as a manual snapshot
+            // of it holds none — and no data, so no size.
+            let point = instance.latest_recovery_point();
+            let storage = point.map(|point| ::std::sync::Arc::clone(&point.storage));
+            let data_bytes = point.map_or(0, |point| point.data_bytes);
             let resource_id = instance.dbi_resource_id.clone();
             let snapshot = DbSnapshotRecord::automated_of(
                 instance,
                 &snapshot_identifier,
                 storage,
                 self.capture_tenant_databases(region, &key.1),
+                data_bytes,
             );
             self.db_snapshots.insert(
                 (region.to_string(), snapshot_identifier.clone()),

@@ -51,8 +51,15 @@ const MASTER_PASSWORD: &str = "emu-Secret-99";
 /// The status a snapshot reports once it holds the data it was taken of.
 const AVAILABLE: &str = "available";
 
-/// The status a copy reports while it is being made.
+/// The status a copy of a DB CLUSTER snapshot reports while it is being made: the value
+/// `DBClusterSnapshot$Status` publishes for one (`available | copying | creating | deleted |
+/// failed`).
 const COPYING: &str = "copying";
+
+/// The status a copy of a DB snapshot reports while it is being made. `DBSnapshot$Status`
+/// publishes no `copying`: its value set names `creating` — "Amazon RDS is creating the DB
+/// snapshot or copying data into it" — for a snapshot whose data is still being written.
+const CREATING: &str = "creating";
 
 /// The `awsQueryError` codes of the two not-found faults the copies answer.
 const DB_SNAPSHOT_NOT_FOUND: &str = "DBSnapshotNotFound";
@@ -113,6 +120,16 @@ impl Kind {
         match self {
             Self::DbSnapshot => DB_SNAPSHOT_NOT_FOUND,
             Self::ClusterSnapshot => DB_CLUSTER_SNAPSHOT_NOT_FOUND,
+        }
+    }
+
+    /// The status a copy of this kind reports while it is still being made: each kind's own
+    /// `Status` member publishes its own value set, and only the cluster snapshot's carries a
+    /// `copying`.
+    fn copying_status(self) -> &'static str {
+        match self {
+            Self::DbSnapshot => CREATING,
+            Self::ClusterSnapshot => COPYING,
         }
     }
 }
@@ -319,7 +336,8 @@ async fn a_copy_resolves_its_source_in_the_region_the_reference_names() {
             );
             let status = text(&copied, "Status");
             assert_eq!(
-                status, COPYING,
+                status,
+                kind.copying_status(),
                 "case {case:?}: an accepted copy is still being made when the call returns, \
                  got {status:?} in {copied}"
             );

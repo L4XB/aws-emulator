@@ -187,6 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(DeleteTenantDatabaseError::internal_failure)?,
             None => None,
         };
+        // And the SIZE of that copy, summed beside it and off the request's worker thread,
+        // which is what the final snapshot reports as its full size
+        // (`crate::state::captured_data_bytes`).
+        let data_bytes = crate::state::captured_data_bytes(storage.as_ref())
+            .await
+            .map_err(DeleteTenantDatabaseError::internal_failure)?;
         // What this call ANSWERS with and what it leaves for Secrets Manager, computed
         // under the store's one guard — which is RELEASED with this block, because the
         // secret below is another service's resource, reached over the emulator's own
@@ -337,6 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // holds the tenant database this call is deleting along with the
                     // instance's others.
                     tenant_databases,
+                    data_bytes,
                 );
                 let snapshot_arn = snapshot.arn();
                 store.db_snapshots.insert(snapshot_key, snapshot);

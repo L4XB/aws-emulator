@@ -10,9 +10,10 @@
 //! "if the specified time isn't a consistent time for the DB cluster, Aurora automatically
 //! chooses the nearest possible consistent time", so after a backtrack the cluster holds
 //! exactly what was committed AT OR BEFORE the instant asked for: a table created before it
-//! is still there with the rows it held then, and everything committed after it is gone. The
-//! backtrack reports a TERMINAL status for that rewind, and the report of the backtracks
-//! performed on the cluster states the time it was taken back to.
+//! is still there with the rows it held then, and everything committed after it is gone. A
+//! backtrack is ASYNCHRONOUS, so the call that asks for one is answered while it is still
+//! PENDING and the clock owes it the terminal status; the report of the backtracks performed
+//! on the cluster is where that terminal status and the time it was taken back to are read.
 //!
 //! Only a cross-service suite can pin this: the cluster, its backtrack window and the rewind
 //! are Amazon RDS's, the door the writes go through is the RDS Data API's, and the credential
@@ -59,6 +60,11 @@ const BACKTRACK_WINDOW: &str = "86400";
 /// The status a backtrack reports once it has been applied, which is the terminal status a
 /// client polling for the rewind to settle waits for.
 const COMPLETED: &str = "COMPLETED";
+
+/// The status a backtrack is ACCEPTED in: a backtrack is asynchronous, so the call that asks
+/// for one is answered while it is "currently pending application to or rollback from the DB
+/// cluster" and the clock owes it [`COMPLETED`].
+const PENDING: &str = "PENDING";
 
 /// How often a poll looks again, and how long it keeps looking: what a poll waits for is owed
 /// by the CLOCK, so it looks for the condition under a generous deadline rather than waiting
@@ -414,25 +420,38 @@ async fn a_backtrack_rewinds_the_writes_a_data_api_statement_committed() {
         .await;
         assert_eq!(
             element(&backtracked, "Status"),
-            COMPLETED,
-            "case {case:?}: the backtrack must report the status of the rewind it applied, got \
-             {backtracked}"
+            PENDING,
+            "case {case:?}: a backtrack is asynchronous, so the call that asks for one reports \
+             the pending status, got {backtracked}"
         );
         let identifier = element(&backtracked, "BacktrackIdentifier");
 
         // The report of the backtracks performed on the cluster carries that same rewind, in
         // the same status vocabulary, and states the instant it took the cluster back to —
-        // which is the instant asked for, stated to the second.
-        let reported = served(
-            &router,
-            case,
-            "DescribeDBClusterBacktracks",
-            &[
-                ("DBClusterIdentifier", CLUSTER),
-                ("BacktrackIdentifier", &identifier),
-            ],
-        )
-        .await;
+        // which is the instant asked for, stated to the second. The status it settles on is
+        // owed by the CLOCK, so this looks again until it holds rather than waiting out a
+        // span.
+        let settle_by = Instant::now() + DEADLINE;
+        let reported = loop {
+            let read = served(
+                &router,
+                case,
+                "DescribeDBClusterBacktracks",
+                &[
+                    ("DBClusterIdentifier", CLUSTER),
+                    ("BacktrackIdentifier", &identifier),
+                ],
+            )
+            .await;
+            if element(&read, "Status") == COMPLETED {
+                break read;
+            }
+            assert!(
+                Instant::now() < settle_by,
+                "case {case:?}: the rewind must settle, last answer was {read}"
+            );
+            tokio::time::sleep(LOOK).await;
+        };
         assert_eq!(
             element(&reported, "Status"),
             COMPLETED,

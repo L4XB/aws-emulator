@@ -511,10 +511,12 @@ async fn a_polling_client_drives_a_snapshot_copy_round_trip_to_its_end() {
         .await,
     );
     // A copy AWS answers in progress is not reported finished: the status the copy carries
-    // when the call answers is the transient one.
+    // when the call answers is the transient one `DBSnapshot$Status` publishes for a snapshot
+    // whose data is still being written ("creating - Amazon RDS is creating the DB snapshot
+    // or copying data into it").
     let answered_status = text(&answered, "Status");
     assert_eq!(
-        answered_status, st::SNAPSHOT_STATUS_COPYING,
+        answered_status, st::SNAPSHOT_STATUS_CREATING,
         "case {case:?}: expected the accepted copy to answer the transient status, got \
          {answered_status:?}"
     );

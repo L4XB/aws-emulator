@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A key this store resolved and a removal under it can only disagree if the record
         // is not where the lookup said it was, which answers the same modelled 404 as a
         // snapshot that was never there: a disagreement is a "not found", never a panic.
-        let Some(removed) = store.db_snapshots.remove(&key) else {
+        let Some(mut removed) = store.db_snapshots.remove(&key) else {
             return Err(not_found(&requested));
         };
         // The region's event log carries the deletion of a manual snapshot, as it carries
@@ -207,10 +207,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             removed.arn(),
         );
 
-        // The deleted snapshot is reported as it stood, which is what RDS answers: the
-        // record is already gone from the store, so a following describe cannot find it.
+        // The snapshot is reported as this call LEAVES it: `DBSnapshot$Status` documents
+        // "deleted - Amazon RDS is deleting the DB snapshot. The DeleteDBSnapshot operation
+        // returns this status", so the envelope reports that status rather than the
+        // `available` the snapshot stood in a moment ago — a client confirming a delete by
+        // reading the status sees the delete. The record is already gone from the store, so
+        // a following describe cannot find it, and what the delete RELEASED goes with it:
+        // the snapshot is no longer a resource tags can be read off, so the list is empty.
+        removed.status = crate::state::SNAPSHOT_STATUS_DELETED.to_string();
+        removed.pending_status = None;
+        removed.tags.clear();
         Ok(DeleteDBSnapshotOutput {
-            db_snapshot: Some(removed.to_wire()),
+            db_snapshot: Some(removed.to_wire_in_answer()),
         })
     }
 }

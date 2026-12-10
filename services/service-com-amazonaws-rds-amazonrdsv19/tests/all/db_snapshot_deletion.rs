@@ -193,7 +193,9 @@ async fn a_delete_removes_an_available_snapshot_and_refuses_one_still_being_take
 
         wait_for_settle();
 
-        // The delete of the available snapshot answers the record it removed, as it stood.
+        // The delete of the available snapshot answers the record it removed, in the state
+        // the delete LEFT it in: `DBSnapshot$Status` documents "deleted - Amazon RDS is
+        // deleting the DB snapshot. The DeleteDBSnapshot operation returns this status".
         let deleted = expect_ok(
             row.case,
             call(
@@ -208,7 +210,7 @@ async fn a_delete_removes_an_available_snapshot_and_refuses_one_still_being_take
             ("DBInstanceIdentifier", row.instance),
             ("Engine", row.engine),
             ("SnapshotType", "manual"),
-            ("Status", "available"),
+            ("Status", "deleted"),
         ] {
             assert_eq!(
                 text(&deleted, member),

@@ -230,6 +230,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(DeleteDBInstanceError::internal_failure)?,
             None => None,
         };
+        // And the SIZE of that copy, summed beside it and off the request's worker thread,
+        // which is what the final snapshot reports as its full size
+        // (`crate::state::captured_data_bytes`).
+        let data_bytes = crate::state::captured_data_bytes(storage.as_ref())
+            .await
+            .map_err(DeleteDBInstanceError::internal_failure)?;
         // Everything this delete decides and writes under the state lock happens in this
         // block, and the lock is released at the end of it: retiring the managed master
         // user secret below is Secrets Manager's work, reached asynchronously, and a state
@@ -437,6 +443,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
                 storage,
                 tenant_databases,
+                data_bytes,
             );
             let snapshot_arn = snapshot.arn();
             store.db_snapshots.insert(snapshot_key, snapshot);

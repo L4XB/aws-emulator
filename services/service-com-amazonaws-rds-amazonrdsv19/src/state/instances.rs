@@ -1407,7 +1407,16 @@ impl DbInstanceRecord {
                 Some(published) => published.map(str::to_string),
                 None => self.license_model.clone(),
             },
-            iops: cluster_managed.as_ref().map_or(self.iops, |_| None),
+            // The IOPS this instance's storage DELIVERS: the value its request provisioned,
+            // or the baseline of the storage type where it named none
+            // ([`reported_storage_iops`]). An instance whose storage a CLUSTER manages has
+            // none of its own, as it has no storage type of its own.
+            iops: cluster_managed
+                .as_ref()
+                .map_or_else(
+                    || reported_storage_iops(&self.storage_type, self.iops),
+                    |_| None,
+                ),
             storage_throughput: Some(cluster_managed.as_ref().map_or(
                 self.storage_throughput,
                 |managed| managed.storage_throughput,

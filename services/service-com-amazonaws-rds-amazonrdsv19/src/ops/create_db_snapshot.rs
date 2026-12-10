@@ -180,6 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::capture_instance_storage(&state, &(region.clone(), source_identifier.clone()))
                 .await
                 .map_err(CreateDBSnapshotError::internal_failure)?;
+        // And the SIZE of that copy, summed once where the copy was taken and off the
+        // request's worker thread, which is what the snapshot reports as its full size
+        // (`crate::state::captured_data_bytes`).
+        let data_bytes = crate::state::captured_data_bytes(storage.as_ref())
+            .await
+            .map_err(CreateDBSnapshotError::internal_failure)?;
         let mut store = state.lock();
         store.settle_due_transitions(&region);
 
@@ -246,6 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
             storage,
             tenant_databases,
+            data_bytes,
         );
 
         // The region's manual DB snapshot quota, and the number of regions this store

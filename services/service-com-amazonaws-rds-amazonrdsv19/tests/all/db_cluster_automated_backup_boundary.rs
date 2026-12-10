@@ -196,6 +196,9 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
             "case {:?}: a cluster that is still here has an active backup: {reported}",
             row.case
         );
+        // And the ARN that backup publishes while the cluster is here is the one the
+        // RETAINED record publishes after it is gone, asserted below: one backup, one ARN.
+        let live_arn = text(&reported, "DBClusterAutomatedBackupsArn");
 
         let mut delete = vec![
             ("DBClusterIdentifier", row.identifier),
@@ -302,9 +305,13 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
             "case {:?}: the backup reports the retention the source cluster kept: {backup}",
             row.case
         );
+        // The ARN carries the BACKUP's own id — the `ab-` form an automated backup's id is
+        // published in, whose shape `snapshot_and_backup_envelope_members` pins — and it is
+        // the SAME ARN the backup published while its cluster was still here, so the value a
+        // client read before the delete still names the backup after it.
         assert_eq!(
             text(backup, "DBClusterAutomatedBackupsArn"),
-            backup_arn(REGION, &resource_id),
+            live_arn,
             "case {:?}: {backup}",
             row.case
         );
@@ -351,10 +358,20 @@ async fn a_deleted_clusters_retained_automated_backup_appears_and_is_then_reclai
             "case {:?}: the delete answers the backup it removed: {removed}",
             row.case
         );
+        // The delete answers the backup in the state it LEFT it in: it is on its way out, so
+        // it is no longer the `retained` backup of a deleted cluster that a restore can read.
         assert_eq!(
             text(&removed, "Status"),
-            "retained",
+            "deleted",
             "case {:?}: {removed}",
+            row.case
+        );
+        // And what the delete released goes with the record: a deleted backup holds no window
+        // a restore can target.
+        assert_eq!(
+            text(&removed, "RestoreWindow"),
+            "",
+            "case {:?}: a deleted backup reports an empty restore window: {removed}",
             row.case
         );
         // And after it the backup reads as gone, so a repeat delete is the not-found refusal.

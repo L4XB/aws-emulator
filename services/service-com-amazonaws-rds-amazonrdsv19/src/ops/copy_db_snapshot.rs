@@ -400,7 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The copy is a snapshot OF the same instance: it carries the source's instance and
         // the instance's own facts, down to the copy of the storage the source holds, which
         // is what makes the copy restorable. Only the identifier, the ARN, the creation
-        // time, the tags and the status are the copy's own.
+        // time, the provenance of the copy, the tags and the status are the copy's own.
         //
         // A copy is made FROM the source snapshot, so the span it owes runs from the instant
         // that snapshot became ready (`crate::state::provisioning_to`).
@@ -412,12 +412,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             snapshot_identifier: target_key.clone(),
             region: region.clone(),
             snapshot_create_time: crate::state::now_as_wire_timestamp(),
-            // RDS answers a copy in the `copying` status and the clock owes it `available`,
-            // so a caller that reads it straight back sees the copy in progress, as it would
-            // against the real service.
-            status: crate::state::SNAPSHOT_STATUS_COPYING.to_string(),
+            // `DBSnapshot$Status` publishes the statuses a DB snapshot stands in, and the one
+            // a copy is in is `creating` — "Amazon RDS is creating the DB snapshot or COPYING
+            // DATA INTO IT" — not the `copying` of its DB CLUSTER snapshot sibling, whose own
+            // member publishes that value. The clock owes it `available`, so a caller that
+            // reads it straight back sees the copy in progress, as it would against the real
+            // service.
+            status: crate::state::SNAPSHOT_STATUS_CREATING.to_string(),
             pending_status: Some(pending_status),
             ready_at,
+            // Where this copy came from: the ARN of the snapshot it was copied from
+            // (`SourceDBSnapshotIdentifier`) and the Region that snapshot lives in
+            // (`SourceRegion`), which is what lets a caller trace the copy's provenance
+            // across Regions.
+            source_snapshot_arn: Some(source.arn()),
+            source_region: Some(source_region.clone()),
+            // `OriginalSnapshotCreateTime` "doesn't change when the snapshot is copied", so a
+            // copy of a copy still reports the instant the FIRST of them was taken, and a
+            // copy of an original reports that original's own creation time.
+            original_snapshot_create_time: Some(
+                source
+                    .original_snapshot_create_time
+                    .unwrap_or(source.snapshot_create_time),
+            ),
+            // `SnapshotTarget`: "configures the location where RDS will store copied
+            // snapshots" — the request's choice, else where the source snapshot is stored.
+            snapshot_target: input
+                .snapshot_target
+                .clone()
+                .unwrap_or_else(|| source.snapshot_target.clone()),
             // `KmsKeyId`: "If you don't specify a value for this parameter, then the copy of
             // the DB snapshot is encrypted with the same Amazon Web Services KMS key as the
             // source DB snapshot" — and a copy encrypted under a named key is an encrypted
@@ -448,8 +471,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The answer is the record this call stored, so a following describe reports the
-        // same snapshot.
-        let db_snapshot = copy.to_wire();
+        // same snapshot — in the single-snapshot envelope a call that copies one answers with
+        // ([`crate::state::DbSnapshotRecord::to_wire_in_answer`]).
+        let db_snapshot = copy.to_wire_in_answer();
         let snapshot_arn = copy.arn();
         store.db_snapshots.insert((region.clone(), target_key.clone()), copy);
         // A copy is a DB snapshot this service just started taking, so the region's event

@@ -258,8 +258,9 @@ async fn a_backtrack_restores_the_contents_the_cluster_held_at_the_time_asked_fo
         );
         assert_eq!(
             text(&backtracked, "Status"),
-            "COMPLETED",
-            "case {:?}: the backtrack must report what it applied, got {backtracked}",
+            "PENDING",
+            "case {:?}: a backtrack is asynchronous, so the call that asks for one reports \
+             the pending status, got {backtracked}",
             row.case
         );
         // "The timestamp of the time to which the DB cluster was backtracked": the instant

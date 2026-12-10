@@ -187,7 +187,9 @@ impl RetainedInstanceBackupRecord {
             allocated_storage: instance.allocated_storage,
             port: instance.endpoint_port,
             availability_zone: instance.availability_zone.clone(),
-            iops: instance.iops,
+            // The IOPS the source instance's storage delivers, read the one way every record
+            // of that storage reads it ([`reported_storage_iops`]).
+            iops: reported_storage_iops(&instance.storage_type, instance.iops),
             storage_throughput: instance.storage_throughput,
             option_group_name: instance.option_group_name.clone(),
             storage_encrypted: instance.storage_encrypted,
@@ -343,7 +345,9 @@ impl DbInstanceRecord {
             port: Some(self.endpoint_port),
             availability_zone: Some(self.availability_zone.clone()),
             vpc_id: Some(region_vpc_id(&self.region)),
-            iops: self.iops,
+            // The IOPS this instance's storage delivers, read the one way the instance's own
+            // record reports it ([`reported_storage_iops`]).
+            iops: reported_storage_iops(&self.storage_type, self.iops),
             storage_throughput: Some(self.storage_throughput),
             option_group_name: self.option_group_name.clone(),
             encrypted: Some(self.storage_encrypted),
@@ -410,9 +414,34 @@ pub fn instance_automated_backups_arn(region: &str, dbi_resource_id: &str) -> St
 /// source id NOT of the width this service mints one in carries no such field: the id is then
 /// the digest alone, which is of the same published form and names no instance of this store.
 fn automated_backup_id(region: &str, dbi_resource_id: &str) -> String {
-    let token = source_instance_token(dbi_resource_id);
+    automated_backup_own_id(
+        AUTOMATED_BACKUP_RESOURCE,
+        region,
+        DBI_RESOURCE_ID_PREFIX,
+        dbi_resource_id,
+    )
+}
+
+/// The same id form for the automated backup of ANY source resource: `resource_type` is the
+/// resource type of the backup's own ARN, `source_prefix` the `<kind>-` prefix the source
+/// resource's id carries, and `source_resource_id` that id.
+///
+/// One form for both automated-backup planes of this service — a DB INSTANCE's
+/// ([`instance_automated_backups_arn`]) and a DB CLUSTER's
+/// ([`super::cluster_automated_backups::cluster_automated_backup_arn`]) — so the ARN a client
+/// parses carries the same kind of id whichever resource the backup is of, and the source's
+/// own id reads back out of either ([`source_resource_id_in_automated_backup_id`]). The
+/// resource type goes into the digest's seed, so the backup of a cluster and the backup of an
+/// instance whose tokens happen to agree are still minted different ids.
+pub(super) fn automated_backup_own_id(
+    resource_type: &str,
+    region: &str,
+    source_prefix: &str,
+    source_resource_id: &str,
+) -> String {
+    let token = source_resource_token(source_prefix, source_resource_id);
     let digest = minted_base32(
-        &format!("{AUTOMATED_BACKUP_RESOURCE}/{region}/{token}"),
+        &format!("{resource_type}/{region}/{token}"),
         AUTOMATED_BACKUP_ID_TOKEN_LEN,
     );
     match token.len() == RESOURCE_ID_TOKEN_LEN {
@@ -425,18 +454,47 @@ fn automated_backup_id(region: &str, dbi_resource_id: &str) -> String {
     }
 }
 
-/// The SOURCE instance's resource-id token: the ASCII letters and digits behind the `db-`
-/// prefix of `dbi_resource_id`, in the ONE case this service mints a resource id in.
+/// The SOURCE resource's id that `token` — one automated backup's own id, `ab-` prefix
+/// included — carries in its source field, written back under `source_prefix`: the inverse of
+/// [`automated_backup_own_id`] for every id of the published form whose source field holds a
+/// resource-id token of the width this service mints one in.
 ///
-/// `DbiResourceId` "isn't case-sensitive", so the token a value carries is read without
+/// `None` for an id of another form and for one whose source field is the digest alone, which
+/// names no resource of this store.
+pub(super) fn source_resource_id_in_automated_backup_id(
+    token: &str,
+    source_prefix: &str,
+) -> Option<String> {
+    let token = token.strip_prefix(AUTOMATED_BACKUP_ID_PREFIX)?;
+    if !is_an_automated_backup_id(token) {
+        return None;
+    }
+    let source = token.get(..SOURCE_FIELD_LEN)?;
+    let decoded = ::data_encoding::BASE32_NOPAD
+        .decode(source.to_ascii_uppercase().as_bytes())
+        .ok()?;
+    let decoded = String::from_utf8(decoded).ok()?;
+    // The field holds a resource-id token only where it decodes to one: the width this
+    // service mints one in, in that id's own digits-and-uppercase alphabet.
+    let names_a_resource_id = decoded.len() == RESOURCE_ID_TOKEN_LEN
+        && decoded
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase());
+    names_a_resource_id.then(|| format!("{source_prefix}{decoded}"))
+}
+
+/// The SOURCE resource's resource-id token: the ASCII letters and digits behind the
+/// `<kind>-` prefix of `resource_id`, in the ONE case this service mints a resource id in.
+///
+/// A resource id "isn't case-sensitive", so the token a value carries is read without
 /// regard to the case the request spelled it in — which is what makes the backup's own id a
-/// function of the instance it names rather than of how one caller wrote that instance's id,
-/// so the ARN minted for a request's value is the ARN the backup of that instance publishes.
-fn source_instance_token(dbi_resource_id: &str) -> String {
-    let remainder = dbi_resource_id
-        .get(..DBI_RESOURCE_ID_PREFIX.len())
-        .filter(|prefix| prefix.eq_ignore_ascii_case(DBI_RESOURCE_ID_PREFIX))
-        .map_or(dbi_resource_id, |prefix| &dbi_resource_id[prefix.len()..]);
+/// function of the resource it names rather than of how one caller wrote that resource's id,
+/// so the ARN minted for a request's value is the ARN the backup of that resource publishes.
+fn source_resource_token(source_prefix: &str, resource_id: &str) -> String {
+    let remainder = resource_id
+        .get(..source_prefix.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(source_prefix))
+        .map_or(resource_id, |prefix| &resource_id[prefix.len()..]);
     remainder
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -663,27 +721,12 @@ const AUTOMATED_BACKUP_ARN_SEGMENT: &str = ":auto-backup:";
 /// identified by even when the request named it by its ARN and no record of it is left
 /// ([`AutomatedBackupReference::describe`]).
 pub fn dbi_resource_id_in_automated_backups_arn(arn: &str) -> Option<String> {
-    let token = automated_backup_id_in(arn)?;
-    if !is_an_automated_backup_id(token) {
-        return None;
-    }
-    let source = token.get(..SOURCE_FIELD_LEN)?;
-    let decoded = ::data_encoding::BASE32_NOPAD
-        .decode(source.to_ascii_uppercase().as_bytes())
-        .ok()?;
-    let decoded = String::from_utf8(decoded).ok()?;
-    // The field holds a resource-id token only where it decodes to one: the width this
-    // service mints one in, in that id's own digits-and-uppercase alphabet. Anything else is
-    // an id whose source field was never an encoded resource id — the digest-only form above —
-    // which names no instance of this store.
-    let names_a_resource_id = decoded.len() == RESOURCE_ID_TOKEN_LEN
-        && decoded
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase());
-    match names_a_resource_id {
-        true => Some(format!("{DBI_RESOURCE_ID_PREFIX}{decoded}")),
-        false => None,
-    }
+    let (_, resource) = arn.rsplit_once(AUTOMATED_BACKUP_ARN_SEGMENT)?;
+    // The id's own form and the source field inside it are the published ones, read the one
+    // way both automated-backup planes read them
+    // ([`source_resource_id_in_automated_backup_id`]). An id whose source field was never an
+    // encoded resource id — the digest-only form — names no instance of this store.
+    source_resource_id_in_automated_backup_id(resource, DBI_RESOURCE_ID_PREFIX)
 }
 
 /// The characters behind the `ab-` prefix of the id `arn` carries, or `None` for a value that

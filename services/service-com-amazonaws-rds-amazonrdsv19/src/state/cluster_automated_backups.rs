@@ -27,6 +27,12 @@ use super::*;
 /// kept after the cluster itself is gone (`DBClusterAutomatedBackup$Status`).
 pub const DB_CLUSTER_AUTOMATED_BACKUP_STATUS_RETAINED: &str = "retained";
 
+/// The status the automated backup reports once a delete of it has been accepted: the
+/// backup is on its way out, so it is no longer one a restore can read. It is what
+/// `DeleteDBClusterAutomatedBackup` answers with, the same way `DeleteDBSnapshot` answers
+/// with the `deleted` of a DB snapshot ([`SNAPSHOT_STATUS_DELETED`]).
+pub const DB_CLUSTER_AUTOMATED_BACKUP_STATUS_DELETED: &str = "deleted";
+
 /// How many RETAINED cluster automated backups one Region may hold.
 ///
 /// `DeleteDBCluster` models `DBClusterAutomatedBackupQuotaExceededFault` — "the quota for
@@ -85,7 +91,6 @@ pub struct RetainedClusterBackupRecord {
     pub iops: Option<i32>,
     pub kms_key_id: Option<String>,
     pub iam_database_authentication_enabled: bool,
-    pub tags: Vec<Tag>,
 }
 
 impl RetainedClusterBackupRecord {
@@ -113,7 +118,6 @@ impl RetainedClusterBackupRecord {
             iops: cluster.iops,
             kms_key_id: cluster.kms_key_id.clone(),
             iam_database_authentication_enabled: cluster.iam_database_authentication_enabled,
-            tags: cluster.tags.clone(),
         }
     }
 
@@ -173,33 +177,78 @@ impl RetainedClusterBackupRecord {
             // invented.
             storage_throughput: None,
             aws_backup_recovery_point_arn: None,
-            tag_list: Some(self.tags.clone()),
+            // `TagList`: an automated backup is a SYSTEM record of a cluster that has been
+            // deleted — "it consists of system backups, transaction logs, and the database
+            // cluster properties that existed at the time you deleted the source cluster" —
+            // rather than a resource of the account's own, and the tags a caller put on that
+            // cluster went with it. So the member is reported EMPTY, which says the backup
+            // carries no tag, rather than echoing the tags of a resource that is gone.
+            tag_list: Some(Vec::new()),
             // "Specifies whether the automated backup contains data groups that you
             // created": the source cluster held no data group, so its backup contains none.
             custom_data_group_present: Some(false),
         }
     }
+
+    /// The same projection for the envelope `DeleteDBClusterAutomatedBackup` answers with:
+    /// the backup as that call LEAVES it.
+    ///
+    /// The status is the one a delete puts it in
+    /// ([`DB_CLUSTER_AUTOMATED_BACKUP_STATUS_DELETED`]) rather than the `retained` it stood
+    /// in a moment ago, so a client confirming the removal by reading the status sees it, and
+    /// what the delete RELEASED goes with the record: a deleted backup holds no window a
+    /// restore can target, so `RestoreWindow` is reported EMPTY — the member is the backup's
+    /// own structure and is reported either way, as it is for one that has nothing to restore
+    /// to yet ([`DbInstanceRecord::automated_backup_to_wire`]).
+    pub fn to_wire_deleted(&self) -> DBClusterAutomatedBackup {
+        DBClusterAutomatedBackup {
+            status: Some(DB_CLUSTER_AUTOMATED_BACKUP_STATUS_DELETED.to_string()),
+            restore_window: Some(RestoreWindow::default()),
+            ..self.to_wire()
+        }
+    }
 }
 
-/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:<DbClusterResourceId>` — the ARN form
-/// `DBClusterAutomatedBackupsArn` publishes.
+/// `arn:aws:rds:<region>:<account>:cluster-auto-backup:ab-<the backup's own id>` — the ARN
+/// form `DBClusterAutomatedBackupsArn` publishes.
 ///
 /// A function of the source cluster's Region and its resource id, which "can't be changed and
 /// … is unique to an Amazon Web Services Region": one cluster has one automated backup, so
 /// the ARN is derived rather than minted beside it, and it still names the same backup after
-/// the cluster is deleted. The one reading of that form, shared by the live cluster's
+/// the cluster is deleted. The id the ARN carries is the BACKUP's own id, written in the one
+/// form an automated backup's id is published in
+/// ([`super::instance_automated_backups::automated_backup_own_id`]) rather than in the
+/// `cluster-` plus digits-and-uppercase form of the cluster resource id it is derived from —
+/// the same relationship the DB INSTANCE side's ARN carries
+/// ([`instance_automated_backups_arn`]), so a client that parses an rds automated-backup ARN
+/// reads one kind of id whichever resource the backup is of. The source cluster's own id
+/// reads back out of it ([`cluster_resource_id_named_by`]).
+///
+/// The one reading of that form, shared by the live cluster's
 /// projection ([`DbClusterRecord::automated_backup_arn`]) and by the retained record above,
 /// so a caller that read the ARN from either finds the same backup.
 pub fn cluster_automated_backup_arn(region: &str, resource_id: &str) -> String {
     emulator_server::emulator_arn(
         ARN_NAMESPACE,
         region,
-        &format!("{CLUSTER_AUTOMATED_BACKUP_RESOURCE}:{resource_id}"),
+        &format!(
+            "{CLUSTER_AUTOMATED_BACKUP_RESOURCE}:{}",
+            super::instance_automated_backups::automated_backup_own_id(
+                CLUSTER_AUTOMATED_BACKUP_RESOURCE,
+                region,
+                CLUSTER_RESOURCE_ID_PREFIX,
+                resource_id,
+            )
+        ),
     )
 }
 
 /// The resource type of a cluster automated backup's ARN.
 const CLUSTER_AUTOMATED_BACKUP_RESOURCE: &str = "cluster-auto-backup";
+
+/// The `cluster-` a DB cluster's resource id begins with, which the backup's own id is read
+/// against and written back under ([`cluster_automated_backup_arn`]).
+const CLUSTER_RESOURCE_ID_PREFIX: &str = "cluster-";
 
 /// The segment a cluster automated backup's ARN carries its source cluster's resource id
 /// behind, which is what that id is read back out of the ARN after.
@@ -212,16 +261,24 @@ const CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT: &str = ":cluster-auto-backup:";
 /// (`DeleteDBClusterAutomatedBackup`), which is also the pair the report's
 /// `db-cluster-resource-id` filter matches.
 ///
-/// The ARN is a function of the Region and that id ([`cluster_automated_backup_arn`]), so the
-/// id reads straight back out of it; a value that is no such ARN is the id itself, and whether
-/// it names a backup is the lookup's question.
+/// The ARN carries the BACKUP's own id rather than the cluster's
+/// ([`cluster_automated_backup_arn`]), and the source cluster's id reads back out of that id's
+/// source field ([`super::instance_automated_backups::source_resource_id_in_automated_backup_id`]);
+/// a value that is no such ARN is the id itself, and whether it names a backup is the lookup's
+/// question. An ARN whose id carries no readable source field names no backup of this store,
+/// so the id segment it carries stands as the value, which resolves to nothing.
 pub fn cluster_resource_id_named_by(value: &str) -> String {
-    value
-        .rsplit_once(CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT)
-        .map(|(_, resource_id)| resource_id)
-        .filter(|resource_id| !resource_id.is_empty())
-        .unwrap_or(value)
-        .to_string()
+    let Some((_, resource)) = value.rsplit_once(CLUSTER_AUTOMATED_BACKUP_ARN_SEGMENT) else {
+        return value.to_string();
+    };
+    if resource.is_empty() {
+        return value.to_string();
+    }
+    super::instance_automated_backups::source_resource_id_in_automated_backup_id(
+        resource,
+        CLUSTER_RESOURCE_ID_PREFIX,
+    )
+    .unwrap_or_else(|| resource.to_string())
 }
 
 impl DbClusterRecord {

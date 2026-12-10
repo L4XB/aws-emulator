@@ -457,8 +457,9 @@ async fn a_backtrack_rewinds_an_aurora_mysql_cluster_to_a_consistent_time_it_kep
     );
     assert_eq!(
         text(&backtracked, "Status"),
-        "COMPLETED",
-        "a backtrack this service has applied reports the completed status, got {backtracked}"
+        "PENDING",
+        "a backtrack is asynchronous, so the call that asks for one reports the pending \
+         status, got {backtracked}"
     );
     assert_eq!(
         text(&backtracked, "BacktrackTo"),

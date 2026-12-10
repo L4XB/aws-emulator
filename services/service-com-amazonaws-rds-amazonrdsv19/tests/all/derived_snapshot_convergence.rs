@@ -10,8 +10,9 @@
 //! the router keys on. The assertions read the XML the emulator answers with, so a handler
 //! that computed nothing could not pass them.
 //!
-//! The rule under test: a derived resource is answered in a NON-TERMINAL status (a copy
-//! `copying`, a restored instance `creating`) and then reaches its terminal `available`
+//! The rule under test: a derived resource is answered in a NON-TERMINAL status (a DB
+//! snapshot copy `creating`, a DB cluster snapshot copy `copying`, a restored instance
+//! `creating`) and then reaches its terminal `available`
 //! status on its own, within a bounded span and with no further call from the client — so the
 //! wait-until-available loop every AWS waiter and every provisioning step is written as
 //! RETURNS. Each loop below reads only a REPORTING operation, so nothing but a transition
@@ -123,8 +124,9 @@ async fn a_db_snapshot_copy_reaches_available_and_outlives_its_source() {
     available_instance(&router, "emu-derived-inst", "mysql").await;
     let source = available_snapshot(&router, "emu-derived-inst", "emu-derived-snap").await;
 
-    // The copy is answered while it is still being made, which is the status
-    // `CopyDBSnapshot` documents cancelling a copy against.
+    // The copy is answered while it is still being made, in the status `DBSnapshot$Status`
+    // publishes for a snapshot whose data is still being written: "creating - Amazon RDS is
+    // creating the DB snapshot or copying data into it".
     let copied = expect_ok(
         "the copy",
         call(
@@ -139,7 +141,7 @@ async fn a_db_snapshot_copy_reaches_available_and_outlives_its_source() {
     );
     assert_eq!(
         text(&copied, "Status"),
-        "copying",
+        "creating",
         "a copy that has just been asked for is still being made, got {copied}"
     );
 

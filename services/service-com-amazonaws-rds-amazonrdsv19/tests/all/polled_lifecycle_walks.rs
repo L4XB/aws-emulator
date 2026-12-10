@@ -468,6 +468,11 @@ struct SnapshotKind {
     snapshot: &'static str,
     first_copy: &'static str,
     second_copy: &'static str,
+    /// The non-terminal status a COPY of this kind reports while it is still being made: each
+    /// kind's own `Status` member publishes its own value set, and only the cluster
+    /// snapshot's carries a `copying` — a DB snapshot being copied is `creating`, "Amazon RDS
+    /// is creating the DB snapshot or copying data into it".
+    copying: &'static str,
 }
 
 const SNAPSHOT_KINDS: &[SnapshotKind] = &[
@@ -489,6 +494,7 @@ const SNAPSHOT_KINDS: &[SnapshotKind] = &[
         snapshot: "emu-plw-copy-inst-snap",
         first_copy: "emu-plw-copy-inst-snap-copy",
         second_copy: "emu-plw-copy-inst-snap-copy2",
+        copying: st::SNAPSHOT_STATUS_CREATING,
     },
     SnapshotKind {
         case: "a DB cluster snapshot of an Aurora MySQL cluster",
@@ -508,6 +514,7 @@ const SNAPSHOT_KINDS: &[SnapshotKind] = &[
         snapshot: "emu-plw-copy-cluster-snap",
         first_copy: "emu-plw-copy-cluster-snap-copy",
         second_copy: "emu-plw-copy-cluster-snap-copy2",
+        copying: st::SNAPSHOT_STATUS_COPYING,
     },
 ];
 
@@ -554,7 +561,7 @@ async fn copy_to_available(
     );
     assert_eq!(
         text(&answered, "Status"),
-        st::SNAPSHOT_STATUS_COPYING,
+        kind.copying,
         "case {:?}: a copy that has just been asked for is still being made, got {answered}",
         kind.case
     );
@@ -567,7 +574,8 @@ async fn copy_to_available(
     snapshot_available(router, kind, target).await
 }
 
-/// Rule: a snapshot copy is answered `copying`, reaches `available` with no further call, and
+/// Rule: a snapshot copy is answered in the non-terminal status its own `Status` member
+/// publishes for one still being made, reaches `available` with no further call, and
 /// is an INDEPENDENT snapshot — its own identifier and ARN, the source's engine, itself
 /// copyable, and still `available` once the snapshot it was made from has been deleted.
 #[tokio::test]

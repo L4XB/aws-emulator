@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         Ok(DeleteDBClusterAutomatedBackupOutput {
-            db_cluster_automated_backup: Some(removed.to_wire()),
+            db_cluster_automated_backup: Some(removed.to_wire_deleted()),
         })
     }
 }

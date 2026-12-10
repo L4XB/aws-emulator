@@ -268,7 +268,8 @@ async fn a_cluster_that_keeps_a_window_is_backtracked_rather_than_refused() {
     );
     assert_eq!(
         text(&backtracked, "Status"),
-        "COMPLETED",
-        "a backtrack this service has applied reports the completed status, got {backtracked}"
+        "PENDING",
+        "a backtrack is asynchronous, so the call that asks for one reports the pending \
+         status, got {backtracked}"
     );
 }

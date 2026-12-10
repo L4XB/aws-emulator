@@ -542,6 +542,12 @@ pub const SNAPSHOT_STATUS_AVAILABLE: &str = "available";
 /// restorable the instant the call returns.
 pub const SNAPSHOT_STATUS_CREATING: &str = "creating";
 
+/// The status a snapshot carries once a delete of it has been accepted:
+/// `DBSnapshot$Status` documents it as "`deleted` - Amazon RDS is deleting the DB snapshot.
+/// The `DeleteDBSnapshot` operation returns this status", so it is what that call answers
+/// with — the snapshot is on its way out and is no longer one a restore or a copy can read.
+pub const SNAPSHOT_STATUS_DELETED: &str = "deleted";
+
 /// The status a snapshot carries while its ENGINE VERSION is being upgraded —
 /// `ModifyDBSnapshot`, "updates a manual DB snapshot with a new engine version": the upgrade
 /// is work the snapshot goes through before it can be restored again, so it leaves
@@ -1634,6 +1640,51 @@ pub const BACKTRACK_ENGINE: &str = "aurora-mysql";
 /// because that comparison disregards case
 /// ([`crate::ops::describe_db_cluster_backtracks`]).
 pub const BACKTRACK_STATUS_COMPLETED: &str = "COMPLETED";
+
+/// The status a backtrack reports while it is "currently pending application to or rollback
+/// from the DB cluster", from the same value list as [`BACKTRACK_STATUS_COMPLETED`] and in
+/// the same upper-case spelling Amazon RDS reports a backtrack's status in.
+///
+/// A backtrack is ASYNCHRONOUS: the call that asks for one is answered before the cluster has
+/// been rewound, so this is the status that call answers with and the clock owes the terminal
+/// one. A client that waits for the backtrack to leave this status therefore has a
+/// transition to observe.
+pub const BACKTRACK_STATUS_PENDING: &str = "PENDING";
+
+/// The IOPS general purpose SSD `gp3` storage delivers for a resource whose request
+/// provisioned none.
+///
+/// `CreateDBInstanceMessage$Iops` states the baseline of that storage type — "for RDS for
+/// Db2, MariaDB, MySQL, Oracle, and PostgreSQL ... Provisioned IOPS SSD (io1) ... gp3: 3,000
+/// IOPS" is the number RDS provisions a gp3 volume with before a request raises it — beside
+/// the throughput baseline [`crate::state::GP3_BASELINE_STORAGE_THROUGHPUT`] names. So a gp3
+/// volume always delivers IOPS and always reports them ([`reported_storage_iops`]).
+pub const GP3_BASELINE_IOPS: i32 = 3_000;
+
+/// The `Iops` a record reports for storage of `storage_type` that was provisioned
+/// `provisioned`: the IOPS that storage DELIVERS.
+///
+/// `Iops` is "the Provisioned IOPS (I/O operations per second) value", so the value a request
+/// provisioned is reported where it named one. Where it named none, the storage type decides:
+/// `gp3` runs on its own baseline ([`GP3_BASELINE_IOPS`]) and reports it, while a type that
+/// offers no provisioned IOPS at all — the general purpose `gp2` and magnetic `standard`
+/// volumes, which the orderable-option catalogue of this door publishes no IOPS range for —
+/// has none to report and the member stays absent rather than carrying a zero.
+///
+/// One reading for every record that reports the IOPS of an instance's storage: the instance
+/// itself, the snapshots taken of it and the automated backups kept of it cannot disagree
+/// about what its volume delivers.
+pub fn reported_storage_iops(storage_type: &str, provisioned: Option<i32>) -> Option<i32> {
+    provisioned.or_else(|| {
+        storage_type
+            .eq_ignore_ascii_case(GP3_STORAGE_TYPE)
+            .then_some(GP3_BASELINE_IOPS)
+    })
+}
+
+/// The storage type whose own baseline IOPS and throughput RDS provisions a volume with; see
+/// [`reported_storage_iops`].
+const GP3_STORAGE_TYPE: &str = "gp3";
 
 /// How long an Aurora Serverless v2 DB instance may be idle before Aurora pauses it
 /// (`ServerlessV2ScalingConfiguration$SecondsUntilAutoPause`: "Specify a value between 300

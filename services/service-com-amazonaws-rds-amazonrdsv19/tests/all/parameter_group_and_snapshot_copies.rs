@@ -473,17 +473,25 @@ async fn a_snapshot_copy_carries_the_sources_instance_and_settings() {
                 row.target.to_string(),
                 SOURCE_INSTANCE.to_string(),
                 "mysql".to_string(),
-                "copying".to_string(),
+                "creating".to_string(),
                 format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{}", row.target),
             ),
             "case {case:?}: got {copied}"
         );
-        // `SourceDBSnapshotIdentifier` "only has a value in the case of a cross-account or
-        // cross-Region copy", and this copy is neither.
+        // `SourceDBSnapshotIdentifier` is "the DB snapshot Amazon Resource Name (ARN) that
+        // the DB snapshot was copied from", which a copy carries whichever Region its source
+        // lived in — it is how a client traces the copy's provenance.
         assert_eq!(
-            optional_text(&copied, "SourceDBSnapshotIdentifier"),
-            None,
-            "case {case:?}: a same-Region copy names no source snapshot, got {copied}"
+            optional_text(&copied, "SourceDBSnapshotIdentifier").as_deref(),
+            Some(source_arn.as_str()),
+            "case {case:?}: a copy names the snapshot it was copied from, got {copied}"
+        );
+        // And the Region that snapshot lives in, which for this copy is the one the request
+        // was signed for.
+        assert_eq!(
+            optional_text(&copied, "SourceRegion").as_deref(),
+            Some(REGION),
+            "case {case:?}: a copy names the Region it was copied from, got {copied}"
         );
         assert_eq!(
             optional_text(&copied, "KmsKeyId").as_deref(),

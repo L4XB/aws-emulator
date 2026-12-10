@@ -56,6 +56,12 @@ const TERMINAL_STATES: [&str; 2] = ["COMPLETED", "FAILED"];
 /// [`TERMINAL_STATES`].
 const COMPLETED: &str = "COMPLETED";
 
+/// The state a backtrack is ACCEPTED in: a backtrack is asynchronous, so the call that asks
+/// for one answers the pending state of [`PUBLISHED_STATES`] — "the backtrack is currently
+/// pending application to or rollback from the DB cluster" — and the clock owes it a
+/// terminal one.
+const PENDING: &str = "PENDING";
+
 /// `DescribeDBClusters` naming one cluster.
 async fn describe_cluster(router: &MultiServiceRouter, identifier: &str) -> (u16, String) {
     call(
@@ -179,10 +185,9 @@ async fn a_client_polling_the_report_observes_a_terminal_status_on_both_surfaces
              {accepted:?} in {answered}"
         );
         assert_eq!(
-            accepted,
-            accepted.to_ascii_uppercase(),
-            "case {case:?}: a backtrack's status is reported in upper case, got {accepted:?} \
-             in {answered}"
+            accepted, PENDING,
+            "case {case:?}: a backtrack is asynchronous, so the call that asks for one \
+             reports the pending state, got {accepted:?} in {answered}"
         );
 
         // The poll the documented flow drives: a REPORTING call, read until the status it
@@ -221,12 +226,13 @@ async fn a_client_polling_the_report_observes_a_terminal_status_on_both_surfaces
             "case {case:?}: a backtrack this service applied reports the completed state, got \
              {status:?} in {mine}"
         );
-        // One value, not one per surface: the record the report reads from is the record the
-        // accept answered.
-        assert_eq!(
+        // The record the report reads from is the record the accept answered — one backtrack,
+        // which the clock moved OUT of the state it was accepted in, so a client polling for
+        // a terminal status has the transition to observe.
+        assert_ne!(
             status, accepted,
-            "case {case:?}: both surfaces must report one status, got {accepted:?} from the \
-             backtrack and {status:?} from the report"
+            "case {case:?}: the poll must observe the backtrack leaving the state it was \
+             accepted in, got {accepted:?} from both surfaces"
         );
     }
 }
@@ -248,6 +254,22 @@ async fn the_status_filter_selects_on_the_published_state_names_in_any_case() {
     for index in 0..performed {
         backtrack(&router, &format!("backtrack {index}"), cluster).await;
     }
+    // The filter table below is about which STATE each value selects, so it is read once the
+    // cluster's backtracks have settled: each of them is accepted pending and the clock owes
+    // it the terminal state, so the table waits for that condition rather than for a time.
+    poll_until(
+        "the filter table",
+        "every backtrack of the cluster settled",
+        || report(&router, cluster, &[]),
+        |http, body| {
+            http == 200
+                && entries(body).len() == performed
+                && entries(body)
+                    .iter()
+                    .all(|entry| text(entry, "Status") == COMPLETED)
+        },
+    )
+    .await;
 
     // Every state name the filter publishes, in the lower case the member writes them in, in
     // upper case and in mixed case: the state the cluster's backtracks are in selects them

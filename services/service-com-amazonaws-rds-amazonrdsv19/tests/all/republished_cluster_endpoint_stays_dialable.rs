@@ -422,8 +422,9 @@ async fn a_renamed_cluster_republishes_the_address_its_own_listener_answers_on()
     );
     assert_eq!(
         text(&backtracked, "Status"),
-        "COMPLETED",
-        "case {case:?}: the backtrack must report what it applied, got {backtracked}"
+        "PENDING",
+        "case {case:?}: a backtrack is asynchronous, so the call that asks for one reports the \
+         pending status, got {backtracked}"
     );
     let rewound = available_cluster(&router, case, renamed).await;
     let after_rewind = assert_published_pair_is_the_clusters_own_address(

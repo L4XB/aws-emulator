@@ -1045,3 +1045,303 @@ async fn a_write_that_may_create_the_record_shares_one_composition() {
         );
     }
 }
+
+/// The form a row's handler reaches the account-target rule through: the whole
+/// composition in ONE call, or the rule's two halves called in order because the
+/// handler has to read the store between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetForm {
+    /// One call hands back the record: the member is resolved and the record
+    /// looked up together.
+    WholeComposition,
+    /// The member is resolved first, then the half that must NOT bring a record
+    /// into existence, so both of the rule's refusals reach the row.
+    HalvesWithoutCreating,
+    /// The member is resolved first, then the half that creates on first touch,
+    /// so an account with no record is not refused at all and the only cause
+    /// reaching the row is the caller's own account.
+    HalvesCreatingTheRecord,
+}
+
+/// One row: a label, the operation's URI, its body for the account the row
+/// names, the member the handler refuses of its OWN once the rule resolves
+/// (`None` where the row carries nothing the handler refuses), and the form the
+/// handler reaches the rule through.
+type FormRow = (
+    &'static str,
+    &'static str,
+    fn(&str) -> Value,
+    Option<&'static str>,
+    TargetForm,
+);
+
+/// A value `RegionName`'s modelled `@length(min: 1, max: 50)` admits that this
+/// service's Region catalog does not hold, so the handler is what refuses it.
+const UNCATALOGUED_REGION: &str = "not-a-region";
+
+/// A value inside `PrimaryEmailAddress`'s modelled `@length(min: 5, max: 64)`
+/// that is not an email address by this model's own email expression, so the
+/// handler is what refuses it.
+const MALFORMED_EMAIL: &str = "not-an-email-address";
+
+/// A second such value, breaking another part of that expression's form.
+const MALFORMED_EMAIL_WITHOUT_LOCAL_PART: &str = "@example.com";
+
+/// Operations spanning all three forms, so the rule is driven through each of
+/// them. The rows differ in which operation runs, in whether it reports or
+/// writes, in whether its second half may create the record, in the request's
+/// shape and in whether the request also carries a member the handler itself
+/// refuses — which is what pins the rule's ORDER and not only its payload.
+fn form_rows() -> Vec<FormRow> {
+    vec![
+        (
+            "GetPrimaryEmail",
+            "/getPrimaryEmail",
+            |id| json!({"AccountId": id}),
+            None,
+            TargetForm::WholeComposition,
+        ),
+        (
+            "GetRegionOptStatus for a word that is no Region code",
+            "/getRegionOptStatus",
+            |id| json!({"AccountId": id, "RegionName": UNCATALOGUED_REGION}),
+            Some("RegionName"),
+            TargetForm::WholeComposition,
+        ),
+        (
+            "DeleteAlternateContact",
+            "/deleteAlternateContact",
+            |id| json!({"AccountId": id, "AlternateContactType": "OPERATIONS"}),
+            None,
+            TargetForm::WholeComposition,
+        ),
+        (
+            "AcceptPrimaryEmailUpdate with a well-formed address",
+            "/acceptPrimaryEmailUpdate",
+            |id| {
+                json!({
+                    "AccountId": id,
+                    "PrimaryEmail": WELL_FORMED_EMAIL,
+                    "Otp": WELL_FORMED_OTP,
+                })
+            },
+            None,
+            TargetForm::HalvesWithoutCreating,
+        ),
+        (
+            "AcceptPrimaryEmailUpdate with a word carrying no @ at all",
+            "/acceptPrimaryEmailUpdate",
+            |id| {
+                json!({
+                    "AccountId": id,
+                    "PrimaryEmail": MALFORMED_EMAIL,
+                    "Otp": WELL_FORMED_OTP,
+                })
+            },
+            Some("PrimaryEmail"),
+            TargetForm::HalvesWithoutCreating,
+        ),
+        (
+            "StartPrimaryEmailUpdate with an address with no local part",
+            "/startPrimaryEmailUpdate",
+            |id| {
+                json!({
+                    "AccountId": id,
+                    "PrimaryEmail": MALFORMED_EMAIL_WITHOUT_LOCAL_PART,
+                })
+            },
+            Some("PrimaryEmail"),
+            TargetForm::HalvesCreatingTheRecord,
+        ),
+        (
+            "PutContactInformation with a country code the standard assigns to nobody",
+            "/putContactInformation",
+            |id| {
+                json!({
+                    "AccountId": id,
+                    "ContactInformation": contact_information("ZZ", Some("WA")),
+                })
+            },
+            Some("CountryCode"),
+            TargetForm::HalvesCreatingTheRecord,
+        ),
+        (
+            "EnableRegion for a word that is no Region code",
+            "/enableRegion",
+            |id| json!({"AccountId": id, "RegionName": UNCATALOGUED_REGION}),
+            Some("RegionName"),
+            TargetForm::HalvesCreatingTheRecord,
+        ),
+    ]
+}
+
+/// The rule is ONE rule however a handler reaches it: a handler that calls the
+/// whole composition and one that calls the rule's two halves in order — because
+/// it has to read the store between them — answer the same refusal, for the same
+/// cause, in the same place.
+///
+/// Three things are asserted over the table, for every form:
+/// the first half (the member naming the caller's own account) is the IDENTICAL
+/// payload the bare request for that account earns; the second half (an account
+/// this emulator holds no record of) is the IDENTICAL payload too — ahead of any
+/// member the handler would refuse — wherever that half is the one that must not
+/// create a record, while a row whose second half CREATES the record is refused
+/// for its member instead, there being no such cause to reach it; and once the
+/// store holds the account, every row gets past the rule and is refused for the
+/// member it carries.
+#[tokio::test]
+async fn the_rules_two_halves_in_order_answer_what_the_whole_composition_answers() {
+    let router = emulator();
+    let own = default_account_id().to_string();
+
+    // The two causes, each as the payload it earns on its own from an operation
+    // that reaches the rule as the whole composition: the references every row
+    // below is compared against.
+    let bare_own = call(
+        &router,
+        "/getAccountInformation",
+        json!({"AccountId": own}),
+    )
+    .await;
+    assert_eq!(
+        (bare_own.status, bare_own.error_code()),
+        DENIED,
+        "case \"bare own account\": the bare request must be the account-target refusal, \
+         got {} with {:?}",
+        bare_own.status,
+        bare_own.body
+    );
+    let self_target = bare_own.refusal(&own);
+
+    let probe = UNKNOWN_ACCOUNTS[0];
+    let bare_unknown = call(
+        &router,
+        "/getAccountInformation",
+        json!({"AccountId": probe}),
+    )
+    .await;
+    assert_eq!(
+        (bare_unknown.status, bare_unknown.error_code()),
+        DENIED,
+        "case \"bare unknown account\": the bare request must be the account-target refusal, \
+         got {} with {:?}",
+        bare_unknown.status,
+        bare_unknown.body
+    );
+    let no_record = bare_unknown.refusal(probe);
+    assert_ne!(
+        self_target, no_record,
+        "case \"the two causes\": the rule's two refusals must stay distinct, got \
+         {self_target:?} for both"
+    );
+
+    // The FIRST half, on every form: the member naming the caller's own account.
+    for (label, uri, body, member, form) in form_rows() {
+        let case = format!("{label} naming the caller's own account ({form:?})");
+        let answer = call(&router, uri, body(&own)).await;
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            DENIED,
+            "case {case:?}: expected {DENIED:?} rather than a refusal of {member:?}, \
+             got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        let observed = answer.refusal(&own);
+        assert_eq!(
+            observed, self_target,
+            "case {case:?}: expected the same refusal as the bare request ({self_target:?}), \
+             got {observed:?}"
+        );
+    }
+
+    // The SECOND half, over several account ids with no record: the form that
+    // must not create one answers the rule, the form that creates one has no
+    // such cause and answers its own member instead.
+    for account_id in UNKNOWN_ACCOUNTS {
+        for (label, uri, body, member, form) in form_rows() {
+            let case = format!("{label} on the unknown account {account_id} ({form:?})");
+            let answer = call(&router, uri, body(account_id)).await;
+            if form == TargetForm::HalvesCreatingTheRecord {
+                let member = member.expect("a creating row carries a member its handler refuses");
+                assert_eq!(
+                    (answer.status, answer.error_code()),
+                    REFUSED_MEMBER,
+                    "case {case:?}: a second half that creates the record cannot refuse an \
+                     account with no record, so the member is what refuses it; expected \
+                     {REFUSED_MEMBER:?}, got {} with {:?}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    refused_members(&answer),
+                    vec![member],
+                    "case {case:?}: the refusal must name {member}, got {:?}",
+                    answer.body
+                );
+                continue;
+            }
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                DENIED,
+                "case {case:?}: expected {DENIED:?} rather than a refusal of {member:?}, \
+                 got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+            let observed = answer.refusal(account_id);
+            assert_eq!(
+                observed, no_record,
+                "case {case:?}: expected the same refusal as the bare request ({no_record:?}), \
+                 got {observed:?}"
+            );
+        }
+    }
+
+    // Once the store holds the account, every row gets PAST the rule — both
+    // halves resolved — and the member it carries is what refuses it.
+    for (index, (label, uri, body, member, form)) in form_rows().into_iter().enumerate() {
+        let account_id = format!("7000000000{index:02}");
+        assert_ne!(
+            account_id, own,
+            "case {account_id:?}: the test's account id must not be the caller's own account"
+        );
+        let created = call(
+            &router,
+            "/putAccountName",
+            json!({"AccountName": format!("Halves Row {index}"), "AccountId": account_id}),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {account_id:?}: the row's account record must be created, got {} with {:?}",
+            created.status, created.body
+        );
+
+        let case = format!("{label} on the known account {account_id} ({form:?})");
+        let answer = call(&router, uri, body(&account_id)).await;
+        assert_ne!(
+            (answer.status, answer.error_code()),
+            DENIED,
+            "case {case:?}: an account the store holds must get past the account-target rule, \
+             got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        if let Some(member) = member {
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                REFUSED_MEMBER,
+                "case {case:?}: expected {REFUSED_MEMBER:?}, got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+            assert_eq!(
+                refused_members(&answer),
+                vec![member],
+                "case {case:?}: the refusal must name {member}, got {:?}",
+                answer.body
+            );
+        }
+    }
+}

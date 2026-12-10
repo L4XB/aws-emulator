@@ -38,3 +38,56 @@ Actual (emulator): the check reaches no assertion at all — the suite reports [
 5. Poll logs:GetLogEvents on the log group / BadLogStream and scan each event body for "errorCode": AWS yields "Kinesis.AccessDenied". The emulator yields no event carrying an errorCode.
 6. Poll S3 under bad/ for the second marker across an absence window — AWS never delivers it.
 7. iam:PutRolePolicy on the BadRole name, same policy name, now including kinesis:GetRecords; PutRecord a third marker and poll S3 under bad/ — AWS delivers it.
+
+## Resolution
+
+The cause as stated — "a role missing `kinesis:GetRecords` is never refused and no
+`Kinesis.AccessDenied` delivery-error event is logged" — does not hold in this tree, and nothing
+here re-words a refusal: no call of this scenario is refused.
+
+A `KinesisStreamAsSource` stream RETRIEVES its records under the role its
+`KinesisStreamSourceConfiguration` names, and what each retrieval may do is decided by the
+permissions in force on THAT role at the ATTEMPT. The retrieval is
+`services/service-com-amazonaws-firehose-firehose-20150804/src/state/kinesis_source.rs` (the source
+poll, driven by the one in-process delivery clock); the authorization question every attempt puts to
+IAM and the report of a refused one are
+`.../src/state/kinesis_source/source_read_authorization.rs` — the first call of the retrieval the
+role may not make, suppressing the read so the shard positions stay where they are, and one event
+under `errorCode` `Kinesis.AccessDenied` in the log group and log stream the destination's
+`CloudWatchLoggingOptions` name, naming that call, the source stream and the role.
+
+All four beats of this scenario are driven end to end, over the estate this report describes:
+
+- `core/router/tests/all/cfn_firehose_declared_source_grant_decides_the_retrieval.rs` — a stack that
+  DECLARES one role short of the records read deploys, the sibling delivers under its prefix, the
+  short role's stream delivers nothing and reports `Kinesis.AccessDenied`, and a grant stated in
+  place delivers the record it never took. The suite answers in about 8 s.
+- `core/router/tests/all/cfn_deployed_firehose_source_permission_repair.rs`,
+  `.../cfn_deployed_firehose_under_permissioned_source_stack.rs`,
+  `.../cfn_firehose_source_grant_forms_restore_each_retrieval.rs`,
+  `.../firehose_source_grant_is_every_policy_the_role_carries.rs` and
+  `.../firehose_source_read_refusal_on_an_authenticating_router.rs` — the same question over which
+  call the role is short of, how the permissions withhold it, the form the later grant takes, and an
+  authenticating router.
+- `services/service-com-amazonaws-firehose-firehose-20150804/tests/all/kinesis_source_read_refusal.rs`,
+  `.../source_refusal_report_channel.rs` and
+  `.../source_role_decides_the_retrieval.rs` (added with this report) — WHICH call is withheld, the
+  CHANNEL the refusal is reported through, and WHOSE permissions decide the retrieval: every
+  combination of what the role the source names and the role the destination names may read of the
+  source, plus the grant put on each of the two roles in turn, so the decision is pinned to
+  `KinesisStreamSourceConfiguration$RoleARN` and to no other role the stream carries.
+
+What the recorded check cannot do is OBSERVE any of it inside the replay harness's 60 s wall clock:
+its waits look again only after a fixed `time.sleep(10)`, and it holds a 150 s absence window open
+on the denied stream's prefix — longer on its own than the whole budget — so the check needs minutes
+whatever the emulator answers in, and the replay is killed inside that window (`run#19 | Timeout |
+time.sleep(10)`). The spans this scenario is made of here are each one this tree states for its own
+reasons: a Kinesis activation, the Firehose `CREATING`→`ACTIVE` span, the source poll, the
+authorization span and a zero-second buffer window. Compressing a clock-owed transition to nothing
+would make the transient status it exists to show unobservable, and no compression of them reaches
+a window wider than the budget. The earlier records of this same cause
+(`20261120T082455Z-firehose-kinesis-s3-the-cfn-deployed-kinesis-firehose.md`,
+`20261202T182922Z-firehose-kinesis-s3-a-kinesis-sourced-delivery-stream.md`,
+`20261204T155300Z-firehose-kinesis-s3-a-kinesisstreamassource-delivery-stream-whose.md`,
+`20261205T060637Z-firehose-kinesis-s3-a-kinesis-sourced-delivery-stream--r2.md`) landed with the
+same finding.

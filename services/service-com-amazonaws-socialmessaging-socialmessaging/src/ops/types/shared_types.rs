@@ -54,6 +54,8 @@ pub struct WhatsAppPhoneNumberDetail {
     pub display_phone_number: String,
     pub quality_rating: String,
     pub data_localization_region: Option<String>,
+    pub username: Option<String>,
+    pub username_status: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.socialmessaging#DependencyException")]

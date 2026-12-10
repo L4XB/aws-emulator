@@ -21,6 +21,12 @@ use crate::ops::types::{
 };
 use spki::der::Decode;
 
+/// The business username a phone number adopts: the rules it follows, the status it
+/// reports and the usernames a business portfolio has reserved. Its own module because
+/// the three username operations share those rules.
+mod usernames;
+pub use usernames::*;
+
 /// This service's ARN namespace and SigV4 signing name (`OPERATIONS.md`: "sigv4
 /// signing name: social-messaging", "ARN namespace: social-messaging").
 pub const ARN_SERVICE: &str = "social-messaging";
@@ -604,6 +610,10 @@ pub struct PhoneNumberRecord {
     /// The media objects held for this number, by [`MediaObject::media_id`] — on the
     /// record for the same reason as [`Self::business_public_key`].
     pub media: HashMap<String, MediaObject>,
+    /// The business username this number has adopted, once `UpdateWhatsAppUsername` set
+    /// one. On the number's own record because "a phone number can have only one
+    /// username", and unregistering the number gives the username up.
+    pub username: Option<UsernameRecord>,
 }
 
 /// A signup started by a `signupCallback` and not yet finalized.
@@ -1180,7 +1190,10 @@ impl PhoneNumberRecord {
     }
 
     /// This record as the `WhatsAppPhoneNumberDetail` the phone-number read returns.
-    pub fn to_detail(&self) -> WhatsAppPhoneNumberDetail {
+    ///
+    /// `now` is what the username's status is read at: the approval it waits on falls due
+    /// on the clock, so the status is computed per read rather than stored.
+    pub fn to_detail(&self, now: SystemTime) -> WhatsAppPhoneNumberDetail {
         WhatsAppPhoneNumberDetail {
             arn: self.arn.clone(),
             phone_number: self.phone_number.clone(),
@@ -1190,6 +1203,12 @@ impl PhoneNumberRecord {
             display_phone_number: self.display_phone_number.clone(),
             quality_rating: self.quality_rating.clone(),
             data_localization_region: self.data_localization_region.clone(),
+            // Both members are omitted "when the phone number has no username".
+            username: self.username.as_ref().map(|held| held.value.clone()),
+            username_status: self
+                .username
+                .as_ref()
+                .map(|held| held.status_at(now).to_string()),
         }
     }
 }

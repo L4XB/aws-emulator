@@ -23,6 +23,7 @@ pub mod create_whats_app_message_template_types;
 pub mod delete_whats_app_flow_types;
 pub mod delete_whats_app_message_media_types;
 pub mod delete_whats_app_message_template_types;
+pub mod delete_whats_app_username_types;
 pub mod deprecate_whats_app_flow_types;
 pub mod disassociate_whats_app_business_account_types;
 pub mod get_linked_whats_app_business_account_phone_number_types;
@@ -39,6 +40,7 @@ pub mod list_whats_app_flow_assets_types;
 pub mod list_whats_app_flows_types;
 pub mod list_whats_app_message_templates_types;
 pub mod list_whats_app_template_library_types;
+pub mod list_whats_app_username_suggestions_types;
 pub mod post_whats_app_message_media_types;
 pub mod publish_whats_app_flow_types;
 pub mod put_whats_app_business_account_event_destinations_types;
@@ -53,6 +55,7 @@ pub mod update_linked_whats_app_business_account_phone_number_types;
 pub mod update_whats_app_flow_assets_types;
 pub mod update_whats_app_flow_types;
 pub mod update_whats_app_message_template_types;
+pub mod update_whats_app_username_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_whats_app_business_account_types::*;
@@ -72,6 +75,8 @@ pub use delete_whats_app_flow_types::*;
 pub use delete_whats_app_message_media_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_whats_app_message_template_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_whats_app_username_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use deprecate_whats_app_flow_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -105,6 +110,8 @@ pub use list_whats_app_message_templates_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_whats_app_template_library_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_whats_app_username_suggestions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use post_whats_app_message_media_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use publish_whats_app_flow_types::*;
@@ -132,4 +139,6 @@ pub use update_whats_app_flow_assets_types::*;
 pub use update_whats_app_flow_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_whats_app_message_template_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_whats_app_username_types::*;
 

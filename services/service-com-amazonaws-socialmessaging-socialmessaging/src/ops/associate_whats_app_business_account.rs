@@ -415,6 +415,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // what put them there.
                         business_public_key: None,
                         media: ::std::collections::HashMap::new(),
+                        // And no business username; `UpdateWhatsAppUsername` is what
+                        // adopts one.
+                        username: None,
                     },
                 );
                 registered.push(phone_number_id);

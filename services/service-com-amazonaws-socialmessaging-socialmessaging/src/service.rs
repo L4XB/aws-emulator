@@ -160,6 +160,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_whats_app_flow::DeleteWhatsAppFlow,
             delete_whats_app_message_media::DeleteWhatsAppMessageMedia,
             delete_whats_app_message_template::DeleteWhatsAppMessageTemplate,
+            delete_whats_app_username::DeleteWhatsAppUsername,
             deprecate_whats_app_flow::DeprecateWhatsAppFlow,
             disassociate_whats_app_business_account::DisassociateWhatsAppBusinessAccount,
             get_linked_whats_app_business_account::GetLinkedWhatsAppBusinessAccount,
@@ -176,6 +177,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             list_whats_app_flows::ListWhatsAppFlows,
             list_whats_app_message_templates::ListWhatsAppMessageTemplates,
             list_whats_app_template_library::ListWhatsAppTemplateLibrary,
+            list_whats_app_username_suggestions::ListWhatsAppUsernameSuggestions,
             post_whats_app_message_media::PostWhatsAppMessageMedia,
             publish_whats_app_flow::PublishWhatsAppFlow,
             put_whats_app_business_account_event_destinations::PutWhatsAppBusinessAccountEventDestinations,
@@ -189,6 +191,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_whats_app_flow::UpdateWhatsAppFlow,
             update_whats_app_flow_assets::UpdateWhatsAppFlowAssets,
             update_whats_app_message_template::UpdateWhatsAppMessageTemplate,
+            update_whats_app_username::UpdateWhatsAppUsername,
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The WhatsApp resources this service holds behind Meta — Flows, message templates,
-//! business public keys and media objects — end to end over `restJson1`.
+//! business public keys, media objects and the business username of a phone number — end to
+//! end over `restJson1`.
 //!
 //! RULE: every one of these operations RESOLVES the resource its request names against the
 //! store before it answers. A name that resolves to nothing is refused 404
@@ -20,7 +21,9 @@ use aws_smithy_types::base64;
 use serde_json::{json, Value};
 use service_com_amazonaws_socialmessaging_socialmessaging::state::{
     ComAmazonawsSocialmessagingSocialmessagingState as Store, MediaObject,
-    TEMPLATE_STATUS_APPROVED, TEMPLATE_STATUS_PENDING,
+    INVALID_PARAMETERS_MESSAGE, TEMPLATE_STATUS_APPROVED, TEMPLATE_STATUS_PENDING,
+    TRANSFER_ACTION_FORCE_TRANSFER, TRANSFER_ACTION_NONE, USERNAME_STATUS_APPROVED,
+    USERNAME_STATUS_RESERVED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 use std::time::SystemTime;
@@ -99,6 +102,121 @@ async fn delete_media(router: &MultiServiceRouter, media_id: &str, phone_number_
         query_escape(phone_number_id)
     );
     call(router, "DELETE", &uri, None).await
+}
+
+/// `UpdateWhatsAppUsername`, with `transferAction` sent only when a row names one.
+async fn adopt_username(
+    router: &MultiServiceRouter,
+    phone_number_id: &str,
+    username: &str,
+    transfer_action: Option<&str>,
+) -> Answer {
+    let mut body = json!({
+        "originationPhoneNumberId": phone_number_id,
+        "username": username,
+    });
+    if let Some(action) = transfer_action {
+        body["transferAction"] = json!(action);
+    }
+    call(router, "POST", "/v1/whatsapp/username", Some(body)).await
+}
+
+/// `DeleteWhatsAppUsername`.
+async fn delete_username(router: &MultiServiceRouter, phone_number_id: &str) -> Answer {
+    let uri = format!(
+        "/v1/whatsapp/username?originationPhoneNumberId={}",
+        query_escape(phone_number_id)
+    );
+    call(router, "DELETE", &uri, None).await
+}
+
+/// `ListWhatsAppUsernameSuggestions`, as the list of usernames it offers.
+async fn username_suggestions(router: &MultiServiceRouter, phone_number_id: &str) -> Answer {
+    let uri = format!(
+        "/v1/whatsapp/username/suggestions?originationPhoneNumberId={}",
+        query_escape(phone_number_id)
+    );
+    call(router, "GET", &uri, None).await
+}
+
+/// The usernames one `ListWhatsAppUsernameSuggestions` answer offers.
+fn offered(answer: &Answer) -> Vec<String> {
+    answer
+        .at("/metaUsernameSuggestions")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| entry.as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// `GetLinkedWhatsAppBusinessAccountPhoneNumber`, which is what reports the username a
+/// number holds.
+async fn get_phone_number(router: &MultiServiceRouter, phone_number_id: &str) -> Answer {
+    let uri = format!(
+        "/v1/whatsapp/waba/phone/details?id={}",
+        query_escape(phone_number_id)
+    );
+    call(router, "GET", &uri, None).await
+}
+
+/// The username the phone-number read reports for `phone_number_id`, and the status beside
+/// it — `Null` for each member the read omits.
+async fn reported_username(router: &MultiServiceRouter, phone_number_id: &str) -> (Value, Value) {
+    let read = get_phone_number(router, phone_number_id).await;
+    assert_eq!(
+        read.status, 200,
+        "reading {phone_number_id:?}: expected 200, got {} {:?}",
+        read.status, read.body
+    );
+    (
+        read.at("/phoneNumber/username").clone(),
+        read.at("/phoneNumber/usernameStatus").clone(),
+    )
+}
+
+/// The minted phone-number ids of every number registered under `id`, in registration
+/// order, read back through the account read — the only way a caller learns them.
+async fn phone_number_ids(router: &MultiServiceRouter, id: &str) -> Vec<String> {
+    let uri = format!("/v1/whatsapp/waba/details?id={}", query_escape(id));
+    let account = call(router, "GET", &uri, None).await;
+    assert_eq!(
+        account.status, 200,
+        "setup: expected 200 from GetLinkedWhatsAppBusinessAccount, got {} {:?}",
+        account.status, account.body
+    );
+    account
+        .at("/account/phoneNumbers")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            entry["phoneNumberId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Assert one answer is the 400 `InvalidParametersException` this service words a
+/// parameter it cannot accept with.
+fn assert_invalid_parameters(case: &str, answer: &Answer) {
+    assert_eq!(
+        (answer.status, answer.error_type.as_str()),
+        (400, INVALID_PARAMETERS_ERROR_TYPE),
+        "case {case}: expected 400 {INVALID_PARAMETERS_ERROR_TYPE:?}, got {} {:?} {:?}",
+        answer.status,
+        answer.error_type,
+        answer.body
+    );
+    let actual = answer.message();
+    assert_eq!(
+        actual, INVALID_PARAMETERS_MESSAGE,
+        "case {case}: expected the service's parameter refusal, got {actual:?}"
+    );
 }
 
 /// The minted phone-number id of the first number registered under `id`, read back through
@@ -968,5 +1086,397 @@ async fn a_delete_removes_the_object_the_number_holds_and_the_next_delete_misses
         "case the object's own number: expected a 200 reporting the delete, got {} {:?}",
         owned.status,
         owned.body
+    );
+}
+
+/// RULE, applied to the business username of a phone number: the username a number adopts
+/// is the username the phone-number read reports, with the status the adoption left it in,
+/// and giving it up leaves the number reporting neither member.
+///
+/// The rows differ along the form of the username adopted — periods, underscores, digits,
+/// capitals — since the rule is about the username being STORED, not about its spelling.
+#[tokio::test]
+async fn the_username_a_number_adopts_is_the_username_the_read_reports() {
+    let (router, engine) = emulator_with_engine();
+    let linked = link(&router, "Acme Corp", &["meta-phone-1"]).await;
+    let number = first_phone_number_id(&router, &linked).await;
+
+    // A registered number nobody adopted a username for reports neither member.
+    assert_eq!(
+        reported_username(&router, &number).await,
+        (Value::Null, Value::Null),
+        "a number holding no username reports neither member"
+    );
+
+    for case in ["acme.corp", "acme_corp", "acme24", "AcmeCorp"] {
+        let adopted = adopt_username(&router, &number, case, None).await;
+        assert_eq!(
+            (adopted.status, adopted.string_at("/status")),
+            (200, USERNAME_STATUS_RESERVED.to_string()),
+            "case {case:?}: expected 200 and a username held for the number, got {} {:?}",
+            adopted.status,
+            adopted.body
+        );
+
+        let (reported, status) = reported_username(&router, &number).await;
+        assert_eq!(
+            reported,
+            json!(case),
+            "case {case:?}: expected the read to report the adopted username, got {reported:?}"
+        );
+        assert!(
+            status == json!(USERNAME_STATUS_RESERVED) || status == json!(USERNAME_STATUS_APPROVED),
+            "case {case:?}: expected one of the two documented statuses, got {status:?}"
+        );
+
+        // The move from held to visible is owed by the CLOCK, not by a read: the stored
+        // record reports each status at its own instant, whether or not anybody calls.
+        let transition = {
+            let state = engine.state::<Store>();
+            let store = state.lock();
+            let held = store
+                .phone_numbers
+                .get(&number)
+                .and_then(|record| record.username.as_ref())
+                .expect("the number holds the username it just adopted")
+                .clone();
+            (
+                held.status_at(held.adopted_at),
+                held.status_at(held.approval_due_at),
+            )
+        };
+        assert_eq!(
+            transition,
+            (USERNAME_STATUS_RESERVED, USERNAME_STATUS_APPROVED),
+            "case {case:?}: expected the approval to fall due on the clock, got {transition:?}"
+        );
+
+        // And giving it up leaves the number reporting neither member again. `@idempotent`:
+        // the second delete of a username the number no longer holds succeeds too.
+        for attempt in ["the delete", "the delete repeated"] {
+            let released = delete_username(&router, &number).await;
+            assert_eq!(
+                released.status, 200,
+                "case {case:?} {attempt}: expected 200, got {} {:?}",
+                released.status, released.body
+            );
+            assert_eq!(
+                reported_username(&router, &number).await,
+                (Value::Null, Value::Null),
+                "case {case:?} {attempt}: expected neither member afterwards"
+            );
+        }
+    }
+}
+
+/// RULE: a username is held by one phone number at a time, compared without regard to case;
+/// a request for a username another number of the same business portfolio holds moves it
+/// only when the request asked for the transfer, and a username held outside the portfolio
+/// does not move at all.
+///
+/// The rows differ along who holds the username (the same number, another number of the same
+/// portfolio, a number of another portfolio) and along the action the request names (absent,
+/// the documented default, the documented transfer, a value the member does not document).
+#[tokio::test]
+async fn a_username_in_use_moves_only_on_a_transfer_inside_the_portfolio() {
+    let router = emulator();
+    let inside = link(&router, "Acme Corp", &["meta-phone-1", "meta-phone-2"]).await;
+    let outside = link(&router, "Globex", &["meta-phone-3"]).await;
+    let numbers = phone_number_ids(&router, &inside).await;
+    let (first, second) = (numbers[0].clone(), numbers[1].clone());
+    let other_portfolio = first_phone_number_id(&router, &outside).await;
+
+    let adopted = adopt_username(&router, &first, "acme.corp", None).await;
+    assert_eq!(
+        adopted.status, 200,
+        "setup: expected the first adoption to succeed, got {} {:?}",
+        adopted.status, adopted.body
+    );
+
+    let refusals: [(&str, &str, &str, Option<&str>); 5] = [
+        ("no action named", second.as_str(), "acme.corp", None),
+        (
+            "the documented default",
+            second.as_str(),
+            "acme.corp",
+            Some(TRANSFER_ACTION_NONE),
+        ),
+        (
+            "another casing of the same username",
+            second.as_str(),
+            "ACME.Corp",
+            Some(TRANSFER_ACTION_NONE),
+        ),
+        (
+            "a transfer asked for from another portfolio",
+            other_portfolio.as_str(),
+            "acme.corp",
+            Some(TRANSFER_ACTION_FORCE_TRANSFER),
+        ),
+        (
+            "an action the member does not document",
+            second.as_str(),
+            "acme.corp",
+            Some("FORCE_TRANSFER"),
+        ),
+    ];
+    for (case, number, username, action) in refusals {
+        let refused = adopt_username(&router, number, username, action).await;
+        assert_invalid_parameters(case, &refused);
+        // The refusal left the username where it was, and gave the refused number none.
+        let (held, _) = reported_username(&router, &first).await;
+        assert_eq!(
+            held,
+            json!("acme.corp"),
+            "case {case}: expected the username to stay with the number holding it, got {held:?}"
+        );
+        let (refused_holds, _) = reported_username(&router, number).await;
+        assert_eq!(
+            refused_holds, Value::Null,
+            "case {case}: expected the refused number to hold no username, got \
+             {refused_holds:?}"
+        );
+    }
+
+    // A transfer asked for inside the portfolio moves it, and the number that held it is
+    // left holding none.
+    let moved = adopt_username(
+        &router,
+        &second,
+        "ACME.Corp",
+        Some(TRANSFER_ACTION_FORCE_TRANSFER),
+    )
+    .await;
+    assert_eq!(
+        (moved.status, moved.string_at("/status")),
+        (200, USERNAME_STATUS_RESERVED.to_string()),
+        "case a transfer inside the portfolio: expected 200 and a username held for the \
+         number, got {} {:?}",
+        moved.status,
+        moved.body
+    );
+    assert_eq!(
+        reported_username(&router, &first).await.0,
+        Value::Null,
+        "case a transfer inside the portfolio: expected the previous holder to hold none"
+    );
+    assert_eq!(
+        reported_username(&router, &second).await.0,
+        json!("ACME.Corp"),
+        "case a transfer inside the portfolio: expected the new holder to report it"
+    );
+
+    // The holder adopting it again leaves it as it is, rather than refusing it as taken.
+    let repeated = adopt_username(&router, &second, "acme.corp", None).await;
+    assert_eq!(
+        (repeated.status, repeated.string_at("/status")),
+        (200, USERNAME_STATUS_RESERVED.to_string()),
+        "case the holder adopts it again: expected 200 and the status it already has, got {} \
+         {:?}",
+        repeated.status,
+        repeated.body
+    );
+    assert_eq!(
+        reported_username(&router, &second).await.0,
+        json!("ACME.Corp"),
+        "case the holder adopts it again: expected the stored username to stand"
+    );
+
+    // A number holds ONE username: adopting another replaces it and frees the first.
+    let replaced = adopt_username(&router, &second, "acme.eu", None).await;
+    assert_eq!(
+        replaced.status, 200,
+        "case one number, one username: expected 200, got {} {:?}",
+        replaced.status, replaced.body
+    );
+    assert_eq!(
+        reported_username(&router, &second).await.0,
+        json!("acme.eu"),
+        "case one number, one username: expected the number to report the new one"
+    );
+    let freed = adopt_username(&router, &other_portfolio, "acme.corp", None).await;
+    assert_eq!(
+        freed.status, 200,
+        "case another business claims the freed username: expected 200, got {} {:?}",
+        freed.status, freed.body
+    );
+    assert_eq!(
+        reported_username(&router, &other_portfolio).await.0,
+        json!("acme.corp"),
+        "case another business claims the freed username: expected it to report it"
+    );
+}
+
+/// RULE: the update refuses a username no phone number can adopt, and the refusal leaves
+/// the store exactly as it was found.
+///
+/// The rows name one broken rule each, over the rules the member documents beyond the
+/// modelled length and alphabet.
+#[tokio::test]
+async fn the_username_update_refuses_a_username_that_cannot_be_adopted() {
+    let router = emulator();
+    let linked = link(&router, "Acme Corp", &["meta-phone-1"]).await;
+    let number = first_phone_number_id(&router, &linked).await;
+
+    let cases = [
+        ("a domain suffix", "acme.com"),
+        ("another domain suffix", "acme.org"),
+        ("a leading period", ".acme"),
+        ("a trailing period", "acme."),
+        ("two consecutive periods", "ac..me"),
+        ("the www lead", "www.acme"),
+        ("no letter at all", "123456"),
+    ];
+    for (case, username) in cases {
+        let refused = adopt_username(&router, &number, username, None).await;
+        assert_invalid_parameters(&format!("{case} ({username:?})"), &refused);
+        assert_eq!(
+            reported_username(&router, &number).await,
+            (Value::Null, Value::Null),
+            "case {case} ({username:?}): expected the refusal to leave the number holding no \
+             username"
+        );
+    }
+}
+
+/// RULE: the list offers the usernames reserved for the business portfolio the number
+/// belongs to, less the ones a phone number already holds, and every username it offers is
+/// one the update can adopt.
+#[tokio::test]
+async fn the_username_suggestions_are_the_portfolios_own_reservations() {
+    let router = emulator();
+    let inside = link(&router, "Acme Corp", &["meta-phone-1", "meta-phone-2"]).await;
+    let outside = link(&router, "Globex", &["meta-phone-3"]).await;
+    let numbers = phone_number_ids(&router, &inside).await;
+    let other_portfolio = first_phone_number_id(&router, &outside).await;
+    let reserved = vec![
+        "acme.corp".to_string(),
+        "acme_corp".to_string(),
+        "acmecorp".to_string(),
+    ];
+
+    // Both numbers of one portfolio are offered that portfolio's reservations, and another
+    // portfolio its own.
+    for number in &numbers {
+        let offer = username_suggestions(&router, number).await;
+        assert_eq!(
+            (offer.status, offered(&offer)),
+            (200, reserved.clone()),
+            "case the portfolio of {number:?}: expected its reservations, got {} {:?}",
+            offer.status,
+            offer.body
+        );
+    }
+    let other = username_suggestions(&router, &other_portfolio).await;
+    assert_eq!(
+        offered(&other),
+        vec!["globex".to_string()],
+        "case another portfolio: expected its own reservation, got {:?}",
+        other.body
+    );
+
+    // Every username offered is one the update accepts, which is what makes it a
+    // suggestion; adopting one takes it out of the offer, and giving it up puts it back.
+    for suggestion in &reserved {
+        let adopted = adopt_username(&router, &numbers[0], suggestion, None).await;
+        assert_eq!(
+            adopted.status, 200,
+            "case adopting the suggestion {suggestion:?}: expected 200, got {} {:?}",
+            adopted.status, adopted.body
+        );
+        let left: Vec<String> = reserved
+            .iter()
+            .filter(|offer| offer != &suggestion)
+            .cloned()
+            .collect();
+        let offer = username_suggestions(&router, &numbers[1]).await;
+        assert_eq!(
+            offered(&offer),
+            left,
+            "case adopting the suggestion {suggestion:?}: expected it to drop out of the \
+             offer, got {:?}",
+            offer.body
+        );
+    }
+    let given_up = delete_username(&router, &numbers[0]).await;
+    assert_eq!(
+        given_up.status, 200,
+        "case giving the adopted suggestion up: expected 200, got {} {:?}",
+        given_up.status, given_up.body
+    );
+    let restored = username_suggestions(&router, &numbers[1]).await;
+    assert_eq!(
+        offered(&restored),
+        reserved,
+        "case giving the adopted suggestion up: expected the whole offer back, got {:?}",
+        restored.body
+    );
+
+    // A portfolio no adoptable username can be derived from is offered the empty list the
+    // output member documents.
+    let undeducible = link(
+        &router,
+        "waba-01234567890123456789012345678901",
+        &["meta-phone-4"],
+    )
+    .await;
+    let number = first_phone_number_id(&router, &undeducible).await;
+    let empty = username_suggestions(&router, &number).await;
+    assert_eq!(
+        (empty.status, offered(&empty)),
+        (200, Vec::new()),
+        "case a portfolio with no derivable username: expected the empty list, got {} {:?}",
+        empty.status,
+        empty.body
+    );
+}
+
+/// RULE, the refusal half for the username operations: each resolves the number the request
+/// names and refuses a miss with the phone-number lookup's own constant — whatever FORM the
+/// id arrived in.
+#[tokio::test]
+async fn every_username_operation_refuses_a_number_this_account_has_not_registered() {
+    let router = emulator();
+    // One account with one number exists, so a miss is a miss on the name the request
+    // carried and not on an empty store.
+    let linked = link(&router, "Acme Corp", &["meta-phone-1"]).await;
+    let registered = first_phone_number_id(&router, &linked).await;
+
+    let unknown = [
+        "phone-number-id-00000000000000000000000000000000".to_string(),
+        format!("arn:aws:social-messaging:us-east-1:{ACCOUNT_ID}:phone-number-id/00000000"),
+        "phone-number-id-".to_string(),
+        format!("phone-number-id-{}", "0".repeat(99)),
+    ];
+    for reference in &unknown {
+        let misses = [
+            (
+                "UpdateWhatsAppUsername",
+                adopt_username(&router, reference, "acme.corp", None).await,
+            ),
+            (
+                "DeleteWhatsAppUsername",
+                delete_username(&router, reference).await,
+            ),
+            (
+                "ListWhatsAppUsernameSuggestions",
+                username_suggestions(&router, reference).await,
+            ),
+        ];
+        for (operation, answer) in misses {
+            assert_not_found(
+                &format!("{operation} for {reference:?}"),
+                &answer,
+                ORIGINATION_NOT_FOUND,
+            );
+        }
+    }
+
+    // The registered number is still the one that resolves.
+    let offer = username_suggestions(&router, &registered).await;
+    assert_eq!(
+        offer.status, 200,
+        "the registered number must still resolve, got {} {:?}",
+        offer.status, offer.body
     );
 }

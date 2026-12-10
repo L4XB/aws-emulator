@@ -175,7 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(GetLinkedWhatsAppBusinessAccountPhoneNumberOutput {
-            phone_number: Some(record.to_detail()),
+            // The number's username status falls due on the clock, so it is read at the
+            // instant of this read rather than stored.
+            phone_number: Some(record.to_detail(::std::time::SystemTime::now())),
             linked_whats_app_business_account_id: Some(record.linked_account_id.clone()),
             call_settings: record.call_settings.clone(),
         })

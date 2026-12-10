@@ -668,9 +668,10 @@ fn channel_body(name: &str, topic_arn: &str, freshness: i64) -> Value {
 /// RULE, for the channel family: a created channel reaches `ACTIVE` within one
 /// channel span and the create's own cluster operation finishes at that same
 /// instant, an accepted `UpdateChannel` carries the new destination from the FIRST
-/// read after it on a channel that never leaves `ACTIVE` and under an operation
-/// that has already ended, and a deleted channel disappears — each on the FIRST
-/// read after its own span, with the wrong-state refusal on the same path.
+/// read after it and reaches `ACTIVE` again — with the operation rolling the change
+/// out finishing at that same instant — within one update span, and a deleted
+/// channel disappears: each on the FIRST read after its own span, with the
+/// wrong-state refusal on the same path.
 #[tokio::test]
 async fn the_channel_sequence_settles_at_every_step() {
     let emulator = Emulator::new();
@@ -783,9 +784,10 @@ async fn the_channel_sequence_settles_at_every_step() {
         listed.body
     );
 
-    // Step 2: the destination change, which the accepting call applies, so the
-    // client's next read already carries the value on a channel that never left
-    // `ACTIVE`, and the operation that call answered has already ended.
+    // Step 2: the destination change, whose value the accepting call applies, so
+    // the client's next read already carries it — under the operation rolling it
+    // out, which the channel is in `UPDATING` for until the clock owes it its
+    // return to `ACTIVE`, and which reports itself finished at that same instant.
     let updated = emulator
         .call(
             "PUT",
@@ -808,17 +810,18 @@ async fn the_channel_sequence_settles_at_every_step() {
         (
             reported.at("/status").as_str(),
             reported.at("/s3DestinationConfiguration/dataFreshnessInSeconds").as_i64(),
+            reported.at("/clusterOperationArn").as_str(),
         ),
-        (Some("ACTIVE"), Some(900)),
-        "the first read after the update must report ACTIVE with the new destination, \
-         got {}",
+        (Some("UPDATING"), Some(900), Some(update_operation.as_str())),
+        "a channel inside its update span must report UPDATING with the new destination under \
+         the operation rolling it out, got {}",
         reported.body
     );
     assert_operation_state(
         &emulator,
         &update_operation,
-        "UPDATE_COMPLETE",
-        "the channel update on the first read after it",
+        "UPDATE_IN_PROGRESS",
+        "the channel update inside its span",
     )
     .await;
     let reported =

@@ -4,17 +4,21 @@
 //! driven end to end over the same `MultiServiceRouter` the emulator serves from.
 //!
 //! RULE, asserted over a table of inputs rather than for one recorded request: an
-//! accepted `UpdateChannel` APPLIES the change — its output carries a
-//! `ChannelArn` and a `ClusterOperationArn` and no status at all
-//! (`smithy_query(query="operation",operation="UpdateChannel")`) and the stored
-//! destination already carries the new value — so the channel keeps the `ACTIVE`
-//! status it was accepted in, the cluster operation the call answered reports a
-//! finished operation to the FIRST read of it, and a further update of the same
-//! channel is accepted in turn, each under its own operation, with the value the
-//! last accepted call carried standing. An update is refused only for a channel
-//! that is not `ACTIVE` — HTTP 400 `BadRequestException` naming the status the
-//! channel is in — which is the status a create or a delete really does leave it
-//! in, and a refused call leaves no trace.
+//! accepted `UpdateChannel` hands back a `ClusterOperationArn` and no status at
+//! all (`smithy_query(query="operation",operation="UpdateChannel")`) and
+//! `ChannelStatus` carries `UPDATING`, so rolling the change out is work the
+//! accepting call defers: it parks the channel in `UPDATING` under the operation
+//! it answered, and the channel returns to `ACTIVE` — with the operation reporting
+//! itself finished — only when the clock owes that roll-out its end. A further
+//! update submitted while that window holds is therefore refused (HTTP 400
+//! `BadRequestException` naming the status the channel is in, so the change
+//! already rolling out is never silently overwritten), and one submitted after it
+//! has closed is accepted in turn under its own operation; either way the value
+//! every reader ends up with is the one the LAST ACCEPTED call carried — no
+//! accepted change is lost and no refused call leaves a trace.
+//!
+//! The same gate refuses an update of a channel that is not `ACTIVE` for the other
+//! two reasons it can be: still being created, or on its way out.
 //!
 //! The rows differ along what the rule generalises over: the destination kind, the
 //! value the first accepted update carries (each published bound of the documented
@@ -207,14 +211,6 @@ async fn listed_channel(emulator: &Emulator, cluster_arn: &str, channel_arn: &st
     entries[0].clone()
 }
 
-/// A read of one cluster operation, which is what a caller polls after an accepted
-/// channel lifecycle call.
-async fn describe_operation(emulator: &Emulator, operation_arn: &str) -> Reply {
-    emulator
-        .call("GET", &format!("/v1/operations/{}", pct(operation_arn)), None)
-        .await
-}
-
 /// The operation ARN an accepted `UpdateChannel` answered, which is what the caller
 /// polls.
 fn operation_of(accepted: &Reply, case: &str) -> String {
@@ -225,13 +221,13 @@ fn operation_of(accepted: &Reply, case: &str) -> String {
         .to_string()
 }
 
-/// RULE: an accepted `UpdateChannel` applies the change, so the FIRST read after it
-/// reports an `ACTIVE` channel carrying the new value and the operation it answered
-/// reports a finished operation; every call made straight behind it is accepted in
-/// turn under its own operation, and the value the last accepted call carried is
-/// the one every reader sees.
+/// RULE: an accepted `UpdateChannel` parks the channel in `UPDATING` under the
+/// operation it answered, so every call made straight behind it is refused on that
+/// status and changes nothing, the accepted value stands when the channel is back
+/// in service, and the same call is then accepted in turn under an operation of
+/// its own.
 #[tokio::test]
-async fn updates_made_back_to_back_are_each_applied_with_the_last_value_standing() {
+async fn an_update_made_behind_another_is_refused_while_the_window_holds() {
     let emulator = Emulator::new();
     let cluster = emulator.create_ok(&ClusterRequest::named("racing")).await;
 
@@ -247,41 +243,105 @@ async fn updates_made_back_to_back_are_each_applied_with_the_last_value_standing
         );
         let operation = operation_of(&accepted, row.case);
 
-        // The FIRST read after the accepting call: the value is already stored and
-        // the channel never left the status it was accepted in.
+        // The FIRST read after the accepting call: the channel is rolling the
+        // change out, under the operation that call answered, with the value it
+        // carried already in the record — which is what makes the overlapping
+        // call below a refusal rather than a lost write.
         let described = emulator.describe_channel(&cluster, &channel).await;
         assert_eq!(
             (
                 described.at("/status").as_str(),
                 described.at(row.destination.freshness_pointer()).as_i64(),
+                described.at("/clusterOperationArn").as_str(),
             ),
-            (Some("ACTIVE"), Some(i64::from(row.accepted))),
-            "case {}: expected the first read after the update to report an ACTIVE channel at \
-             the accepted value, got {}",
+            (
+                Some("UPDATING"),
+                Some(i64::from(row.accepted)),
+                Some(operation.as_str()),
+            ),
+            "case {}: expected the channel inside its update window at the accepted value under \
+             the operation rolling it out, got {}",
             row.case,
             described.body
         );
-        // And the operation that call answered has ended by the first read of it:
-        // there is no work left behind it to report as running.
-        let reported = describe_operation(&emulator, &operation).await;
+
+        // Each call made straight behind it meets a channel that is not `ACTIVE`,
+        // so each is refused on that status and leaves the record exactly as the
+        // accepted call left it: neither the value nor the in-flight operation
+        // moves, and no operation of its own is filed.
+        let mut operations = vec![operation.clone()];
+        for attempt in 1..=row.overlaps {
+            let case = format!("{} (behind {attempt})", row.case);
+            let behind =
+                update_channel(&emulator, &cluster, &channel, row.destination, row.behind).await;
+            assert_eq!(
+                (
+                    behind.status,
+                    behind.error_code(),
+                    behind.error_message()
+                ),
+                (
+                    400,
+                    "BadRequestException",
+                    not_updatable_message("UPDATING").as_str()
+                ),
+                "case {case}: expected an update inside the window to be refused on the \
+                 channel's status, got {} {}",
+                behind.status,
+                behind.body
+            );
+            let after = emulator.describe_channel(&cluster, &channel).await;
+            assert_eq!(
+                (
+                    after.at(row.destination.freshness_pointer()).as_i64(),
+                    after.at("/clusterOperationArn").as_str(),
+                ),
+                (Some(i64::from(row.accepted)), Some(operation.as_str())),
+                "case {case}: a refused update must leave the stored value and the in-flight \
+                 operation alone, got {}",
+                after.body
+            );
+        }
+
+        // The accepted value stands once the channel is back in service: every
+        // refused call behind it changed nothing.
+        let settled = poll_until_channel_active(&emulator, &cluster, &channel, row.case).await;
         assert_eq!(
-            (
-                reported.status,
-                reported
-                    .at("/clusterOperationInfo/operationState")
-                    .as_str(),
-            ),
-            (200, Some("UPDATE_COMPLETE")),
-            "case {}: expected the first read of the update's operation to report it finished, \
-             got {} {}",
+            settled.at(row.destination.freshness_pointer()).as_i64(),
+            Some(i64::from(row.accepted)),
+            "case {}: expected the accepted value to stand, got {}",
             row.case,
-            reported.status,
-            reported.body
+            settled.body
         );
 
-        // The listing agrees with the read of the one channel: the same status, and
-        // no operation in flight, which `ChannelInfo$ClusterOperationArn` is
-        // reported for exactly while the channel is not settled.
+        // And once the window has closed, the same call is accepted in turn, under
+        // an operation of its own, with the value IT carried standing: the gate is
+        // the channel's status, not a ban on updating twice.
+        let behind =
+            update_channel(&emulator, &cluster, &channel, row.destination, row.behind).await;
+        assert_eq!(
+            behind.status, 200,
+            "case {}: expected an update of a channel back in service to be accepted, got {} {}",
+            row.case, behind.status, behind.body
+        );
+        let later = operation_of(&behind, row.case);
+        assert!(
+            !operations.contains(&later),
+            "case {}: every accepted update is its own operation, got {later:?} again",
+            row.case
+        );
+        operations.push(later);
+        let settled = poll_until_channel_active(&emulator, &cluster, &channel, row.case).await;
+        assert_eq!(
+            settled.at(row.destination.freshness_pointer()).as_i64(),
+            Some(i64::from(row.behind)),
+            "case {}: expected the last accepted value to stand, got {}",
+            row.case,
+            settled.body
+        );
+        // A settled channel reports no operation in flight, which
+        // `ChannelInfo$ClusterOperationArn` is reported for exactly while the
+        // channel is not settled.
         let listed = listed_channel(&emulator, &cluster, &channel, row.case).await;
         assert_eq!(
             (
@@ -293,50 +353,17 @@ async fn updates_made_back_to_back_are_each_applied_with_the_last_value_standing
              operation, got {listed}",
             row.case
         );
-
-        // Every call made straight behind it is accepted in turn, each under an
-        // operation of its own, and each is observable on the read that follows it.
-        let mut operations = vec![operation.clone()];
-        for attempt in 1..=row.overlaps {
-            let case = format!("{} (behind {attempt})", row.case);
-            let behind =
-                update_channel(&emulator, &cluster, &channel, row.destination, row.behind).await;
-            assert_eq!(
-                behind.status, 200,
-                "case {case}: expected the update behind the first to be accepted, got {} {}",
-                behind.status, behind.body
-            );
-            let later = operation_of(&behind, &case);
-            assert!(
-                !operations.contains(&later),
-                "case {case}: every accepted update is its own operation, got {later:?} again"
-            );
-            operations.push(later);
-            let described = emulator.describe_channel(&cluster, &channel).await;
-            assert_eq!(
-                (
-                    described.at("/status").as_str(),
-                    described.at(row.destination.freshness_pointer()).as_i64(),
-                ),
-                (Some("ACTIVE"), Some(i64::from(row.behind))),
-                "case {case}: expected the read after it to report an ACTIVE channel at the \
-                 value that call carried, got {}",
-                described.body
-            );
-        }
-
-        // The value the LAST accepted call carried stands, and so does every
-        // operation's completion: nothing was lost between the calls.
-        let settled = poll_until_channel_active(&emulator, &cluster, &channel, row.case).await;
-        assert_eq!(
-            settled.at(row.destination.freshness_pointer()).as_i64(),
-            Some(i64::from(row.behind)),
-            "case {}: expected the last accepted value to stand, got {}",
-            row.case,
-            settled.body
-        );
         for operation in &operations {
-            poll_until_operation_complete(&emulator, operation, row.case).await;
+            let finished = poll_until_operation_complete(&emulator, operation, row.case).await;
+            assert!(
+                finished
+                    .at("/clusterOperationInfo/endTime")
+                    .as_str()
+                    .is_some(),
+                "case {}: a finished operation must report its end time, got {}",
+                row.case,
+                finished.body
+            );
         }
     }
 }

@@ -1940,11 +1940,11 @@ impl ComAmazonawsKafkaKafkaState {
     /// Accept a destination change on the channel `channel_arn` names under
     /// `cluster_arn`, as an endpoint for `region` sees it, handing back the
     /// record as the caller must now see it: the new `DataFreshnessInSeconds`
-    /// written onto the destination it was created with, the channel still in the
-    /// `ACTIVE` status it was accepted in, and the update's own cluster operation
-    /// filed as having ended at the instant the change was applied — the operation
-    /// and the channel are due at the same instant, so the two cannot disagree
-    /// about whether the work is done ([`Channel::begin_update`]).
+    /// written onto the destination it was created with, the channel in `UPDATING`
+    /// while the change rolls out, and the update's own cluster operation filed as
+    /// ending when that roll-out does — the operation and the channel are due at
+    /// the same instant, so the two cannot disagree about whether the work is done
+    /// ([`Channel::begin_update`]).
     ///
     /// Answers `None` when this region holds no such channel under that cluster,
     /// resolved exactly as every channel reader resolves it. The STATUS gate is
@@ -1955,8 +1955,9 @@ impl ComAmazonawsKafkaKafkaState {
     /// serializes two concurrent ones the way [`Self::start_topic_update`] does:
     /// a caller holds this registry while it resolves the channel and applies the
     /// change, so of two concurrent updates the second meets the record the first
-    /// left behind rather than the state both started from, and the value the
-    /// later accepted call carried is the one every reader then sees.
+    /// left behind — a channel in `UPDATING`, which the handler's status gate
+    /// refuses — rather than the state both started from, and no accepted change is
+    /// silently overwritten by a call that never saw it.
     pub fn begin_channel_update(
         &mut self,
         region: &str,

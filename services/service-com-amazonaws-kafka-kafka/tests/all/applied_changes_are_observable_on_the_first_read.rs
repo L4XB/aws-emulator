@@ -10,12 +10,12 @@
 //! wait for and the FIRST read after the call already reports the terminal answer:
 //!
 //! * an accepted `UpdateChannel` writes the submitted `DataFreshnessInSeconds`
-//!   onto the stored destination before it answers — its output carries a
-//!   `ChannelArn` and a `ClusterOperationArn` and no status at all — so the first
-//!   `DescribeChannel` after it reports an `ACTIVE` channel at the new value and
-//!   both readers of the `ClusterOperationArn` it answered report a finished
-//!   operation with its end time, rather than a state and a duration for work
-//!   nothing is doing;
+//!   onto the stored destination before it answers, so the first
+//!   `DescribeChannel` after it already reports the new VALUE — under the
+//!   `ClusterOperationArn` it answered, whose roll-out is the work that call did
+//!   leave behind (`ChannelStatus` carries `UPDATING` for exactly it), so the
+//!   channel is in service again, and both readers of that operation report it
+//!   finished with its end time, once the clock owes that roll-out its end;
 //! * the topics a replication flow's TARGET cluster reports are derived, as they
 //!   are read, from the source topics the flow covers — no record is written for
 //!   one and nothing runs to carry one over — so the first `ListTopics` on the
@@ -175,10 +175,9 @@ async fn update_channel(
 }
 
 /// RULE: an accepted `UpdateChannel` is applied by the call that accepted it, so
-/// the FIRST read after it reports an `ACTIVE` channel at the new value and the
-/// operation it answered reports a finished operation to both of this service's
-/// cluster-operation readers — while the channel's own CREATE, whose work the
-/// service really does leave behind, is still waited out.
+/// the FIRST read after it reports the new value — under the operation carrying the
+/// change out, which both of this service's cluster-operation readers report
+/// finished once the clock owes the channel its return to `ACTIVE`.
 #[tokio::test]
 async fn an_accepted_channel_change_is_observable_on_the_first_read_after_it() {
     let emulator = Emulator::new();
@@ -226,21 +225,30 @@ async fn an_accepted_channel_change_is_observable_on_the_first_read_after_it() {
             );
             operations.push(operation.clone());
 
-            // The FIRST read after the accepting call.
+            // The FIRST read after the accepting call: the value the call carried
+            // is already in the record, under the operation rolling it out and the
+            // non-terminal status that roll-out is the work of.
             let described = emulator.describe_channel(&cluster, &channel).await;
             assert_eq!(
                 (
-                    described.at("/status").as_str(),
                     described.at(row.destination.freshness_pointer()).as_i64(),
+                    described.at("/clusterOperationArn").as_str(),
+                    described.at("/status").as_str(),
                 ),
-                (Some("ACTIVE"), Some(i64::from(*asked))),
-                "case {case}: expected an ACTIVE channel at the accepted value on the first \
-                 read after the change, got {}",
+                (
+                    Some(i64::from(*asked)),
+                    Some(operation.as_str()),
+                    Some("UPDATING"),
+                ),
+                "case {case}: expected the accepted value under the operation carrying it, on a \
+                 channel rolling that change out, on the first read after it, got {}",
                 described.body
             );
 
-            // And the FIRST read of the operation that call answered, through both
-            // readers of one stored record.
+            // The roll-out IS work this call left behind, so it is waited out — and
+            // then both readers of the one stored operation record report it
+            // finished, with the end time that instant gave it.
+            poll_until_channel_active(&emulator, &cluster, &channel, &case).await;
             for (reader, uri) in [
                 ("DescribeClusterOperation", format!("/v1/operations/{}", pct(&operation))),
                 (
@@ -257,8 +265,8 @@ async fn an_accepted_channel_change_is_observable_on_the_first_read_after_it() {
                             .as_str(),
                     ),
                     (200, Some("UPDATE_COMPLETE")),
-                    "case {case} ({reader}): expected a finished operation on the first read of \
-                     it, got {} {}",
+                    "case {case} ({reader}): expected the operation to report itself finished \
+                     once the channel is back in service, got {} {}",
                     reported.status,
                     reported.body
                 );

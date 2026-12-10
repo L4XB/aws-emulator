@@ -773,32 +773,38 @@ pub const CHANNEL_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// before it leaves the registry.
 pub const CHANNEL_DELETION_DELAY: Duration = Duration::from_millis(500);
 
-// An accepted `UpdateChannel` has NO span of its own, which is why no constant
-// stands here beside [`CHANNEL_ACTIVATION_DELAY`] and [`CHANNEL_DELETION_DELAY`]:
-// the accepting call writes the submitted `DataFreshnessInSeconds` onto the stored
-// destination before it answers ([`Channel::begin_update`]), so there is no later
-// work for a non-terminal status to stand for, and holding the channel in
-// `UPDATING` afterwards would report work nothing is doing. A create's
-// provisioning and a delete's teardown DO leave work behind — a created channel
-// has no delivery pipeline yet and a deleted one is still readable — so those keep
-// their spans, and the status they put the channel in is what makes an update of a
-// channel that is not `ACTIVE` a refusal ([`channel_not_updatable`]).
+/// How long after an accepted `UpdateChannel` the channel it changed is `ACTIVE`
+/// again.
+///
+/// CHOSEN, not documented: `UpdateChannel` answers no status and hands back a
+/// `ClusterOperationArn` for the caller to poll, which is the model's statement
+/// that rolling a destination change out is work the answering call defers — so
+/// the channel dwells in `UPDATING` for a span, exactly as a create's
+/// provisioning and a delete's teardown dwell in theirs. [`CLOCK_OWED_SPAN`], the
+/// one span this service owes a transition whose end nothing else fixes: never
+/// zero, so a caller that updates a channel and reads it straight afterwards
+/// still observes the transition — and the overlapping update that window refuses
+/// ([`channel_not_updatable`]).
+pub const CHANNEL_UPDATE_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// The `ChannelStatus` values this emulator reports, spelled as the model's enum
 /// declares them. Named here so every channel operation reports the same
 /// spellings.
 ///
 /// The model's other values belong to surfaces this emulator does not serve, so no
-/// stored channel is ever in one of them: `FAILED`, `SUSPENDING` and `SUSPENDED` to
-/// failures and to a suspend surface, and `UPDATING` to a destination change
-/// carried out behind the call that accepted it — this service applies an accepted
-/// change before it answers ([`Channel::begin_update`]), so there is no later work
-/// for that status to stand for. The whole enum stays available to a reader through
-/// [`crate::ops::types::CHANNEL_STATUS_VALUES`], and the status GATE reports
-/// whichever status it finds ([`channel_not_updatable`]) rather than a fixed list.
+/// stored channel is ever in one of them: `FAILED`, `SUSPENDING` and `SUSPENDED`
+/// belong to failures and to a suspend surface. The whole enum stays available to
+/// a reader through [`crate::ops::types::CHANNEL_STATUS_VALUES`], and the status
+/// GATE reports whichever status it finds ([`channel_not_updatable`]) rather than
+/// a fixed list.
 pub const CHANNEL_STATUS_CREATING: &str = "CREATING";
 /// The status of a channel whose delivery pipeline is up.
 pub const CHANNEL_STATUS_ACTIVE: &str = "ACTIVE";
+/// The status of a channel a destination change the service has accepted is being
+/// rolled out to — what an accepted `UpdateChannel` leaves the channel in until
+/// the clock owes it its return to [`CHANNEL_STATUS_ACTIVE`]
+/// ([`CHANNEL_UPDATE_DELAY`], [`Channel::begin_update`]).
+pub const CHANNEL_STATUS_UPDATING: &str = "UPDATING";
 /// The status of a channel whose deletion has been accepted but not completed.
 pub const CHANNEL_STATUS_DELETING: &str = "DELETING";
 

@@ -3,16 +3,19 @@
 //! @op UpdateChannel
 //! Accepts a destination change on a channel of the cluster named in the request
 //! path: the `DataFreshnessInSeconds` the update payload carries is written onto
-//! the destination the channel was created with BY THIS CALL, and the cluster
-//! operation this call answers is filed as having ended at that same instant
-//! ([`crate::state::Channel::begin_update`]). The model's output carries a
-//! `ChannelArn` and a `ClusterOperationArn` and no status at all, and the change
-//! is already in the record the next reader resolves, so nothing is left in
-//! flight: the channel keeps the `ACTIVE` status it was accepted in and the
-//! `ClusterOperationArn` names a record
-//! `DescribeClusterOperation`/`DescribeClusterOperationV2` resolve and report
-//! complete to the first read that follows — reporting it as still running would
-//! be a state, and an end time, for work nothing is doing.
+//! the destination the channel was created with, the channel is parked in
+//! `UPDATING` under the cluster operation this call answers, and it returns to
+//! `ACTIVE` when the clock owes that operation its end
+//! ([`crate::state::Channel::begin_update`], [`crate::state::CHANNEL_UPDATE_DELAY`]).
+//! The model's output carries a `ChannelArn` and a `ClusterOperationArn` and no
+//! status at all, and `ChannelStatus` carries `UPDATING` for exactly this window,
+//! which is the model's statement that rolling the change out is ASYNCHRONOUS
+//! work this call defers: `DescribeChannel` and `ListChannels` project `UPDATING`
+//! while it holds, `DescribeClusterOperation`/`DescribeClusterOperationV2` report
+//! the operation running until that same instant, and a second `UpdateChannel`
+//! submitted inside the window is refused on the status the channel is in
+//! ([`crate::state::channel_not_updatable`]) rather than silently overwriting the
+//! change already rolling out.
 //!
 //! Nothing else about the channel moves: its name, its tags, its topic list and the
 //! rest of its destination configuration are the stored record's, byte for byte, both
@@ -35,12 +38,14 @@
 //! name the destination kind the channel actually has ("Use only when the channel was
 //! created with an Amazon S3 destination"), and only an `ACTIVE` channel is updatable
 //! ([`crate::state::channel_not_updatable`]) — which refuses an update of a channel
-//! still being created or already on its way out, the two statuses whose work this
-//! service really does leave in flight.
+//! still being created, one already on its way out, and one whose previous change is
+//! still rolling out: the three statuses whose work this service really does leave in
+//! flight.
 //!
-//! The operation is modelled `@idempotent`, so a repeat of an accepted update writes
-//! the same value again; it is nonetheless its own accepted change, so it files its
-//! own cluster operation rather than re-reporting an earlier one.
+//! The operation is modelled `@idempotent`, so a repeat of an accepted update once the
+//! channel is back in service writes the same value again; it is nonetheless its own
+//! accepted change, so it files its own cluster operation rather than re-reporting an
+//! earlier one.
 //!
 //! Authentication is NOT this handler's business: the emulator verifies every
 //! request signature centrally (see `AGENTS.md`), so the modelled
@@ -338,9 +343,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // Only a settled channel is updatable: one still being created and one on
-        // its way out are each reported with the status they are in, and the
-        // refusal names it.
+        // Only a channel in service is updatable: one still being created, one on
+        // its way out, and one whose previous change is still rolling out are each
+        // reported with the status they are in, and the refusal names it — which is
+        // what makes an overlapping update a refusal rather than a lost write.
         if status != crate::state::CHANNEL_STATUS_ACTIVE {
             return Err(UpdateChannelErrorModeled::BadRequestException(
                 crate::state::channel_not_updatable(&status),

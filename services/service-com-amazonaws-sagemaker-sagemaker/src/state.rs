@@ -1328,6 +1328,17 @@ pub use user_profile::*;
 pub mod space;
 pub use space::*;
 
+/// The STORAGE a Studio space is provisioned with — the EBS volume its own create or the
+/// defaults above it name, resolved once on the write path: see `state/space_storage.rs`.
+pub mod space_storage;
+pub use space_storage::*;
+
+/// The HOME EFS FILE SYSTEM a Studio domain is provisioned with, created in the service that
+/// owns file systems, and the POSIX identities its members hold in it: see
+/// `state/home_efs.rs`.
+pub mod home_efs;
+pub use home_efs::*;
+
 /// The Studio APP slice — the app `CreateApp` launches, `DescribeApp` replays and
 /// `DeleteApp` tears down, with its key, its statuses, the clock spans it moves on, the
 /// window a deleted app's record is retained for, its store bound and the sentences its

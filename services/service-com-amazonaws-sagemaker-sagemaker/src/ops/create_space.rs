@@ -192,6 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The space is served under its domain's Studio host, so its address is resolved
         // once here, on the write path, from the domain's own.
         let url = crate::state::studio_space_url(&domain.url, &input.space_name);
+        // The defaults "that apply to spaces created within a domain", read while the domain
+        // is resolved so the storage the space is provisioned with can be settled below.
+        let default_space_settings = domain.default_space_settings.clone();
 
         // A space is a MEMBER of the domain, and a domain admits members only once its own
         // provisioning has settled: while it is still `Pending` — or `Failed`, or on its way
@@ -213,17 +216,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the space", so a named owner has to be a profile the domain actually holds: the
         // create is refused here rather than leaving a space owned by a user profile that
         // exists nowhere, which no later call could resolve. Weighed with the same lookup
-        // and worded with the same sentence the app create uses for the owner it names.
+        // and worded with the same sentence the app create uses for the owner it names. That
+        // profile's own settings are also the NEAREST defaults the space inherits, so they
+        // are read off the resolved record here.
+        let mut owner_user_settings = None;
         if let Some(owner) = input
             .ownership_settings
             .as_ref()
             .map(|settings| settings.owner_user_profile_name.as_str())
         {
-            if !store.holds_user_profile(&input.domain_id, owner, now) {
+            let Some(owner_profile) = store.user_profile(&input.domain_id, owner, now) else {
                 return Err(CreateSpaceError::validation(
                     crate::state::user_profile_not_found(owner),
                 ));
-            }
+            };
+            owner_user_settings = owner_profile.user_settings.clone();
         }
 
         // The store is bounded, so a caller creating space after space cannot grow it
@@ -265,9 +272,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Stored as the create carried it, so a reader replays that spelling.
                 name: input.space_name,
                 display_name: input.space_display_name,
-                // Stored verbatim, so `DescribeSpace` replays the settings the create
-                // carried and nothing the request never named.
-                space_settings: input.space_settings,
+                // The settings the create carried, with the storage the space is provisioned
+                // with filled in: a space ALWAYS has an EBS volume, and its size is the one
+                // the create named or else the one the nearest defaults above the space give
+                // it (`crate::state::space_storage`). So a reader reports the storage the
+                // space CARRIES rather than the subset the request happened to mention.
+                space_settings: Some(crate::state::resolved_space_settings(
+                    input.space_settings,
+                    crate::state::default_space_ebs_volume_size_in_gb(
+                        owner_user_settings.as_ref(),
+                        default_space_settings.as_ref(),
+                    ),
+                )),
                 ownership_settings: input.ownership_settings,
                 space_sharing_settings: input.space_sharing_settings,
                 url,

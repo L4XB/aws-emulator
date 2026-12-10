@@ -282,96 +282,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
+        // "Indicates whether to create a home EFS file system for the domain. Defaults to
+        // Enabled." — so whether this domain gets a volume at all is decided here, once, and
+        // both the stored member and the provisioning below read the one answer.
+        let home_efs_file_system_creation = input
+            .home_efs_file_system_creation
+            .clone()
+            .unwrap_or_else(|| crate::state::DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION.to_string());
+
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The removals the clock already completed are materialised first, so a domain
-        // whose teardown is done is gone here too and the quota slot it held is free
-        // again. Each was due at its stored instant whether or not anybody called, so this
-        // call's observer makes no difference to the result.
-        store.release_deleted_domains(now);
-        // A domain of this account in this Region already holding the requested name is the
-        // resource this call would have to take over, so the create is refused rather than
-        // minting a second domain under one name: `ResourceInUse` is the in-use failure this
-        // operation models, and the name is free again once `DeleteDomain` has taken the
-        // domain that held it away.
-        if store.domain_name_taken(&region, &input.domain_name, now) {
-            return Err(CreateDomainErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(crate::state::domain_name_already_exists(&input.domain_name)),
-            })
-            .into());
-        }
-        // The store is bounded, so a caller creating domain after domain cannot grow it
-        // without end. `ResourceLimitExceeded` is the limit failure this operation models.
-        if !store.domains_below_quota() {
-            return Err(CreateDomainErrorModeled::ResourceLimitExceeded(
-                ResourceLimitExceeded {
-                    message: Some(format!(
-                        "The account-level service limit for domain is {}, with current \
-                         utilization of {} and a request delta of 1.",
-                        crate::state::DOMAIN_QUOTA,
-                        store.domains.len()
-                    )),
+        // The store is reached inside a BLOCK, so the guard's own scope ends with it and no
+        // lock is held across the in-process hop below.
+        {
+            let mut store = state.lock();
+            // The removals the clock already completed are materialised first, so a domain
+            // whose teardown is done is gone here too and the quota slot it held is free
+            // again. Each was due at its stored instant whether or not anybody called, so
+            // this call's observer makes no difference to the result.
+            store.release_deleted_domains(now);
+            // A domain of this account in this Region already holding the requested name is
+            // the resource this call would have to take over, so the create is refused rather
+            // than minting a second domain under one name: `ResourceInUse` is the in-use
+            // failure this operation models, and the name is free again once `DeleteDomain`
+            // has taken the domain that held it away.
+            if store.domain_name_taken(&region, &input.domain_name, now) {
+                return Err(CreateDomainErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(crate::state::domain_name_already_exists(&input.domain_name)),
+                })
+                .into());
+            }
+            // The store is bounded, so a caller creating domain after domain cannot grow it
+            // without end. `ResourceLimitExceeded` is the limit failure this operation models.
+            if !store.domains_below_quota() {
+                return Err(CreateDomainErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(format!(
+                            "The account-level service limit for domain is {}, with current \
+                             utilization of {} and a request delta of 1.",
+                            crate::state::DOMAIN_QUOTA,
+                            store.domains.len()
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            store.domains.insert(
+                domain_id.clone(),
+                crate::state::Domain {
+                    id: domain_id.clone(),
+                    arn: arn.clone(),
+                    name: input.domain_name,
+                    url: url.clone(),
+                    auth_mode: input.auth_mode,
+                    // The settings the create carried, with every member the service resolves
+                    // a value for filled in, so a reader reports the configuration the domain
+                    // CARRIES rather than the subset the request happened to mention.
+                    default_user_settings: crate::state::resolved_default_user_settings(
+                        input.default_user_settings,
+                    ),
+                    domain_settings: input.domain_settings,
+                    default_space_settings: input.default_space_settings,
+                    subnet_ids: input.subnet_ids,
+                    vpc_id: input.vpc_id,
+                    kms_key_id: input.kms_key_id,
+                    home_efs_file_system_kms_key_id: input.home_efs_file_system_kms_key_id,
+                    // "The default value is PublicInternetOnly."
+                    app_network_access_type: input.app_network_access_type.unwrap_or_else(|| {
+                        crate::state::DEFAULT_APP_NETWORK_ACCESS_TYPE.to_string()
+                    }),
+                    // The model documents no default: this member is required only for an
+                    // RStudio domain in `VpcOnly` mode, so a domain that named none reports
+                    // none rather than a value nobody asked for.
+                    app_security_group_management: input.app_security_group_management,
+                    // "Defaults to Enabled."
+                    home_efs_file_system_creation: home_efs_file_system_creation.clone(),
+                    // The volume itself is a file system of the service that owns file
+                    // systems, which cannot be asked with the store locked, so the id it
+                    // assigns is stored on this record below — before this call answers, so
+                    // the domain carries it from its first read.
+                    home_efs_file_system_id: None,
+                    // Nothing holds a home directory in a volume that was just created.
+                    home_efs_uids_allocated: 0,
+                    // "Defaults to DISABLED."
+                    tag_propagation: input
+                        .tag_propagation
+                        .unwrap_or_else(|| crate::state::DEFAULT_TAG_PROPAGATION.to_string()),
+                    // A domain is STORED `Pending` and owes the clock either `InService` or,
+                    // for a placement the account's network does not admit, `Failed` with the
+                    // reason resolved above. WHICH of the two it will be is already resolved;
+                    // WHEN it happens is the provisioning SageMaker does after this call has
+                    // answered, so the move falls due a span later
+                    // (`state::DOMAIN_IN_SERVICE_AFTER`): the requests that immediately follow
+                    // this one still read `Pending` and the member-creates they make are
+                    // refused, while a caller polling for the condition reaches `InService`
+                    // without waiting a real provisioning out.
+                    status: crate::state::DOMAIN_STATUS_PENDING.to_string(),
+                    failure_reason: None,
+                    creation_failure_reason,
+                    tags: input.tags.unwrap_or_default(),
+                    creation_time: now,
+                    last_modified_time: now,
+                    in_service_due_at: now + crate::state::DOMAIN_IN_SERVICE_AFTER,
+                    // Nothing has asked for this domain's removal, so the clock owes none.
+                    removal_due_at: None,
                 },
-            )
-            .into());
+            );
         }
 
-        store.domains.insert(
-            domain_id.clone(),
-            crate::state::Domain {
-                id: domain_id.clone(),
-                arn: arn.clone(),
-                name: input.domain_name,
-                url: url.clone(),
-                auth_mode: input.auth_mode,
-                // The settings the create carried, with every member the service resolves
-                // a value for filled in, so a reader reports the configuration the domain
-                // CARRIES rather than the subset the request happened to mention.
-                default_user_settings: crate::state::resolved_default_user_settings(
-                    input.default_user_settings,
-                ),
-                domain_settings: input.domain_settings,
-                default_space_settings: input.default_space_settings,
-                subnet_ids: input.subnet_ids,
-                vpc_id: input.vpc_id,
-                kms_key_id: input.kms_key_id,
-                home_efs_file_system_kms_key_id: input.home_efs_file_system_kms_key_id,
-                // "The default value is PublicInternetOnly."
-                app_network_access_type: input.app_network_access_type.unwrap_or_else(|| {
-                    crate::state::DEFAULT_APP_NETWORK_ACCESS_TYPE.to_string()
-                }),
-                // The model documents no default: this member is required only for an
-                // RStudio domain in `VpcOnly` mode, so a domain that named none reports
-                // none rather than a value nobody asked for.
-                app_security_group_management: input.app_security_group_management,
-                // "Defaults to Enabled."
-                home_efs_file_system_creation: input.home_efs_file_system_creation.unwrap_or_else(
-                    || crate::state::DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION.to_string(),
-                ),
-                // "Defaults to DISABLED."
-                tag_propagation: input
-                    .tag_propagation
-                    .unwrap_or_else(|| crate::state::DEFAULT_TAG_PROPAGATION.to_string()),
-                // A domain is STORED `Pending` and owes the clock either `InService` or, for
-                // a placement the account's network does not admit, `Failed` with the reason
-                // resolved above. WHICH of the two it will be is already resolved; WHEN it
-                // happens is the provisioning SageMaker does after this call has answered,
-                // so the move falls due a span later (`state::DOMAIN_IN_SERVICE_AFTER`): the
-                // requests that immediately follow this one still read `Pending` and the
-                // member-creates they make are refused, while a caller polling for the
-                // condition reaches `InService` without waiting a real provisioning out.
-                status: crate::state::DOMAIN_STATUS_PENDING.to_string(),
-                failure_reason: None,
-                creation_failure_reason,
-                tags: input.tags.unwrap_or_default(),
-                creation_time: now,
-                last_modified_time: now,
-                in_service_due_at: now + crate::state::DOMAIN_IN_SERVICE_AFTER,
-                // Nothing has asked for this domain's removal, so the clock owes none.
-                removal_due_at: None,
-            },
-        );
-        drop(store);
+        // The home EFS volume this domain's members keep their files on. It is an Amazon EFS
+        // file system, so it is created in THAT service and the id it assigned is what this
+        // domain reports (`crate::state::home_efs`) — a handle a client can resolve, put a
+        // policy on and, with the retention policy `DeleteDomain` takes, delete. Created
+        // after the create has been admitted, so a refused create provisions nothing, and
+        // with no guard held across the await.
+        if home_efs_file_system_creation == crate::state::HOME_EFS_FILE_SYSTEM_CREATION_ENABLED {
+            let provisioned =
+                crate::state::create_home_efs_file_system(ctx, &region, &domain_id).await;
+            if let Some(file_system_id) = provisioned {
+                if let Some(domain) = state.lock().domains.get_mut(&domain_id) {
+                    domain.home_efs_file_system_id = Some(file_system_id);
+                }
+            }
+        }
 
         crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(CreateDomainOutput {

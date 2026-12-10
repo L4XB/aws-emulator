@@ -214,12 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain_arn: Some(domain.arn.clone()),
             domain_id: Some(domain.id.clone()),
             domain_name: Some(domain.name.clone()),
-            // The EFS volume a real domain gets is an Amazon EFS file system, which no
-            // service of this emulator holds — so there is no file system whose id this
-            // could be, and reporting one would name a resource that resolves to nothing.
-            // What the request asked for is reported instead, by
-            // `HomeEfsFileSystemCreation` below.
-            home_efs_file_system_id: None,
+            // The id Amazon EFS assigned the volume this domain's create provisioned
+            // (`crate::state::home_efs`), which is the handle a client resolves, backs up,
+            // mounts or deletes that file system by. `None` for a domain that asked for no
+            // home file system, which is what `HomeEfsFileSystemCreation` below reports.
+            home_efs_file_system_id: domain.home_efs_file_system_id.clone(),
             // An `SSO` domain's IAM Identity Center application is created in Identity
             // Center, which this emulator does not serve, so neither the managed
             // application instance nor its ARN exists to be reported.

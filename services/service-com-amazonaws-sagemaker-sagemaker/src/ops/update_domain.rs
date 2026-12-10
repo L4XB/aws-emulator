@@ -186,121 +186,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The removals the clock already completed are materialised first, so a domain whose
-        // teardown is done is gone here too. Each was due at its stored instant whether or
-        // not anybody called, so this call's observer makes no difference to the result.
-        store.release_deleted_domains(now);
-        // Whether the domain still holds Studio apps is asked before the record is taken
-        // mutably, so the one store answers every question under one lock.
-        let holds_apps = store.domain_holds_apps(&input.domain_id);
+        // The store is reached inside a BLOCK, so the guard's own scope ends with it and no
+        // lock is held across the in-process hop below. What the block answers is what that
+        // hop and the response need: the domain's ARN, and whether it is owed a volume.
+        let (arn, provisions_home_efs) = {
+            let mut store = state.lock();
+            // The removals the clock already completed are materialised first, so a domain
+            // whose teardown is done is gone here too. Each was due at its stored instant
+            // whether or not anybody called, so this call's observer makes no difference to
+            // the result.
+            store.release_deleted_domains(now);
+            // Whether the domain still holds Studio apps is asked before the record is taken
+            // mutably, so the one store answers every question under one lock.
+            let holds_apps = store.domain_holds_apps(&input.domain_id);
 
-        // `DomainId` is the only member that addresses a domain, resolved through the crate's
-        // one domain lookup so this call and every reader agree on which ids resolve. An id
-        // this account holds no domain under — including one whose removal the clock already
-        // completed — is answered with the `ResourceNotFound` this operation models, worded
-        // the way every operation whose subject IS the domain words it.
-        let Some(domain) = store.domain_mut(&input.domain_id, now) else {
-            return Err(UpdateDomainErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::domain_not_found(&region, &input.domain_id)),
-            })
-            .into());
-        };
-        // The provisioning the clock already owed is materialised BEFORE the update is
-        // weighed, so the status this call is decided against is the one any reader would
-        // have reported at this instant.
-        domain.settle_status(now);
+            // `DomainId` is the only member that addresses a domain, resolved through the
+            // crate's one domain lookup so this call and every reader agree on which ids
+            // resolve. An id this account holds no domain under — including one whose removal
+            // the clock already completed — is answered with the `ResourceNotFound` this
+            // operation models, worded the way every operation whose subject IS the domain
+            // words it.
+            let Some(domain) = store.domain_mut(&input.domain_id, now) else {
+                return Err(UpdateDomainErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::domain_not_found(&region, &input.domain_id)),
+                })
+                .into());
+            };
+            // The provisioning the clock already owed is materialised BEFORE the update is
+            // weighed, so the status this call is decided against is the one any reader would
+            // have reported at this instant.
+            domain.settle_status(now);
 
-        // A domain the service is already tearing down has nothing left to configure: the
-        // work is in flight, which is what `ResourceInUse` reports.
-        if domain.is_deleting() {
-            let refusal = crate::state::domain_not_updatable(&domain.arn, &domain.status);
-            return Err(UpdateDomainErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(refusal),
-            })
-            .into());
-        }
+            // A domain the service is already tearing down has nothing left to configure: the
+            // work is in flight, which is what `ResourceInUse` reports.
+            if domain.is_deleting() {
+                let refusal = crate::state::domain_not_updatable(&domain.arn, &domain.status);
+                return Err(UpdateDomainErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(refusal),
+                })
+                .into());
+            }
 
-        // "You can change from Disabled to Enabled to provision EFS on demand, but you
-        // cannot change from Enabled to Disabled" (`HomeEfsFileSystemCreation`): the one
-        // direction the member does not admit is refused before anything is written, so a
-        // domain never reports a file system it still has as not created. The operation
-        // models no error for a bad request, so this is a 400 `ValidationException`.
-        let disables_efs = input
-            .home_efs_file_system_creation
-            .as_deref()
-            .is_some_and(|asked| asked != crate::state::HOME_EFS_FILE_SYSTEM_CREATION_ENABLED);
-        if disables_efs
-            && domain.home_efs_file_system_creation
+            // "You can change from Disabled to Enabled to provision EFS on demand, but you
+            // cannot change from Enabled to Disabled" (`HomeEfsFileSystemCreation`): the one
+            // direction the member does not admit is refused before anything is written, so a
+            // domain never reports a file system it still has as not created. The operation
+            // models no error for a bad request, so this is a 400 `ValidationException`.
+            let disables_efs = input
+                .home_efs_file_system_creation
+                .as_deref()
+                .is_some_and(|asked| asked != crate::state::HOME_EFS_FILE_SYSTEM_CREATION_ENABLED);
+            if disables_efs
+                && domain.home_efs_file_system_creation
+                    == crate::state::HOME_EFS_FILE_SYSTEM_CREATION_ENABLED
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::home_efs_file_system_cannot_be_disabled(),
+                ));
+            }
+
+            // `AppNetworkAccessType`'s own doc: "this configuration can only be modified if
+            // there are no apps in the InService, Pending, or Deleting state" — so a domain
+            // still holding apps keeps the access type it has, and the refusal names the apps
+            // that stand in the way. `ResourceInUse` is what this operation models for a
+            // domain whose members block a change.
+            let changes_access_type = input
+                .app_network_access_type
+                .as_deref()
+                .is_some_and(|asked| asked != domain.app_network_access_type);
+            if changes_access_type && holds_apps {
+                let refusal = crate::state::app_network_access_type_locked_by_apps(&domain.arn);
+                return Err(UpdateDomainErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(refusal),
+                })
+                .into());
+            }
+
+            // Every member the request CARRIED replaces the stored one, and every member it
+            // did not carry is left as it stands: "a collection of settings to update", so an
+            // update states what changes rather than the whole domain. The settings this
+            // operation takes in its own `…ForUpdate` shape are merged member by member
+            // below, for the same reason.
+            if let Some(default_user_settings) = input.default_user_settings {
+                // Resolved the way the create resolves them, so a domain reports the
+                // configuration it CARRIES whichever write path last set its settings
+                // (`crate::state::resolved_default_user_settings`).
+                domain.default_user_settings =
+                    crate::state::resolved_default_user_settings(default_user_settings);
+            }
+            if let Some(default_space_settings) = input.default_space_settings {
+                domain.default_space_settings = Some(default_space_settings);
+            }
+            if let Some(settings) = input.domain_settings_for_update {
+                domain.domain_settings = Some(updated_domain_settings(
+                    domain.domain_settings.take().unwrap_or_default(),
+                    settings,
+                ));
+            }
+            if let Some(subnet_ids) = input.subnet_ids {
+                domain.subnet_ids = Some(subnet_ids);
+            }
+            if let Some(vpc_id) = input.vpc_id {
+                domain.vpc_id = Some(vpc_id);
+            }
+            if let Some(app_network_access_type) = input.app_network_access_type {
+                domain.app_network_access_type = app_network_access_type;
+            }
+            if let Some(app_security_group_management) = input.app_security_group_management {
+                domain.app_security_group_management = Some(app_security_group_management);
+            }
+            if let Some(home_efs_file_system_creation) = input.home_efs_file_system_creation {
+                domain.home_efs_file_system_creation = home_efs_file_system_creation;
+            }
+            if let Some(tag_propagation) = input.tag_propagation {
+                domain.tag_propagation = tag_propagation;
+            }
+            // The change IS a change to the domain: SageMaker applies it to the domain's apps
+            // and network after answering, so the domain reports `Updating` from here and owes
+            // the clock its way back into service.
+            domain.begin_update(now);
+            // "You can change from Disabled to Enabled to PROVISION EFS ON DEMAND": a domain
+            // that now asks for a home file system and holds none is given one, created in the
+            // service that owns file systems exactly as `CreateDomain` creates it
+            // (`crate::state::home_efs`). A domain that already holds one keeps it — the volume
+            // is created once, whatever a later update says `Enabled` again.
+            let provisions_home_efs = domain.home_efs_file_system_creation
                 == crate::state::HOME_EFS_FILE_SYSTEM_CREATION_ENABLED
-        {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::home_efs_file_system_cannot_be_disabled(),
-            ));
-        }
+                && domain.home_efs_file_system_id.is_none();
+            (domain.arn.clone(), provisions_home_efs)
+        };
 
-        // `AppNetworkAccessType`'s own doc: "this configuration can only be modified if there
-        // are no apps in the InService, Pending, or Deleting state" — so a domain still
-        // holding apps keeps the access type it has, and the refusal names the apps that
-        // stand in the way. `ResourceInUse` is what this operation models for a domain whose
-        // members block a change.
-        let changes_access_type = input
-            .app_network_access_type
-            .as_deref()
-            .is_some_and(|asked| asked != domain.app_network_access_type);
-        if changes_access_type && holds_apps {
-            let refusal = crate::state::app_network_access_type_locked_by_apps(&domain.arn);
-            return Err(UpdateDomainErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(refusal),
-            })
-            .into());
+        // Asked with no guard held across the await, after the update has been admitted.
+        if provisions_home_efs {
+            let provisioned =
+                crate::state::create_home_efs_file_system(ctx, &region, &input.domain_id).await;
+            if let Some(file_system_id) = provisioned {
+                if let Some(domain) = state.lock().domains.get_mut(&input.domain_id) {
+                    domain.home_efs_file_system_id = Some(file_system_id);
+                }
+            }
         }
-
-        // Every member the request CARRIED replaces the stored one, and every member it did
-        // not carry is left as it stands: "a collection of settings to update", so an update
-        // states what changes rather than the whole domain. The settings this operation takes
-        // in its own `…ForUpdate` shape are merged member by member below, for the same
-        // reason.
-        if let Some(default_user_settings) = input.default_user_settings {
-            // Resolved the way the create resolves them, so a domain reports the
-            // configuration it CARRIES whichever write path last set its settings
-            // (`crate::state::resolved_default_user_settings`).
-            domain.default_user_settings =
-                crate::state::resolved_default_user_settings(default_user_settings);
-        }
-        if let Some(default_space_settings) = input.default_space_settings {
-            domain.default_space_settings = Some(default_space_settings);
-        }
-        if let Some(settings) = input.domain_settings_for_update {
-            domain.domain_settings = Some(updated_domain_settings(
-                domain.domain_settings.take().unwrap_or_default(),
-                settings,
-            ));
-        }
-        if let Some(subnet_ids) = input.subnet_ids {
-            domain.subnet_ids = Some(subnet_ids);
-        }
-        if let Some(vpc_id) = input.vpc_id {
-            domain.vpc_id = Some(vpc_id);
-        }
-        if let Some(app_network_access_type) = input.app_network_access_type {
-            domain.app_network_access_type = app_network_access_type;
-        }
-        if let Some(app_security_group_management) = input.app_security_group_management {
-            domain.app_security_group_management = Some(app_security_group_management);
-        }
-        if let Some(home_efs_file_system_creation) = input.home_efs_file_system_creation {
-            domain.home_efs_file_system_creation = home_efs_file_system_creation;
-        }
-        if let Some(tag_propagation) = input.tag_propagation {
-            domain.tag_propagation = tag_propagation;
-        }
-        // The change IS a change to the domain: SageMaker applies it to the domain's apps and
-        // network after answering, so the domain reports `Updating` from here and owes the
-        // clock its way back into service.
-        domain.begin_update(now);
-        let arn = domain.arn.clone();
-        drop(store);
 
         crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(UpdateDomainOutput {

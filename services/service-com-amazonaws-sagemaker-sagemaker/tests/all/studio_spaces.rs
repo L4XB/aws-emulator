@@ -262,8 +262,9 @@ async fn create_space_round_trips_through_describe_space() {
             "case {case}: the reader reports the space's address under its domain, got \
              {described}"
         );
-        // Nothing created an EFS volume for the domain and nothing failed the space's
-        // provisioning, so neither member is reported.
+        // This harness mounts no Amazon EFS beside SageMaker, so the domain holds no home
+        // volume; no identity is allocated for a space in any case, and nothing failed this
+        // space's provisioning, so neither member is reported.
         for member in ["HomeEfsFileSystemUid", "FailureReason"] {
             assert!(
                 described.get(member).is_none(),
@@ -295,16 +296,41 @@ async fn create_space_round_trips_through_describe_space() {
                 );
                 continue;
             }
+            if member == "SpaceSettings" {
+                // The settings are reported as RESOLVED: every value the create carried,
+                // beside the storage the space is provisioned with
+                // (`state::resolved_space_settings`), which the suite that drives that
+                // resolution pins (`tests/all/studio_space_storage_settings`).
+                let reported = described.get(member);
+                for (setting, carried) in value.as_object().expect("the settings are an object")
+                {
+                    assert_eq!(
+                        reported.and_then(|settings| settings.get(setting)),
+                        Some(carried),
+                        "case {case}: SpaceSettings.{setting} must be replayed as stored, got \
+                         {described}"
+                    );
+                }
+                continue;
+            }
             assert_eq!(
                 described.get(member),
                 Some(value),
                 "case {case}: {member} must be replayed as stored, got {described}"
             );
         }
+        // A space ALWAYS carries the storage it was provisioned with, whether or not its
+        // create named any settings at all.
+        assert!(
+            described
+                .get("SpaceSettings")
+                .and_then(|settings| settings.get("SpaceStorageSettings"))
+                .is_some(),
+            "case {case}: the reader must report the space's storage settings, got {described}"
+        );
         // A member the create never named is reported by nobody.
         for member in [
             "SpaceDisplayName",
-            "SpaceSettings",
             "SpaceSharingSettings",
             "OwnershipSettings",
         ] {

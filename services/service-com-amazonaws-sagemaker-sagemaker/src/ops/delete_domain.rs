@@ -158,87 +158,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
-        let mut store = state.lock();
-        // The removals the clock already completed are materialised first, so a domain
-        // whose teardown is done is gone here too and the quota slot it held is free
-        // again. Each was due at its stored instant whether or not anybody called, so
-        // this call's observer makes no difference to the result.
-        store.release_deleted_domains(now);
-        store.release_deleted_user_profiles(now);
+        // The store is reached inside a BLOCK, so the guard's own scope ends with it and no
+        // lock is held across the in-process hop below. What the block answers is what that
+        // hop and the record need: the domain's ARN, and the file system the retention policy
+        // asked to be deleted.
+        let (arn, home_efs_file_system_id) = {
+            let mut store = state.lock();
+            // The removals the clock already completed are materialised first, so a domain
+            // whose teardown is done is gone here too and the quota slot it held is free
+            // again. Each was due at its stored instant whether or not anybody called, so
+            // this call's observer makes no difference to the result.
+            store.release_deleted_domains(now);
+            store.release_deleted_user_profiles(now);
 
-        // Whether the domain still holds Studio apps or user profiles is asked before the
-        // record is taken mutably, so the one store answers every question under one lock.
-        let holds_apps = store.domain_holds_apps(&input.domain_id);
-        let holds_user_profiles = store.domain_holds_user_profiles(&input.domain_id);
+            // Whether the domain still holds Studio apps or user profiles is asked before the
+            // record is taken mutably, so the one store answers every question under one lock.
+            let holds_apps = store.domain_holds_apps(&input.domain_id);
+            let holds_user_profiles = store.domain_holds_user_profiles(&input.domain_id);
 
-        // `DomainId` is the only member that addresses a domain, resolved through the
-        // crate's one domain lookup so this call and every reader agree on which ids
-        // resolve. `ResourceNotFound` is what an id this account holds no domain under is
-        // answered with — never a 200, which a caller could not tell from a teardown that
-        // happened.
-        let Some(domain) = store.domain_mut(&input.domain_id, now) else {
-            return Err(DeleteDomainErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::domain_not_found(&region, &input.domain_id)),
-            })
-            .into());
+            // `DomainId` is the only member that addresses a domain, resolved through the
+            // crate's one domain lookup so this call and every reader agree on which ids
+            // resolve. `ResourceNotFound` is what an id this account holds no domain under is
+            // answered with — never a 200, which a caller could not tell from a teardown that
+            // happened.
+            let Some(domain) = store.domain_mut(&input.domain_id, now) else {
+                return Err(DeleteDomainErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::domain_not_found(&region, &input.domain_id)),
+                })
+                .into());
+            };
+
+            // The provisioning the clock already owed is materialised BEFORE the deletion is
+            // weighed, so a domain whose `InService` had fallen due is torn down from the
+            // status it had already reached rather than from the `Pending` it had left.
+            domain.settle_status(now);
+
+            // A domain the service is already tearing down cannot take a second deletion: the
+            // work is in flight, which is what `ResourceInUse` reports. A repeat of this call
+            // lands here, because the first one left the domain `Deleting`.
+            if domain.is_deleting() {
+                let refusal = crate::state::domain_not_deletable(&domain.arn, &domain.status);
+                return Err(DeleteDomainErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(refusal),
+                })
+                .into());
+            }
+
+            // A domain whose apps are still there is in use: the teardown takes the domain's
+            // own resources with it ("All of the members of the domain will lose access to
+            // their EFS volume"), so the apps running in it have to be deleted first
+            // (`DeleteApp`). Refusing here is also what keeps the store consistent: releasing
+            // the domain while its apps stayed behind would leave records addressing a domain
+            // no reader resolves.
+            if holds_apps {
+                let refusal = crate::state::domain_holds_apps_refusal(&domain.arn);
+                return Err(DeleteDomainErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(refusal),
+                })
+                .into());
+            }
+
+            // The same rule for the domain's other members: "All of the members of the domain
+            // must be deleted first", so a domain that still holds a user profile no
+            // `DeleteUserProfile` has released is in use and nothing is torn down — the domain
+            // and the profile are both left exactly as they were. `ResourceInUse` is what this
+            // operation models for a domain whose members stand in the way.
+            if holds_user_profiles {
+                let refusal = crate::state::domain_holds_user_profiles_refusal(&domain.arn);
+                return Err(DeleteDomainErrorModeled::ResourceInUse(ResourceInUse {
+                    message: Some(refusal),
+                })
+                .into());
+            }
+
+            // `RetentionPolicy$HomeEfsFileSystem` states what happens to the data on the
+            // domain's Amazon EFS volume: "the default is Retain, which specifies to keep the
+            // data stored on the Amazon EFS volume" and "specify Delete to delete the data
+            // stored on the Amazon EFS volume". The volume is a file system of the service
+            // that owns file systems (`crate::state::home_efs`), so a request that asked for
+            // its data to go has the file system deleted THERE, below, once the teardown is
+            // admitted — and one that did not leaves it standing, still resolvable under the
+            // id this domain reported.
+            let deletes_home_efs = input
+                .retention_policy
+                .as_ref()
+                .and_then(|policy| policy.home_efs_file_system.as_deref())
+                .is_some_and(|retention| retention == crate::state::HOME_EFS_RETENTION_DELETE);
+            let home_efs_file_system_id = deletes_home_efs
+                .then(|| domain.home_efs_file_system_id.clone())
+                .flatten();
+
+            // The record is kept until the clock completes the teardown, so the `Deleting`
+            // status a caller reads straight after this call is observable; past that instant
+            // every lookup answers as if the domain were gone.
+            domain.begin_deletion(now);
+            (domain.arn.clone(), home_efs_file_system_id)
         };
 
-        // The provisioning the clock already owed is materialised BEFORE the deletion is
-        // weighed, so a domain whose `InService` had fallen due is torn down from the
-        // status it had already reached rather than from the `Pending` it had left.
-        domain.settle_status(now);
-
-        // A domain the service is already tearing down cannot take a second deletion: the
-        // work is in flight, which is what `ResourceInUse` reports. A repeat of this call
-        // lands here, because the first one left the domain `Deleting`.
-        if domain.is_deleting() {
-            let refusal = crate::state::domain_not_deletable(&domain.arn, &domain.status);
-            return Err(DeleteDomainErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(refusal),
-            })
-            .into());
+        // With no guard held across the await, after the teardown has been admitted.
+        if let Some(file_system_id) = home_efs_file_system_id {
+            crate::state::delete_home_efs_file_system(ctx, &region, &file_system_id).await;
         }
-
-        // A domain whose apps are still there is in use: the teardown takes the domain's
-        // own resources with it ("All of the members of the domain will lose access to
-        // their EFS volume"), so the apps running in it have to be deleted first
-        // (`DeleteApp`). Refusing here is also what keeps the store consistent: releasing
-        // the domain while its apps stayed behind would leave records addressing a domain
-        // no reader resolves.
-        if holds_apps {
-            let refusal = crate::state::domain_holds_apps_refusal(&domain.arn);
-            return Err(DeleteDomainErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(refusal),
-            })
-            .into());
-        }
-
-        // The same rule for the domain's other members: "All of the members of the domain
-        // must be deleted first", so a domain that still holds a user profile no
-        // `DeleteUserProfile` has released is in use and nothing is torn down — the domain
-        // and the profile are both left exactly as they were. `ResourceInUse` is what this
-        // operation models for a domain whose members stand in the way.
-        if holds_user_profiles {
-            let refusal = crate::state::domain_holds_user_profiles_refusal(&domain.arn);
-            return Err(DeleteDomainErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(refusal),
-            })
-            .into());
-        }
-
-        // `RetentionPolicy` states whether the domain's EFS volume is retained, and that
-        // volume is an Amazon EFS file system no service of this emulator holds (which is
-        // why `DescribeDomain` reports no `HomeEfsFileSystemId`): there is no file system
-        // for either choice to keep or to remove, so the policy decides nothing here
-        // rather than being reported as if a volume had been retained.
-        let _ = &input.retention_policy;
-
-        // The record is kept until the clock completes the teardown, so the `Deleting`
-        // status a caller reads straight after this call is observable; past that instant
-        // every lookup answers as if the domain were gone.
-        domain.begin_deletion(now);
-        let arn = domain.arn.clone();
-        drop(store);
 
         crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(DeleteDomainOutput)

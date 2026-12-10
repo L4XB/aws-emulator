@@ -197,11 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             single_sign_on_user_identifier: profile.single_sign_on_user_identifier.clone(),
             single_sign_on_user_value: profile.single_sign_on_user_value.clone(),
             user_settings: profile.user_settings.clone(),
-            // The user's directory in the domain's home EFS volume, which is an Amazon EFS
-            // file system no service of this emulator holds — the same reason
-            // `DescribeDomain` reports no `HomeEfsFileSystemId` — so there is no uid to
-            // report rather than one nothing created.
-            home_efs_file_system_uid: None,
+            // The user's own POSIX identity in the domain's home EFS volume, allocated by the
+            // create out of that volume (`crate::state::home_efs`) — the uid that owns this
+            // user's files, which is what ownership, quota and audit tooling addresses them
+            // by. `None` for a profile of a domain that has no volume.
+            home_efs_file_system_uid: profile.home_efs_file_system_uid.clone(),
             // Only a profile in a failure status has a reason to report, and nothing fails
             // a profile's provisioning here.
             failure_reason: None,

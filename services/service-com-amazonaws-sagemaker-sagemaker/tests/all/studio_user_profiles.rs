@@ -126,6 +126,10 @@ pub(crate) fn seed_studio_domain(emulator: &Emulator, region: &str, domain_id: &
             app_security_group_management: None,
             home_efs_file_system_creation: state::DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION
                 .to_string(),
+            // Seeded with no home volume: a suite that needs one creates the domain through
+            // `CreateDomain`, which is where the volume is provisioned.
+            home_efs_file_system_id: None,
+            home_efs_uids_allocated: 0,
             tag_propagation: state::DEFAULT_TAG_PROPAGATION.to_string(),
             // Seeded already `InService`, so the clock owes this domain no transition.
             status: DOMAIN_STATUS_IN_SERVICE.to_string(),
@@ -168,6 +172,9 @@ pub(crate) fn seed_studio_owner(
             single_sign_on_user_identifier: None,
             single_sign_on_user_value: None,
             user_settings: None,
+            // Seeded in a domain with no home volume, so this profile holds no identity in
+            // one either.
+            home_efs_file_system_uid: None,
             tags: Vec::new(),
             // Nothing has signed in as this seeded profile, so it holds no presigned-URL
             // grant.
@@ -390,8 +397,10 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 "case {case}: {member} must be a stored timestamp, got {described}"
             );
         }
-        // Nothing created an EFS volume for the domain and nothing failed the profile's
-        // provisioning, so neither member is reported.
+        // This harness mounts no Amazon EFS beside SageMaker, so the domain holds no home
+        // volume and the profile holds no identity in one (`tests/all/studio_home_efs_volume`
+        // is where a mounted volume is driven); nothing failed the profile's provisioning
+        // either, so neither member is reported.
         for member in ["HomeEfsFileSystemUid", "FailureReason"] {
             assert!(
                 described.get(member).is_none(),
@@ -411,17 +420,30 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 // part of its answer.
                 continue;
             }
+            if member == "UserSettings" {
+                // The settings are reported as RESOLVED: every value the create carried,
+                // beside the members the service resolves for a profile that named none of
+                // them (`state::resolved_user_profile_settings`), which the suite that drives
+                // that resolution pins.
+                let reported = described.get(member);
+                for (setting, carried) in value.as_object().expect("the settings are an object")
+                {
+                    assert_eq!(
+                        reported.and_then(|settings| settings.get(setting)),
+                        Some(carried),
+                        "case {case}: UserSettings.{setting} must be replayed as stored, got \
+                         {described}"
+                    );
+                }
+                continue;
+            }
             assert_eq!(
                 described.get(member),
                 Some(value),
                 "case {case}: {member} must be replayed as stored, got {described}"
             );
         }
-        for member in [
-            "SingleSignOnUserIdentifier",
-            "SingleSignOnUserValue",
-            "UserSettings",
-        ] {
+        for member in ["SingleSignOnUserIdentifier", "SingleSignOnUserValue"] {
             if row.extra.get(member).is_none() {
                 assert!(
                     described.get(member).is_none(),

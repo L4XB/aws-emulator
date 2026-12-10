@@ -426,8 +426,29 @@ async fn a_listed_space_summarises_the_settings_its_create_stored() {
     );
 
     let unsummarised = entry("unsummarised");
+    // The storage the space was provisioned with is summarised whether or not its create
+    // named any settings — a space ALWAYS has a volume (`state::resolved_space_settings`,
+    // pinned by `tests/all/studio_space_storage_settings`) — so what a create that carried
+    // no settings leaves unsummarised is every OTHER member of the summary.
+    assert!(
+        unsummarised
+            .get("SpaceSettingsSummary")
+            .and_then(|summary| summary.get("SpaceStorageSettings"))
+            .is_some(),
+        "case \"unsummarised\": expected the storage summary every space carries, got \
+         {unsummarised}"
+    );
+    for absent in ["AppType", "RemoteAccess"] {
+        assert_eq!(
+            unsummarised
+                .get("SpaceSettingsSummary")
+                .and_then(|summary| summary.get(absent)),
+            None,
+            "case \"unsummarised\": expected no {absent} for a create that carried none, got \
+             {unsummarised}"
+        );
+    }
     for absent in [
-        "SpaceSettingsSummary",
         "SpaceSharingSettingsSummary",
         "OwnershipSettingsSummary",
         "SpaceDisplayName",

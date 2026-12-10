@@ -201,10 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ownership_settings: space.ownership_settings.clone(),
             space_sharing_settings: space.space_sharing_settings.clone(),
             url: Some(space.url.clone()),
-            // The space's directory in the domain's home EFS volume, which is an Amazon EFS
-            // file system no service of this emulator holds — the same reason
-            // `DescribeUserProfile` reports no `HomeEfsFileSystemUid` — so there is no uid
-            // to report rather than one nothing created.
+            // SageMaker allocates a POSIX identity per USER PROFILE in the domain's home EFS
+            // volume (`crate::state::home_efs`), which is the home directory a space's apps
+            // mount; a space is not given an identity of its own here, so there is none to
+            // report rather than one nothing allocated.
             home_efs_file_system_uid: None,
             // Only a space in a failure status has a reason to report, and nothing fails a
             // space's provisioning here.

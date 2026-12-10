@@ -195,6 +195,35 @@ pub fn single_sign_on_members_not_allowed(members: &[&str]) -> String {
     )
 }
 
+/// `AutoMountHomeEFS`'s resolved value for a user PROFILE whose create named none:
+/// `DefaultAsDomain`, the value whose own doc makes it the one "only supported for user
+/// profiles" — the profile auto-mounts the home volume exactly as its domain does, which is
+/// what a profile that was given no setting of its own follows.
+///
+/// A DOMAIN resolves the same member to [`DEFAULT_AUTO_MOUNT_HOME_EFS`] instead, because
+/// that same doc says not to use `DefaultAsDomain` "when setting this parameter for a
+/// domain": there is nothing above a domain for it to defer to.
+pub const DEFAULT_PROFILE_AUTO_MOUNT_HOME_EFS: &str = "DefaultAsDomain";
+
+/// A user profile's `UserSettings` as the service RESOLVES them, i.e. what every reader of
+/// the profile reports: the settings the create carried, with each member the service
+/// resolves a value for filled in.
+///
+/// The same rule the domain's own settings are resolved under
+/// ([`resolved_default_user_settings`]) and for the same reason: a reader reports the
+/// configuration the profile CARRIES, not the subset the request happened to mention. A
+/// profile always has auto-mount behaviour — the volume is either mounted for it or not — so
+/// the member always has a value, including for a create that named no settings at all.
+/// Every value the request DID carry is kept exactly as it was sent: this fills gaps and
+/// overrides nothing.
+pub fn resolved_user_profile_settings(settings: Option<UserSettings>) -> UserSettings {
+    let mut settings = settings.unwrap_or_default();
+    settings
+        .auto_mount_home_efs
+        .get_or_insert_with(|| DEFAULT_PROFILE_AUTO_MOUNT_HOME_EFS.to_string());
+    settings
+}
+
 /// A Studio user profile created by `CreateUserProfile`, as `DescribeUserProfile` replays
 /// it.
 ///
@@ -229,6 +258,12 @@ pub struct UserProfile {
     pub single_sign_on_user_identifier: Option<String>,
     pub single_sign_on_user_value: Option<String>,
     pub user_settings: Option<UserSettings>,
+    /// The POSIX identity this profile's home directory in the domain's home EFS volume is
+    /// owned by, i.e. the `HomeEfsFileSystemUid` a reader reports. Allocated once by the
+    /// create out of the domain's own volume ([`Domain::allocate_home_efs_uid`]) and never
+    /// changed, so the value is stable for the profile's whole life; `None` for a profile of
+    /// a domain that has no volume, where there is no home directory for a uid to own.
+    pub home_efs_file_system_uid: Option<String>,
     pub tags: Vec<Tag>,
     /// The presigned-URL grants `CreatePresignedDomainUrl` recorded for this profile, i.e.
     /// the tokens that sign their holder in to the domain AS this profile, newest last.

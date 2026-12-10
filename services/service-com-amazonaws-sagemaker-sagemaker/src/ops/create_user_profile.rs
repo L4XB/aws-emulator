@@ -280,6 +280,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every refusal is behind us, so the profile is being written: it gets its POSIX
+        // identity in the domain's home EFS volume now, which is what
+        // `HomeEfsFileSystemUid` reports — "the ID of the user's profile in the Amazon
+        // Elastic File System volume". Allocated out of the domain's own volume
+        // ([`crate::state::Domain::allocate_home_efs_uid`]), so two profiles never share one
+        // identity, and `None` for a domain that has no volume at all — where the profile has
+        // no home directory for a uid to own. Taken only here, past the refusals, so a create
+        // that is turned away consumes no identity.
+        let home_efs_file_system_uid = store
+            .domain_mut(&input.domain_id, now)
+            .and_then(crate::state::Domain::allocate_home_efs_uid);
+
         store.user_profiles.insert(
             key,
             crate::state::UserProfile {
@@ -289,9 +301,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.user_profile_name,
                 single_sign_on_user_identifier: input.single_sign_on_user_identifier,
                 single_sign_on_user_value: input.single_sign_on_user_value,
-                // Stored verbatim, so `DescribeUserProfile` replays the settings the create
-                // carried and nothing the request never named.
-                user_settings: input.user_settings,
+                // The settings the create carried, with every member the service resolves a
+                // value for filled in, so a reader reports the configuration the profile
+                // CARRIES rather than the subset the request happened to mention
+                // (`crate::state::resolved_user_profile_settings`).
+                user_settings: Some(crate::state::resolved_user_profile_settings(
+                    input.user_settings,
+                )),
+                home_efs_file_system_uid,
                 tags: input.tags.unwrap_or_default(),
                 // Nothing has signed in as this profile yet, so it holds no presigned-URL
                 // grant; `CreatePresignedDomainUrl` is what records one.

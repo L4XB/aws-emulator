@@ -292,10 +292,12 @@ async fn create_domain_round_trips_through_describe_domain() {
                 "case {case}: {member}, got {described}"
             );
         }
-        // Nothing the emulator does not hold is reported as held: no Amazon EFS file
-        // system, no IAM Identity Center application and no VPC security group is created
-        // by any service here, so those members are absent rather than naming a resource
-        // that resolves to nothing.
+        // Nothing the emulator does not hold is reported as held: this harness mounts no
+        // Amazon EFS beside SageMaker, so no home file system is created for the domain to
+        // report (`tests/all/studio_home_efs_volume` is where a mounted one is driven), and
+        // no IAM Identity Center application and no VPC security group is created by any
+        // service here, so those members are absent rather than naming a resource that
+        // resolves to nothing.
         for absent in [
             "HomeEfsFileSystemId",
             "SingleSignOnManagedApplicationInstanceId",

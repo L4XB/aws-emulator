@@ -488,6 +488,16 @@ pub struct Domain {
     pub app_network_access_type: String,
     pub app_security_group_management: Option<String>,
     pub home_efs_file_system_creation: String,
+    /// The id Amazon EFS assigned the home EFS file system of this domain, i.e. the handle
+    /// `HomeEfsFileSystemId` reports. `None` for a domain whose create asked for no home file
+    /// system, and for one whose volume this emulator could not create — see
+    /// [`crate::state::home_efs`], which is also where it is created and deleted.
+    pub home_efs_file_system_id: Option<String>,
+    /// How many POSIX identities this domain's home EFS volume has handed out, i.e. what
+    /// decides the next one ([`Domain::allocate_home_efs_uid`]). A counter rather than a
+    /// derived count, so a uid is never handed to a second member even after the first one is
+    /// deleted.
+    pub home_efs_uids_allocated: u32,
     pub tag_propagation: String,
     pub status: String,
     /// Why this domain is in a failure status, i.e. the `FailureReason` a reader reports

@@ -42,8 +42,8 @@ const OPENSEARCH_RELEASE: &str = "OpenSearch_2.19";
 const DATA_NODE_QUOTA: i64 = 80;
 
 /// The same quota for the BURSTABLE class, which the published quota caps separately: a
-/// burstable domain runs up to twenty data nodes.
-const BURSTABLE_DATA_NODE_QUOTA: i64 = 20;
+/// burstable domain runs up to ten data nodes.
+const BURSTABLE_DATA_NODE_QUOTA: i64 = 10;
 
 /// The fewest data nodes a domain runs: one node is a whole domain.
 const DATA_NODE_FLOOR: i64 = 1;

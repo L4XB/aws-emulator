@@ -1334,13 +1334,13 @@ pub const MAXIMUM_DATA_NODE_COUNT: i32 = 80;
 
 /// The same ceiling on a BURSTABLE instance type ([`BURSTABLE_FAMILIES`]), which the quota
 /// caps far lower: a burstable node bursts from a credit balance rather than holding a
-/// steady share of a host, and the documented quota states twenty data nodes for that class
+/// steady share of a host, and the documented quota states ten data nodes for that class
 /// where it states eighty for every other.
 ///
 /// The ceiling is the CLASS's, not one size's and not one release's: every size a burstable
 /// family is offered in publishes this same figure, on every release that offers it, because
 /// what the quota caps is the class of hardware and not the release asking about it.
-pub const MAXIMUM_BURSTABLE_DATA_NODE_COUNT: i32 = 20;
+pub const MAXIMUM_BURSTABLE_DATA_NODE_COUNT: i32 = 10;
 
 /// The most data nodes `instance_type` publishes for its data role: the burstable class's
 /// own ceiling for a burstable type and the per-domain quota for every other.

@@ -38,14 +38,18 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::harness::{call_in, router, Answer};
 
 /// The Region every call is signed for.
-const REGION: &str = "us-west-2";
+///
+/// `pub(crate)` with the role keys and the limits read below because
+/// [`super::burstable_data_node_ceiling`] drives the same read for the published data-node
+/// quota, so there is one copy of them rather than two.
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The role an instance that holds the domain's data takes, as `LimitsByRole`'s own
 /// documentation keys the map ("data: If the given InstanceType is used as data node").
-const ROLE_DATA: &str = "data";
+pub(crate) const ROLE_DATA: &str = "data";
 
 /// The role of the cluster's dedicated master, from the same documentation.
-const ROLE_MASTER: &str = "master";
+pub(crate) const ROLE_MASTER: &str = "master";
 
 /// The role an instance of the warm tier takes, from the same documentation ("ultra_warm: If
 /// the given InstanceType is used as warm node").
@@ -73,7 +77,7 @@ const STORAGE_TYPE_EBS: &str = "ebs";
 const STORAGE_TYPE_INSTANCE: &str = "instance";
 
 /// The limits read for one pairing, optionally narrowed to a domain.
-async fn limits(
+pub(crate) async fn limits(
     router: &MultiServiceRouter,
     version: &str,
     instance_type: &str,
@@ -535,7 +539,7 @@ async fn the_domain_the_read_narrows_to_has_to_exist() {
 }
 
 /// RULE: the ceiling the data role publishes is the service's documented per-domain
-/// data-node quota — eighty data nodes, and twenty on a burstable instance type, which the
+/// data-node quota — eighty data nodes, and ten on a burstable instance type, which the
 /// quota caps separately — and the master and warm roles publish their own ranges.
 #[tokio::test]
 async fn each_role_publishes_its_documented_node_range() {
@@ -549,19 +553,19 @@ async fn each_role_publishes_its_documented_node_range() {
             "the burstable class's data ceiling",
             "t3.small.elasticsearch",
             ROLE_DATA,
-            (1, 20),
+            (1, 10),
         ),
         (
             "another burstable family's data ceiling",
             "t4g.small.elasticsearch",
             ROLE_DATA,
-            (1, 20),
+            (1, 10),
         ),
         (
             "the previous burstable generation's data ceiling",
             "t2.small.elasticsearch",
             ROLE_DATA,
-            (1, 20),
+            (1, 10),
         ),
         (
             "a general-purpose type's data ceiling",

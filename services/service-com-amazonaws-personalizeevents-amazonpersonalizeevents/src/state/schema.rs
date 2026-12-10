@@ -23,16 +23,22 @@
 //! * a value a record does carry must be of a JSON type the column's declared Avro type
 //!   holds.
 //!
-//! ONE kind of column is exempt from the first rule, because no `properties` map carries
-//! it: the identifier a metadata record is addressed by ([`RECORD_ID_MEMBERS`]), which
-//! Amazon Personalize fills from the record's own id member rather than from its
-//! properties, so leaving it out of a properties map is not leaving it unset. Nothing
-//! else is exempt: a metadata record carries no member but its id and its `properties`,
-//! so every other column of the dataset — whatever it is NAMED, the keywords an event's
-//! properties map reserves included ([`super::RESERVED_PROPERTY_KEYS`], documented on
-//! `Event$properties` / `ActionInteraction$properties` because an EVENT carries those
-//! fields as its own members) — can only be filled from the properties map, and is read
-//! off the schema by both rules like any other.
+//! ONE column is exempt from the first rule, because no `properties` map carries it: the
+//! column named by the one member the record being put carries its identifier in
+//! ([`super::MetadataKind::record_id_member`] — `itemId` for an item, `userId` for a user,
+//! `actionId` for an action), which Amazon Personalize fills from that member rather than
+//! from the properties, so leaving it out of a properties map is not leaving it unset.
+//! Nothing else is exempt: a metadata record carries no member but its own id and its
+//! `properties`, so every other column of the dataset — whatever it is NAMED, a column
+//! named after ANOTHER kind's identifier and the keywords an event's properties map
+//! reserves included ([`super::RESERVED_PROPERTY_KEYS`], documented on `Event$properties` /
+//! `ActionInteraction$properties` because an EVENT carries those fields as its own
+//! members) — can only be filled from the properties map, and is read off the schema by
+//! both rules like any other.
+//!
+//! The exemption is from the FIRST rule only. A record that does write a key naming its
+//! own identifier column states a value OF that column, and the second rule is asked of
+//! every value a record carries, so that value is type-checked like any other.
 //!
 //! Both rules are asked of the COLUMN, so they are asked about every key of the map that
 //! names it: a key and the schema field it names are two spellings of one name
@@ -50,16 +56,6 @@
 use serde_json::Value;
 
 use super::{field_characters, names_same_field};
-
-/// The member each metadata record carries its own identifier in — `Item$itemId`,
-/// `User$userId` and `Action$actionId` — in the camel case a `properties` key would spell
-/// the matching schema field with.
-///
-/// Amazon Personalize fills the matching column from that member rather than from the
-/// record's `properties`, so a schema declaring one of these columns does not make it a
-/// property every record must send. All three are listed whatever kind of record is being
-/// put: the names are the ones the service fills, not a per-operation set.
-pub const RECORD_ID_MEMBERS: [&str; 3] = ["itemId", "userId", "actionId"];
 
 /// How Amazon Personalize opens the sentence it refuses a record that does not fit its
 /// dataset's schema with. The whole class reads
@@ -236,6 +232,13 @@ fn declared_types(declared: Option<&Value>) -> Vec<DeclaredType> {
 /// declared type this module cannot read ([`DeclaredType::Unreadable`]): both of its rules
 /// are read off the declared type, so a column that declares none states neither.
 ///
+/// `record_id_member` is the ONE member the record being put carries its identifier in
+/// ([`super::MetadataKind::record_id_member`]): the column that member names is the only
+/// one the required-value rule does not ask of the properties map, because the service
+/// fills it from the member instead. Every other column — a column named after another
+/// kind's identifier included, since this record carries no such member — is asked for,
+/// and even that one column is type-checked against a value the record does write for it.
+///
 /// The columns are walked in the order the document declared them, so a record breaking
 /// two rules is always reported for the same one: the first column of the dataset it does
 /// not fit.
@@ -250,17 +253,20 @@ fn declared_types(declared: Option<&Value>) -> Vec<DeclaredType> {
 /// name, and which one got judged would be decided by the order the map holds its keys in.
 pub fn validate_properties(
     columns: &[SchemaColumn],
+    record_id_member: &str,
     properties: Option<&Value>,
 ) -> Result<(), String> {
     for column in columns {
-        if filled_from_the_records_own_member(&column.name) {
-            continue;
-        }
+        // The required-value rule, asked of this column: a column whose declared type
+        // admits no null needs a value, unless it is the one column the record states
+        // outside its properties.
+        let requires_a_value = !column.admits_null()
+            && !filled_from_the_records_own_member(record_id_member, &column.name);
         let values = property_values(properties, &column.name);
         if values.is_empty() {
             // The record carries no key naming the column: having no value at all is a
             // value the column has to admit.
-            if !column.admits_null() {
+            if requires_a_value {
                 return Err(missing_required_attribute_message(&column.name));
             }
             continue;
@@ -269,7 +275,7 @@ pub fn validate_properties(
             match value {
                 // The explicit JSON `null` says the same as an absent key.
                 Value::Null => {
-                    if !column.admits_null() {
+                    if requires_a_value {
                         return Err(missing_required_attribute_message(&column.name));
                     }
                 }
@@ -303,15 +309,14 @@ fn property_values<'a>(properties: Option<&'a Value>, column: &str) -> Vec<&'a V
         .unwrap_or_default()
 }
 
-/// Whether the column `name` is one Amazon Personalize fills from a metadata record's OWN
-/// member rather than from its `properties`: the record identifiers, and only those
-/// ([`RECORD_ID_MEMBERS`]) — the sole member such a record carries beside its properties.
+/// Whether the column `name` is the one Amazon Personalize fills from the record's OWN
+/// member rather than from its `properties`: the column named by `record_id_member`, the
+/// sole member the record being put carries beside its properties.
 ///
-/// Such a column is never required OF a properties map, because the record states it
-/// elsewhere. A column named anything else has no member to be filled from, so it is
-/// judged against the properties map however the dataset happens to name it.
-fn filled_from_the_records_own_member(name: &str) -> bool {
-    RECORD_ID_MEMBERS
-        .iter()
-        .any(|filled| names_same_field(filled, name))
+/// That column alone is never required OF a properties map, because the record states it
+/// elsewhere. A column named anything else — the identifier member of ANOTHER kind of
+/// record included, which this record does not carry — has no member to be filled from, so
+/// it is judged against the properties map however the dataset happens to name it.
+fn filled_from_the_records_own_member(record_id_member: &str, name: &str) -> bool {
+    names_same_field(record_id_member, name)
 }

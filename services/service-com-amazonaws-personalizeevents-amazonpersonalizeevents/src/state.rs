@@ -502,6 +502,25 @@ impl MetadataKind {
         }
     }
 
+    /// The member a record of this kind carries its own identifier in — `Item$itemId`,
+    /// `User$userId`, `Action$actionId` (`smithy_query(query="shape", shape="Item,User,
+    /// Action")`: each of those structures has exactly that member and `properties`) — in
+    /// the camel case a `properties` key would spell the matching schema field with.
+    ///
+    /// Amazon Personalize fills the column that member names from the member rather than
+    /// from the record's `properties`, so a schema declaring it does not make it a
+    /// property every record must send ([`schema::validate_properties`]). It is ONE name
+    /// per kind, not the three together: a record of this kind carries no other id member,
+    /// so a column named after another kind's identifier can only be filled from the
+    /// properties map.
+    pub fn record_id_member(self) -> &'static str {
+        match self {
+            MetadataKind::Items => "itemId",
+            MetadataKind::Users => "userId",
+            MetadataKind::Actions => "actionId",
+        }
+    }
+
     /// How the operation carrying these records words the refusal of a `datasetArn` that
     /// RESOLVES but names a dataset whose type is not [`MetadataKind::dataset_type`].
     ///
@@ -605,8 +624,10 @@ pub enum MetadataPutError {
 /// ([`schema::validate_properties`]) — the columns a record's `properties` are written in
 /// another spelling of — so a record missing a column its dataset requires, or carrying a
 /// value of a type a column does not hold, is refused (`InvalidInputException`, 400) and
-/// the batch stores nothing. A dataset registered without a schema is checked against no
-/// columns.
+/// the batch stores nothing. The one column the properties map is not asked for is the one
+/// the record's own identifier member names ([`MetadataKind::record_id_member`]), and only
+/// the required-value rule spares it. A dataset registered without a schema is checked
+/// against no columns.
 pub fn put_metadata_records(
     state: &mut ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState,
     dataset_arn: &str,
@@ -651,7 +672,7 @@ pub fn put_metadata_records(
                 ),
                 None => None,
             };
-            schema::validate_properties(&columns, properties.as_ref())
+            schema::validate_properties(&columns, kind.record_id_member(), properties.as_ref())
                 .map_err(MetadataPutError::InvalidInput)?;
             parsed.push(((*id).to_string(), properties));
         }

@@ -849,10 +849,10 @@ async fn a_versioned_entity_type_reaches_the_rules_behind_it() {
 }
 
 /// RULE 4: a batch read reports each entry's own failure in `Errors`, keyed by the id
-/// that was asked for, and serves the rest of the batch, so one entry the caller got wrong
-/// costs it nothing but that entry — an entity the catalog does not hold is that entry's
-/// `ResourceNotFoundException`, and an `EntityId` that is no entity id at all is that
-/// entry's `ValidationException`.
+/// that was asked for, and serves the rest of the batch, so an entity the catalog does not
+/// hold costs the caller nothing but that entry — while an `EntityId` that is no entity id
+/// at all is a value no key of the answer could hold, both of its maps being keyed by the
+/// `EntityId` shape, and refuses the whole call as the modelled `ValidationException`.
 ///
 /// The rows differ along the mix: a missing id alone, two of them, one beside an entity
 /// the catalog holds, and a batch every entry of which resolves; then, along the way an id
@@ -985,9 +985,10 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
         }
     }
 
-    // An `EntityId` that is no entity id at all is reported for its OWN entry — the
-    // answer carries a per-item error channel, so what is wrong with one id is stated
-    // there, under the id as submitted, and every entry beside it is still answered.
+    // An `EntityId` that is no entity id at all could be reported under no key of the
+    // answer — both of its maps are keyed by the very shape the id failed — so it refuses
+    // the whole call, with the sentence a single read of that id answers, whatever entries
+    // sit beside it.
     let past_bound = "a".repeat(256);
     let malformed = [
         "bad entity id!",
@@ -1011,49 +1012,26 @@ async fn a_mixed_batch_reports_each_entry_under_its_own_id() {
             let answer = batch_read(&router, &requested).await;
             assert_eq!(
                 (answer.status, answer.error_code()),
-                (200, ""),
-                "case {case:?}: one entry's malformed id must not fail the call, got {} \
-                 {:?} with {:?}",
+                (422, "ValidationException"),
+                "case {case:?}: an id no key of the answer could hold must refuse the \
+                 call, got {} {:?} with {:?}",
                 answer.status,
                 answer.error_code(),
                 answer.body
             );
             assert_eq!(
-                (
-                    answer.text(&format!("/Errors/{entity_id}/ErrorCode")),
-                    answer.text(&format!("/Errors/{entity_id}/ErrorMessage"))
+                answer.text("/Message"),
+                format!(
+                    "[Requested entity id '{entity_id}' is invalid. It should match \
+                     with {ENTITY_ID_PATTERN}.]"
                 ),
-                (
-                    "ValidationException".to_string(),
-                    format!(
-                        "Requested entity id '{entity_id}' is invalid. It should match \
-                         with {ENTITY_ID_PATTERN}."
-                    )
-                ),
-                "case {case:?}: the entry must carry the code and sentence a single read \
-                 of that id raises, got {:?}",
+                "case {case:?}: the refusal must carry the sentence a single read of that \
+                 id answers, got {:?}",
                 answer.body
             );
-            // Everything asked for beside it is still answered, each under its own id.
-            assert_eq!(
-                answer.keys("/EntityDetails"),
-                beside
-                    .iter()
-                    .filter(|id| **id == held)
-                    .cloned()
-                    .collect::<Vec<String>>(),
-                "case {case:?}: the entities the catalog holds must still be served, got \
-                 {:?}",
-                answer.body
-            );
-            let mut expected_errors = vec![entity_id.to_string()];
-            expected_errors.extend(beside.iter().filter(|id| **id != held).cloned());
-            expected_errors.sort();
-            assert_eq!(
-                answer.keys("/Errors"),
-                expected_errors,
-                "case {case:?}: Errors must hold exactly the entries that failed, each \
-                 under the id asked for, got {:?}",
+            assert!(
+                answer.keys("/EntityDetails").is_empty() && answer.keys("/Errors").is_empty(),
+                "case {case:?}: a refused call reports no entry at all, got {:?}",
                 answer.body
             );
         }

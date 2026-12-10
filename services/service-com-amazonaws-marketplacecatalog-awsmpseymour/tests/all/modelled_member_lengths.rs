@@ -6,10 +6,10 @@
 //! One rule is under test: a member whose boundary validation this service replaces with
 //! a hand-written predicate is still bounded by that member's modelled `@length`, so a
 //! value past the bound is judged malformed before any lookup — never answered as
-//! missing, and never stored. Where the operation refuses the whole request for such a
-//! value it does so as its modelled `ValidationException`; where its answer carries a
-//! per-item error channel (`BatchDescribeEntities`) the same verdict is reported for that
-//! item, under the id as submitted.
+//! missing, and never stored — and the operation refuses the whole request for it as its
+//! modelled `ValidationException`, `BatchDescribeEntities` included: both maps of its
+//! answer are keyed by the shape the value would have to satisfy, so a value past the
+//! bound could be reported under no key of it.
 //!
 //! The rows span the members the rule reaches (`Entity$Type`, `Entity$Identifier`,
 //! `EntityRequest$EntityId`, `DescribeAssessmentRequest$AssessmentIdentifier`), the forms
@@ -505,10 +505,9 @@ async fn a_change_set_reports_no_entity_type_past_the_modelled_length() {
 
 /// RULE, for the `EntityRequest$EntityId` of a batch read: the id is judged against the
 /// modelled `EntityId` shape — its `@length(min: 1, max: 255)` as much as its `@pattern` —
-/// and an id outside it is stated in the answer's own per-item `Errors` channel, under the
-/// id as submitted, in the sentence a single read of it raises, while an id AT the bound
-/// reaches the lookup and is reported under itself. Either way the call is served: one
-/// entry's id never costs another entry its answer.
+/// and an id outside it refuses the whole call, in the sentence a single read of it
+/// raises, since both maps the answer carries are keyed by that same shape; an id AT the
+/// bound reaches the lookup and is reported under itself in the per-item channel.
 ///
 /// The rows differ along the size of the submitted id — at the bound, one past it, far
 /// past it, and the empty id the shape's `@length(min: 1)` excludes — and along what sits
@@ -548,7 +547,7 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
 
     // Outside the bound: one past it, far past it, and the empty id the shape's
     // `@length(min: 1)` excludes — each alone and each beside an entry at the bound, so
-    // the per-entry report is asserted on a mixed batch too.
+    // the refusal is asserted on a mixed batch too.
     for past in [
         entity_id(ENTITY_MEMBER_MAX + 1),
         entity_id(1024),
@@ -573,46 +572,35 @@ async fn a_batch_read_bounds_each_entity_id_by_its_modelled_length() {
             .await;
             assert_eq!(
                 (answer.status, answer.error_code()),
-                (200, ""),
-                "case {case:?}: an id outside the modelled length is one entry's fault, \
-                 not the call's, got {} {:?} with {:?}",
+                (422, "ValidationException"),
+                "case {case:?}: an id outside the modelled length refuses the call, got \
+                 {} {:?} with {:?}",
                 answer.status,
                 answer.error_code(),
                 answer.body
             );
-            let entry = format!("/Errors/{past}");
-            assert_eq!(
-                answer.text(&format!("{entry}/ErrorCode")),
-                "ValidationException",
-                "case {case:?}: the entry must carry the code a single read of that id \
-                 raises, got {:?}",
-                answer.body
-            );
-            let message = answer.text(&format!("{entry}/ErrorMessage"));
+            let message = answer.message();
             let length = message.chars().count();
             assert!(
                 (1..=EXCEPTION_MESSAGE_MAX).contains(&length),
-                "case {case:?}: the entry's message must stay inside its modelled \
+                "case {case:?}: the refusal's message must stay inside its modelled \
                  {EXCEPTION_MESSAGE_MAX} characters, got {length}"
             );
             assert_eq!(
                 message,
                 format!(
-                    "Requested entity id '{past}' is invalid. It should match with \
-                     {ENTITY_ID_PATTERN}."
+                    "[Requested entity id '{past}' is invalid. It should match with \
+                     {ENTITY_ID_PATTERN}.]"
                 ),
-                "case {case:?}: the entry must carry the sentence a single read of that id \
-                 raises, naming the id and the syntax it had to satisfy, got {message:?}"
+                "case {case:?}: the refusal must carry the sentence a single read of that \
+                 id raises, naming the id and the syntax it had to satisfy, got {message:?}"
             );
-            if beside {
-                assert_eq!(
-                    answer.text(&format!("/Errors/{inside}/ErrorCode")),
-                    "ResourceNotFoundException",
-                    "case {case:?}: the entry beside it must still be reported on its own \
-                     terms, got {:?}",
-                    answer.body
-                );
-            }
+            assert!(
+                answer.body.pointer("/Errors").is_none()
+                    && answer.body.pointer("/EntityDetails").is_none(),
+                "case {case:?}: a refused call reports no entry at all, got {:?}",
+                answer.body
+            );
         }
     }
 }

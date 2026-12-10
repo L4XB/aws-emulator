@@ -495,12 +495,12 @@ async fn a_batch_read_reports_held_entities_and_an_error_for_the_rest() {
     }
 }
 
-/// A batch entry whose id is not in the `EntityId` form is reported in the answer's own
-/// per-item channel — one `Errors` entry, keyed by the id as submitted, carrying the
-/// `ValidationException` a single read of that id raises — and the call is still served:
-/// the entries beside it land in `EntityDetails` as if the bad one had not been asked for.
+/// A batch entry whose id is not in the `EntityId` form is a value no key of the answer
+/// could hold — both of its maps are keyed by that shape — so it refuses the CALL with the
+/// `ValidationException` a single read of the same id answers, in the same sentence, and
+/// nothing else the batch asked for is reported.
 #[tokio::test]
-async fn a_batch_entry_with_a_malformed_entity_id_is_reported_under_that_entry() {
+async fn a_batch_entry_with_a_malformed_entity_id_refuses_the_call() {
     let router = emulator();
     let held = created_entity(&router, "AmiProduct", "batch-partial").await;
     for entity_id in ["a", "prod_abcdef", "-prod-abcdef", "bad entity id!"] {
@@ -508,43 +508,36 @@ async fn a_batch_entry_with_a_malformed_entity_id_is_reported_under_that_entry()
             batch_describe_entities(&router, &[held.clone(), entity_id.to_string()]).await;
         assert_eq!(
             (answer.status, answer.error_code()),
-            (200, ""),
-            "case {entity_id:?}: one entry's malformed id must not fail the call, got {} \
-             {:?} with {:?}",
+            (422, "ValidationException"),
+            "case {entity_id:?}: an id no key of the answer could hold must refuse the \
+             call, got {} {:?} with {:?}",
             answer.status,
             answer.error_code(),
             answer.body
         );
-        assert_eq!(
-            answer.text(&format!("/Errors/{entity_id}/ErrorCode")),
-            "ValidationException",
-            "case {entity_id:?}: the entry must carry the code a single read of that id \
-             raises, got {:?}",
-            answer.body
-        );
-        let message = answer.text(&format!("/Errors/{entity_id}/ErrorMessage"));
+        let message = answer.text("/Message");
         assert_eq!(
             message,
             format!(
-                "Requested entity id '{entity_id}' is invalid. It should match with \
-                 {ENTITY_ID_PATTERN}."
+                "[Requested entity id '{entity_id}' is invalid. It should match with \
+                 {ENTITY_ID_PATTERN}.]"
             ),
-            "case {entity_id:?}: the entry's message must name the id and quote the \
-             required form, got {message:?}"
+            "case {entity_id:?}: the refusal must name the id and quote the required \
+             form, got {message:?}"
         );
+        assert!(
+            answer.keys("/EntityDetails").is_empty() && answer.keys("/Errors").is_empty(),
+            "case {entity_id:?}: a refused call reports no entry at all, got {:?}",
+            answer.body
+        );
+        // The entity the catalog holds still reads back through the same operation: the
+        // refused call wrote nothing and took nothing away.
+        let after = batch_describe_entities(&router, std::slice::from_ref(&held)).await;
         assert_eq!(
-            answer.keys("/EntityDetails"),
+            after.keys("/EntityDetails"),
             vec![held.clone()],
-            "case {entity_id:?}: the entry beside the malformed one must still be served, \
-             got {:?}",
-            answer.body
-        );
-        assert_eq!(
-            answer.keys("/Errors"),
-            vec![entity_id.to_string()],
-            "case {entity_id:?}: only the malformed entry is reported as an error, got \
-             {:?}",
-            answer.body
+            "case {entity_id:?}: the catalog must still serve the entity it holds, got {:?}",
+            after.body
         );
     }
 }

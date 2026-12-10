@@ -21,9 +21,9 @@ pub struct BatchDescribeEntitiesInput {
 // this service publishes for an entity id is not the one every member naming an entity
 // carries, so each `EntityId` is judged by the handler against that one form — inside the
 // modelled `@length` of the shape it targets — and stated in the sentence this service
-// words such a refusal in. For THIS operation that judgement belongs to the per-entry
-// loop: the response carries an `Errors` map keyed by `EntityId`, so a bad id is reported
-// under itself rather than refusing the batch, which a boundary rejection would do.
+// words such a refusal in, which is the modelled `ValidationException` for the call: both
+// maps the response carries are keyed by `EntityId`, so an id that shape admits nowhere
+// could be reported under no key of the answer.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.marketplacecatalog#EntityRequest",
     skip_validation = ["Catalog", "EntityId"]

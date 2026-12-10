@@ -339,12 +339,18 @@ pub struct DataSourceCall {
 }
 
 /// One argument a data-source call passes its connector: the literal values such a call carries.
+///
+/// Each variant is the literal's OWN kind, kept apart from the others so the invocation hands the
+/// connector a value of that kind rather than one spelling of it: a quoted string is text, a
+/// numeric literal is a number, and the two boolean words are a boolean.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DataSourceArgument {
     /// A string.
     Text(String),
     /// A number.
     Number(f64),
+    /// A boolean, written as one of [`BOOLEAN_WORDS`].
+    Boolean(bool),
 }
 
 impl DataSourceCall {
@@ -367,6 +373,9 @@ impl DataSourceCall {
                 }
                 DataSourceArgument::Number(number) => {
                     let _ = write!(key, "\u{1}n{number}");
+                }
+                DataSourceArgument::Boolean(holds) => {
+                    let _ = write!(key, "\u{1}b{holds}");
                 }
             }
         }
@@ -424,6 +433,14 @@ fn collect_data_source_calls(
 /// The call one `LAMBDA()` invocation makes: the connector its first argument names, and the
 /// literal values the rest pass it.
 fn data_source_call(arguments: &[Expression]) -> Result<DataSourceCall, MathError> {
+    // How many PARAMETERS the call was written with is checked before any of them is read: a call
+    // past the bound is refused for being too long rather than for whatever its last parameter
+    // happens to be ([`MAX_DATA_SOURCE_PARAMETERS`]).
+    if arguments.len() > MAX_DATA_SOURCE_PARAMETERS {
+        return Err(MathError::new(format!(
+            "A maximum of {MAX_DATA_SOURCE_PARAMETERS} parameters are allowed for LAMBDA()"
+        )));
+    }
     let Some((named, passed)) = arguments.split_first() else {
         return Err(MathError::new(DATA_SOURCE_TAKES_A_FUNCTION));
     };
@@ -436,10 +453,15 @@ fn data_source_call(arguments: &[Expression]) -> Result<DataSourceCall, MathErro
             Expression::Text(text) => DataSourceArgument::Text(text.clone()),
             Expression::Number(number) => DataSourceArgument::Number(*number),
             // A bare word in this position spells the value it passes rather than naming a
-            // query, as it does for every other function whose arguments are names.
-            Expression::Reference(word) | Expression::Keyword(word) => {
-                DataSourceArgument::Text(word.clone())
-            }
+            // query, as it does for every other function whose arguments are names — and the two
+            // words that spell a BOOLEAN spell that value rather than its own letters, the way a
+            // numeric literal spells a number. A word is read the way every other bare word of
+            // this language is read, without regard to case ([`BOOLEAN_WORDS`]); the same letters
+            // QUOTED are a string literal and stay one.
+            Expression::Reference(word) | Expression::Keyword(word) => match boolean_word(word) {
+                Some(holds) => DataSourceArgument::Boolean(holds),
+                None => DataSourceArgument::Text(word.clone()),
+            },
             Expression::Negate(inner) => match inner.as_ref() {
                 Expression::Number(number) => DataSourceArgument::Number(-*number),
                 _ => return Err(MathError::new(DATA_SOURCE_PASSES_LITERALS)),
@@ -456,6 +478,30 @@ fn data_source_call(arguments: &[Expression]) -> Result<DataSourceCall, MathErro
 /// The name a data-source call is made under.
 const DATA_SOURCE_FUNCTION: &str = "LAMBDA";
 
+/// How many PARAMETERS one data-source call may be written with: the connector's name and the
+/// values passed after it counted together, so a call names a connector and passes at most one
+/// fewer value than this.
+///
+/// The bound CloudWatch states in its own refusal of a longer call ("A maximum of 20 parameters
+/// are allowed for LAMBDA()"); the connector payload is in no Smithy shape, so the limit is
+/// stated here rather than read off the model.
+const MAX_DATA_SOURCE_PARAMETERS: usize = 20;
+
+/// The words that spell a BOOLEAN literal, each paired with the value it spells.
+///
+/// The two words JSON itself writes a boolean as, which is the form the connector is handed one
+/// in: a bare word in an argument position that spells one of them passes that boolean rather
+/// than its own letters.
+const BOOLEAN_WORDS: [(&str, bool); 2] = [("true", true), ("false", false)];
+
+/// The boolean `word` spells, or `None` for a word that spells no boolean.
+fn boolean_word(word: &str) -> Option<bool> {
+    BOOLEAN_WORDS
+        .into_iter()
+        .find(|(spelling, _)| spelling.eq_ignore_ascii_case(word))
+        .map(|(_, holds)| holds)
+}
+
 /// The refusal for a data-source call that names no connector.
 const DATA_SOURCE_TAKES_A_FUNCTION: &str =
     "LAMBDA takes the name of a Lambda function and the arguments to pass it";
@@ -463,6 +509,7 @@ const DATA_SOURCE_TAKES_A_FUNCTION: &str =
 /// The refusal for a data-source call passing its connector something that is no literal value.
 const DATA_SOURCE_PASSES_LITERALS: &str =
     "LAMBDA passes its function numbers and quoted strings";
+
 
 /// The refusal for a data-source call made where no connector was invoked for it: a reader that
 /// queries no data source cannot compute what one would have answered.
@@ -2664,5 +2711,156 @@ impl TimeField {
             Self::Year => f64::from(at.year()),
             Self::Epoch => seconds as f64,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{data_source_calls, parse, DataSourceArgument, MAX_DATA_SOURCE_PARAMETERS};
+
+    /// The arguments the one data-source call `expression` makes carries.
+    fn arguments(expression: &str) -> Vec<DataSourceArgument> {
+        let tree = parse(expression)
+            .unwrap_or_else(|error| panic!("expected {expression:?} to parse, got {error:?}"));
+        let mut calls = data_source_calls(&tree).unwrap_or_else(|error| {
+            panic!("expected {expression:?} to carry a data-source call, got {error:?}")
+        });
+        assert_eq!(
+            calls.len(),
+            1,
+            "expected {expression:?} to carry one data-source call, got {calls:?}"
+        );
+        calls.remove(0).arguments
+    }
+
+    /// Every argument of a data-source call keeps the KIND its literal is written in: a quoted
+    /// string is text, a numeric literal is a number, and the two boolean words are a boolean
+    /// whatever case they are written in.
+    ///
+    /// The rows differ along the kind the literal is written in, the case a bare word is written
+    /// in, and whether a boolean's letters are quoted — the one thing that makes them a string.
+    #[test]
+    fn an_arguments_kind_is_the_kind_its_literal_is_written_in() {
+        for (case, expression, expected) in [
+            (
+                "a quoted string",
+                "LAMBDA('connector', 'series')",
+                vec![DataSourceArgument::Text("series".to_string())],
+            ),
+            (
+                "a bare word naming nothing of this language",
+                "LAMBDA('connector', loadtest)",
+                vec![DataSourceArgument::Text("loadtest".to_string())],
+            ),
+            (
+                "a whole number and a fractional one",
+                "LAMBDA('connector', 42.0, 3.25, -7)",
+                vec![
+                    DataSourceArgument::Number(42.0),
+                    DataSourceArgument::Number(3.25),
+                    DataSourceArgument::Number(-7.0),
+                ],
+            ),
+            (
+                "the two boolean words",
+                "LAMBDA('connector', true, false)",
+                vec![
+                    DataSourceArgument::Boolean(true),
+                    DataSourceArgument::Boolean(false),
+                ],
+            ),
+            (
+                "the boolean words in other cases",
+                "LAMBDA('connector', TRUE, False)",
+                vec![
+                    DataSourceArgument::Boolean(true),
+                    DataSourceArgument::Boolean(false),
+                ],
+            ),
+            (
+                "the boolean words QUOTED, which makes them strings",
+                "LAMBDA('connector', 'true', 'false')",
+                vec![
+                    DataSourceArgument::Text("true".to_string()),
+                    DataSourceArgument::Text("false".to_string()),
+                ],
+            ),
+            (
+                "one argument of every kind, in order",
+                "LAMBDA('connector', 'series', true, 3.25, false, 42.0, 'true')",
+                vec![
+                    DataSourceArgument::Text("series".to_string()),
+                    DataSourceArgument::Boolean(true),
+                    DataSourceArgument::Number(3.25),
+                    DataSourceArgument::Boolean(false),
+                    DataSourceArgument::Number(42.0),
+                    DataSourceArgument::Text("true".to_string()),
+                ],
+            ),
+            ("no arguments beyond the function", "LAMBDA('connector')", Vec::new()),
+        ] {
+            let found = arguments(expression);
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected the arguments {expected:?}, got {found:?}"
+            );
+        }
+    }
+
+    /// Two calls differing only in whether an argument is a BOOLEAN or the string spelling it
+    /// are different calls, so each is answered by its own invocation rather than by the other's.
+    #[test]
+    fn a_boolean_argument_and_the_string_spelling_it_key_different_calls() {
+        let window = (60.0, 180.0);
+        let boolean = parse("LAMBDA('connector', true)").expect("the expression parses");
+        let text = parse("LAMBDA('connector', 'true')").expect("the expression parses");
+        let key_of = |tree| {
+            data_source_calls(&tree).expect("one data-source call")[0].key(window, 60.0)
+        };
+        let (left, right) = (key_of(boolean), key_of(text));
+        assert_ne!(
+            left, right,
+            "expected a boolean argument and the string spelling it to key different calls, got \
+             {left:?} for both"
+        );
+    }
+
+    /// One call is written with at most [`MAX_DATA_SOURCE_PARAMETERS`] parameters, the connector's
+    /// name among them: a call at the bound is read, one past it is refused in the words the
+    /// bound is refused in — and the check comes before the parameters themselves, so a call past
+    /// the bound is refused for its LENGTH whatever kinds its parameters are.
+    #[test]
+    fn a_call_is_written_with_at_most_the_published_number_of_parameters() {
+        let refusal =
+            format!("A maximum of {MAX_DATA_SOURCE_PARAMETERS} parameters are allowed for LAMBDA()");
+        for passed in 0..=MAX_DATA_SOURCE_PARAMETERS + 1 {
+            let values: Vec<String> = (0..passed).map(|index| format!("'v{index}'")).collect();
+            let expression = if values.is_empty() {
+                "LAMBDA('connector')".to_string()
+            } else {
+                format!("LAMBDA('connector', {})", values.join(", "))
+            };
+            let tree = parse(&expression).expect("the expression parses");
+            let found = data_source_calls(&tree);
+            // The name is one parameter, so the values a call may pass are one fewer.
+            if passed < MAX_DATA_SOURCE_PARAMETERS {
+                let carried = found.unwrap_or_else(|error| {
+                    panic!("case {passed}: expected a call within the bound, got {error:?}")
+                });
+                assert_eq!(
+                    carried[0].arguments.len(),
+                    passed,
+                    "case {passed}: expected {passed} arguments, got {:?}",
+                    carried[0].arguments
+                );
+                continue;
+            }
+            let error = found.expect_err("a call past the bound is refused");
+            assert_eq!(
+                error.message, refusal,
+                "case {passed}: expected the refusal {refusal:?}, got {:?}",
+                error.message
+            );
+        }
     }
 }

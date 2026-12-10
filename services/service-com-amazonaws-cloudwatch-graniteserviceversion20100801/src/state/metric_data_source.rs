@@ -462,6 +462,10 @@ fn instant(timestamp: &Value) -> Option<f64> {
 /// "EventType" says what is being asked of the connector, and the request itself carries the
 /// window and the granularity the query asked over together with the arguments the call passed,
 /// which is everything a connector needs to answer a series for it.
+///
+/// Each argument is carried as the JSON value of its OWN type — a string as a string, a number as
+/// a number and a boolean as `true` or `false` — so a connector that reads an argument it was
+/// passed reads the value the expression wrote rather than a rendering of it.
 fn event(call: &DataSourceCall, window: (f64, f64), period: f64) -> Value {
     let arguments: Vec<Value> = call
         .arguments
@@ -469,6 +473,7 @@ fn event(call: &DataSourceCall, window: (f64, f64), period: f64) -> Value {
         .map(|argument| match argument {
             DataSourceArgument::Text(text) => json!(text),
             DataSourceArgument::Number(number) => json!(number),
+            DataSourceArgument::Boolean(holds) => json!(holds),
         })
         .collect();
     json!({
@@ -753,5 +758,66 @@ mod tests {
             event, expected,
             "expected the event to be {expected}, got {event}"
         );
+    }
+
+    /// Every argument of a call is carried as the JSON value of its OWN type: one case per kind
+    /// an argument may be, and the mixed list that carries all of them at once.
+    #[test]
+    fn each_argument_is_carried_as_the_json_value_of_its_own_type() {
+        for (case, arguments, expected) in [
+            (
+                "a string",
+                vec![DataSourceArgument::Text("loadtest".to_string())],
+                json!(["loadtest"]),
+            ),
+            (
+                "a string spelling a boolean",
+                vec![DataSourceArgument::Text("true".to_string())],
+                json!(["true"]),
+            ),
+            (
+                "a whole number",
+                vec![DataSourceArgument::Number(42.0)],
+                json!([42.0]),
+            ),
+            (
+                "a fractional number",
+                vec![DataSourceArgument::Number(-3.25)],
+                json!([-3.25]),
+            ),
+            (
+                "the true boolean",
+                vec![DataSourceArgument::Boolean(true)],
+                json!([true]),
+            ),
+            (
+                "the false boolean",
+                vec![DataSourceArgument::Boolean(false)],
+                json!([false]),
+            ),
+            (
+                "one argument of every kind",
+                vec![
+                    DataSourceArgument::Text("series".to_string()),
+                    DataSourceArgument::Boolean(true),
+                    DataSourceArgument::Number(3.25),
+                    DataSourceArgument::Boolean(false),
+                    DataSourceArgument::Number(42.0),
+                ],
+                json!(["series", true, 3.25, false, 42.0]),
+            ),
+            ("no arguments at all", Vec::new(), json!([])),
+        ] {
+            let call = DataSourceCall {
+                function: "connector".to_string(),
+                arguments,
+            };
+            let found =
+                event(&call, (60.0, 180.0), 60.0)["GetMetricDataRequest"]["Arguments"].clone();
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected the arguments {expected}, got {found}"
+            );
+        }
     }
 }

@@ -804,14 +804,21 @@ pub fn fleet_capability_ranges(
 /// what no boundary validator can check — so this is the handler's refusal, naming the pair
 /// at fault and the window the caller asked for. Shared by every operation that takes a
 /// `FleetConfiguration`, so one inverted pair is worded one way wherever it arrives.
+///
+/// Both bounds are named in the `fieldList`, because both are members of the request the
+/// caller has to correct one of.
 pub fn inverted_range(
     member: &str,
     min: f64,
     max: f64,
 ) -> crate::ops::types::ValidationException {
-    field_validation_failed(
-        member,
-        &format!("{member}.min ({min}) must be less than or equal to {member}.max ({max})"),
+    let sentence =
+        format!("{member}.min ({min}) must be less than or equal to {member}.max ({max})");
+    let lower = format!("{member}.min");
+    let upper = format!("{member}.max");
+    field_validation_failed_fields(
+        &sentence,
+        &[(&lower, sentence.as_str()), (&upper, sentence.as_str())],
     )
 }
 
@@ -822,17 +829,21 @@ pub fn inverted_range(
 /// `maxWorkerCount` the ceiling it never passes, so a minimum above the maximum describes
 /// no fleet. Both bounds satisfy `MinZeroMaxInteger` (`range 0..2147483647`) on their own,
 /// so the relation is the handler's to refuse; the message names the window the fleet would
-/// be left with.
+/// be left with, and the `fieldList` names each of the two members it is about.
 pub fn inverted_worker_count_window(
     min_worker_count: i32,
     max_worker_count: i32,
 ) -> crate::ops::types::ValidationException {
-    field_validation_failed(
-        "minWorkerCount",
-        &format!(
-            "minWorkerCount ({min_worker_count}) must be less than or equal to \
-             maxWorkerCount ({max_worker_count})"
-        ),
+    let sentence = format!(
+        "minWorkerCount ({min_worker_count}) must be less than or equal to \
+         maxWorkerCount ({max_worker_count})"
+    );
+    field_validation_failed_fields(
+        &sentence,
+        &[
+            ("minWorkerCount", sentence.as_str()),
+            ("maxWorkerCount", sentence.as_str()),
+        ],
     )
 }
 
@@ -2298,15 +2309,37 @@ pub fn field_validation_failed(
     member: &str,
     message: &str,
 ) -> crate::ops::types::ValidationException {
+    field_validation_failed_fields(message, &[(member, message)])
+}
+
+/// The modeled 400 for a request whose values do not hold together, naming EVERY member
+/// implicated.
+///
+/// `message` is the sentence the envelope states and `fields` the `(member, detail)` pairs
+/// its `fieldList` carries — one entry per member at fault, because a client walks that list
+/// to point its user at each input to correct, so a rule about a RELATION between members
+/// names each of them rather than only the first.
+///
+/// The one place a field-validation refusal of this service is built, whichever layer raised
+/// it: the reason is the model's value for this class
+/// (`smithy_query(query="shape", shape="ValidationExceptionReason")`: UNKNOWN_OPERATION,
+/// CANNOT_PARSE, FIELD_VALIDATION_FAILED, OTHER).
+pub fn field_validation_failed_fields(
+    message: &str,
+    fields: &[(&str, &str)],
+) -> crate::ops::types::ValidationException {
     crate::ops::types::ValidationException {
         message: message.to_string(),
-        // From `smithy_query(query="shape", shape="ValidationExceptionReason")`:
-        // UNKNOWN_OPERATION, CANNOT_PARSE, FIELD_VALIDATION_FAILED, OTHER.
         reason: "FIELD_VALIDATION_FAILED".to_string(),
-        field_list: Some(vec![crate::ops::types::ValidationExceptionField {
-            name: member.to_string(),
-            message: message.to_string(),
-        }]),
+        field_list: Some(
+            fields
+                .iter()
+                .map(|(name, detail)| crate::ops::types::ValidationExceptionField {
+                    name: (*name).to_string(),
+                    message: (*detail).to_string(),
+                })
+                .collect(),
+        ),
         context: None,
     }
 }

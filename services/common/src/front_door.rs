@@ -69,6 +69,12 @@
 //! that choice lives: the wording is attached to ONE wrapped operation, so the sentence
 //! belongs to the operation that raised the refusal.
 //!
+//! A service whose refusal of such a value is a MODELLED shape carries more than a code and
+//! a message — the failure's class, an entry per offending member — which a wording cannot
+//! state, so [`FrontDoor::answering_uri`] takes a [`UriAnswer`] for that half the way
+//! [`FrontDoor::answering`] takes a [`BodyAnswer`] for the body's: it is handed the same
+//! violations plus the codec the request is served in, and answers the whole response.
+//!
 //! # The stage ahead of the body: the caller
 //!
 //! A REST front door decides WHO is calling before it reads what the call says, and the
@@ -512,6 +518,22 @@ pub type BodyAnswer =
 /// front door and a [`UriWording`] to the single operation whose sentence it is.
 pub type UriWording = fn(&[(Violation, SubmittedEcho)]) -> Option<Refused>;
 
+/// How ONE operation ANSWERS a refusal of a value its request carries outside the body,
+/// whole: the sibling of [`BodyAnswer`] for the other half of a request.
+///
+/// A code and a message cannot describe a refusal whose body carries MORE than those two —
+/// the failure's class under its own member, one entry per offending member — which is what
+/// a service answering such a refusal in a shape its own model declares states. So this
+/// answer is handed the codec the request is SERVED in as well as the violations, and
+/// serializes that shape through it, keeping the envelope, the media type and the
+/// `x-amzn-errortype` header the protocol writes for a modelled error.
+///
+/// `None` leaves the request to the layers behind the door, exactly as a [`UriWording`]'s
+/// `None` does, so a class the answer states nothing about is never reported half in the
+/// service's voice.
+pub type UriAnswer =
+    fn(&[(Violation, SubmittedEcho)], &dyn ServerHttpProtocol) -> Option<RtResponse>;
+
 /// The violations of one request a wording is handed: each one with the value the caller
 /// submitted, as both [`BodyWording`] and [`UriWording`] take them.
 pub type RefusedWithEchoes = Vec<(Violation, SubmittedEcho)>;
@@ -573,6 +595,10 @@ pub struct FrontDoor<O> {
     /// How THIS operation words a refused value bound to the request URI, or `None` to
     /// leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
+    /// How THIS operation ANSWERS a refused value bound to the request URI whole
+    /// ([`UriAnswer`]), for a refusal that is more than a code and a message. Asked ahead of
+    /// [`Self::uri_wording`], which cannot state such a body.
+    uri_answer: Option<UriAnswer>,
 }
 
 impl<O> FrontDoor<O> {
@@ -585,6 +611,7 @@ impl<O> FrontDoor<O> {
             applied: None,
             answer: None,
             uri_wording: None,
+            uri_answer: None,
         }
     }
 
@@ -597,6 +624,7 @@ impl<O> FrontDoor<O> {
             applied: None,
             answer: None,
             uri_wording: None,
+            uri_answer: None,
         }
     }
 
@@ -619,6 +647,7 @@ impl<O> FrontDoor<O> {
             applied: None,
             answer: Some(answer),
             uri_wording: None,
+            uri_answer: None,
         }
     }
 
@@ -631,6 +660,18 @@ impl<O> FrontDoor<O> {
     #[must_use]
     pub fn wording_uri(mut self, wording: UriWording) -> Self {
         self.uri_wording = Some(wording);
+        self
+    }
+
+    /// Answer a refusal of a value THIS operation carries outside its body with `answer`'s
+    /// own response ([`UriAnswer`]), rather than leaving it to the layers behind the door.
+    ///
+    /// A body this door refuses still wins, for the reason [`Self::wording_uri`] states, and
+    /// an answer that declines the refusal leaves it to the wording this door carries — and
+    /// then to the layers behind it.
+    #[must_use]
+    pub fn answering_uri(mut self, answer: UriAnswer) -> Self {
+        self.uri_answer = Some(answer);
         self
     }
 }
@@ -691,6 +732,7 @@ impl<O: Operation> FrontDoor<O> {
         if self.wording.is_none()
             && self.answer.is_none()
             && self.uri_wording.is_none()
+            && self.uri_answer.is_none()
             && self.applied.is_none()
         {
             let refused = body_violations::<O>(protocol, req);
@@ -714,6 +756,15 @@ impl<O: Operation> FrontDoor<O> {
             if !outside.is_empty() {
                 return self.refusing_body(svc, req, outside);
             }
+        }
+        // The answer that states such a refusal WHOLE is asked first, for the same reason
+        // the body half's is: its body carries more than a code and a message.
+        let answered = self
+            .uri_answer
+            .filter(|_| !uri.is_empty())
+            .and_then(|answer| answer(&uri, protocol));
+        if let Some(response) = answered {
+            return Some(response);
         }
         let chosen = self.uri_wording?(&uri)?;
         let violations = uri.into_iter().map(|(violation, _)| violation).collect();
@@ -877,6 +928,9 @@ pub struct FrontDoorTable {
     /// How every door of this table words a refused value the request carries OUTSIDE its
     /// body, or `None` to leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
+    /// How every door of this table ANSWERS a refused value the request carries OUTSIDE its
+    /// body whole ([`UriAnswer`]), or `None` for a table that answers a code and a message.
+    uri_answer: Option<UriAnswer>,
     /// The class every door of this table measures a body member whose model publishes a
     /// wider one against ([`AppliedBodyClass`]), or `None` for a service whose validator
     /// applies every expression as the model publishes it.
@@ -892,6 +946,7 @@ impl FrontDoorTable {
             wording: None,
             answer: None,
             uri_wording: None,
+            uri_answer: None,
             applied: None,
         }
     }
@@ -904,6 +959,7 @@ impl FrontDoorTable {
             wording: Some(wording),
             answer: None,
             uri_wording: None,
+            uri_answer: None,
             applied: None,
         }
     }
@@ -931,6 +987,7 @@ impl FrontDoorTable {
             wording: None,
             answer: Some(answer),
             uri_wording: None,
+            uri_answer: None,
             applied: None,
         }
     }
@@ -950,8 +1007,22 @@ impl FrontDoorTable {
             wording: Some(body),
             answer: None,
             uri_wording: Some(uri),
+            uri_answer: None,
             applied: None,
         }
+    }
+
+    /// Answer a refused value the request carries OUTSIDE its body with `answer`'s own
+    /// response ([`UriAnswer`]), at every door of this table.
+    ///
+    /// Attached to the whole table for the reason [`Self::worded_with_uri`] attaches a
+    /// wording to it: the shape such a refusal is stated in is the SERVICE's, not one
+    /// operation's, and which members carry the value is read off each operation's own input
+    /// schema.
+    #[must_use]
+    pub fn answering_uri(mut self, answer: UriAnswer) -> Self {
+        self.uri_answer = Some(answer);
+        self
     }
 
     /// Serve `operation` behind this table's front door, under its modelled name.
@@ -963,6 +1034,10 @@ impl FrontDoorTable {
         };
         let door = match self.uri_wording {
             Some(wording) => door.wording_uri(wording),
+            None => door,
+        };
+        let door = match self.uri_answer {
+            Some(answer) => door.answering_uri(answer),
             None => door,
         };
         let door = match self.applied {

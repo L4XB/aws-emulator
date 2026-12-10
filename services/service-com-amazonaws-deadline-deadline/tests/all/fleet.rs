@@ -487,8 +487,11 @@ async fn create_fleet_refuses_a_minimum_above_the_maximum() {
             .unwrap_or_default();
         assert_eq!(
             field_names,
-            vec!["minWorkerCount".to_string()],
-            "case {case:?}: expected the refusal to name minWorkerCount, got {body}"
+            vec![
+                "minWorkerCount".to_string(),
+                "maxWorkerCount".to_string()
+            ],
+            "case {case:?}: expected the refusal to name both members of the window, got {body}"
         );
         assert!(
             string_at(&body, "message").contains("maxWorkerCount"),
@@ -688,8 +691,8 @@ async fn create_fleet_refuses_an_inverted_capability_range() {
             .unwrap_or_default();
         assert_eq!(
             field_names,
-            vec![member.clone()],
-            "case {case:?}: expected the refusal to name {member}, got {body}"
+            vec![format!("{member}.min"), format!("{member}.max")],
+            "case {case:?}: expected the refusal to name both bounds of {member}, got {body}"
         );
         assert!(
             string_at(&body, "message").starts_with(&format!("{member}.min (")),

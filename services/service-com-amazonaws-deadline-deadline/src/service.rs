@@ -50,11 +50,12 @@
 //! modelled constraint refuses is worded by the layer that found the value and WHERE in the
 //! request a member travels is what tells those layers apart — a fact `override_refusal` is
 //! handed no request and no operation to read. The door reads it off each operation's own
-//! input schema and asks [`validation`] for the words of the values the URI carries and
+//! input schema and asks [`validation`] for the ANSWER to the values the URI carries — a
+//! modelled shape, which a code and a message cannot state — and
 //! [`constraint_refusal`] for the words of the body's own schema validator.
 
-/// How this service words a refusal of a resource id that does not match its modelled
-/// pattern, which is the one class the values a request carries in its URI are reworded in.
+/// How this service answers a refusal of a value a request carries OUTSIDE its body, which
+/// is the half it states in the `ValidationException` its model declares.
 mod validation;
 
 /// How this service words a refusal of a value its request carries in its BODY.
@@ -103,13 +104,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        // The two wordings this service's front door states: its body-schema layer's
-        // findings ([`constraint_refusal`]), and the one class it words for the values a
-        // request carries in its URI ([`validation`]).
-        let mut front_door = FrontDoorTable::worded_with_uri(
-            constraint_refusal::body_findings,
-            validation::refused,
-        );
+        // The two refusals this service's front door states: its body-schema layer's
+        // findings ([`constraint_refusal`]), and the modelled error it answers a value the
+        // request carries in its URI with ([`validation`]).
+        let mut front_door = FrontDoorTable::worded(constraint_refusal::body_findings)
+            .answering_uri(validation::refused);
         serve_behind_the_front_door!(
             front_door,
             engine,

@@ -732,8 +732,11 @@ async fn update_fleet_refuses_a_window_that_is_not_a_window() {
             .unwrap_or_default();
         assert_eq!(
             field_names,
-            vec!["minWorkerCount".to_string()],
-            "case {case:?}: expected the refusal to name minWorkerCount, got {body}"
+            vec![
+                "minWorkerCount".to_string(),
+                "maxWorkerCount".to_string()
+            ],
+            "case {case:?}: expected the refusal to name both members of the window, got {body}"
         );
         // The message names the window the fleet would have been left with, so its variable
         // parts come from the request and the fleet rather than being fixed in the handler.
@@ -925,8 +928,8 @@ async fn update_fleet_refuses_an_inverted_capability_range() {
             .unwrap_or_default();
         assert_eq!(
             field_names,
-            vec![member.clone()],
-            "case {case:?}: expected the refusal to name {member}, got {body}"
+            vec![format!("{member}.min"), format!("{member}.max")],
+            "case {case:?}: expected the refusal to name both bounds of {member}, got {body}"
         );
         let expected_message = format!(
             "{member}.min ({min}) must be less than or equal to {member}.max ({max})"

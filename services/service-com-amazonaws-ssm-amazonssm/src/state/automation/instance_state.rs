@@ -335,7 +335,12 @@ fn next_waiting(
                 step.step_execution_id.clone(),
             );
             if driven.contains(&key) {
-                continue;
+                // This execution's walk is AT this step, and the steps of a walk run in
+                // order: a step that FOLLOWS one still waiting for its instances is not
+                // driven here, so its call is never made against an instance the step
+                // before it left in transition. The next call drives this step again, and
+                // the one after it only once this one has reached the state it waits for.
+                break;
             }
             return Some((key.0, key.1, change.clone()));
         }

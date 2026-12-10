@@ -303,10 +303,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // This is a REPORT of the discovered-resource inventory, so what the inventory
-        // holds is the whole answer: an account with no configuration recorder has
-        // discovered nothing, which is an empty page rather than a refusal. The
-        // modelled recorder-availability refusal belongs to the operations that CHANGE
-        // what Config records, not to a read of what it already has.
+        // holds is the whole answer: a type it holds nothing under is an empty page rather
+        // than a refusal. The modelled recorder-availability refusal belongs to the
+        // operations that CHANGE what Config records, not to a read of what it already
+        // has.
 
         // The token is opaque: anything this operation did not issue is malformed.
         let resume_at = match input.next_token.as_deref() {

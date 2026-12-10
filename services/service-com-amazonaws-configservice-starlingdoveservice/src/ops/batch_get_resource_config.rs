@@ -229,10 +229,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // This is a REPORT of the configuration items the inventory holds, so what it
-        // holds is the whole answer: an account with no configuration recorder has
-        // recorded nothing, which answers every requested key with no item rather than
-        // refusing the batch. The modelled recorder-availability refusal belongs to the
-        // operations that CHANGE what Config records.
+        // holds is the whole answer: a key it holds no item for is answered with no item
+        // rather than by refusing the batch. The modelled recorder-availability refusal
+        // belongs to the operations that CHANGE what Config records.
 
         let mut items = Vec::new();
         for key in requested {

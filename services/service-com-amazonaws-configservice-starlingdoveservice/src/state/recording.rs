@@ -7,6 +7,12 @@
 //! CHANGED as a compliance change, and running the remediation a rule's own
 //! configuration standing-orders for a resource that change finds non-compliant.
 //!
+//! An account that holds NO configuration recorder has said nothing about what Config
+//! records for it, and still has Config's own discovery of what it holds
+//! ([`ComAmazonawsConfigserviceStarlingdoveserviceState::records_resource_type`]) —
+//! performed by the reads that report those resources, because no recorder's clock owes a
+//! pass there.
+//!
 //! Neither half needs a call from the caller: a recorder that is recording keeps
 //! recording, and "when you create a rule, Config evaluates your resources against
 //! the rule automatically" (`PutConfigRule`). So a pass is OWED at an instant
@@ -600,8 +606,9 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         }
         let recorded = self.recorded_resource_types();
         if recorded.is_empty() {
-            // Nothing is observed while no recorder is recording; the pass is still the one
-            // that evaluates the rules the account owes a verdict for.
+            // Nothing is observed while the recorder this account holds is not recording;
+            // the pass is still the one that evaluates the rules the account owes a
+            // verdict for.
             return Some(Vec::new());
         }
         if self.recording_inventory_owed {
@@ -631,10 +638,11 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     }
 
     /// The resource types one pass OBSERVES: the ones this emulator can read and the
-    /// recording recorder records.
+    /// account records ([`Self::records_resource_type`]).
     ///
-    /// The list is EMPTY while no recorder is recording: nothing is observed then, and the
-    /// pass is still the one that evaluates the rules the account owes a verdict for.
+    /// The list is EMPTY while a recorder the account HOLDS is not recording: nothing is
+    /// observed then, and the pass is still the one that evaluates the rules the account
+    /// owes a verdict for.
     ///
     /// A GLOBAL resource type is observed only where the recording group asks for the
     /// global resource types (`RecordingGroup$includeGlobalResourceTypes`) or names that
@@ -684,9 +692,37 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         }
     }
 
-    /// Whether this account is RECORDING `resource_type` at this instant: a recorder of
-    /// its own is recording and the recording group that recorder records by covers that
-    /// type.
+    /// Whether this account holds NO configuration recorder at all.
+    ///
+    /// Such an account has said nothing about what Config records for it, and the
+    /// resources it holds are still there to be found: what Config has of it is its own
+    /// discovery of it, over every supported type this emulator can observe
+    /// ([`OBSERVABLE_RESOURCE_TYPES`]). That is what a read of the inventory reports from
+    /// — "resources that Config has discovered, including those that Config is not
+    /// currently recording" (`ListDiscoveredResources`) — so the inventory is not a
+    /// projection of some recording group, and an account that configured no recorder is
+    /// not an account Config knows nothing about.
+    ///
+    /// A recorder the account DOES hold has said what it wants recorded, and from then on
+    /// it is what decides: a stopped one records nothing, and a recording group that
+    /// leaves a type out leaves it out. So this is about the account that holds no
+    /// recorder at all, never about one whose recorder is off.
+    ///
+    /// No recorder's clock owes a pass for such an account
+    /// ([`Self::owe_recording_pass`]), so what performs its discovery is the observation a
+    /// REPORT of those resources makes before it answers ([`materialise_recorded_types`],
+    /// [`materialise_recorded_resources`]): the inventory a read reports is the one the
+    /// account held at the instant it was asked.
+    ///
+    /// Asked HERE by every read that projects the inventory, so none of them can disagree
+    /// with another about such an account.
+    pub fn holds_no_configuration_recorder(&self) -> bool {
+        self.recorders.is_empty()
+    }
+
+    /// Whether this account is RECORDING `resource_type` at this instant: what the
+    /// configuration recorder the account HOLDS says about it, and — for an account that
+    /// holds none — Config's own discovery of the resources this emulator can observe.
     ///
     /// The ONE statement of what the account records, so the pass that OBSERVES the
     /// resources of a type ([`Self::take_due_recording_pass`]) and the write that RECORDS
@@ -696,10 +732,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// global resource types (`RecordingGroup$includeGlobalResourceTypes`) or names that
     /// type itself, which is what a group of `allSupported` alone does not cover
     /// (`PutConfigurationRecorder`: "Default is to record all supported resource types,
-    /// excluding the global IAM resource types").
+    /// excluding the global IAM resource types") — and that holds of the discovery an
+    /// account with no recorder has just the same, because the exclusion is of the global
+    /// types themselves and not of one recorder's group.
     pub fn records_resource_type(&self, resource_type: &str) -> bool {
         let Some(recorder) = self.recording_recorder() else {
-            return false;
+            return self.holds_no_configuration_recorder()
+                && !super::observed_iam::is_global_resource_type(resource_type);
         };
         match recorder.recording_group.as_ref() {
             // A recorder stored without a recording group records every supported

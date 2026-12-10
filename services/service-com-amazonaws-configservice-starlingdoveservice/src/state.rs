@@ -2446,8 +2446,9 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             .is_some_and(|held_at| held_at > captured_at)
     }
 
-    /// The configuration recorder that is RECORDING right now, if any: Config
-    /// discovers resources only while a recorder is turned on.
+    /// The configuration recorder that is RECORDING right now, if any — the one that
+    /// decides what this account records while it holds a recorder
+    /// ([`Self::records_resource_type`]).
     pub fn recording_recorder(&self) -> Option<&RecorderEntry> {
         self.recorder_status
             .values()
@@ -2555,8 +2556,8 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// types with equally many, so the ordering — and therefore a page token — is
     /// total.
     ///
-    /// A type the recording recorder does not record contributes nothing, and no type
-    /// at all is reported while no recorder is recording.
+    /// A type the account does not record contributes nothing, and no type at all is
+    /// reported while a recorder the account holds is not recording.
     pub fn discovered_resource_counts(&self) -> Vec<(String, i64)> {
         let mut per_type: BTreeMap<&str, i64> = BTreeMap::new();
         for entry in self.discovered_resources.values() {
@@ -2567,13 +2568,17 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             }
             *per_type.entry(entry.resource_type.as_str()).or_default() += 1;
         }
-        // Which recorder is recording is one question for the whole call, so resolve
-        // it once rather than per resource type.
+        // What the account records is ONE question. For an account that holds no
+        // configuration recorder it is answered the same way the discovered-resource
+        // listing answers it ([`Self::holds_no_configuration_recorder`]), so this count
+        // and that listing cannot disagree about such an account; for one that holds a
+        // recorder it is that recorder's recording group, resolved once for the whole
+        // call rather than per resource type.
         let recording_group = self
             .recording_recorder()
             .map(|recorder| recorder.recording_group.as_ref());
         let records = |resource_type: &str| match recording_group {
-            None => false,
+            None => self.holds_no_configuration_recorder(),
             Some(None) => true,
             Some(Some(group)) => group_records_resource_type(group, resource_type),
         };

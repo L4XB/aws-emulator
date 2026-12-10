@@ -78,13 +78,13 @@ const CONVERGENCE_BUDGET: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Config and Amazon Lightsail over one shared engine.
-struct Emulator {
+pub struct Emulator {
     router: MultiServiceRouter,
     callback: EmbeddedEmulator,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::authenticating(false)
     }
 
@@ -132,7 +132,7 @@ impl Emulator {
     }
 
     /// One Config call required to answer 200.
-    async fn config(&self, operation: &str, body: &Value) -> Value {
+    pub async fn config(&self, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self.call(operation, body).await;
         assert_eq!(
             status, 200,
@@ -143,7 +143,7 @@ impl Emulator {
 
     /// One Config call required to be refused, answering the status, the error code and
     /// the message.
-    async fn refusal(&self, operation: &str, body: &Value) -> (u16, String, String) {
+    pub async fn refusal(&self, operation: &str, body: &Value) -> (u16, String, String) {
         let (status, parsed) = self.call(operation, body).await;
         let code = parsed
             .get("__type")
@@ -205,7 +205,7 @@ impl Emulator {
 
     /// Allocate ONE static IP through Lightsail itself and answer the ARN Lightsail minted
     /// for it, read back from Lightsail's own report. Config is told nothing about it.
-    async fn allocate_static_ip(&self, name: &str) -> String {
+    pub async fn allocate_static_ip(&self, name: &str) -> String {
         self.lightsail()
             .allocate_static_ip()
             .static_ip_name(name)
@@ -296,16 +296,16 @@ impl Emulator {
 
 /// One Lightsail resource the recorder must discover: the type Config records it under,
 /// the name Lightsail knows it by and the ARN Lightsail minted for it.
-struct Held {
-    case: &'static str,
-    resource_type: &'static str,
-    name: String,
-    arn: String,
+pub struct Held {
+    pub case: &'static str,
+    pub resource_type: &'static str,
+    pub name: String,
+    pub arn: String,
 }
 
 /// One resource of each type Config records a Lightsail resource under, created through
 /// Lightsail's own API and nowhere else.
-async fn one_of_each(emulator: &Emulator) -> Vec<Held> {
+pub async fn one_of_each(emulator: &Emulator) -> Vec<Held> {
     vec![
         Held {
             case: "an allocated static IP",
@@ -339,7 +339,7 @@ async fn one_of_each(emulator: &Emulator) -> Vec<Held> {
 /// Every identifier `ListDiscoveredResources` reports for `resource_type`, narrowed to
 /// `resource_name` where one is given and asking for deleted resources where
 /// `include_deleted` says so.
-async fn identifiers(
+pub async fn identifiers(
     emulator: &Emulator,
     resource_type: &str,
     resource_name: Option<&str>,
@@ -364,7 +364,7 @@ async fn identifiers(
 ///
 /// What is being waited for is the observation the recorder owes, never a value: the
 /// assertion that fails at the deadline names what the read did report.
-async fn await_identifier(emulator: &Emulator, held: &Held, include_deleted: bool) -> Value {
+pub async fn await_identifier(emulator: &Emulator, held: &Held, include_deleted: bool) -> Value {
     let case = held.case;
     let deadline = Instant::now() + CONVERGENCE_BUDGET;
     loop {
@@ -420,7 +420,7 @@ async fn await_disk_state(emulator: &Emulator, name: &str, state: &str) {
 
 /// The configuration items `GetResourceConfigHistory` reports for `resource_type` and
 /// `resource_id`.
-async fn history(emulator: &Emulator, resource_type: &str, resource_id: &str) -> Vec<Value> {
+pub async fn history(emulator: &Emulator, resource_type: &str, resource_id: &str) -> Vec<Value> {
     let body = emulator
         .config(
             "GetResourceConfigHistory",

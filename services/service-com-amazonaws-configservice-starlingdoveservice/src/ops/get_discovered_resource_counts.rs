@@ -4,7 +4,8 @@
 //! Reports how many discovered resources of each resource type Config is recording in
 //! this account and Region, counted out of the inventory in [`crate::state`] that
 //! `PutResourceConfig` writes: descending by the number of resources, paged at the
-//! requested `limit`, and empty while no configuration recorder is recording.
+//! requested `limit`, and empty while the inventory holds nothing of a type the account
+//! records.
 //!
 //! ## Shape of an operation
 //!

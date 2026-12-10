@@ -70,7 +70,7 @@
 //!   unique identifier of the profile.
 //! * `ProfileMapping` (ProfileMapping, len 1..500) **required** — The profile content as a
 //!   map of file paths to content strings.
-//! * `ProfileName` (ProfileNameString, len 1..256) — The name of the profile.
+//! * `ProfileName` (ProfileNameString, len 1..255) — The name of the profile.
 //! * `SourceFormat` (SourceFormat, one of: CCDA | CSV) **required** — The source data format
 //!   of the profile.
 //! * `TargetFormat` (TargetFormat, one of: FHIR_R4) **required** — The target output format

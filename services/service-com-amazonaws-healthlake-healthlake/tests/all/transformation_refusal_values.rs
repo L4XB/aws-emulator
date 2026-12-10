@@ -132,7 +132,7 @@ async fn a_length_refusal_renders_no_value() {
     // 0..200; `CreateDataTransformationProfile` -> `Tags` length 0..50).
     const MAX_TAG_LIST: usize = 200;
     const MAX_TAG_MAP: usize = 50;
-    // `ClientToken` is length 1..64 and `ProfileNameString` length 1..256, from the
+    // `ClientToken` is length 1..64 and `ProfileNameString` length 1..255, from the
     // same model query: the two scalar members the rows below break, each with a value
     // the clause must not quote.
     const MAX_CLIENT_TOKEN: usize = 64;

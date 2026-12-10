@@ -67,7 +67,7 @@
 //! * `DeletionTime` (DateTime) **required** — The timestamp when the profile was deleted.
 //! * `ProfileId` (ProfileIdString, len 32..32, pattern ^[a-f0-9]{32}$) **required** — The
 //!   unique identifier of the deleted profile.
-//! * `ProfileName` (ProfileNameString, len 1..256) — The name of the deleted profile.
+//! * `ProfileName` (ProfileNameString, len 1..255) — The name of the deleted profile.
 //!
 //! ## Errors
 //!

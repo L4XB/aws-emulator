@@ -94,7 +94,7 @@
 //!   updated.
 //! * `ProfileId` (ProfileIdString, len 32..32, pattern ^[a-f0-9]{32}$) **required** — The
 //!   unique identifier of the published profile.
-//! * `ProfileName` (ProfileNameString, len 1..256) — The name of the published profile.
+//! * `ProfileName` (ProfileNameString, len 1..255) — The name of the published profile.
 //! * `SourceFormat` (SourceFormat, one of: CCDA | CSV) **required** — The source data format
 //!   of the profile.
 //! * `TargetFormat` (TargetFormat, one of: FHIR_R4) **required** — The target output format

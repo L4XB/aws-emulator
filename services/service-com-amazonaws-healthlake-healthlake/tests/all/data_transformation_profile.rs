@@ -10,7 +10,9 @@
 //! whatever the source format, however many mapping entries the content has and
 //! whichever optional members the create carried. A version the profile does not
 //! have is a 404, and content the modelled `ProfileMapping` could not carry is
-//! refused rather than stored.
+//! refused rather than stored. The profile's NAME follows the same rule: every
+//! length the modelled `ProfileNameString` admits is stored and read back
+//! unchanged, and a length outside it is refused with the clause naming the bound.
 //!
 //! Every call below goes through [`MultiServiceRouter::dispatch`] — the same entry
 //! point `core/router` serves — so routing, deserialization, the modelled
@@ -21,6 +23,7 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_healthlake_healthlake::scaffolded::wire_http_status;
 use service_com_amazonaws_healthlake_healthlake::state::{
     profile_not_found_message, profile_version_not_found_message, ACTIVE_PROFILE_STATUS,
+    CSV_PROFILE_MAPPING_FILE,
 };
 
 use crate::fhir_datastore_lifecycle::{error_code, string_at, HealthLake};
@@ -859,6 +862,192 @@ async fn reading_a_version_a_profile_does_not_have_is_not_found() {
             (wire_http_status(404), "ResourceNotFoundException"),
             "an unknown ProfileId is not found"
         );
+    }
+}
+
+/// The published bounds of a profile's name, taken from the shape every profile
+/// operation binds `ProfileName` to: `smithy_query(query="shape",
+/// shape="ProfileNameString")` -> `@length(min: 1, max: 255)`.
+const MIN_PROFILE_NAME_LEN: usize = 1;
+const MAX_PROFILE_NAME_LEN: usize = 255;
+
+/// The whole sentence a `@length` refusal of `ProfileName` carries: the member path
+/// the wire names it under and the requirement alone, with no value between them.
+fn expected_name_length_refusal(requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at 'profileName' failed to satisfy constraint: \
+         Member must have {requirement}"
+    )
+}
+
+/// A `ProfileName` of `len` characters, distinguishable per row.
+fn name_of(len: usize, filler: char) -> String {
+    filler.to_string().repeat(len)
+}
+
+/// The mapping a CSV profile carries: one entry under the single file a CSV
+/// profile's content lives in (`state::CSV_PROFILE_MAPPING_FILE`), which is what a
+/// publish of a CSV profile accepts.
+fn csv_mapping() -> BTreeMap<String, String> {
+    mapping(&[(CSV_PROFILE_MAPPING_FILE, "tableName: patients")])
+}
+
+/// A name the modelled `ProfileNameString` admits is STORED and reported back
+/// unchanged by every reader of the profile, at every length inside the modelled
+/// range; a name outside it is refused rather than stored, with the clause naming
+/// the bound it broke.
+///
+/// The rows differ along what the rule generalises over — the name's LENGTH, taken
+/// at each published bound, one inside each and one past each, and the name's
+/// CHARACTER KIND, since the shape declares no pattern — and every accepted row is
+/// read back through the create's own response, the modelled reader and a publish.
+#[tokio::test]
+async fn a_profile_name_is_stored_at_every_modelled_length_and_refused_past_it() {
+    let healthlake = Profiles::new();
+
+    let admitted: Vec<(&str, String)> = vec![
+        (
+            "a name at the modelled 1-character minimum",
+            name_of(MIN_PROFILE_NAME_LEN, 'p'),
+        ),
+        ("a two-character name", "ab".to_string()),
+        (
+            "a name of mixed-script characters, the shape declaring no pattern",
+            "ünïcode-профиль-名前".to_string(),
+        ),
+        (
+            "a name one character inside the modelled maximum",
+            name_of(MAX_PROFILE_NAME_LEN - 1, 'i'),
+        ),
+        (
+            "a name at the modelled maximum",
+            name_of(MAX_PROFILE_NAME_LEN, 'm'),
+        ),
+    ];
+
+    for (case, profile_name) in &admitted {
+        let request = json!({
+            "ProfileName": profile_name,
+            "SourceFormat": "CSV",
+            "Source": profile_mapping_source(&csv_mapping()),
+        });
+        let created = healthlake
+            .ok(case, "CreateDataTransformationProfile", &request)
+            .await;
+        assert_eq!(
+            created["ProfileName"].as_str(),
+            Some(profile_name.as_str()),
+            "case {case:?}: the create reports the requested ProfileName, got {created}"
+        );
+        let profile_id = string_at(&created, "ProfileId");
+
+        let draft = healthlake
+            .ok(
+                case,
+                "GetDataTransformationProfile",
+                &json!({ "ProfileId": profile_id, "ProfileVersion": 0 }),
+            )
+            .await;
+        assert_eq!(
+            draft["ProfileName"].as_str(),
+            Some(profile_name.as_str()),
+            "case {case:?}: the stored ProfileName is read back unchanged, got {draft}"
+        );
+
+        let published = healthlake
+            .ok(
+                case,
+                "PublishDataTransformationProfile",
+                &json!({ "ProfileId": profile_id, "SourceFormat": "CSV" }),
+            )
+            .await;
+        assert_eq!(
+            published["ProfileName"].as_str(),
+            Some(profile_name.as_str()),
+            "case {case:?}: a publish reports the profile's stored name, got {published}"
+        );
+
+        let deleted = healthlake
+            .ok(
+                case,
+                "DeleteDataTransformationProfile",
+                &json!({ "ProfileId": profile_id }),
+            )
+            .await;
+        assert_eq!(
+            deleted["ProfileName"].as_str(),
+            Some(profile_name.as_str()),
+            "case {case:?}: the delete reports the profile's stored name, got {deleted}"
+        );
+    }
+
+    let refused: Vec<(&str, String, String)> = vec![
+        (
+            "a name below the modelled minimum",
+            String::new(),
+            format!("length greater than or equal to {MIN_PROFILE_NAME_LEN}"),
+        ),
+        (
+            "a name one character past the modelled maximum",
+            name_of(MAX_PROFILE_NAME_LEN + 1, 'o'),
+            format!("length less than or equal to {MAX_PROFILE_NAME_LEN}"),
+        ),
+        (
+            "a name far past the modelled maximum",
+            name_of(MAX_PROFILE_NAME_LEN * 4, 'f'),
+            format!("length less than or equal to {MAX_PROFILE_NAME_LEN}"),
+        ),
+    ];
+
+    for (case, profile_name, requirement) in &refused {
+        let (status, code, payload) = healthlake
+            .refused_body(
+                case,
+                "CreateDataTransformationProfile",
+                &json!({
+                    "ProfileName": profile_name,
+                    "SourceFormat": "CSV",
+                    "Source": profile_mapping_source(&csv_mapping()),
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (wire_http_status(400), "ValidationException"),
+            "case {case:?}: a name outside the modelled range is a constraint violation, \
+             got {status}: {payload}"
+        );
+        let expected = expected_name_length_refusal(requirement);
+        assert_eq!(
+            modelled_message(&payload),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {payload}"
+        );
+        if !profile_name.is_empty() {
+            assert!(
+                !expected.contains(profile_name.as_str()),
+                "case {case:?}: the clause states the bound, not the value sent, got {payload}"
+            );
+        }
+    }
+
+    // Nothing the refusals named was stored: the store holds only the names it
+    // admitted, each of which the walk above deleted again.
+    let listed = healthlake
+        .ok(
+            "after the refusals",
+            "ListDataTransformationProfiles",
+            &json!({ "SourceFormat": "CSV" }),
+        )
+        .await;
+    let body = listed.to_string();
+    for (case, profile_name, _) in &refused {
+        if !profile_name.is_empty() {
+            assert!(
+                !body.contains(profile_name.as_str()),
+                "case {case:?}: a refused name is no stored profile, got {listed}"
+            );
+        }
     }
 }
 

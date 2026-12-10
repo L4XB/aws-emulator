@@ -89,7 +89,7 @@
 //!   (Amazon Web Services KMS) key identifier used to encrypt the profile content at rest.
 //! * `ProfileDescription` (ProfileDescription, len 0..1000) — A human-readable description of
 //!   the profile's purpose.
-//! * `ProfileName` (ProfileNameString, len 1..256) **required** — A name for the data
+//! * `ProfileName` (ProfileNameString, len 1..255) **required** — A name for the data
 //!   transformation profile.
 //! * `Source` (CreateDataTransformationProfileSource) **required** — The source for the
 //!   initial profile content. Specify a built-in starter profile, an existing profile version
@@ -105,7 +105,7 @@
 //!   updated.
 //! * `ProfileId` (ProfileIdString, len 32..32, pattern ^[a-f0-9]{32}$) **required** — The
 //!   unique identifier of the created profile.
-//! * `ProfileName` (ProfileNameString, len 1..256) **required** — The name of the created
+//! * `ProfileName` (ProfileNameString, len 1..255) **required** — The name of the created
 //!   profile.
 //! * `SourceFormat` (SourceFormat, one of: CCDA | CSV) **required** — The source data format
 //!   of the profile.

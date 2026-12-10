@@ -27,8 +27,8 @@ contents — read that shape in the model above when you need its own members.
 ## CreateDataTransformationProfile
 
 - **Route:** `POST /data-transformation-profile -> 201`
-- **Input:** `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `Source` (CreateDataTransformationProfileSource, required), `KmsKeyId` (string, len 1..2048), `ProfileDescription` (string, len 0..1000), `ProfileName` (string, len 1..256, required), `Tags` (map<string,string>, len 0..50), `ClientToken` (string, len 1..64, pattern ^[a-zA-Z0-9-]+$, @idempotencyToken)
-- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `Version` (integer, range 0..99, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileName` (string, len 1..256, required), `LastUpdatedAt` (timestamp, required)
+- **Input:** `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `Source` (CreateDataTransformationProfileSource, required), `KmsKeyId` (string, len 1..2048), `ProfileDescription` (string, len 0..1000), `ProfileName` (string, len 1..255, required), `Tags` (map<string,string>, len 0..50), `ClientToken` (string, len 1..64, pattern ^[a-zA-Z0-9-]+$, @idempotencyToken)
+- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `Version` (integer, range 0..99, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileName` (string, len 1..255, required), `LastUpdatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## CreateFHIRDatastore
@@ -42,7 +42,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `DELETE /data-transformation-profile/{ProfileId} -> 200`
 - **Traits:** @idempotent
 - **Input:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, @httpLabel, required)
-- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `ProfileName` (string, len 1..256), `DeletionTime` (timestamp, required)
+- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `ProfileName` (string, len 1..255), `DeletionTime` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## DeleteFHIRDatastore
@@ -82,7 +82,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `GET /data-transformation-profile/{ProfileId} -> 200`
 - **Traits:** @readonly
 - **Input:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, @httpLabel, required), `ProfileVersion` (integer, range 0..99, @httpQuery(version))
-- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `Version` (integer, range 0..99, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileMapping` (map<string,string>, len 1..500, required), `ProfileName` (string, len 1..256), `ProfileDescription` (string, len 0..1000), `ChangeDescription` (string, len 0..1000), `LastUpdatedAt` (timestamp, required)
+- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `Version` (integer, range 0..99, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileMapping` (map<string,string>, len 1..500, required), `ProfileName` (string, len 1..255), `ProfileDescription` (string, len 0..1000), `ChangeDescription` (string, len 0..1000), `LastUpdatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## ListDataTransformationJobs
@@ -140,7 +140,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /data-transformation-profile/{ProfileId}/publish -> 200`
 - **Input:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, @httpLabel, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, @httpQuery(sourceFormat), required), `FromExistingVersion` (integer, range 0..99), `ChangeDescription` (string, len 0..1000)
-- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `Version` (integer, range 0..99, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileName` (string, len 1..256), `LastUpdatedAt` (timestamp, required)
+- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `Version` (integer, range 0..99, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileName` (string, len 1..255), `LastUpdatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 400)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## RestoreFHIRDatastore
@@ -186,7 +186,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `PUT /data-transformation-profile/{ProfileId} -> 200`
 - **Traits:** @idempotent
 - **Input:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, @httpLabel, required), `ProfileMapping` (map<string,string>, len 1..500, required), `ChangeDescription` (string, len 0..1000)
-- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileName` (string, len 1..256), `LastUpdatedAt` (timestamp, required)
+- **Output:** `ProfileId` (string, len 32..32, pattern ^[a-f0-9]{32}$, required), `SourceFormat` (SourceFormat, one of: CCDA | CSV, required), `TargetFormat` (TargetFormat, one of: FHIR_R4, required), `ProfileName` (string, len 1..255), `LastUpdatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## UpdateFHIRDatastore

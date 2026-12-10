@@ -51,7 +51,7 @@ struct Row {
 
 /// The table. The modelled bounds the rows sit on come from the operation's own
 /// shapes: `ClientToken` is len 1..64 matching `^[a-zA-Z0-9-]+$`, `ProfileName` is
-/// len 1..256, `ProfileDescription` len 0..1000 and `ProfileMapping` holds 1..500
+/// len 1..255, `ProfileDescription` len 0..1000 and `ProfileMapping` holds 1..500
 /// entries.
 fn rows() -> Vec<Row> {
     vec![

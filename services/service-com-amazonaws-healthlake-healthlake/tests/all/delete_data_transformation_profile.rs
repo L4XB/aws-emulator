@@ -69,11 +69,11 @@ pub(crate) struct Deletion {
 }
 
 /// The deletion table. The modelled bounds the rows sit on come from the operation's
-/// own shapes: `ProfileNameString` is len 1..256, `ProfileMapping` holds 1..500
+/// own shapes: `ProfileNameString` is len 1..255, `ProfileMapping` holds 1..500
 /// entries with keys 1..500 characters and values 0..102400, and `ProfileVersion`
 /// runs 0..99, so a profile with several published versions is well inside it.
 pub(crate) fn deletion_cases() -> Vec<Deletion> {
-    let longest_name = "n".repeat(256);
+    let longest_name = "n".repeat(255);
     let long_key = "d".repeat(500);
     vec![
         Deletion {
@@ -107,7 +107,8 @@ pub(crate) fn deletion_cases() -> Vec<Deletion> {
             tags: Some(BTreeMap::from([("only".to_string(), String::new())])),
         },
         Deletion {
-            case: "CCDA, a mapping at the modelled 500-entry maximum, two published versions",
+            case: "CCDA, a mapping at the modelled 500-entry maximum, two published versions, \
+                   a name at the modelled 255-character maximum",
             source_format: "CCDA",
             profile_name: longest_name,
             initial: mapping_of(500),

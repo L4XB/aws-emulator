@@ -379,7 +379,9 @@ async fn a_listed_program_is_the_program_describe_reports() {
             "case {case:?}: CreateMultiplexProgram: expected 201, got {status}: {created}"
         );
 
-        let mut channel_id = Value::Null;
+        // The member a program with no channel attached reports: the EMPTY
+        // string, which is the member on the wire holding no channel.
+        let mut channel_id = json!("");
         if attach_channel {
             let (status, response) = call(
                 &router,
@@ -440,7 +442,7 @@ async fn a_listed_program_is_the_program_describe_reports() {
             summary["programName"]
         );
         // The derived member the rows vary over: the channel whose destination
-        // names this program, absent while no channel does.
+        // names this program, the empty string while no channel does.
         assert_eq!(
             summary["channelId"], channel_id,
             "case {case:?}: expected the listed channelId to be {channel_id:?}, got {:?}",

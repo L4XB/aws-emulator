@@ -230,22 +230,24 @@ async fn an_update_replaces_the_members_it_carries_and_is_read_back() {
     }
 }
 
-/// Rule: a `MultiplexSettings` member outside the range the model publishes for
-/// it is refused as a client error naming the member and the value, and writes
-/// nothing — the same values `CreateMultiplex` refuses, since an update cannot
-/// store settings a create could not have stored; a value on either published
-/// bound is accepted.
+/// Rule: a `MultiplexSettings` member outside the range the service accepts it
+/// within is refused as the per-member validation failure it is — the modelled
+/// 422 `UnprocessableEntityException` carrying the member's path and the valid
+/// range, in the message and in its one `ValidationErrors` entry — and writes
+/// nothing; the same values `CreateMultiplex` refuses, since an update cannot
+/// store settings a create could not have stored, and a value on either bound is
+/// accepted.
 ///
-/// The rows walk EVERY ranged member of the structure to each of its published
-/// bounds and one step past each (the ranges in [`RANGED_SETTINGS`]).
+/// The rows walk EVERY ranged member of the structure to each of its bounds and
+/// one step past each (the ranges in [`RANGED_SETTINGS`]).
 #[tokio::test]
 async fn an_update_refuses_settings_outside_their_published_range() {
     for (member, (min, max)) in RANGED_SETTINGS {
         for (variant, value, expected) in [
             ("at the minimum", min, 200u16),
-            ("below the minimum", min - 1, 400),
+            ("below the minimum", min - 1, 422),
             ("at the maximum", max, 200),
-            ("past the maximum", max + 1, 400),
+            ("past the maximum", max + 1, 422),
         ] {
             let case = format!("{member} {variant} ({value})");
             let router = medialive();
@@ -277,17 +279,32 @@ async fn an_update_refuses_settings_outside_their_published_range() {
 
             // Nested `MultiplexSettings` members are not range-checked at the
             // request boundary (only the operation's own input members are), so
-            // the refusal is this operation's own modelled `BadRequestException`
-            // rather than the boundary's `ValidationException`.
+            // the refusal is this operation's own modelled
+            // `UnprocessableEntityException` rather than the boundary's
+            // `ValidationException`.
             assert_eq!(
                 error_code(status, &body),
-                "BadRequestException",
-                "case {case:?}: expected BadRequestException, got {body}"
+                "UnprocessableEntityException",
+                "case {case:?}: expected UnprocessableEntityException, got {body}"
             );
+            let element_path = format!("multiplexSettings.{member}");
             let message = error_message(&body);
             assert!(
-                message.contains(member) && message.contains(&value.to_string()),
-                "case {case:?}: expected the refusal to name the member and the value, got {body}"
+                message.starts_with(&format!("{element_path} Valid "))
+                    && message.ends_with(&format!("range is {min} - {max}")),
+                "case {case:?}: expected the member's path and the valid range, got {body}"
+            );
+            assert!(
+                !message.contains(&value.to_string()),
+                "case {case:?}: expected the rejected value to stay out of the refusal, got {body}"
+            );
+            assert_eq!(
+                body["validationErrors"],
+                json!([{
+                    "elementPath": element_path,
+                    "errorMessage": message.trim_start_matches(&format!("{element_path} ")),
+                }]),
+                "case {case:?}: expected one validationErrors entry for the member, got {body}"
             );
             // And it wrote NOTHING: neither the settings it carried nor the
             // name it carried beside them reached the stored multiplex.

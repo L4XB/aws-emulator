@@ -13,9 +13,18 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::MAX_SERVICE_DESCRIPTOR_NAME_LEN;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::wait_for_the_clock;
 use crate::multiplex_lifecycle::{create_body, created, describe_multiplex, settings, MULTIPLEXES};
 use crate::wire::{call, error_code, error_message, medialive};
+
+/// The member path a create refused for its `ProgramName` reports the problem
+/// at, and the whole sentence it states — spelled out here rather than read from
+/// the service, so the wording a client sees cannot move with the code that
+/// writes it. Recorded behaviour: the path is the input member the name arrived
+/// on, and the sentence is fixed text carrying nothing of the request.
+const PROGRAM_NAME_ELEMENT_PATH: &str = "ProgramName";
+const PROGRAM_NAME_IN_USE_MESSAGE: &str = "The name you provided is already in use by a Multiplex \
+     program. Choose a name that isn't already used for channel programs, passthrough programs, or \
+     passthrough PIDs.";
 
 /// Every value of `PreferredChannelPipeline`, the one enum a
 /// `MultiplexProgramSettings` reaches (`smithy_query(query="shape",
@@ -251,10 +260,12 @@ async fn a_created_program_is_read_back_by_describe() {
             program["multiplexProgramSettings"]
         );
         // No channel sends its output to this program yet, so the association
-        // the response derives from the store is absent rather than invented.
+        // the response derives from the store is the EMPTY string: the member on
+        // the wire holding no channel, which is what tells a client the program
+        // is not bound yet.
         assert_eq!(
             program["channelId"],
-            Value::Null,
+            json!(""),
             "case {case:?}: expected no channel associated with a fresh program, got {:?}",
             program["channelId"]
         );
@@ -486,16 +497,23 @@ async fn video_settings_define_at_most_one_rate_control() {
 
 /// Rule: within ONE multiplex a program's `ProgramName` and its `ProgramNumber`
 /// ("Unique program number") each identify it, so a second create taking either
-/// from a program that multiplex already holds is a conflict and stores nothing;
+/// from a program that multiplex already holds is refused and stores nothing;
 /// the same pair in a different multiplex is a different program and is
 /// accepted.
+///
+/// The two refusals are not the same: a `ProgramName` already in use is the
+/// per-member validation failure the operation models as a 422
+/// `UnprocessableEntityException`, whose message is the member path the name
+/// arrived on followed by the class's fixed sentence and whose
+/// `ValidationErrors` carries that same pair; a `ProgramNumber` another program
+/// holds is the 409 `ConflictException` the state refuses.
 #[tokio::test]
 async fn a_program_name_and_number_are_unique_within_one_multiplex() {
     // (case, the second program's name, its number, whether the same multiplex
     //  takes it, the expected status)
     let rows: [(&str, &str, i64, bool, u16); 5] = [
-        ("the same name and number", "first", 1, true, 409),
-        ("the same name, another number", "first", 2, true, 409),
+        ("the same name and number", "first", 1, true, 422),
+        ("the same name, another number", "first", 2, true, 422),
         ("another name, the same number", "second", 1, true, 409),
         ("another name and number", "second", 2, true, 201),
         ("the same name and number, another multiplex", "first", 1, false, 201),
@@ -527,12 +545,41 @@ async fn a_program_name_and_number_are_unique_within_one_multiplex() {
             "case {case:?}: expected {expected}, got {status}: {body}"
         );
 
-        if expected == 409 {
-            assert_eq!(
-                error_code(status, &body),
-                "ConflictException",
-                "case {case:?}: expected ConflictException, got {body}"
-            );
+        if expected != 201 {
+            if expected == 422 {
+                assert_eq!(
+                    error_code(status, &body),
+                    "UnprocessableEntityException",
+                    "case {case:?}: expected UnprocessableEntityException, got {body}"
+                );
+                // The refusal says WHERE the problem is and WHAT it is, twice
+                // over: in the message and in the machine-readable entry beside
+                // it. Neither half carries the name, the multiplex or anything
+                // else the request supplied.
+                assert_eq!(
+                    error_message(&body),
+                    format!("{PROGRAM_NAME_ELEMENT_PATH} {PROGRAM_NAME_IN_USE_MESSAGE}"),
+                    "case {case:?}: expected the member path and the class's sentence, got {body}"
+                );
+                assert_eq!(
+                    body["validationErrors"],
+                    json!([{
+                        "elementPath": PROGRAM_NAME_ELEMENT_PATH,
+                        "errorMessage": PROGRAM_NAME_IN_USE_MESSAGE,
+                    }]),
+                    "case {case:?}: expected one validationErrors entry for the member, got {body}"
+                );
+                assert!(
+                    !error_message(&body).contains(&one),
+                    "case {case:?}: expected nothing of the request in the refusal, got {body}"
+                );
+            } else {
+                assert_eq!(
+                    error_code(status, &body),
+                    "ConflictException",
+                    "case {case:?}: expected ConflictException, got {body}"
+                );
+            }
             // The program that does exist is untouched: it still carries the
             // number the first create gave it.
             let (status, described) = describe_program(&router, &one, "first").await;
@@ -1003,12 +1050,13 @@ async fn a_programs_channel_is_the_channel_whose_destination_names_it() {
         );
     }
 
-    // No channel yet: neither program reports one.
+    // No channel yet: neither program reports one, each with the member on the
+    // wire holding none.
     for program_name in ["news", "sports"] {
         let (_, described) = describe_program(&router, &multiplex_id, program_name).await;
         assert_eq!(
             described["channelId"],
-            Value::Null,
+            json!(""),
             "case {program_name:?}: expected no channel before one is created, got {described}"
         );
     }
@@ -1041,7 +1089,7 @@ async fn a_programs_channel_is_the_channel_whose_destination_names_it() {
         .to_string();
 
     // (the program, the channel id it is expected to report)
-    for (program_name, expected) in [("news", json!(channel_id)), ("sports", Value::Null)] {
+    for (program_name, expected) in [("news", json!(channel_id)), ("sports", json!(""))] {
         let (status, described) = describe_program(&router, &multiplex_id, program_name).await;
         assert_eq!(
             status, 200,
@@ -1055,8 +1103,11 @@ async fn a_programs_channel_is_the_channel_whose_destination_names_it() {
     }
 
     // Once the channel has been deleted it is associated with nothing: the
-    // program reports no channel again.
-    wait_for_the_clock();
+    // program reports no channel again. The channel has to have come up before a
+    // delete accepts it, and its own teardown has to have settled before the
+    // program stops naming it, so both are POLLED for rather than waited out.
+    crate::channel_lifecycle::described_once_in(&router, "feeds-the-news", &channel_id, "IDLE")
+        .await;
     let (status, deleted) = call(
         &router,
         "DELETE",
@@ -1068,7 +1119,8 @@ async fn a_programs_channel_is_the_channel_whose_destination_names_it() {
         status, 200,
         "DeleteChannel: expected 200, got {status}: {deleted}"
     );
-    wait_for_the_clock();
+    crate::channel_lifecycle::described_once_in(&router, "feeds-the-news", &channel_id, "DELETED")
+        .await;
     let (status, described) = describe_program(&router, &multiplex_id, "news").await;
     assert_eq!(
         status, 200,
@@ -1076,7 +1128,7 @@ async fn a_programs_channel_is_the_channel_whose_destination_names_it() {
     );
     assert_eq!(
         described["channelId"],
-        Value::Null,
+        json!(""),
         "expected a deleted channel to be associated with nothing, got {:?}",
         described["channelId"]
     );

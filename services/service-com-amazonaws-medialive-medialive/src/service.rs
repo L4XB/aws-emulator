@@ -50,8 +50,10 @@
 //! members the wire carries
 //! beside the modelled maintenance sub-structure, for the same reason: the model binds
 //! neither on the channel-returning shapes, so no output serializer can write them
-//! (see [`served_channel_members`]). Routing, status, `__type` and `message` all stay with
-//! the framework.
+//! (see [`served_channel_members`]). It serves a multiplex body the flat
+//! `passthroughInterfaces` member the wire carries beside the modelled ones, for that same
+//! reason (see [`served_multiplex_members`]). Routing, status, `__type` and `message` all
+//! stay with the framework.
 //!
 //! A sixth seam is taken as well: `override_protocol` serves this service's restJson1 wire
 //! through [`service_common::date_time_json::DateTimeRestJson`], the workspace's one
@@ -63,6 +65,7 @@ pub mod date_time_wire;
 pub mod error_envelope;
 pub mod request_validation;
 pub mod served_channel_members;
+pub mod served_multiplex_members;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,

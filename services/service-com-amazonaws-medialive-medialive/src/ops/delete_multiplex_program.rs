@@ -155,7 +155,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "DeleteMultiplexProgram";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_MULTIPLEX_PROGRAM_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_MULTIPLEX_PROGRAM_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `202 Accepted`, not the `200` the model's `http` trait declares on this
+    /// operation: deleting a program is ASYNCHRONOUS — the program leaves the
+    /// multiplex and the transport stream it was part of settles afterwards — so
+    /// the service reports the delete as accepted rather than as completed, which
+    /// is what the recorded wire carries. The status is how a client tells a
+    /// finished delete from an accepted-and-settling one, so a caller knows to
+    /// confirm with a read before reusing the name. The same status every other
+    /// accepted tear-down of this service answers
+    /// (`crate::ops::delete_multiplex`, `delete_cluster`, `delete_node`,
+    /// `delete_network`).
+    const SUCCESS_STATUS: u16 = 202u16;
 
     async fn handle(
         &self,

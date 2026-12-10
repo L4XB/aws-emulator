@@ -389,13 +389,20 @@ impl ErasedOperation for ErrorEnvelopeOperation {
                     }
                     // A channel body also reports the flat `maintenanceWindow` and
                     // `maintenanceStatus` members the wire carries beside the modelled
-                    // maintenance sub-structure, which the model binds on no
-                    // channel-returning shape and so no output serializer can write (see
-                    // [`crate::service::served_channel_members`]).
+                    // maintenance sub-structure, and a multiplex body the
+                    // `passthroughInterfaces` member it carries beside the modelled ones —
+                    // neither of which the model binds on the shapes that answer them, so no
+                    // output serializer can write them (see
+                    // [`crate::service::served_channel_members`] and
+                    // [`crate::service::served_multiplex_members`]). The two cannot collide:
+                    // each owns the bodies of its own family of operations.
+                    let answered = crate::service::served_channel_members::with_served_success_body(
+                        operation,
+                        op.run(svc, req, ctx).await,
+                    );
                     with_request_id_and_envelope(
-                        crate::service::served_channel_members::with_served_success_body(
-                            operation,
-                            op.run(svc, req, ctx).await,
+                        crate::service::served_multiplex_members::with_served_success_body(
+                            operation, answered,
                         ),
                     )
                 }

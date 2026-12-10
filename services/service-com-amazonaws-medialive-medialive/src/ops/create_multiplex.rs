@@ -216,10 +216,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// Turn a store refusal into this operation's own modelled error.
 ///
-/// A request naming the wrong number of availability zones, or a settings value
-/// outside the range the model publishes for it, is a bad request, and the
-/// message names the member, the rule and the value the request carried, so the
-/// caller can fix the request from that text alone. A full store is this
+/// A request naming the wrong number of availability zones is a bad request, and
+/// the message names the member, the rule and the count the request carried, so
+/// the caller can fix the request from that text alone. A `MultiplexSettings`
+/// member outside the range the service publishes for it is a per-member
+/// validation failure, which is what this operation's modelled 422
+/// `UnprocessableEntityException` is for: it carries the member's path and the
+/// valid range as its message, and the same two halves again as the one
+/// `ValidationErrors` entry ("A collection of validation error responses") a
+/// client reads to point a user at the offending member. A full store is this
 /// emulator's own ceiling — a throttle, not a fault in the request.
 fn refused(refusal: crate::state::MultiplexRefusal) -> CreateMultiplexError {
     match refusal {
@@ -234,9 +239,12 @@ fn refused(refusal: crate::state::MultiplexRefusal) -> CreateMultiplexError {
         // Worded by the shared refusal, so a create is refused exactly as an
         // update carrying the same settings is.
         crate::state::MultiplexRefusal::SettingOutOfRange(settings) => {
-            CreateMultiplexErrorModeled::BadRequestException(BadRequestException {
-                message: Some(settings.to_string()),
-            })
+            CreateMultiplexErrorModeled::UnprocessableEntityException(
+                UnprocessableEntityException {
+                    message: Some(settings.to_string()),
+                    validation_errors: Some(vec![settings.problem()]),
+                },
+            )
         }
         crate::state::MultiplexRefusal::StoreFull => {
             CreateMultiplexErrorModeled::TooManyRequestsException(TooManyRequestsException {

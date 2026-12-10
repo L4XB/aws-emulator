@@ -20,7 +20,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::multiplex_program_deletion::delete_program;
+use crate::multiplex_program_deletion::{delete_program, DELETE_ACCEPTED};
 use crate::multiplex_program_update::update_program;
 use crate::multiplex_programs::{
     create_program, describe_program, multiplex, program_settings, with_member,
@@ -38,7 +38,9 @@ const PACKET_IDENTIFIER_RANGE: (i64, i64) = (32, 8_182);
 /// Every single-valued member of a `MultiplexProgramPacketIdentifiersMap`
 /// (`smithy_query(query="shape",
 /// shape="MultiplexProgramPacketIdentifiersMap")`), so the table spans the
-/// shape rather than the members the issue happened to name.
+/// shape rather than the members the issue happened to name. `ecmPid` is among
+/// them: the model documents it as unused and deprecated, and the service
+/// allocates it an identifier of its own all the same.
 const SINGLE_PACKET_IDENTIFIERS: [&str; 12] = [
     "aribCaptionsPid",
     "dvbTeletextPid",
@@ -63,11 +65,6 @@ const PACKET_IDENTIFIER_LISTS: [&str; 5] = [
     "scte27Pids",
 ];
 
-/// The one member nothing is allocated for: the model documents it as "This
-/// field is unused and deprecated" (`smithy_query(query="doc",
-/// shape="M2tsSettings", member="EcmPid")`).
-const DEPRECATED_PACKET_IDENTIFIER: &str = "ecmPid";
-
 /// How many of the reported identifiers name a stream another member already
 /// named, so they are the same number rather than one of their own: `PcrPid`
 /// ("When no value is given, the encoder will assign the same value as the Video
@@ -89,15 +86,6 @@ fn allocated_identifiers(case: &str, program: &Value) -> Vec<i64> {
 
     let mut identifiers: Vec<i64> = Vec::new();
     for member in SINGLE_PACKET_IDENTIFIERS {
-        if member == DEPRECATED_PACKET_IDENTIFIER {
-            assert_eq!(
-                map[member],
-                Value::Null,
-                "case {case:?}: expected nothing allocated for the deprecated {member}, got {:?}",
-                map[member]
-            );
-            continue;
-        }
         identifiers.push(map[member].as_i64().unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected an allocated {member}, got {:?}",
@@ -394,8 +382,8 @@ async fn the_programs_of_one_multiplex_are_allocated_disjoint_identifiers() {
         let removed = program_names.remove(0);
         let (status, deleted) = delete_program(&router, &multiplex_id, &removed).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteMultiplexProgram: expected 200, got {status}: {deleted}"
+            status, DELETE_ACCEPTED,
+            "case {case:?}: DeleteMultiplexProgram: expected {DELETE_ACCEPTED}, got {status}: {deleted}"
         );
         let (status, created) = create_program(
             &router,

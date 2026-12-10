@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.multiplex_program_settings,
                 now,
             )
-            .map_err(|refusal| refused(refusal, &input.multiplex_id, &input.program_name))?;
+            .map_err(|refusal| refused(refusal, &input.multiplex_id))?;
         // Bounded, evicting write: a caller-chosen token can neither accumulate
         // past the cap nor resolve to anything once the program it created is
         // gone — the delete forgets it (`remove_multiplex_program`), so a later
@@ -239,10 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// model publishes for it, and `VideoSettings` defining both of the two
 /// alternatives its documentation makes exclusive, are bad requests, and the
 /// message names the member, the rule and the value the request carried so the
-/// caller can fix the request from that text alone. A name or a program number
-/// another program of the same multiplex already holds is a conflict with the
-/// state, as is a multiplex that is going away. A full multiplex is this
-/// emulator's own ceiling — a throttle, not a fault in the request.
+/// caller can fix the request from that text alone. A `ProgramName` a program of
+/// the same multiplex already holds is a per-member validation failure, answered
+/// with the modelled 422 and the `ValidationErrors` entry that names the member
+/// it was found at. A program number another program of the same multiplex
+/// already holds is a conflict with the state, as is a multiplex that is going
+/// away. A full multiplex is this emulator's own ceiling — a throttle, not a
+/// fault in the request.
 ///
 /// This operation models NO `NotFoundException`
 /// (`smithy_query(query="operation", operation="CreateMultiplexProgram")`), so a
@@ -252,7 +255,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn refused(
     refusal: crate::state::MultiplexProgramRefusal,
     multiplex_id: &str,
-    program_name: &str,
 ) -> CreateMultiplexProgramError {
     use crate::state::MultiplexProgramRefusal as Refusal;
     match refusal {
@@ -278,11 +280,22 @@ fn refused(
             })
         }
         Refusal::ProgramNameInUse => {
-            CreateMultiplexProgramErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "Multiplex {multiplex_id} already has a program named {program_name}"
-                )),
-            })
+            // A `ProgramName` already in use by a program of that multiplex is a
+            // per-member validation failure, which is what this operation's
+            // modelled 422 `UnprocessableEntityException` is for: the class's
+            // fixed sentence, reported at the member the name arrived on, as the
+            // message (the path, then the sentence) and again as the one
+            // `ValidationErrors` entry ("A collection of validation error
+            // responses") a client reads to point a user at that member. Neither
+            // half carries the name, the multiplex or anything else of the
+            // request.
+            let problem = crate::state::multiplex_program_name_in_use_problem();
+            CreateMultiplexProgramErrorModeled::UnprocessableEntityException(
+                UnprocessableEntityException {
+                    message: Some(crate::state::problem_message(&problem)),
+                    validation_errors: Some(vec![problem]),
+                },
+            )
         }
         Refusal::ProgramNumberInUse {
             program_number,

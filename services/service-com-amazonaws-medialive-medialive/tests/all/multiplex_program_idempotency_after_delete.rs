@@ -31,12 +31,20 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::multiplex_program_deletion::{delete_program, listed_names};
+use crate::multiplex_program_deletion::{delete_program, listed_names, DELETE_ACCEPTED};
 use crate::multiplex_programs::{create_program, describe_program, multiplex, program_settings};
 use crate::wire::{call, error_code, error_message, medialive};
 
 /// The token every row spends on the program it then deletes, and retries with.
 const TOKEN: &str = "token-a";
+
+/// The whole refusal a create whose `ProgramName` is already in use states: the
+/// member path the problem is reported at, a space, then the class's fixed
+/// sentence. Spelled out here rather than read from the service, so the wording a
+/// client sees cannot move with the code that writes it.
+const PROGRAM_NAME_IN_USE_REFUSAL: &str = "ProgramName The name you provided is already in use by \
+     a Multiplex program. Choose a name that isn't already used for channel programs, passthrough \
+     programs, or passthrough PIDs.";
 
 /// The token the bystander program of the same multiplex is created under, so
 /// the delete can be shown to end ONE token's window rather than the map's.
@@ -274,8 +282,8 @@ async fn deleting_a_program_forgets_the_token_that_created_it() {
 
         let (status, deleted) = delete_program(&router, &multiplex_id, DELETED_NAME).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteMultiplexProgram: expected 200, got {status}: {deleted}"
+            status, DELETE_ACCEPTED,
+            "case {case:?}: DeleteMultiplexProgram: expected {DELETE_ACCEPTED}, got {status}: {deleted}"
         );
 
         // The programs the row creates after the delete, each under a token of
@@ -371,20 +379,26 @@ async fn deleting_a_program_forgets_the_token_that_created_it() {
                 );
             }
             Retried::NameInUse | Retried::NumberInUse { .. } => {
+                // A name already in use is the per-member validation failure the
+                // create models as a 422; a number another program holds is the
+                // state's 409 conflict. Either way the retry is answered exactly
+                // as a FIRST attempt carrying the same request is.
+                let (expected_status, expected_code) = match expected {
+                    Retried::NameInUse => (422, "UnprocessableEntityException"),
+                    _ => (409, "ConflictException"),
+                };
                 assert_eq!(
-                    status, 409,
+                    status, expected_status,
                     "case {case:?}: expected the retry to be refused as a first attempt is, got \
                      {status}: {retried}"
                 );
                 assert_eq!(
                     error_code(status, &retried),
-                    "ConflictException",
-                    "case {case:?}: expected the modelled ConflictException, got {retried}"
+                    expected_code,
+                    "case {case:?}: expected the refusal a first attempt gets, got {retried}"
                 );
                 let expected_message = match expected {
-                    Retried::NameInUse => format!(
-                        "Multiplex {multiplex_id} already has a program named {retried_name}"
-                    ),
+                    Retried::NameInUse => PROGRAM_NAME_IN_USE_REFUSAL.to_string(),
                     Retried::NumberInUse { held_by } => format!(
                         "multiplexProgramSettings.programNumber {retried_number} is already used \
                          by the program {held_by} of multiplex {multiplex_id}"
@@ -533,8 +547,8 @@ async fn one_token_over_repeated_create_and_delete_rounds() {
 
             let (status, deleted) = delete_program(&router, &multiplex_id, &name).await;
             assert_eq!(
-                status, 200,
-                "case {case:?}: DeleteMultiplexProgram: expected 200, got {status}: {deleted}"
+                status, DELETE_ACCEPTED,
+                "case {case:?}: DeleteMultiplexProgram: expected {DELETE_ACCEPTED}, got {status}: {deleted}"
             );
             assert!(
                 listed_names(&router, &case, &multiplex_id).await.is_empty(),

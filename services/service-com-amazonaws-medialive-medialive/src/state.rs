@@ -399,6 +399,7 @@ pub mod multiplexes;
 
 pub use multiplexes::{
     multiplex_alert_state, multiplex_alert_type, multiplex_not_deletable_message,
+    multiplex_program_name_in_use_problem,
     multiplex_program_not_found_message, multiplex_state,
     MultiplexProgramDeleteRefusal, MultiplexProgramRecord, MultiplexProgramRefusal,
     MultiplexProgramSettingsRefusal, MultiplexProgramUpdateRefusal, MultiplexRecord,
@@ -407,8 +408,10 @@ pub use multiplexes::{
     MAX_MULTIPLEX_ALERTS,
     MAX_MULTIPLEX_PROGRAMS,
     MAX_MULTIPLEX_PROGRAM_TOKENS,
-    MAX_MULTIPLEX_TOKENS, MAX_SERVICE_DESCRIPTOR_NAME_LEN, MULTIPLEX_ALERT_STATE_FILTERS,
+    MAX_MULTIPLEX_TOKENS, MAX_SERVICE_DESCRIPTOR_NAME_LEN, MAX_TRANSPORT_STREAM_BITRATE,
+    MIN_TRANSPORT_STREAM_BITRATE, MULTIPLEX_ALERT_STATE_FILTERS,
     MULTIPLEX_ALERT_STATE_FILTER_ALL, MULTIPLEX_AVAILABILITY_ZONES,
+    PROGRAM_NAME_ELEMENT_PATH, PROGRAM_NAME_IN_USE_MESSAGE,
 };
 
 pub(crate) use multiplexes::{multiplex_description_output, multiplex_program_description_output};

@@ -4,9 +4,11 @@
 //!
 //! Implemented: the new `MultiplexProgramSettings` REPLACE the ones the stored
 //! program carries, in the multiplex slice of this service's state, and the
-//! response is the stored program read back out of that state, which is why
-//! `DescribeMultiplexProgram` reports exactly what this operation answered.
-//! This is the ONLY file to touch for this operation.
+//! response is the program as it stood when the update was ACCEPTED — changing a
+//! program's settings is asynchronous, so the answer reports the program the
+//! update was applied to and `DescribeMultiplexProgram` reports the stored
+//! program the update left behind. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -169,6 +171,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // program's existence, the `ProgramNumber` uniqueness rule and the
         // write are one step in the state slice, so this handler cannot check
         // one of them and write past another.
+        //
+        // The program this operation ANSWERS with is read out of the store
+        // BEFORE that write: changing a program's settings is asynchronous, so
+        // the answer is the program as it stood when the update was accepted,
+        // and the stored program the write leaves behind is what every read
+        // after it reports. Taken under the same lock the write holds, so the
+        // answer is the state the update was applied to and no other.
+        let accepted =
+            state.multiplex_program_description(&input.multiplex_id, &input.program_name);
         state
             .update_multiplex_program(
                 &input.multiplex_id,
@@ -177,11 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(|refusal| refused(refusal, &input.multiplex_id, &input.program_name))?;
 
-        // The response is the STORED program, read back out of the state the
-        // write above left behind, never the request's own settings.
-        let multiplex_program = state
-            .multiplex_program_description(&input.multiplex_id, &input.program_name)
-            .ok_or_else(unavailable)?;
+        // The update resolved the program, so it was in the store when the
+        // description above was taken; a store that had held none would have
+        // been the `ProgramNotFound` refusal rather than this server error.
+        let multiplex_program = accepted.ok_or_else(unavailable)?;
         Ok(UpdateMultiplexProgramOutput {
             multiplex_program: Some(multiplex_program),
         })

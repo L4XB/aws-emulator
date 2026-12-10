@@ -61,18 +61,21 @@
 //! determines ([`multiplex_alert_type`]). The alerts the real service's
 //! transport-stream multiplexer raises out of the media it is carrying — a
 //! pipeline that lost its source, a bitrate it could not fit — are NOT claimed
-//! here, for the same reason this slice reports no `Destinations` and no
+//! here, for the same reason this slice names no entitlement among a multiplex's
+//! `Destinations` and no active channel pipeline among a program's
 //! `PipelineDetails`: this emulator does not run that multiplexer, so it has
-//! nothing to report about it.
+//! nothing to report about what it is carrying or ingesting.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Bound;
 use std::time::SystemTime;
 
 use crate::ops::types::{
-    Multiplex, MultiplexAlert, MultiplexProgram, MultiplexProgramPacketIdentifiersMap,
-    MultiplexProgramSettings,
+    Multiplex, MultiplexAlert, MultiplexOutputDestination, MultiplexProgram,
+    MultiplexProgramPacketIdentifiersMap,
+    MultiplexProgramPipelineDetail, MultiplexProgramSettings,
     MultiplexProgramSummary, MultiplexSettings, MultiplexSettingsSummary, MultiplexSummary,
+    ValidationError,
 };
 
 use super::{ChannelRecord, ComAmazonawsMedialiveMedialiveState, TRANSIENT_STATE_SPAN};
@@ -299,76 +302,118 @@ pub enum MultiplexRefusal {
     StoreFull,
 }
 
-/// A `MultiplexSettings` member whose value falls outside the range the model
-/// publishes for it: the member's wire name, the value the request carried and
-/// that published range, so the refusal can name all three.
+/// A `MultiplexSettings` member whose value falls outside the range the service
+/// publishes for it: the member's wire name, the words that name it in the
+/// refusal and that published range, so the refusal can state all three.
+///
+/// The value the request carried is NOT part of it: this refusal CLASS states
+/// the member and the range a value has to be in, which is what a caller has to
+/// change the request to, and nothing the caller supplied — so a client matching
+/// on the text sees the same sentence whichever value it sent.
 ///
 /// Its own type rather than a variant's fields, because every writer of a
 /// `MultiplexSettings` — `CreateMultiplex` and `UpdateMultiplex` — refuses the
-/// same values for the same reason, so the check ([`setting_out_of_range`]) and
-/// the wording ([`Display`]) live here once rather than once per operation.
+/// same values for the same reason, so the check ([`setting_out_of_range`]), the
+/// wording ([`Display`]) and the `ValidationErrors` entry beside it
+/// ([`MultiplexSettingOutOfRange::problem`]) live here once rather than once per
+/// operation.
 #[derive(Debug, Clone, Copy)]
 pub struct MultiplexSettingOutOfRange {
     pub member: &'static str,
-    pub value: i32,
+    /// The member as the refusal's sentence names it, in words.
+    pub subject: &'static str,
     pub min: i32,
     pub max: i32,
 }
 
-/// The refusal's wording, which names the member, the published range and the
-/// value the request carried, so a caller can fix the request from that text
-/// alone. One copy, so two writers of the same settings cannot word the same
-/// refusal differently.
-impl std::fmt::Display for MultiplexSettingOutOfRange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl MultiplexSettingOutOfRange {
+    /// Where the problem is, as a `ValidationError$ElementPath` ("Path to the
+    /// source of the error"): the member's path inside the request, which is the
+    /// member of the `multiplexSettings` structure the request carried.
+    pub fn element_path(&self) -> String {
+        format!("multiplexSettings.{}", self.member)
+    }
+
+    /// What the problem is: the valid range for this member, stated the way the
+    /// service states it.
+    pub fn error_message(&self) -> String {
         let Self {
-            member,
-            value,
-            min,
-            max,
+            subject, min, max, ..
         } = self;
-        write!(
-            f,
-            "multiplexSettings.{member} must be between {min} and {max}, got {value}"
-        )
+        format!("Valid {subject} range is {min} - {max}")
+    }
+
+    /// The one `UnprocessableEntityException$ValidationErrors` entry this refusal
+    /// carries: where the problem is and what it is, in machine-readable form
+    /// beside the `message` [`Display`] renders from the same two halves.
+    pub fn problem(&self) -> ValidationError {
+        crate::state::validation_problem(&self.element_path(), &self.error_message())
     }
 }
 
+/// The refusal's wording: the element path the problem was found at, then the
+/// problem itself, composed through the one helper every per-member refusal of
+/// this service composes its message with. One copy, so two writers of the same
+/// settings cannot word the same refusal differently.
+impl std::fmt::Display for MultiplexSettingOutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::state::problem_message(&self.problem()))
+    }
+}
+
+/// The highest `TransportStreamBitrate` a multiplex's settings may carry.
+///
+/// Recorded behaviour, and the one bound here the model UNDERSTATES: the member
+/// targets `__integerMin1000000Max100000000`, while the service states — and
+/// accepts — a range up to this value, so a configuration between the two bounds
+/// is one it serves rather than refuses.
+pub const MAX_TRANSPORT_STREAM_BITRATE: i32 = 125_000_000;
+
+/// The lowest `TransportStreamBitrate` a multiplex's settings may carry, from
+/// the same stated range, which here agrees with the member's target shape.
+pub const MIN_TRANSPORT_STREAM_BITRATE: i32 = 1_000_000;
+
 /// The first `MultiplexSettings` member whose value falls outside the range the
-/// model publishes for it, if any.
+/// service publishes for it, if any.
 ///
 /// Every range here is the `@range` trait of the integer shape the member
 /// targets (`smithy_query(query="shape", shape="MultiplexSettings")`:
-/// `TransportStreamBitrate` -> `__integerMin1000000Max100000000`,
 /// `TransportStreamId` -> `__integerMin0Max65535`,
 /// `MaximumVideoBufferDelayMilliseconds` -> `__integerMin800Max3000`,
-/// `TransportStreamReservedBitrate` -> `__integerMin0Max100000000`). They are
-/// re-stated here because the request boundary validates range traits only on
-/// the operation's own input members, not on the members of a nested structure
-/// like this one, so a value the real service refuses would otherwise be stored.
+/// `TransportStreamReservedBitrate` -> `__integerMin0Max100000000`) — bar
+/// `TransportStreamBitrate`, whose stated upper bound is wider than the one its
+/// target shape declares ([`MAX_TRANSPORT_STREAM_BITRATE`]). They are re-stated
+/// here because the request boundary validates range traits only on the
+/// operation's own input members, not on the members of a nested structure like
+/// this one, so a value the real service refuses would otherwise be stored.
 fn setting_out_of_range(settings: &MultiplexSettings) -> Option<MultiplexSettingOutOfRange> {
-    // (wire member name, the value the request carried, minimum, maximum)
-    let members: [(&'static str, Option<i32>, i32, i32); 4] = [
+    // (wire member name, the words the refusal names it by, the value the
+    //  request carried, minimum, maximum)
+    let members: [(&'static str, &'static str, Option<i32>, i32, i32); 4] = [
         (
             "transportStreamBitrate",
+            "transport stream bitrate",
             Some(settings.transport_stream_bitrate),
-            1_000_000,
-            100_000_000,
+            MIN_TRANSPORT_STREAM_BITRATE,
+            MAX_TRANSPORT_STREAM_BITRATE,
         ),
         (
             "transportStreamId",
+            "transport stream id",
             Some(settings.transport_stream_id),
             0,
             65_535,
         ),
         (
             "maximumVideoBufferDelayMilliseconds",
+            "maximum video buffer delay milliseconds",
             settings.maximum_video_buffer_delay_milliseconds,
             800,
             3_000,
         ),
         (
             "transportStreamReservedBitrate",
+            "transport stream reserved bitrate",
             settings.transport_stream_reserved_bitrate,
             0,
             100_000_000,
@@ -376,10 +421,10 @@ fn setting_out_of_range(settings: &MultiplexSettings) -> Option<MultiplexSetting
     ];
     members
         .into_iter()
-        .find_map(|(member, value, min, max)| match value {
+        .find_map(|(member, subject, value, min, max)| match value {
             Some(value) if !(min..=max).contains(&value) => Some(MultiplexSettingOutOfRange {
                 member,
-                value,
+                subject,
                 min,
                 max,
             }),
@@ -534,6 +579,34 @@ pub enum MultiplexProgramRefusal {
     Settings(MultiplexProgramSettingsRefusal),
     /// The multiplex already holds [`MAX_MULTIPLEX_PROGRAMS`] programs.
     MultiplexFull,
+}
+
+/// What a create refused because the `ProgramName` it carries already names a
+/// program of that multiplex states.
+///
+/// A FIXED sentence: it says what is wrong with the name and what to do about
+/// it, and nothing the caller supplied — neither the name, nor the multiplex, nor
+/// anything else of the request — so a client matching on the text sees the same
+/// sentence whichever name it sent. The place the problem was found at travels
+/// beside it, as the `ValidationErrors` entry's element path
+/// ([`multiplex_program_name_in_use_problem`]).
+pub const PROGRAM_NAME_IN_USE_MESSAGE: &str = "The name you provided is already in use by a \
+     Multiplex program. Choose a name that isn't already used for channel programs, passthrough \
+     programs, or passthrough PIDs.";
+
+/// Where that refusal reports the problem: `ProgramName`, the input member the
+/// name arrived on (`smithy_query(query="operation",
+/// operation="CreateMultiplexProgram")`).
+pub const PROGRAM_NAME_ELEMENT_PATH: &str = "ProgramName";
+
+/// The one `UnprocessableEntityException$ValidationErrors` entry a create
+/// refused on the name carries: where the problem is and what it is.
+///
+/// One helper, so the refusal's `message` and its machine-readable entry are
+/// composed from the SAME two halves ([`super::problem_message`]) rather than
+/// written twice.
+pub fn multiplex_program_name_in_use_problem() -> ValidationError {
+    crate::state::validation_problem(PROGRAM_NAME_ELEMENT_PATH, PROGRAM_NAME_IN_USE_MESSAGE)
 }
 
 /// Why [`ComAmazonawsMedialiveMedialiveState::update_multiplex_program`] wrote
@@ -716,15 +789,110 @@ const FIRST_PROGRAM_PACKET_IDENTIFIER: i32 = 32;
 /// the same published range as [`FIRST_PROGRAM_PACKET_IDENTIFIER`].
 const LAST_PROGRAM_PACKET_IDENTIFIER: i32 = 8_182;
 
+/// How many packet identifiers a program's AUDIO streams are allocated: a
+/// program of a multiplex is allocated a RUN of PIDs per multi-valued member of
+/// its map rather than one, because a transport-stream program carries several
+/// elementary streams of the same kind at once (`AudioPids` is a
+/// `__listOf__integer`), and the service allocates the whole run when the
+/// program is created whether or not anything is feeding it yet.
+///
+/// Recorded behaviour: the audio run a created program is allocated holds
+/// sixteen identifiers. The model publishes no length for the member, so the
+/// counts here and below are the allocation's own.
+const PROGRAM_AUDIO_PACKET_IDENTIFIERS: i32 = 16;
+
+/// How many packet identifiers a program's DVB SUBTITLE streams are allocated
+/// (`DvbSubPids`), from the same recorded allocation.
+const PROGRAM_DVB_SUB_PACKET_IDENTIFIERS: i32 = 20;
+
+/// How many packet identifiers a program's SCTE-27 subtitle streams are
+/// allocated (`Scte27Pids`), from the same recorded allocation.
+const PROGRAM_SCTE27_PACKET_IDENTIFIERS: i32 = 10;
+
+/// How many packet identifiers a program's KLV metadata streams are allocated
+/// (`KlvDataPids`), from the same recorded allocation.
+const PROGRAM_KLV_DATA_PACKET_IDENTIFIERS: i32 = 16;
+
+/// How many packet identifiers a program's DVB TELETEXT data is allocated
+/// (`DvbTeletextPids`): one, which is also what the scalar `DvbTeletextPid`
+/// names — both members name the one DVB teletext stream of the program.
+const PROGRAM_DVB_TELETEXT_PACKET_IDENTIFIERS: i32 = 1;
+
+/// The offset, inside a program's block, of the program's own map table
+/// (`PmtPid`): the block's first identifier, because the table is what a
+/// receiver reads to find everything else in the program.
+const PROGRAM_MAP_TABLE_OFFSET: i32 = 0;
+
+/// The offset of the program's video stream (`VideoPid`), which `PcrPid` is
+/// carried on too.
+const PROGRAM_VIDEO_OFFSET: i32 = 1;
+
+/// The offset of the program's SCTE-35 identifier (`Scte35Pid`): the first of
+/// the single-valued members that follow the program's table and its video.
+///
+/// This one and the seven below are the ORDER the recorded allocation puts those
+/// members in, each chained off the one before it so the order is stated exactly
+/// once and no two members can be given the same identifier. Recorded behaviour,
+/// like the run lengths above: the model declares the members but publishes no
+/// allocation, and the order is neither the model's declaration order nor an
+/// alphabetical one. `EcmPid` is among them — the model documents it as unused
+/// and deprecated, and the service allocates it a PID of its own all the same.
+const PROGRAM_SCTE35_OFFSET: i32 = 2;
+
+/// The offset of the program's ETV platform identifier (`EtvPlatformPid`).
+const PROGRAM_ETV_PLATFORM_OFFSET: i32 = PROGRAM_SCTE35_OFFSET + 1;
+
+/// The offset of the program's ETV signal identifier (`EtvSignalPid`).
+const PROGRAM_ETV_SIGNAL_OFFSET: i32 = PROGRAM_ETV_PLATFORM_OFFSET + 1;
+
+/// The offset of the program's timed-metadata identifier (`TimedMetadataPid`).
+const PROGRAM_TIMED_METADATA_OFFSET: i32 = PROGRAM_ETV_SIGNAL_OFFSET + 1;
+
+/// The offset of the program's private-metadata identifier
+/// (`PrivateMetadataPid`).
+const PROGRAM_PRIVATE_METADATA_OFFSET: i32 = PROGRAM_TIMED_METADATA_OFFSET + 1;
+
+/// The offset of the program's `EcmPid`.
+const PROGRAM_ECM_OFFSET: i32 = PROGRAM_PRIVATE_METADATA_OFFSET + 1;
+
+/// The offset of the program's SMPTE-2038 identifier (`Smpte2038Pid`).
+const PROGRAM_SMPTE2038_OFFSET: i32 = PROGRAM_ECM_OFFSET + 1;
+
+/// The offset of the program's ARIB captions identifier (`AribCaptionsPid`): the
+/// last of the single-valued members.
+const PROGRAM_ARIB_CAPTIONS_OFFSET: i32 = PROGRAM_SMPTE2038_OFFSET + 1;
+
+/// The offset the program's audio run starts at: straight after the last of the
+/// single-valued identifiers.
+const PROGRAM_AUDIO_OFFSET: i32 = PROGRAM_ARIB_CAPTIONS_OFFSET + 1;
+
+/// The offset the program's DVB subtitle run starts at: straight after the audio
+/// run, since the runs follow one another in the order the recorded allocation
+/// puts them in — audio, DVB subtitle, SCTE-27, KLV, DVB teletext.
+const PROGRAM_DVB_SUB_OFFSET: i32 = PROGRAM_AUDIO_OFFSET + PROGRAM_AUDIO_PACKET_IDENTIFIERS;
+
+/// The offset the program's SCTE-27 subtitle run starts at.
+const PROGRAM_SCTE27_OFFSET: i32 = PROGRAM_DVB_SUB_OFFSET + PROGRAM_DVB_SUB_PACKET_IDENTIFIERS;
+
+/// The offset the program's KLV metadata run starts at.
+const PROGRAM_KLV_DATA_OFFSET: i32 = PROGRAM_SCTE27_OFFSET + PROGRAM_SCTE27_PACKET_IDENTIFIERS;
+
+/// The offset the program's DVB teletext identifier sits at: the last of the
+/// block.
+const PROGRAM_DVB_TELETEXT_OFFSET: i32 =
+    PROGRAM_KLV_DATA_OFFSET + PROGRAM_KLV_DATA_PACKET_IDENTIFIERS;
+
 /// How many consecutive packet identifiers one program of a multiplex is
 /// allocated.
 ///
 /// Identifiers are allocated a BLOCK at a time, which is what keeps the programs
 /// of one multiplex apart: a transport stream carries each elementary stream on
 /// a PID of its own, so no PID of one program may be a PID of another. The block
-/// holds one PID per identifier [`allocated_packet_identifiers`] reports, rounded
-/// up to a power of two so a block starts at a round offset.
-const PROGRAM_PACKET_IDENTIFIER_BLOCK: i32 = 16;
+/// holds exactly one PID per identifier [`allocated_packet_identifiers`]
+/// reports, so it is DERIVED from the layout above rather than written again:
+/// the last run's offset plus its length.
+const PROGRAM_PACKET_IDENTIFIER_BLOCK: i32 =
+    PROGRAM_DVB_TELETEXT_OFFSET + PROGRAM_DVB_TELETEXT_PACKET_IDENTIFIERS;
 
 /// The published PID range is wide enough for one block per program of the
 /// fullest multiplex this emulator stores, so the allocation never leaves it.
@@ -747,9 +915,11 @@ const _: () = assert!(
 /// is given, the encoder will assign the same value as the Video PID"
 /// (`smithy_query(query="doc", shape="M2tsSettings", member="PcrPid")`).
 /// `DvbTeletextPids` reports the same identifier as `DvbTeletextPid` because both
-/// members name the one DVB teletext stream of the program. `EcmPid` is the only
-/// member nothing is allocated for: the model documents it as "This field is
-/// unused and deprecated".
+/// members name the one DVB teletext stream of the program. Every OTHER member of
+/// the shape gets identifiers of its own: the single-valued ones one each and the
+/// multi-valued ones a RUN each, as long as the recorded allocation makes it, so a
+/// client mapping several audio tracks or subtitle streams onto the transport
+/// stream has one PID per stream to address.
 fn allocated_packet_identifiers(block: usize) -> MultiplexProgramPacketIdentifiersMap {
     debug_assert!(
         block < MAX_MULTIPLEX_PROGRAMS,
@@ -758,29 +928,34 @@ fn allocated_packet_identifiers(block: usize) -> MultiplexProgramPacketIdentifie
     let base = FIRST_PROGRAM_PACKET_IDENTIFIER
         + PROGRAM_PACKET_IDENTIFIER_BLOCK
             * i32::try_from(block.min(MAX_MULTIPLEX_PROGRAMS - 1)).unwrap_or(0);
-    // The block's fixed order: the program's map table, its video, then one PID
-    // per other stream the program can carry.
+    // The block's fixed order: the program's map table, its video (which the PCR
+    // rides on), then one PID per single-valued member and one RUN per
+    // multi-valued member, each at the offset the layout above gives it.
     let pid = |offset: i32| base + offset;
-    let video_pid = pid(1);
-    let dvb_teletext_pid = pid(10);
+    let run = |offset: i32, count: i32| (0..count).map(|index| pid(offset + index)).collect();
+    let video_pid = pid(PROGRAM_VIDEO_OFFSET);
+    let dvb_teletext_pid = pid(PROGRAM_DVB_TELETEXT_OFFSET);
     MultiplexProgramPacketIdentifiersMap {
-        pmt_pid: Some(pid(0)),
+        pmt_pid: Some(pid(PROGRAM_MAP_TABLE_OFFSET)),
         video_pid: Some(video_pid),
         pcr_pid: Some(video_pid),
-        audio_pids: Some(vec![pid(2)]),
-        scte35_pid: Some(pid(3)),
-        timed_metadata_pid: Some(pid(4)),
-        private_metadata_pid: Some(pid(5)),
-        smpte2038_pid: Some(pid(6)),
-        arib_captions_pid: Some(pid(7)),
-        scte27_pids: Some(vec![pid(8)]),
-        dvb_sub_pids: Some(vec![pid(9)]),
+        arib_captions_pid: Some(pid(PROGRAM_ARIB_CAPTIONS_OFFSET)),
+        ecm_pid: Some(pid(PROGRAM_ECM_OFFSET)),
+        etv_platform_pid: Some(pid(PROGRAM_ETV_PLATFORM_OFFSET)),
+        etv_signal_pid: Some(pid(PROGRAM_ETV_SIGNAL_OFFSET)),
+        private_metadata_pid: Some(pid(PROGRAM_PRIVATE_METADATA_OFFSET)),
+        scte35_pid: Some(pid(PROGRAM_SCTE35_OFFSET)),
+        smpte2038_pid: Some(pid(PROGRAM_SMPTE2038_OFFSET)),
+        timed_metadata_pid: Some(pid(PROGRAM_TIMED_METADATA_OFFSET)),
+        audio_pids: Some(run(PROGRAM_AUDIO_OFFSET, PROGRAM_AUDIO_PACKET_IDENTIFIERS)),
+        dvb_sub_pids: Some(run(PROGRAM_DVB_SUB_OFFSET, PROGRAM_DVB_SUB_PACKET_IDENTIFIERS)),
         dvb_teletext_pid: Some(dvb_teletext_pid),
-        dvb_teletext_pids: Some(vec![dvb_teletext_pid]),
-        klv_data_pids: Some(vec![pid(11)]),
-        etv_platform_pid: Some(pid(12)),
-        etv_signal_pid: Some(pid(13)),
-        ecm_pid: None,
+        dvb_teletext_pids: Some(run(
+            PROGRAM_DVB_TELETEXT_OFFSET,
+            PROGRAM_DVB_TELETEXT_PACKET_IDENTIFIERS,
+        )),
+        klv_data_pids: Some(run(PROGRAM_KLV_DATA_OFFSET, PROGRAM_KLV_DATA_PACKET_IDENTIFIERS)),
+        scte27_pids: Some(run(PROGRAM_SCTE27_OFFSET, PROGRAM_SCTE27_PACKET_IDENTIFIERS)),
     }
 }
 
@@ -791,8 +966,8 @@ fn allocated_packet_identifiers(block: usize) -> MultiplexProgramPacketIdentifie
 /// with the program", which comes from the channels this store holds
 /// ([`ComAmazonawsMedialiveMedialiveState::channel_in_multiplex_program`]);
 /// `PipelineDetails` reports which channel pipeline each multiplex pipeline is
-/// currently ingesting from, which this emulator does not run and therefore does
-/// not claim.
+/// currently INGESTING from, which this emulator does not run and therefore does
+/// not claim: the member is reported as the empty list rather than filled in.
 ///
 /// `PacketIdentifiersMap` ("Packet identifiers map for a given Multiplex
 /// program") is stored because the service supplies it: the PIDs this program's
@@ -822,6 +997,22 @@ pub struct MultiplexProgramRecord {
     created_at: SystemTime,
 }
 
+impl MultiplexProgramRecord {
+    /// Apply the `MultiplexProgramSettings` an `UpdateMultiplexProgram` carried
+    /// to this program: they REPLACE the stored ones whole — the model's update
+    /// member is the structure itself, not a per-member patch — so a member the
+    /// new settings omit becomes absent on the program, which the next read of it
+    /// reports.
+    ///
+    /// Not what the update ANSWERS with: changing a program's settings is
+    /// asynchronous, so the answer is the program as it stood when the update was
+    /// accepted (`crate::ops::update_multiplex_program`) and this is what the
+    /// reads after it report.
+    fn reconfigure(&mut self, settings: MultiplexProgramSettings) {
+        self.multiplex_program_settings = settings;
+    }
+}
+
 /// One created multiplex, as `CreateMultiplex` stored it plus its lifecycle
 /// state.
 ///
@@ -829,9 +1020,7 @@ pub struct MultiplexProgramRecord {
 /// `State` is the lifecycle below, `ProgramCount` is "The number of programs in
 /// the multiplex" and `PipelinesRunningCount` is "The number of currently
 /// healthy pipelines", so all three are computed on every read rather than
-/// recorded at create time. `Destinations` is not stored either: the real
-/// service fills it with the MediaConnect flow entitlements it provisions for
-/// the multiplex, which this emulator does not run and therefore does not claim.
+/// recorded at create time.
 #[derive(Debug, Clone)]
 pub struct MultiplexRecord {
     pub id: String,
@@ -924,6 +1113,52 @@ impl MultiplexRecord {
         } else {
             0
         }
+    }
+
+    /// "A list of the multiplex output destinations": EMPTY, for every multiplex
+    /// and in every state.
+    ///
+    /// The entries of that list are MediaConnect ENTITLEMENTS
+    /// (`MultiplexOutputDestination$MediaConnectSettings`, whose `EntitlementArn`
+    /// is "The MediaConnect entitlement ARN available as a Flow source") — a
+    /// resource of the MediaConnect service rather than of this one. Nothing here
+    /// grants such an entitlement, so this service has none to name: an ARN
+    /// composed here would name an entitlement the service that OWNS
+    /// entitlements does not hold, and so a destination no downstream flow could
+    /// actually be subscribed through.
+    ///
+    /// The member is on the wire all the same, holding NO destination, because
+    /// that is a value a client reads: a strict deserializer and a
+    /// desired-versus-reported diff both need the key, and "this multiplex offers
+    /// no destination" is what is true of every multiplex this emulator holds.
+    fn output_destinations(&self) -> Vec<MultiplexOutputDestination> {
+        Vec::new()
+    }
+
+    /// The `PipelineDetails` of one program of this multiplex: one entry per
+    /// PIPELINE of the multiplex — which is one per availability zone it was
+    /// created in, the same pipelines [`Self::pipelines_running_count`] counts —
+    /// identified by its index, in pipeline order.
+    ///
+    /// `MultiplexProgramPipelineDetail$PipelineId` "Identifies a specific
+    /// pipeline in the multiplex", so the entries are the multiplex's pipelines
+    /// and a program of it has one detail each, whatever is feeding it.
+    ///
+    /// `ActiveChannelPipeline` "Identifies the channel pipeline that is
+    /// currently active for the pipeline (identified by PipelineId) in the
+    /// multiplex" — which is a property of what the multiplexer is INGESTING
+    /// right now. This emulator runs no multiplexer, so it reports no active
+    /// channel pipeline: the member is on the wire holding none, the same way a
+    /// program with no channel attached reports its `ChannelId`
+    /// ([`multiplex_program_channel`]), rather than naming a pipeline nothing is
+    /// reading.
+    fn program_pipeline_details(&self) -> Vec<MultiplexProgramPipelineDetail> {
+        (0..self.availability_zones.len())
+            .map(|pipeline| MultiplexProgramPipelineDetail {
+                active_channel_pipeline: Some(NO_ACTIVE_CHANNEL_PIPELINE.to_string()),
+                pipeline_id: Some(pipeline.to_string()),
+            })
+            .collect()
     }
 
     /// The lowest PID block of this multiplex's transport stream that no program
@@ -1513,11 +1748,11 @@ impl ComAmazonawsMedialiveMedialiveState {
         Some(Multiplex {
             arn: Some(multiplex.arn.clone()),
             availability_zones: Some(multiplex.availability_zones.clone()),
-            // ABSENT, not empty: `Destinations` reports the MediaConnect flow
-            // entitlements the real service provisions for a multiplex, which
-            // this emulator does not run. An empty list would claim the
-            // multiplex outputs nowhere; absent says it is not reported.
-            destinations: None,
+            // The MediaConnect entitlements the real service provisions for a
+            // multiplex are not this service's to name, so the member is
+            // reported holding none
+            // ([`MultiplexRecord::output_destinations`]).
+            destinations: Some(multiplex.output_destinations()),
             id: Some(multiplex.id.clone()),
             multiplex_settings: Some(multiplex.multiplex_settings.clone()),
             name: Some(multiplex.name.clone()),
@@ -1814,16 +2049,20 @@ impl ComAmazonawsMedialiveMedialiveState {
         Ok(())
     }
 
-    /// Replace the settings of the program `program_name` of the multiplex
+    /// Change the settings of the program `program_name` of the multiplex
     /// `multiplex_id`, or refuse.
     ///
     /// `multiplex_program_settings` is the `MultiplexProgramSettings` the
     /// request carried, which the model makes OPTIONAL: an update that carries
-    /// none asks for no change, so the stored program is left exactly as it is
-    /// and the caller is answered with it. When settings ARE carried they
-    /// REPLACE the stored ones whole — the model's update member is the
-    /// structure itself, not a per-member patch — so an absent nested member
-    /// becomes absent on the program.
+    /// none asks for no change, so the stored program is left exactly as it is.
+    /// When settings ARE carried they REPLACE the stored ones whole
+    /// ([`MultiplexProgramRecord::reconfigure`]).
+    ///
+    /// What the operation ANSWERS with is NOT what this leaves behind: the
+    /// answer is the program as it stood when the update was accepted, which the
+    /// handler reads before calling this
+    /// (`crate::ops::update_multiplex_program`), so the stored program is what
+    /// the reads AFTER it report.
     ///
     /// The checks and the write live together here for the same reason as in
     /// [`ComAmazonawsMedialiveMedialiveState::insert_multiplex_program`]: a
@@ -1898,7 +2137,7 @@ impl ComAmazonawsMedialiveMedialiveState {
                 held_by,
             });
         }
-        program.multiplex_program_settings = multiplex_program_settings;
+        program.reconfigure(multiplex_program_settings);
         Ok(())
     }
 
@@ -2060,20 +2299,29 @@ impl ComAmazonawsMedialiveMedialiveState {
         multiplex_id: &str,
         program_name: &str,
     ) -> Option<MultiplexProgram> {
-        let program = self.multiplexes.get(multiplex_id)?.programs.get(program_name)?;
+        let multiplex = self.multiplexes.get(multiplex_id)?;
+        let program = multiplex.programs.get(program_name)?;
         Some(MultiplexProgram {
-            channel_id: self.channel_in_multiplex_program(multiplex_id, &program.program_name),
+            // "The MediaLive channel associated with the program", derived from
+            // the channels this store holds — and the EMPTY string while no
+            // channel is attached, which is the member on the wire holding no
+            // channel rather than a missing key: a client reading it to decide
+            // whether the program is already bound has a value to read either
+            // way ([`multiplex_program_channel`]).
+            channel_id: Some(multiplex_program_channel(
+                self.channel_in_multiplex_program(multiplex_id, &program.program_name),
+            )),
             multiplex_program_settings: Some(program.multiplex_program_settings.clone()),
             // The identifiers allocated to this program when it was created, or
             // the ones a caller's `PacketIdentifiersMapping` replaced them with:
             // either way the stored ones, so every read of the program reports
             // the same PIDs.
             packet_identifiers_map: Some(program.packet_identifiers_map.clone()),
-            // ABSENT, not empty: `PipelineDetails` reports which channel
-            // pipeline each multiplex pipeline is currently ingesting from.
-            // This emulator runs no multiplexer, so it reports no active
-            // pipeline rather than inventing one.
-            pipeline_details: None,
+            // One detail per PIPELINE of the multiplex that holds the program,
+            // each reporting no active channel pipeline — this emulator runs no
+            // multiplexer, so it names none
+            // ([`MultiplexRecord::program_pipeline_details`]).
+            pipeline_details: Some(multiplex.program_pipeline_details()),
             program_name: Some(program.program_name.clone()),
         })
     }
@@ -2105,8 +2353,9 @@ impl ComAmazonawsMedialiveMedialiveState {
             .by_ref()
             .take(page_size)
             .map(|(_, program)| MultiplexProgramSummary {
-                channel_id: self
-                    .channel_in_multiplex_program(multiplex_id, &program.program_name),
+                channel_id: Some(multiplex_program_channel(
+                    self.channel_in_multiplex_program(multiplex_id, &program.program_name),
+                )),
                 program_name: Some(program.program_name.clone()),
             })
             .collect();
@@ -2297,6 +2546,28 @@ fn multiplex_program_destinations(
         ))
     })
 }
+
+/// "The MediaLive channel associated with the program" as a program-shaped
+/// response reports it: the id of the channel feeding the program, or the EMPTY
+/// string while no channel is.
+///
+/// The member is on the wire either way, because that is what it exists to
+/// express: a client reads it to tell a program already bound to a channel from
+/// an unbound one, and a missing key makes those two cases indistinguishable
+/// from "the field was not served". One helper, so the full description and the
+/// listing's summary cannot report the unbound case two ways.
+fn multiplex_program_channel(channel_id: Option<String>) -> String {
+    channel_id.unwrap_or_default()
+}
+
+/// What a program's `PipelineDetails` entry reports as the channel pipeline
+/// currently active for that pipeline of the multiplex when none is: the empty
+/// string, the member on the wire holding no pipeline.
+///
+/// The same form the unbound `ChannelId` above takes, and for the same reason:
+/// the member is what tells a client there is nothing active, so dropping it
+/// would make "nothing is ingesting" indistinguishable from "not reported".
+const NO_ACTIVE_CHANNEL_PIPELINE: &str = "";
 
 /// One stored multiplex as the model's `MultiplexSummary` shape, so the listing
 /// reports a multiplex exactly as its own describe does.

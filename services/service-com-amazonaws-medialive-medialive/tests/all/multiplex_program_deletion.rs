@@ -27,9 +27,18 @@ use crate::multiplex_programs::{
 };
 use crate::wire::{call, error_code, error_message, medialive};
 
+/// The status an ACCEPTED program delete answers with: `202 Accepted`.
+///
+/// Recorded behaviour, which the model understates — the `http` trait on
+/// `DeleteMultiplexProgram` declares 200: deleting a program is asynchronous, so
+/// the service reports the delete as accepted rather than as completed, which is
+/// how a client knows to confirm with a read before reusing the name. The same
+/// status every other accepted tear-down of this service answers.
+pub(crate) const DELETE_ACCEPTED: u16 = 202;
+
 /// `DeleteMultiplexProgram`'s binding (`smithy_query(query="operation",
 /// operation="DeleteMultiplexProgram")`: `DELETE
-/// /prod/multiplexes/{MultiplexId}/programs/{ProgramName}`, success 200).
+/// /prod/multiplexes/{MultiplexId}/programs/{ProgramName}`).
 pub(crate) async fn delete_program(
     router: &MultiServiceRouter,
     multiplex_id: &str,
@@ -304,8 +313,8 @@ async fn a_deleted_program_leaves_the_multiplex_and_is_answered_with() {
 
         let (status, deleted) = delete_program(&router, &multiplex_id, target).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteMultiplexProgram: expected 200, got {status}: {deleted}"
+            status, DELETE_ACCEPTED,
+            "case {case:?}: DeleteMultiplexProgram: expected {DELETE_ACCEPTED}, got {status}: {deleted}"
         );
         let expected = before
             .iter()
@@ -426,7 +435,12 @@ async fn deleting_a_program_frees_its_name_and_its_number() {
         .await;
 
         // The control: while the first program is there, the second create
-        // collides with it, so the acceptance below is the delete's doing.
+        // collides with it, so the acceptance below is the delete's doing. A
+        // name already in use is the per-member validation failure (422), a
+        // number another program holds the state's conflict (409) — which of the
+        // two the row collides on is what the status says.
+        let collides_on_the_name = name == "news";
+        let expected = if collides_on_the_name { 422 } else { 409 };
         let (status, refusal) = create_program(
             &router,
             &multiplex_id,
@@ -436,20 +450,24 @@ async fn deleting_a_program_frees_its_name_and_its_number() {
         )
         .await;
         assert_eq!(
-            status, 409,
+            status, expected,
             "case {case:?}: expected the colliding create to be refused while the program \
              is there, got {status}: {refusal}"
         );
         assert_eq!(
             error_code(status, &refusal),
-            "ConflictException",
-            "case {case:?}: expected the modelled ConflictException, got {refusal}"
+            if collides_on_the_name {
+                "UnprocessableEntityException"
+            } else {
+                "ConflictException"
+            },
+            "case {case:?}: expected the refusal the collision earns, got {refusal}"
         );
 
         let (status, deleted) = delete_program(&router, &multiplex_id, "news").await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteMultiplexProgram: expected 200, got {status}: {deleted}"
+            status, DELETE_ACCEPTED,
+            "case {case:?}: DeleteMultiplexProgram: expected {DELETE_ACCEPTED}, got {status}: {deleted}"
         );
 
         let (status, recreated) = create_program(

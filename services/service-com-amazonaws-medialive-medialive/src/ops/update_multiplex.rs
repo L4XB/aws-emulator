@@ -198,10 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// this operation's modelled `NotFoundException` is for, worded by the shared
 /// helper every reader of this service uses. A multiplex a delete has already
 /// taken away is a conflict with the state — the same answer
-/// `UpdateMultiplexProgram` gives for the same multiplex. Settings outside the
-/// ranges the model publishes for them are a bad request, worded by the shared
-/// refusal so an update is refused exactly as a create carrying the same
-/// settings is.
+/// `UpdateMultiplexProgram` gives for the same multiplex. A `MultiplexSettings`
+/// member outside the range the service publishes for it is a per-member
+/// validation failure, which is what this operation's modelled 422
+/// `UnprocessableEntityException` is for, worded by the shared refusal — the
+/// member's path and the valid range as the message, and the same two halves as
+/// its one `ValidationErrors` entry ("A collection of validation error
+/// responses") — so an update is refused exactly as a create carrying the same
+/// settings is, and a client branching on the status or reading that entry is
+/// told which member to change.
 fn refused(
     refusal: crate::state::MultiplexUpdateRefusal,
     multiplex_id: &str,
@@ -225,9 +230,12 @@ fn refused(
             )),
         }),
         Refusal::Settings(settings) => {
-            UpdateMultiplexErrorModeled::BadRequestException(BadRequestException {
-                message: Some(settings.to_string()),
-            })
+            UpdateMultiplexErrorModeled::UnprocessableEntityException(
+                UnprocessableEntityException {
+                    message: Some(settings.to_string()),
+                    validation_errors: Some(vec![settings.problem()]),
+                },
+            )
         }
     }
     .into()

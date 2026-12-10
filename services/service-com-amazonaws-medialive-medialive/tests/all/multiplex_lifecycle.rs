@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::MULTIPLEX_AVAILABILITY_ZONES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::wait_for_the_clock;
 use crate::wire::{call, error_code, medialive, ACCOUNT};
 
 /// The collection URI `CreateMultiplex` is bound to
@@ -21,10 +20,16 @@ use crate::wire::{call, error_code, medialive, ACCOUNT};
 /// builds its own URIs under one multiplex of this collection.
 pub(crate) const MULTIPLEXES: &str = "/prod/multiplexes";
 
-/// The published bounds of `MultiplexSettings$TransportStreamBitrate`, from its
-/// target shape `__integerMin1000000Max100000000`
-/// (`smithy_query(query="shape", shape="MultiplexSettings")`).
-pub(crate) const TRANSPORT_STREAM_BITRATE: (i64, i64) = (1_000_000, 100_000_000);
+/// The bounds `MultiplexSettings$TransportStreamBitrate` is accepted within,
+/// spelled out here rather than read from the service, so the suites that walk
+/// each bound and one step past it cannot move with the code they check.
+///
+/// The lower one is the `@range` min of the member's target shape
+/// `__integerMin1000000Max100000000` (`smithy_query(query="shape",
+/// shape="MultiplexSettings")`); the upper one is RECORDED behaviour, which that
+/// shape understates — the service states, and accepts, a range up to 125000000,
+/// so a configuration between the two bounds is one it serves.
+pub(crate) const TRANSPORT_STREAM_BITRATE: (i64, i64) = (1_000_000, 125_000_000);
 
 /// The published bounds of `MultiplexSettings$TransportStreamId`, from its
 /// target shape `__integerMin0Max65535`.
@@ -107,6 +112,54 @@ pub(crate) async fn created(router: &MultiServiceRouter, case: &str, body: Value
 /// itself, not a wrapper member.
 pub(crate) async fn describe_multiplex(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "GET", &format!("{MULTIPLEXES}/{id}"), None).await
+}
+
+/// The multiplex `id` once a read of it reports `state`, as that read reported
+/// it.
+///
+/// Polls the CONDITION rather than waiting a fixed span, and gives up only on a
+/// deadline generous enough that a loaded host cannot fail it — the multiplex
+/// suites' counterpart of the channel suites' own poll-until-state helper
+/// ([`crate::channel_lifecycle::described_once_in`]).
+pub(crate) async fn multiplex_once_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    state: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let (status, body) = describe_multiplex(router, id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeMultiplex: expected 200, got {status}: {body}"
+        );
+        if body["state"] == json!(state) {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the multiplex to reach {state}, it still reports {:?}",
+            body["state"]
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+/// Assert that `multiplex` reports NO output destination: the member is on the
+/// wire holding none, whatever state the multiplex is in.
+///
+/// The entries of that list are MediaConnect entitlements — a resource of the
+/// MediaConnect service — and nothing in this emulator grants one for a
+/// multiplex, so this service names none rather than naming an entitlement the
+/// service that owns entitlements does not hold.
+pub(crate) fn assert_no_output_destinations(case: &str, multiplex: &Value) {
+    assert_eq!(
+        multiplex["destinations"],
+        json!([]),
+        "case {case:?}: expected the member on the wire holding no destination, got {:?}",
+        multiplex["destinations"]
+    );
 }
 
 /// Rule: `CreateMultiplex` mints a numeric `Id`, builds the `Arn` from the
@@ -243,6 +296,18 @@ async fn a_created_multiplex_is_read_back_by_describe() {
             "case {case:?}: expected no pipeline running on a CREATING multiplex, got {:?}",
             multiplex["pipelinesRunningCount"]
         );
+        // The MediaConnect entitlements the real service provisions for a
+        // multiplex are not this service's to name, so the member is on the wire
+        // holding none — beside the passthrough interfaces no multiplex of this
+        // emulator has.
+        for member in ["destinations", "passthroughInterfaces"] {
+            assert_eq!(
+                multiplex[member],
+                json!([]),
+                "case {case:?}: expected a new multiplex to report no {member}, got {:?}",
+                multiplex[member]
+            );
+        }
 
         // The round trip: the reader answers with the stored multiplex, member
         // for member, not with anything derived from its own request. `State` is
@@ -266,18 +331,8 @@ async fn a_created_multiplex_is_read_back_by_describe() {
 
         // The transition the clock owes: `CREATING` settles to `IDLE`, and
         // nothing else about the multiplex changes with it.
-        wait_for_the_clock();
-        let (status, settled) = describe_multiplex(&router, &id).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeMultiplex after the clock: expected 200, got {status}: {settled}"
-        );
-        assert_eq!(
-            settled["state"],
-            json!("IDLE"),
-            "case {case:?}: expected a created multiplex to settle to IDLE, got {:?}",
-            settled["state"]
-        );
+        let settled = multiplex_once_in(&router, case, &id, "IDLE").await;
+        assert_no_output_destinations(case, &settled);
         let mut expected = multiplex.clone();
         expected["state"] = json!("IDLE");
         assert_eq!(
@@ -410,21 +465,23 @@ async fn a_retried_create_returns_the_multiplex_the_first_one_created() {
     }
 }
 
-/// Rule: a `MultiplexSettings` member outside the range the model publishes for
-/// it is refused as a client error and stores nothing, and a value on either
-/// published bound is accepted.
+/// Rule: a `MultiplexSettings` member outside the range the service accepts it
+/// within is refused as the per-member validation failure it is — the modelled
+/// 422 `UnprocessableEntityException`, whose message is the member's path
+/// followed by the valid range and whose `ValidationErrors` carries that same
+/// pair — and stores nothing; a value on either bound is accepted.
 ///
-/// The rows walk EVERY ranged member of the structure to each of its published
-/// bounds and one step past each — the ranges in [`RANGED_SETTINGS`].
+/// The rows walk EVERY ranged member of the structure to each of its bounds and
+/// one step past each — the ranges in [`RANGED_SETTINGS`].
 #[tokio::test]
 async fn multiplex_settings_outside_their_published_range_are_refused() {
     for (member, (min, max)) in RANGED_SETTINGS {
         // (what the row does to the member, its value, the expected status)
         for (variant, value, expected) in [
             ("at the minimum", min, 201u16),
-            ("below the minimum", min - 1, 400),
+            ("below the minimum", min - 1, 422),
             ("at the maximum", max, 201),
-            ("past the maximum", max + 1, 400),
+            ("past the maximum", max + 1, 422),
         ] {
             let case = format!("{member} {variant} ({value})");
             let router = medialive();
@@ -452,15 +509,32 @@ async fn multiplex_settings_outside_their_published_range_are_refused() {
                 continue;
             }
 
-            let code = error_code(status, &body);
-            assert!(
-                code == "BadRequestException" || code == "ValidationException",
-                "case {case:?}: expected the request to be refused as a client error, got {code} ({body})"
+            assert_eq!(
+                error_code(status, &body),
+                "UnprocessableEntityException",
+                "case {case:?}: expected UnprocessableEntityException, got {body}"
             );
+            // The refusal says WHERE the problem is and WHAT it is, twice over:
+            // in the message and in the machine-readable entry beside it. The
+            // value the request carried appears in neither.
+            let element_path = format!("multiplexSettings.{member}");
             let message = body["message"].as_str().unwrap_or_default();
             assert!(
-                message.contains(member) && message.contains(&value.to_string()),
-                "case {case:?}: expected the refusal to name the member and the value, got {body}"
+                message.starts_with(&format!("{element_path} Valid "))
+                    && message.ends_with(&format!("range is {min} - {max}")),
+                "case {case:?}: expected the member's path and the valid range, got {body}"
+            );
+            assert!(
+                !message.contains(&value.to_string()),
+                "case {case:?}: expected the rejected value to stay out of the refusal, got {body}"
+            );
+            assert_eq!(
+                body["validationErrors"],
+                json!([{
+                    "elementPath": element_path,
+                    "errorMessage": message.trim_start_matches(&format!("{element_path} ")),
+                }]),
+                "case {case:?}: expected one validationErrors entry for the member, got {body}"
             );
             let (status, described) = describe_multiplex(&router, "6000000").await;
             assert_eq!(

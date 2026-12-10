@@ -9,9 +9,12 @@
 //! The rule: `UpdateMultiplexProgram` REPLACES the `MultiplexProgramSettings`
 //! of the program its `MultiplexId` and `ProgramName` name with the ones the
 //! request carries (and leaves them as they are when it carries none), answers
-//! with the stored program, and refuses — storing nothing — settings outside
-//! what the model publishes for them, a multiplex or program that does not
-//! exist, and a `ProgramNumber` another program of the same multiplex holds.
+//! with that program as it stood when the update was ACCEPTED — changing a
+//! program's settings is asynchronous, so the answer reports the program the
+//! update was applied to and the reads after it report the stored, updated one —
+//! and refuses, storing nothing, settings outside what the model publishes for
+//! them, a multiplex or program that does not exist, and a `ProgramNumber`
+//! another program of the same multiplex holds.
 //!
 //! The suites are tables: the recorded case in the issue is ONE row of each.
 
@@ -113,8 +116,10 @@ type UpdateRow = (&'static str, Option<Value>);
 /// Rule: `UpdateMultiplexProgram` replaces the stored program's
 /// `MultiplexProgramSettings` with the ones the request carries — whole, so a
 /// member the new settings omit is omitted on the program — and answers with
-/// that stored program, which `DescribeMultiplexProgram` then reports member
-/// for member; an update carrying no settings at all asks for no change.
+/// that program as it stood when the update was accepted, which is why the
+/// answer reports the settings the program had BEFORE it and
+/// `DescribeMultiplexProgram` reports the ones it has after; an update carrying
+/// no settings at all asks for no change, so both report the same.
 ///
 /// The rows differ along which members the new settings name, along the enum
 /// value they pick, along each published bound of the ranged members, and along
@@ -231,22 +236,32 @@ async fn an_update_replaces_the_stored_settings_and_is_read_back() {
             "case {case:?}: expected the updated program's own name, got {:?}",
             updated["programName"]
         );
+        // The answer is the program the update was APPLIED TO, so it reports the
+        // settings the program carried before this call.
         assert_eq!(
-            updated["multiplexProgramSettings"], expected,
-            "case {case:?}: expected the settings the update supplied, got {:?}",
+            updated["multiplexProgramSettings"],
+            full_settings(),
+            "case {case:?}: expected the settings the program had before the update, got {:?}",
             updated["multiplexProgramSettings"]
         );
 
-        // The round trip: the reader answers with the stored program, so the
-        // update wrote to the one copy of the state rather than to its own
-        // response.
+        // The round trip: the reader answers with the STORED program, so the
+        // update wrote to the one copy of the state — the new settings — and
+        // everything else about the program is what the update answered.
         let (status, described) = describe_program(&router, &multiplex_id, "news").await;
         assert_eq!(
             status, 200,
             "case {case:?}: DescribeMultiplexProgram: expected 200, got {status}: {described}"
         );
         assert_eq!(
-            described, updated,
+            described["multiplexProgramSettings"], expected,
+            "case {case:?}: expected the settings the update supplied, got {:?}",
+            described["multiplexProgramSettings"]
+        );
+        let mut expected_program = updated.clone();
+        expected_program["multiplexProgramSettings"] = expected;
+        assert_eq!(
+            described, expected_program,
             "case {case:?}: expected DescribeMultiplexProgram to report the updated program, got {described}"
         );
 
@@ -367,10 +382,19 @@ async fn an_update_refuses_the_settings_a_create_refuses() {
         );
 
         if expected == 200 {
+            // The answer is the program the update was applied to; the stored
+            // program is the updated one, which the reader reports.
             assert_eq!(
-                body["multiplexProgramSettings"], settings,
-                "case {case:?}: expected the settings the update supplied, got {:?}",
+                body["multiplexProgramSettings"],
+                before,
+                "case {case:?}: expected the settings the program had before the update, got {:?}",
                 body["multiplexProgramSettings"]
+            );
+            let (_, described) = describe_program(&router, &multiplex_id, "news").await;
+            assert_eq!(
+                described["multiplexProgramSettings"], settings,
+                "case {case:?}: expected the settings the update supplied, got {:?}",
+                described["multiplexProgramSettings"]
             );
             continue;
         }
@@ -589,8 +613,9 @@ async fn an_update_cannot_take_another_programs_number_in_the_same_multiplex() {
         }
 
         assert_eq!(
-            body["multiplexProgramSettings"], settings,
-            "case {case:?}: expected the settings the update supplied, got {:?}",
+            body["multiplexProgramSettings"],
+            program_settings(1),
+            "case {case:?}: expected the settings the program had before the update, got {:?}",
             body["multiplexProgramSettings"]
         );
         let (_, described) = describe_program(&router, &one, "first").await;

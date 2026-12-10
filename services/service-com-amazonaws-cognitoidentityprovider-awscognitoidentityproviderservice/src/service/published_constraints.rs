@@ -2,8 +2,7 @@
 
 //! What Amazon Cognito PUBLISHES for one member of one operation, where that is not the text
 //! this model declares: the `@pattern` expression a refusal of that member quotes and the
-//! member admits, the order an EMPTY value's clauses are stated in, and the value set an
-//! enumerated member's refusal lists.
+//! member admits, and the value set an enumerated member's refusal lists.
 //!
 //! # The rule
 //!
@@ -16,7 +15,7 @@
 //! either alone, and every member of every other operation keeps the renderings
 //! [`super::pattern_as_stated`] applies to the modelled text.
 //!
-//! Three things follow from a published expression, and nothing else does:
+//! Two things follow from a published expression, and nothing else does:
 //!
 //! * a clause about that member QUOTES it ([`expression`]) in place of the modelled text;
 //! * it DECIDES the request, in both directions, because it is the grammar the operation
@@ -26,11 +25,10 @@
 //!   that operation performs rather than refused as malformed — and a value it refuses is
 //!   refused with the clause quoting it even where the modelled pattern admits that value
 //!   ([`refused_by_the_published_expression`]), so an attribute name carrying whitespace is
-//!   refused for its form rather than carried to the handler;
-//! * the ORDER that member's two clauses are stated in when the value was submitted EMPTY
-//!   ([`states_the_floor_first`]): the `@length` floor ahead of the expression for the pairs
-//!   recorded that way, where this endpoint's own order
-//!   ([`super::in_stated_clause_order`]) states the expression first.
+//!   refused for its form rather than carried to the handler.
+//!
+//! The ORDER a member's clauses are stated in follows from neither: it is one order for every
+//! member of every operation ([`super::in_stated_clause_order`]).
 //!
 //! Those are the two halves [`super::satisfies_the_published_expression`] and
 //! [`super::refused_by_the_published_expression`] apply to the publications keyed by the
@@ -114,21 +112,13 @@ struct PublishedExpression {
     /// Whether the model marks that member `@sensitive`, so a clause about it states NO
     /// value.
     ///
+    ///
     /// The validating walk says so on each violation it records itself
     /// ([`super::withholds_the_submitted_value`]); a clause this file adds for a value only
     /// the published expression refuses ([`refused_by_the_published_expression`]) has no such
     /// violation to read it from, so the fact is held here and checked against the model by
     /// this file's own test.
     value_withheld: bool,
-    /// Whether a value submitted EMPTY has the `@length` floor it missed stated AHEAD of the
-    /// expression it does not match, rather than behind it as this endpoint's own order
-    /// states every other member's ([`super::in_stated_clause_order`]).
-    ///
-    /// The whole refusal dialect of such a member is the one its operation publishes, the
-    /// clause ORDER included, so the fact sits beside the expression rather than in the
-    /// shape-keyed set of members stated that way whatever operation carries them
-    /// ([`super::FLOOR_STATED_FIRST_FOR`]).
-    empty_value_states_the_floor_first: bool,
 }
 
 /// Every member of every operation this API publishes a grammar of its own for, with the
@@ -146,7 +136,6 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         member: "username",
         expression: USERNAME_CLASS_PUBLISHED,
         value_withheld: true,
-        empty_value_states_the_floor_first: false,
     },
     // The administrative write of a user's MFA options, whose recorded refusals quote the
     // narrow class for an empty `MFAOptions` attribute name and refuse one carrying a space
@@ -156,7 +145,6 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         member: "attributeName",
         expression: ATTRIBUTE_NAME_CLASS_PUBLISHED,
         value_withheld: false,
-        empty_value_states_the_floor_first: true,
     },
     // The self-service request for an attribute's verification code, whose recorded refusals
     // quote the same narrow class for an attribute name carrying a vertical tab and for one
@@ -166,16 +154,14 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         member: "attributeName",
         expression: ATTRIBUTE_NAME_CLASS_PUBLISHED,
         value_withheld: false,
-        empty_value_states_the_floor_first: true,
     },
-    // The administrative sign-in, whose recorded refusal of an empty client id states the
-    // length floor ahead of the hyphen-admitting class it quotes.
+    // The administrative sign-in, whose recorded refusal of an empty client id quotes the
+    // hyphen-admitting class.
     PublishedExpression {
         operation: "AdminInitiateAuth",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
         value_withheld: true,
-        empty_value_states_the_floor_first: true,
     },
 ];
 
@@ -282,13 +268,6 @@ pub(super) fn expression(operation: &str, path: &str) -> Option<&'static str> {
     published(operation, path).map(|(_, published)| published.expression)
 }
 
-/// Whether a value `operation` was handed EMPTY at `path` has the `@length` floor it missed
-/// stated ahead of the expression it does not match.
-pub(super) fn states_the_floor_first(operation: &str, path: &str) -> bool {
-    published(operation, path)
-        .is_some_and(|(_, published)| published.empty_value_states_the_floor_first)
-}
-
 /// Whether the expression this endpoint publishes for `operation`'s member at `path` admits
 /// the WHOLE of `value`.
 ///
@@ -385,9 +364,8 @@ mod tests {
     //! against the grammars the rows publish.
 
     use super::{
-        admits, expression, member_of, published_expression_admits_the_submitted_value,
-        states_the_floor_first, ADMITTED, CHALLENGE_NAMES_DECLARED, CHALLENGE_NAMES_PUBLISHED,
-        PATTERN_PUBLISHED_BY_OPERATION,
+        admits, expression, member_of, published_expression_admits_the_submitted_value, ADMITTED,
+        CHALLENGE_NAMES_DECLARED, CHALLENGE_NAMES_PUBLISHED, PATTERN_PUBLISHED_BY_OPERATION,
     };
     use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
     use ::service_common::validation::SubmittedEcho;
@@ -545,7 +523,7 @@ mod tests {
     }
 
     /// RULE: a published expression is read by the member it names, at any depth and on that
-    /// operation alone, and the clause order it pins is read the same way.
+    /// operation alone.
     #[test]
     fn a_published_expression_is_read_by_its_operation_and_its_member() {
         // (case, operation, path, the expression published there)
@@ -597,40 +575,6 @@ mod tests {
         }
 
         assert_eq!(member_of("mFAOptions.1.member.attributeName"), "attributeName");
-
-        // The clause ORDER a publication pins, read the same way.
-        for (case, operation, path, floor_first) in [
-            (
-                "the empty client id of the administrative sign-in",
-                "AdminInitiateAuth",
-                "clientId",
-                true,
-            ),
-            (
-                "an empty attribute name inside one submitted MFA option",
-                "AdminSetUserSettings",
-                "mFAOptions.1.member.attributeName",
-                true,
-            ),
-            (
-                "the empty username of the administrative delete",
-                "AdminDeleteUser",
-                "username",
-                false,
-            ),
-            (
-                "the same client id on an operation publishing nothing",
-                "DescribeUserPoolClient",
-                "clientId",
-                false,
-            ),
-        ] {
-            let actual = states_the_floor_first(operation, path);
-            assert_eq!(
-                actual, floor_first,
-                "case {case:?}: expected the floor stated first == {floor_first}, got {actual}"
-            );
-        }
     }
 
     /// RULE: a published expression admits exactly the values its grammar describes, whole,

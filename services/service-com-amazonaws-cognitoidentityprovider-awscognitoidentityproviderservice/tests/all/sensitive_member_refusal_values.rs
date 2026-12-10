@@ -347,11 +347,11 @@ async fn a_clause_withholds_the_value_of_a_member_the_model_marks_sensitive() {
             operation: "AdminGetUser",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "Username": "" }),
             // The empty string breaks both of the member's constraints, so the refusal
-            // states a clause for each — the expression the value does not match ahead of
-            // the floor it falls short of (`empty_value_constraint_clause.rs`).
+            // states a clause for each — the floor the value falls short of ahead of the
+            // expression it does not match (`empty_value_constraint_clause.rs`).
             expected_message: validation_errors(&[
-                withheld_clause("username", &must_match(USERNAME_EXPRESSION)),
                 withheld_clause("username", &at_least(1)),
+                withheld_clause("username", &must_match(USERNAME_EXPRESSION)),
             ]),
             withheld_value: None,
         },

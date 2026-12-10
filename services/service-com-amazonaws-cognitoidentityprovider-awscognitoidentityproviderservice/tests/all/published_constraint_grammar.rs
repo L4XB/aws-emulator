@@ -10,9 +10,7 @@
 //! quoting it even where that modelled pattern admits it. The same member name carries
 //! different grammars on different operations, so the rendering and the check are read from
 //! the operation AND the member; a member no operation publishes a grammar of its own for is
-//! held to the modelled text and quotes it. Where the published dialect states so, a value
-//! submitted EMPTY has the `@length` floor it missed stated ahead of the expression it does
-//! not match; every other member keeps this endpoint's own order. An enumerated member's
+//! held to the modelled text and quotes it. An enumerated member's
 //! refusal lists the value set this API publishes for that type, which is the set the type
 //! declares and the newer values the live service enumerates beside them — and which values
 //! are ADMITTED is still the type's own declaration.**
@@ -28,7 +26,7 @@
 //! for the admitted values — each whitespace code point the widest published class admits.
 //!
 //! The boundary tables are the other half: the same member on an operation that publishes
-//! nothing of its own keeps the modelled expression and the modelled clause order, every
+//! nothing of its own keeps the modelled expression, every
 //! declared length bound still refuses what it refused before, and an enumerated type with
 //! no published set is still listed as the model declares it.
 //!
@@ -200,17 +198,17 @@ async fn a_clause_quotes_the_expression_the_called_operation_publishes() {
     refused(vec![
         Row {
             case: "an empty username on the administrative delete, whose published class \
-                   admits whitespace and whose expression is stated first",
+                   admits whitespace",
             operation: "AdminDeleteUser",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "Username": "" }),
             expected: validation_errors(&[
-                withheld_clause("username", &must_match(USERNAME_EXPRESSION_PUBLISHED)),
                 withheld_clause("username", &at_least(1)),
+                withheld_clause("username", &must_match(USERNAME_EXPRESSION_PUBLISHED)),
             ]),
         },
         Row {
             case: "an empty attribute name inside one submitted MFA option, whose published \
-                   class is narrower than the modelled one and whose floor is stated first",
+                   class is narrower than the modelled one",
             operation: "AdminSetUserSettings",
             body: json!({
                 "UserPoolId": WELL_FORMED_POOL_ID,
@@ -355,8 +353,8 @@ async fn the_modelled_text_stands_where_the_operation_publishes_nothing() {
             operation: "SignUp",
             body: json!({ "ClientId": WELL_FORMED_CLIENT_ID, "Username": "" }),
             expected: validation_errors(&[
-                withheld_clause("username", &must_match(USERNAME_EXPRESSION_MODELLED)),
                 withheld_clause("username", &at_least(1)),
+                withheld_clause("username", &must_match(USERNAME_EXPRESSION_MODELLED)),
             ]),
         },
         Row {
@@ -370,13 +368,13 @@ async fn the_modelled_text_stands_where_the_operation_publishes_nothing() {
             )),
         },
         Row {
-            case: "an empty app client id on a read of one client, which publishes neither \
-                   the class nor the order the administrative sign-in does",
+            case: "an empty app client id on a read of one client, which publishes none of \
+                   the class the administrative sign-in does",
             operation: "DescribeUserPoolClient",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "ClientId": "" }),
             expected: validation_errors(&[
-                clause("", "clientId", &must_match(CLIENT_ID_EXPRESSION_MODELLED)),
                 clause("", "clientId", &at_least(1)),
+                clause("", "clientId", &must_match(CLIENT_ID_EXPRESSION_MODELLED)),
             ]),
         },
         Row {

@@ -9,12 +9,12 @@
 //! '<member>' …`) — except where the model marks that member `@sensitive`, in which case
 //! the clause reads `Value at '<member>' failed to satisfy constraint: <requirement>` with
 //! no value between the two halves whatever that value was
-//! (`sensitive_member_refusal_values.rs` is that mark's own suite). The `@pattern`
-//! expression an EMPTY value does not match is stated before the `@length` floor it falls
-//! short of, exactly as it is for a value that carries text.** Everything else is unchanged:
-//! the envelope, the member path and the requirement are the ones every other clause
-//! carries, a value that breaks more than one requirement keeps the expression-first order
-//! (`clause_order_states_the_expression_first.rs`), and an ABSENT member keeps the
+//! (`sensitive_member_refusal_values.rs` is that mark's own suite). The `@length` FLOOR an
+//! EMPTY value falls short of is stated BEFORE the `@pattern` expression it does not match,
+//! whichever member carries it and whichever operation was called.** Everything else is
+//! unchanged: the envelope, the member path and the requirement are the ones every other
+//! clause carries, every requirement other than that floor is still stated behind the
+//! expression (`clause_order_states_the_expression_first.rs`), and an ABSENT member keeps the
 //! `Value null at …` an absence is stated with.
 //!
 //! The rows span what the rule generalises over: the member and the shape it targets
@@ -102,7 +102,7 @@ struct Row {
 }
 
 #[tokio::test]
-async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
+async fn an_empty_value_is_quoted_as_nothing_and_its_floor_stated_first() {
     let router = router();
 
     // The expressions, as this service quotes one: the modelled text without the
@@ -123,8 +123,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
             operation: "SignUp",
             body: json!({ "ClientId": WELL_FORMED_CLIENT_ID, "Username": "" }),
             expected: validation_errors(&[
-                valueless("username", &must_match(username_expression)),
                 valueless("username", &at_least(1)),
+                valueless("username", &must_match(username_expression)),
             ]),
         },
         Row {
@@ -132,8 +132,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
             operation: "ListUserPoolClients",
             body: json!({ "UserPoolId": "" }),
             expected: validation_errors(&[
-                quoted("", "userPoolId", &must_match(pool_id_expression)),
                 quoted("", "userPoolId", &at_least(1)),
+                quoted("", "userPoolId", &must_match(pool_id_expression)),
             ]),
         },
         Row {
@@ -141,8 +141,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
             operation: "DescribeUserPoolClient",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "ClientId": "" }),
             expected: validation_errors(&[
-                quoted("", "clientId", &must_match(client_id_expression)),
                 quoted("", "clientId", &at_least(1)),
+                quoted("", "clientId", &must_match(client_id_expression)),
             ]),
         },
         Row {
@@ -150,8 +150,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
             operation: "GetGroup",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "GroupName": "" }),
             expected: validation_errors(&[
-                quoted("", "groupName", &must_match(username_expression)),
                 quoted("", "groupName", &at_least(1)),
+                quoted("", "groupName", &must_match(username_expression)),
             ]),
         },
         Row {
@@ -164,8 +164,8 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
                 "SecretHash": "",
             }),
             expected: validation_errors(&[
-                valueless("secretHash", &must_match(secret_hash_expression)),
                 valueless("secretHash", &at_least(1)),
+                valueless("secretHash", &must_match(secret_hash_expression)),
             ]),
         },
         Row {
@@ -205,12 +205,12 @@ async fn an_empty_value_is_quoted_as_nothing_and_its_expression_stated_first() {
                 "UserAttributes": [{ "Name": "", "Value": "jane@example.test" }],
             }),
             expected: validation_errors(&[
+                quoted("", "userAttributes.1.member.name", &at_least(1)),
                 quoted(
                     "",
                     "userAttributes.1.member.name",
                     &must_match(attribute_name_expression),
                 ),
-                quoted("", "userAttributes.1.member.name", &at_least(1)),
             ]),
         },
     ];
@@ -240,7 +240,8 @@ async fn a_quoted_value_keeps_its_half_and_the_order_it_is_stated_in() {
     // is, including one under its member's floor; a member the model marks states no value
     // whatever text or nothing its own carried, which is the mark's rule and not this one
     // (`sensitive_member_refusal_values.rs`); and a member breaking both its expression and
-    // a bound states the expression first either way.
+    // a CEILING states the expression first, the floor being the one requirement stated
+    // ahead of it.
     let short_session = "abcde";
     let over_long_username = format!("jane doe {}", "u".repeat(120));
     let over_long_pool_id = format!("us east 1_{}", "p".repeat(50));

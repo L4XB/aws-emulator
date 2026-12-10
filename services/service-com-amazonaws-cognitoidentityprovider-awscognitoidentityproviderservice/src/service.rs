@@ -137,7 +137,7 @@ use service_common::validation::{
     submitted_request_leaves, unanchored, SubmittedEcho, MAX_VIOLATIONS,
 };
 use service_common::validation_message::{
-    blob_byte_count, envelope_over, in_hashed_enum_order, in_pattern_first_order,
+    blob_byte_count, envelope_over, in_hashed_enum_order, in_length_floor_first_order,
     in_stated_enum_order, quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
@@ -686,91 +686,28 @@ fn requirement_as_stated(operation: &str, violation: &Violation) -> Violation {
 }
 
 /// The clauses of one refusal in the order this endpoint states them: the members in the
-/// order the validating walk found them, and within ONE member the EXPRESSION its value has
-/// to match ahead of that member's other requirements.
+/// order the validating walk found them, and within ONE member the `@length` FLOOR its value
+/// falls short of ahead of the EXPRESSION that value does not match, with every other
+/// requirement behind that expression.
 ///
-/// Amazon Cognito reports the form of a value before any bound on it — a pool id that is
-/// both outside `UserPoolIdType`'s `@pattern` and past its `@length` maximum is reported as
-/// failing the expression first, and a member submitted EMPTY is reported as outside its
-/// expression before it is reported as under its floor — where the framework's walk collects
-/// a member's violations in the order its constraints are CHECKED, which puts a length ahead
-/// of a pattern. The order is [`in_pattern_first_order`], the tree's one statement of it;
-/// only the owned vector the renderers take is rebuilt here.
-///
-/// ONE member of this model is reported the other way round by the SHAPE it targets, whatever
-/// operation carries it ([`FLOOR_STATED_FIRST_FOR`]), and a few more by the OPERATION that
-/// publishes that member's grammar
-/// ([`published_constraints::states_the_floor_first`]): a value of such a member submitted
-/// EMPTY is reported as under its floor first and as outside its expression second. The lift
-/// is over that one clause of such a member, so every other member and every other
-/// requirement keep the order above.
+/// Amazon Cognito reports a value carrying too LITTLE for its member before it reports the
+/// FORM of that value: a member submitted EMPTY is reported as under its floor and then as
+/// outside its expression, whichever member it is and whichever operation carries it — the
+/// floor being the one requirement a value can fail by carrying nothing for the expression to
+/// be read as a measure of. Every other requirement follows the expression: a value both
+/// outside its `@pattern` and past its `@length` maximum is reported for its form first and
+/// for its ceiling second. The order is [`in_length_floor_first_order`], the tree's one
+/// statement of it; only the owned vector the renderers take is rebuilt here.
 ///
 /// Nothing but the order changes: each clause, its member path, the value it quotes and its
 /// requirement stay the ones [`requirement_as_stated`] and the framework's own walk wrote,
 /// and the set of clauses is the same one, so a request is never refused for more or fewer
 /// rules than it broke.
-fn in_stated_clause_order(operation: &str, violations: &[Violation]) -> Vec<Violation> {
-    let expression_first: Vec<Violation> = in_pattern_first_order(violations)
+fn in_stated_clause_order(violations: &[Violation]) -> Vec<Violation> {
+    in_length_floor_first_order(violations)
         .into_iter()
         .cloned()
-        .collect();
-    // Each member's clauses sit together in that order already, so remembering where each
-    // member was first stated is enough to lift one clause WITHIN its own member: the sort
-    // is stable, so every clause this key cannot separate keeps the place the order above
-    // gave it.
-    let mut first_stated_at: ::std::collections::HashMap<String, usize> =
-        ::std::collections::HashMap::with_capacity(expression_first.len());
-    let mut keyed: Vec<((usize, bool), Violation)> = expression_first
-        .into_iter()
-        .enumerate()
-        .map(|(position, violation)| {
-            let member = *first_stated_at
-                .entry(violation.path.clone())
-                .or_insert(position);
-            let key = (
-                member,
-                !states_a_lifted_empty_value_floor(operation, &violation),
-            );
-            (key, violation)
-        })
-        .collect();
-    keyed.sort_by_key(|(key, _)| *key);
-    keyed.into_iter().map(|(_, violation)| violation).collect()
-}
-
-/// The members of this model whose clause states the `@length` FLOOR an EMPTY value falls
-/// short of BEFORE the expression that value does not match, named as a clause names a
-/// member (lowerCamel): the key of a remembered device, which targets `DeviceKeyType`
-/// (`smithy_query(query="shape",shape="DeviceKeyType")`).
-///
-/// The order a pair of clauses about one member is stated in follows the SHAPE the member
-/// targets, as every other rendering of this file does, so every member targeting it is
-/// stated the same way whichever operation carries it. The set is keyed by the MEMBER NAME
-/// for the same reason [`PATTERN_PUBLISHED_FOR`] is — a violation carries the member and
-/// never its target — and `DeviceKey` is the name of exactly one member position of this
-/// model, whichever operation carries it. Every other member states the expression first
-/// ([`in_stated_clause_order`]).
-const FLOOR_STATED_FIRST_FOR: &[&str] = &["deviceKey"];
-
-/// Whether `violation` is the `@length` FLOOR clause an EMPTY submitted value earns at one
-/// of [`FLOOR_STATED_FIRST_FOR`], or at a member `operation` publishes its grammar for and
-/// states that way ([`published_constraints::states_the_floor_first`]) — which is the one
-/// clause [`in_stated_clause_order`] lifts ahead of its member's expression.
-///
-/// Decided from the violation itself — the constraint it broke, the value it was found on
-/// and the member it names — and, for a member whose whole refusal dialect is one
-/// operation's, from that operation. The LAST
-/// segment of the path names the member, exactly as [`pattern_as_stated`] reads a path.
-fn states_a_lifted_empty_value_floor(operation: &str, violation: &Violation) -> bool {
-    let member = violation
-        .path
-        .split('.')
-        .next_back()
-        .unwrap_or(&violation.path);
-    matches!(violation.kind, ViolationKind::MinLength(_))
-        && violation.value.as_deref().is_some_and(str::is_empty)
-        && (FLOOR_STATED_FIRST_FOR.contains(&member)
-            || published_constraints::states_the_floor_first(operation, &violation.path))
+        .collect()
 }
 
 /// The report this endpoint states over `violations`: the framework's own envelope
@@ -1791,19 +1728,14 @@ where
             // ([`in_stated_clause_order`]), which is the order the refusal below reports
             // them in as well, so one request's clauses cannot be ordered one way here and
             // another there.
-            let refused: Vec<Violation> = in_stated_clause_order(
-                O::NAME,
-                &quoting_submitted_maps(
-                    refusing
-                        .into_iter()
-                        .map(|(violation, echo)| {
-                            quoting_the_submitted_value(O::NAME, violation, echo)
-                        })
-                        .collect::<Vec<Violation>>(),
-                    req,
-                    in_hashed_entry_order,
-                ),
-            );
+            let refused: Vec<Violation> = in_stated_clause_order(&quoting_submitted_maps(
+                refusing
+                    .into_iter()
+                    .map(|(violation, echo)| quoting_the_submitted_value(O::NAME, violation, echo))
+                    .collect::<Vec<Violation>>(),
+                req,
+                in_hashed_entry_order,
+            ));
             // A constraint one of a COLLECTION's elements or values broke is stated at that
             // collection, with the whole set the element or value shape declares
             // ([`collection_constraints`]) — which needs the request the collection was
@@ -2008,7 +1940,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                     .or_else(|| scope_quota_sentence(violations))
                     .unwrap_or_else(|| {
                         let violations: Vec<Violation> = in_stated_clause_order(
-                            REFUSED_BEFORE_AN_OPERATION_WAS_RESOLVED,
                             &violations
                                 .iter()
                                 .map(|violation| {

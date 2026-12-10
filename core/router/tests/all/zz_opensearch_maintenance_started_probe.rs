@@ -95,7 +95,8 @@ fn an_accepted_maintenance_action_becomes_terminal_on_a_started_emulator() {
 
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
-        let (status, body) = started.call("GET", &format!("{PREFIX}/opensearch/domain/{name}"), None);
+        let (status, body) =
+            started.call("GET", &format!("{PREFIX}/opensearch/domain/{name}"), None);
         assert_eq!(
             status, 200,
             "DescribeDomain: expected 200, got {status} with {body}"

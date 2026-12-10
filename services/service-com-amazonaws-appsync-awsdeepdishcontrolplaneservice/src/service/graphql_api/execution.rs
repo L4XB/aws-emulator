@@ -57,6 +57,7 @@ use super::enhanced_metrics::Enhanced;
 use super::lambda;
 use super::mapping_template::{self, Raised};
 use super::mapping_template::utilities::ResponseHeader;
+use super::subscription_filters::Invalidations as InvalidationsRaised;
 use super::PlaneContext;
 use crate::ops::evaluate_code::appsync_js::{self, Outcome};
 use crate::ops::types::{CachingConfig, SyncConfig};
@@ -688,6 +689,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         template_spent: ::std::time::Duration::ZERO,
         engine_spent: ::std::time::Duration::ZERO,
         extensions: Vec::new(),
+        invalidations: InvalidationsRaised::default(),
         response_headers: Vec::new(),
         cache,
         now,
@@ -709,9 +711,11 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         // A mutation's response half may also END subscriptions, by raising an invalidation
         // over the live ones of a subscription field
         // (`extensions.invalidateSubscriptions`): the subscriptions whose own invalidation
-        // filter accepts the payload it raised are completed, which is read from the calls
-        // this execution's runs stated ([`super::subscription_filters`]).
-        super::subscription_filters::invalidated(context, &execution.extensions).await;
+        // filter accepts the payload it raised are completed, which is read from the
+        // invalidations this execution's runs were allowed to raise
+        // ([`super::subscription_filters`]).
+        super::subscription_filters::invalidated(context, execution.invalidations.raised())
+            .await;
     }
     // A resolver's response half may also EVICT an entry of the API's cache
     // (`extensions.evictFromApiCache`), whichever operation it was reached through: the one
@@ -959,6 +963,10 @@ struct Execution<'a> {
     /// ([`super::api_cache::evicted`]), which read them once the operation has been
     /// executed.
     extensions: Vec<appsync_js::ExtensionCall>,
+    /// The DISTINCT invalidations those calls raised, as the cap on them counts them
+    /// ([`super::subscription_filters::Invalidations`]): the set is this request's own, so
+    /// the cap is reached by its own calls and the request after it starts from an empty one.
+    invalidations: InvalidationsRaised,
     /// The fields this request's resolvers STATED the HTTP response is to carry
     /// (`util.http.addResponseHeader`), in the order they were stated: the endpoint that
     /// writes that response stamps them on it
@@ -1321,6 +1329,24 @@ impl Execution<'_> {
                     }
                 },
             },
+        };
+        // The invalidations this field's own steps raised are taken onto the request's set
+        // before anything else is made of what the field produced: one request may raise only
+        // so many UNIQUE invalidations, and the call that would raise one past that cap is
+        // refused — which does not resolve the field at all
+        // ([`super::subscription_filters::Invalidations`]). The set is the REQUEST's, so a
+        // later field of the same request raising a further unique invalidation is refused on
+        // the same cap, and nothing of it carries into the next request.
+        //
+        // A field that did not resolve ANYWAY keeps the failure it already carries: that one is
+        // the error the definition itself raised, class, `data` and all, and the cap refuses a
+        // CALL rather than re-wording another failure of the same field.
+        let past_the_cap = self.invalidations.take(&self.extensions);
+        let resolved = match (past_the_cap, resolved) {
+            (true, Ok(_)) => Err(Failure::Message(
+                super::subscription_filters::too_many_invalidations_message(),
+            )),
+            (_, resolved) => resolved,
         };
         // What the resolution came to becomes the entry the next request for its key is
         // answered from. Only a resolution that was PERFORMED writes one: a value answered

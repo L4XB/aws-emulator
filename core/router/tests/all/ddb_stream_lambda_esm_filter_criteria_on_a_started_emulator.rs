@@ -326,7 +326,8 @@ fn deployed(emulator: &Suite, case: &str, template: &str) -> BTreeMap<String, St
     let mut described = String::new();
     let mut reported = String::new();
     while Instant::now() < giving_up_at {
-        let (status, body) = emulator.cloudformation("DescribeStacks", &[("StackName", STACK)]);
+        let (status, body) =
+            emulator.cloudformation("DescribeStacks", &[("StackName", STACK)]);
         assert_eq!(
             status, 200,
             "case {case:?}: DescribeStacks must answer 200, got {status} with {body}"

@@ -21,6 +21,11 @@
 //! >    that field whose own `extensions.setSubscriptionInvalidationFilter` accepts the
 //! >    payload are sent a `complete` frame and receive nothing more, while every other
 //! >    subscriber keeps receiving its own publications.
+//! > 4. One request may raise only five UNIQUE invalidations — unique in the subscription
+//! >    field together with the payload. The call that would raise one past that is refused:
+//! >    the field it was made from resolves to nothing and the answer carries exactly one
+//! >    error of that field's path, with the service's own sentence and no `errorType`. The
+//! >    cap is counted per request, so a later request raising five again resolves normally.
 //!
 //! Nothing here is asserted off the store: every frame is read off a real WebSocket, over the
 //! address the API published for it, and every mutation is POSTed to the address it published
@@ -374,6 +379,132 @@ async fn an_invalidation_completes_only_the_subscriptions_its_payload_names() {
     );
 }
 
+/// RULE 4: a request may raise only five UNIQUE invalidations; the call that would raise one
+/// past that is refused, so the field it was made from resolves to nothing and the answer
+/// carries exactly one error of that field's own path. The cap is the REQUEST's, so a later
+/// request raising five again resolves normally.
+#[tokio::test]
+async fn the_sixth_unique_invalidation_of_one_request_nulls_the_field() {
+    let router = emulator();
+    let api = create_api(
+        &router,
+        "invalidation-cap",
+        SLOT_SCHEMA,
+        &[Resolver {
+            type_name: "Mutation",
+            field: "revoke",
+            code: RAISES_ONE_INVALIDATION_PER_SLOT,
+        }],
+    )
+    .await;
+
+    /// One row: the slots the mutation raises an invalidation for, the tag it returns, and
+    /// what the field must resolve to — the tag, or nothing at all.
+    struct Row {
+        case: &'static str,
+        slots: Vec<i64>,
+        tag: &'static str,
+        resolves: bool,
+    }
+    // The rows differ along HOW MANY unique invalidations one request raises: below the cap,
+    // at it, one past it, far past it, the cap's own payloads repeated (which raise no new
+    // invalidation), and the cap again after a refused request — the cap is per request and
+    // not sticky.
+    let rows = vec![
+        Row {
+            case: "below the cap",
+            slots: vec![0, 1, 2],
+            tag: "three",
+            resolves: true,
+        },
+        Row {
+            case: "at the cap",
+            slots: vec![0, 1, 2, 3, 4],
+            tag: "five",
+            resolves: true,
+        },
+        Row {
+            case: "the cap's own payloads, each raised twice",
+            slots: vec![0, 1, 2, 3, 4, 0, 1, 2, 3, 4],
+            tag: "five-twice",
+            resolves: true,
+        },
+        Row {
+            case: "one past the cap",
+            slots: vec![0, 1, 2, 3, 4, 5],
+            tag: "six",
+            resolves: false,
+        },
+        Row {
+            case: "far past the cap",
+            slots: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            tag: "eight",
+            resolves: false,
+        },
+        Row {
+            case: "the cap again after a refused request",
+            slots: vec![0, 1, 2, 3, 4],
+            tag: "five-again",
+            resolves: true,
+        },
+    ];
+    for row in &rows {
+        let answered = post(
+            row.case,
+            &api,
+            "mutation R($slots: [Int!]!, $tag: String!) { revoke(slots: $slots, tag: $tag) }",
+            &json!({"slots": row.slots, "tag": row.tag}),
+        )
+        .await;
+        match row.resolves {
+            // Up to the cap the field resolves and the body carries no `errors` key at all.
+            true => assert_eq!(
+                (answered.get("data"), answered.get("errors")),
+                (Some(&json!({"revoke": row.tag})), None),
+                "case {:?}: expected the field to resolve to {:?} with no errors, got \
+                 {answered}",
+                row.case,
+                row.tag
+            ),
+            // Past it the field is null and exactly one error names its path, carries the
+            // service's own sentence and no `errorType`.
+            false => {
+                assert_eq!(
+                    answered.get("data"),
+                    Some(&json!({"revoke": Value::Null})),
+                    "case {:?}: expected the field to resolve to nothing, got {answered}",
+                    row.case
+                );
+                let errors = answered["errors"].as_array().cloned().unwrap_or_default();
+                assert_eq!(
+                    errors.len(),
+                    1,
+                    "case {:?}: expected exactly one error, got {answered}",
+                    row.case
+                );
+                let error = &errors[0];
+                assert_eq!(
+                    (
+                        error.get("message"),
+                        error.get("path"),
+                        error.get("errorType")
+                    ),
+                    (
+                        Some(&json!(
+                            "Only 5 subscription invalidations are allowed per request."
+                        )),
+                        Some(&json!(["revoke"])),
+                        None
+                    ),
+                    "case {:?}: expected the cap's own error of the field's path and no \
+                     errorType, got {error}",
+                    row.case
+                );
+            }
+        }
+    }
+}
+
 /// The schema rule 1 is asserted over: a mutation whose result carries a member no
 /// subscriber has to select.
 const POST_SCHEMA: &str = "type Post {\n  id: ID!\n  body: String\n  secret: String\n}\n\
@@ -407,6 +538,15 @@ const MESSAGE_SCHEMA: &str = "type Msg {\n  group: String\n  body: String\n}\n\
      \n\
      type Subscription {\n  \
      onMsg(group: String!): Msg @aws_subscribe(mutations: [\"publish\"])\n}\n";
+
+/// The schema rule 4 is asserted over: a mutation that is told HOW MANY invalidations to
+/// raise, and the tag it answers with where it resolves.
+const SLOT_SCHEMA: &str = "type Query {\n  ping: String\n}\n\
+     \n\
+     type Mutation {\n  revoke(slots: [Int!]!, tag: String!): String\n}\n\
+     \n\
+     type Subscription {\n  \
+     onRevoke: String @aws_subscribe(mutations: [\"revoke\"])\n}\n";
 
 /// A mutation resolver whose result is the post its arguments carry.
 const ECHOED_POST: &str = "export function request(ctx) {\n  \
@@ -454,6 +594,18 @@ const RAISES_THE_INVALIDATION: &str = "import { extensions } from '@aws-appsync/
      extensions.invalidateSubscriptions({subscriptionField: 'onMsg', \
      payload: {group: ctx.args.group}});\n  \
      return ctx.result;\n}";
+
+/// A mutation whose RESPONSE half raises ONE invalidation per slot its arguments name — one
+/// unique `(subscriptionField, payload)` per distinct slot — and returns the tag it was
+/// handed.
+const RAISES_ONE_INVALIDATION_PER_SLOT: &str =
+    "import { extensions } from '@aws-appsync/utils';\n\
+     export function request(ctx) { return {payload: null}; }\n\
+     export function response(ctx) {\n  \
+     for (const slot of ctx.args.slots) {\n    \
+     extensions.invalidateSubscriptions({subscriptionField: 'onRevoke', \
+     payload: {slot: slot}});\n  }\n  \
+     return ctx.args.tag;\n}";
 
 /// Create one GraphQL API with an API key, `schema`, a `NONE` data source and `resolvers`,
 /// and read the addresses its two endpoints are served on.

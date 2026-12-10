@@ -20,6 +20,8 @@
 //! MUTATION's response half instead, and ends exactly those subscriptions of that field
 //! whose invalidation filter accepts the payload: each is sent the `complete` frame a
 //! subscription that is over carries, and is forgotten, so nothing more is delivered to it.
+//! One request may raise only so many UNIQUE invalidations ([`Invalidations`]), and the call
+//! that would raise one past that cap is refused rather than acted on.
 //!
 //! A filter is a `filterGroup`: a list of filter objects, each carrying `filters` of
 //! `{fieldName, operator, value}`. A publication satisfies the group when it satisfies ANY
@@ -48,6 +50,98 @@ const VALUE_MEMBER: &str = "value";
 /// The members an `invalidateSubscriptions` call states.
 const SUBSCRIPTION_FIELD_MEMBER: &str = "subscriptionField";
 const PAYLOAD_MEMBER: &str = "payload";
+
+/// How many UNIQUE invalidations ONE request may raise between all of the fields it resolves:
+/// "you can make up to five unique `invalidateSubscriptions()` calls per request" (the
+/// AppSync developer guide's JavaScript `extensions` module), where a call is unique in the
+/// subscription field it names TOGETHER WITH the payload it raises over that field.
+pub const MAX_INVALIDATIONS_PER_REQUEST: usize = 5;
+
+/// The sentence the call that would raise one past that cap is refused with: it names the cap
+/// and nothing of the request, because the cap is the service's and not a value the request
+/// carried.
+pub fn too_many_invalidations_message() -> String {
+    format!(
+        "Only {MAX_INVALIDATIONS_PER_REQUEST} subscription invalidations are allowed per \
+         request."
+    )
+}
+
+/// One invalidation a mutation's response half raised: the subscription field it names, and
+/// the payload every subscription of that field is judged by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invalidation {
+    /// The subscription field whose live subscriptions the invalidation is raised over.
+    pub field: String,
+    /// What those subscriptions' own invalidation filters are evaluated against.
+    pub payload: Json,
+}
+
+/// The invalidations ONE request has raised, as the cap counts them: the DISTINCT
+/// `(subscriptionField, payload)` entries its runs stated, in the order they were stated, and
+/// never more than the cap allows ([`MAX_INVALIDATIONS_PER_REQUEST`]).
+///
+/// Held by the execution of ONE request and by nothing wider, so the cap is reached by that
+/// request's own calls alone and the request after it starts from an empty set.
+#[derive(Debug, Clone, Default)]
+pub struct Invalidations {
+    /// The distinct invalidations taken so far, which is what is raised over the plane once
+    /// the operation has been executed ([`invalidated`]).
+    raised: Vec<Invalidation>,
+    /// How many of the request's `extensions.*` calls have already been read, so each call is
+    /// counted against the cap exactly once however often the record is read.
+    read: usize,
+}
+
+impl Invalidations {
+    /// Take onto this request's set every invalidation stated by the `extensions.*` calls of
+    /// `calls` that have not been read yet, and answer whether one of them fell PAST the cap.
+    ///
+    /// A call naming an entry the set already holds raises no new invalidation — the cap
+    /// counts UNIQUE calls — so stating one twice costs nothing. The call that would make the
+    /// entry past the cap is refused, and neither it nor the calls made after it raise
+    /// anything: the handler that made it does not run on.
+    pub fn take(&mut self, calls: &[ExtensionCall]) -> bool {
+        let fresh = calls.get(self.read..).unwrap_or_default();
+        self.read = calls.len();
+        for call in fresh
+            .iter()
+            .filter(|call| call.name == INVALIDATE_SUBSCRIPTIONS)
+        {
+            let Some(raised) = invalidation(call) else {
+                continue;
+            };
+            if self.raised.contains(&raised) {
+                continue;
+            }
+            if self.raised.len() >= MAX_INVALIDATIONS_PER_REQUEST {
+                return true;
+            }
+            self.raised.push(raised);
+        }
+        false
+    }
+
+    /// The invalidations this request raised, in the order it raised them.
+    pub fn raised(&self) -> &[Invalidation] {
+        &self.raised
+    }
+}
+
+/// The invalidation one `extensions.invalidateSubscriptions({subscriptionField, payload})`
+/// call states, or `None` for a call that names no subscription field — which names no
+/// subscriptions to end at all. A call stating no payload raises `null`, which is what a
+/// subscription's own invalidation filter is then judged over.
+fn invalidation(call: &ExtensionCall) -> Option<Invalidation> {
+    let stated = call.argument();
+    let field = stated
+        .get(SUBSCRIPTION_FIELD_MEMBER)
+        .and_then(Json::as_str)?;
+    Some(Invalidation {
+        field: field.to_string(),
+        payload: stated.get(PAYLOAD_MEMBER).cloned().unwrap_or(Json::Null),
+    })
+}
 
 /// What a subscribe-time handler installed on the subscription it decided.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -318,9 +412,12 @@ fn within(held: &Json, wanted: &Json) -> bool {
         .is_some_and(|listed| listed.contains(held))
 }
 
-/// End every subscription an executed operation's `extensions.invalidateSubscriptions` calls
-/// name: those of the field each call names whose own invalidation filter accepts that call's
-/// payload.
+/// End every subscription the invalidations an executed operation RAISED name: those of the
+/// field each one names whose own invalidation filter accepts that invalidation's payload.
+///
+/// `raised` is the request's own set of distinct invalidations ([`Invalidations`]), so what is
+/// raised here is what the request was allowed to raise and never more than the cap
+/// ([`MAX_INVALIDATIONS_PER_REQUEST`]).
 ///
 /// A subscription that installed NO invalidation filter is left alone: invalidation reaches
 /// the subscriptions whose subscribe-time handler said which payloads end them. Each
@@ -328,32 +425,22 @@ fn within(held: &Json, wanted: &Json) -> bool {
 /// publication of the same operation can still be delivered to a subscription this call
 /// ended, and the frame is written through the queue its connection's own task owns — the
 /// same path a delivery takes (`super::subscriptions`).
-pub async fn invalidated(context: &PlaneContext, calls: &[ExtensionCall]) {
+pub async fn invalidated(context: &PlaneContext, raised: &[Invalidation]) {
     let mut ended = false;
-    for call in calls
-        .iter()
-        .filter(|call| call.name == INVALIDATE_SUBSCRIPTIONS)
-    {
-        let stated = call.argument();
-        let Some(field) = stated
-            .get(SUBSCRIPTION_FIELD_MEMBER)
-            .and_then(Json::as_str)
-        else {
-            continue;
-        };
-        let payload = stated.get(PAYLOAD_MEMBER).cloned().unwrap_or(Json::Null);
+    for one in raised {
+        let payload = &one.payload;
         let subscriptions = context
             .state
             .lock()
             .graphql_data_plane
-            .deliveries(&context.api_id, field);
+            .deliveries(&context.api_id, &one.field);
         for (subscription_id, frames, subscription) in subscriptions {
             // A subscription with no invalidation filter is not invalidated, so the absence
             // of one is not read as a filter that accepts everything.
             let invalidated = subscription
                 .invalidation_filter
                 .as_ref()
-                .is_some_and(|filter| accepts(Some(filter), &payload));
+                .is_some_and(|filter| accepts(Some(filter), payload));
             if !invalidated {
                 continue;
             }
@@ -387,9 +474,11 @@ pub async fn invalidated(context: &PlaneContext, calls: &[ExtensionCall]) {
 
 #[cfg(test)]
 mod tests {
-    //! The pure rules this module owns: the operator table, and how a group of filter
-    //! objects composes. The subscribe-time run and the invalidation are pinned end to end
-    //! over a real socket in `tests/all/graphql_api_subscription_filtering.rs`.
+    //! The pure rules this module owns: the operator table, how a group of filter objects
+    //! composes, and the cap on how many UNIQUE invalidations one request may raise. The
+    //! subscribe-time run and the invalidation are pinned end to end over a real socket in
+    //! `tests/all/graphql_api_subscription_filtering.rs`, and the cap's answer to a client in
+    //! `tests/all/graphql_api_subscription_rules.rs`.
 
     use super::*;
     use ::serde_json::json;
@@ -574,6 +663,204 @@ mod tests {
                 && !accepts(installed.invalidation_filter.as_ref(), &json!({"group": "B"})),
             "case the invalidation filter: expected only group A to be accepted, got {:?}",
             installed.invalidation_filter
+        );
+    }
+
+    /// One `invalidateSubscriptions` call over `field` carrying `payload`.
+    fn invalidates(field: &str, payload: Json) -> ExtensionCall {
+        ExtensionCall {
+            name: INVALIDATE_SUBSCRIPTIONS.to_string(),
+            argument: json!({"subscriptionField": field, "payload": payload}).to_string(),
+        }
+    }
+
+    /// `count` calls over one subscription field, each carrying a payload of its own.
+    fn over_slots(count: usize) -> Vec<ExtensionCall> {
+        (0..count)
+            .map(|slot| invalidates("onRevoke", json!({"slot": slot})))
+            .collect()
+    }
+
+    /// RULE: one request raises up to [`MAX_INVALIDATIONS_PER_REQUEST`] UNIQUE invalidations
+    /// — unique in the subscription field together with the payload — and the call that would
+    /// raise one past that is refused, while a call repeating an entry the set already holds
+    /// raises nothing new and is not refused.
+    #[test]
+    fn a_request_raises_up_to_the_cap_of_unique_invalidations() {
+        /// One row: the calls one request's runs stated, whether a call fell past the cap, and
+        /// how many invalidations the request raised.
+        struct Row {
+            case: &'static str,
+            calls: Vec<ExtensionCall>,
+            past: bool,
+            raised: usize,
+        }
+        let cap = MAX_INVALIDATIONS_PER_REQUEST;
+        // The rows differ along HOW MANY calls were stated (none, below the cap, at it, one
+        // past it, far past it), along WHAT makes two calls distinct (the payload, the
+        // subscription field), and along the calls that count for nothing: a repeat of an
+        // entry already held, a call of another `extensions` function, and one naming no
+        // subscription field at all.
+        let rows = vec![
+            Row {
+                case: "no call at all",
+                calls: Vec::new(),
+                past: false,
+                raised: 0,
+            },
+            Row {
+                case: "one below the cap",
+                calls: over_slots(cap - 1),
+                past: false,
+                raised: cap - 1,
+            },
+            Row {
+                case: "at the cap",
+                calls: over_slots(cap),
+                past: false,
+                raised: cap,
+            },
+            Row {
+                case: "one past the cap",
+                calls: over_slots(cap + 1),
+                past: true,
+                raised: cap,
+            },
+            Row {
+                case: "far past the cap",
+                calls: over_slots(cap + 4),
+                past: true,
+                raised: cap,
+            },
+            Row {
+                case: "one payload over one field more than the cap",
+                calls: (0..=cap)
+                    .map(|which| invalidates(&format!("onRevoke{which}"), json!({"slot": 0})))
+                    .collect(),
+                past: true,
+                raised: cap,
+            },
+            Row {
+                case: "the same call stated far more often than the cap",
+                calls: (0..=cap + 2)
+                    .map(|_| invalidates("onRevoke", json!({"slot": 0})))
+                    .collect(),
+                past: false,
+                raised: 1,
+            },
+            Row {
+                case: "the cap's own payloads, each stated twice",
+                calls: over_slots(cap)
+                    .into_iter()
+                    .chain(over_slots(cap))
+                    .collect(),
+                past: false,
+                raised: cap,
+            },
+            Row {
+                case: "the cap's calls with the other extensions between them",
+                calls: over_slots(cap)
+                    .into_iter()
+                    .flat_map(|call| {
+                        [
+                            ExtensionCall {
+                                name: SET_SUBSCRIPTION_FILTER.to_string(),
+                                argument: json!({"filterGroup": []}).to_string(),
+                            },
+                            call,
+                        ]
+                    })
+                    .collect(),
+                past: false,
+                raised: cap,
+            },
+            Row {
+                case: "a call naming no subscription field",
+                calls: vec![ExtensionCall {
+                    name: INVALIDATE_SUBSCRIPTIONS.to_string(),
+                    argument: json!({"payload": {"slot": 0}}).to_string(),
+                }],
+                past: false,
+                raised: 0,
+            },
+        ];
+        for row in rows {
+            let mut invalidations = Invalidations::default();
+            let past = invalidations.take(&row.calls);
+            assert_eq!(
+                past, row.past,
+                "case {:?}: expected past the cap to be {}, got {past}",
+                row.case, row.past
+            );
+            let raised = invalidations.raised().len();
+            assert_eq!(
+                raised, row.raised,
+                "case {:?}: expected {} invalidations raised, got {raised} ({:?})",
+                row.case,
+                row.raised,
+                invalidations.raised()
+            );
+        }
+    }
+
+    /// RULE: the set is the whole REQUEST's — the calls of each field it resolves are counted
+    /// against the one cap, each call once however often the record is read — and a call past
+    /// the cap raises nothing while a repeat of an entry already held is still not past it.
+    #[test]
+    fn the_cap_is_counted_over_the_whole_request() {
+        let mut record: Vec<ExtensionCall> = Vec::new();
+        let mut invalidations = Invalidations::default();
+        // The first field raises three of them.
+        record.extend(over_slots(3));
+        let past = invalidations.take(&record);
+        assert!(
+            !past,
+            "case three invalidations: expected the cap not to be reached, got {past}"
+        );
+        // Reading the same record again counts nothing twice.
+        let past = invalidations.take(&record);
+        assert_eq!(
+            (past, invalidations.raised().len()),
+            (false, 3),
+            "case the record read again: expected the three already taken and no refusal, got \
+             {:?}",
+            invalidations.raised()
+        );
+        // A second field raises two more, which brings the request to the cap.
+        record.push(invalidates("onRevoke", json!({"slot": 100})));
+        record.push(invalidates("onOther", json!({"slot": 0})));
+        let past = invalidations.take(&record);
+        assert_eq!(
+            (past, invalidations.raised().len()),
+            (false, MAX_INVALIDATIONS_PER_REQUEST),
+            "case at the cap: expected the cap reached and no refusal, got {:?}",
+            invalidations.raised()
+        );
+        // A third field raising a further unique one falls past it, and raises nothing.
+        record.push(invalidates("onRevoke", json!({"slot": 101})));
+        let past = invalidations.take(&record);
+        assert_eq!(
+            (past, invalidations.raised().len()),
+            (true, MAX_INVALIDATIONS_PER_REQUEST),
+            "case one past the cap: expected the refusal and nothing more raised, got {:?}",
+            invalidations.raised()
+        );
+        // And a field repeating an entry the set already holds is not past the cap.
+        record.push(invalidates("onRevoke", json!({"slot": 0})));
+        let past = invalidations.take(&record);
+        assert!(
+            !past,
+            "case a repeated invalidation: expected no refusal, got {past}"
+        );
+    }
+
+    /// RULE: the refusal states the cap and nothing of the request.
+    #[test]
+    fn the_refusal_states_the_cap() {
+        let message = too_many_invalidations_message();
+        assert_eq!(
+            message, "Only 5 subscription invalidations are allowed per request.",
+            "case the refusal's wording: expected AppSync's own sentence, got {message:?}"
         );
     }
 }

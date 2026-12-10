@@ -48,6 +48,14 @@
 //! appliance re-registered, or configured several times over) and no import or update is
 //! refused because another record already carries the value it asks for.
 //!
+//! A hypervisor record also carries the CREDENTIALS of the hypervisor it stands for — its
+//! `Username` and `Password` ([`StoredCredential`]) — because both the import and the
+//! update state them and the update's own documentation says it is what changes them. No
+//! read reports them: the one question this service asks of them is
+//! `TestHypervisorConfiguration`'s, whether the pair a request states is the pair the
+//! record holds ([`StoredHypervisor::accepts_credentials`]), so the record keeps a one-way
+//! fingerprint of each and the value itself is retained nowhere.
+//!
 //! The third resource this store owns is the **virtual machine**
 //! ([`StoredVirtualMachine`]), keyed by its own ARN. A virtual machine is not minted by a
 //! request — no operation of this model creates one; it is part of the INVENTORY of the
@@ -338,10 +346,14 @@ pub const VIRTUAL_MACHINE_NOT_FOUND_MESSAGE: &str = "The virtual machine is not 
 /// ARN. `ValidationException$ErrorCode` is documented "A description of what caused the
 /// validation error" (`smithy_query(query="shape",shape="ValidationException")`).
 ///
-/// That `GatewayArn` is the only member of this service carried as a parameter of something
-/// the caller asked it to judge, so this is the one condition answered this way and
-/// [`MissingResource::Gateway`] is the answer everywhere a gateway ARN names the resource
-/// the call is about. The refusal itself is composed in one place
+/// That operation's members are the only ones of this service carried as parameters of
+/// something the caller asked it to judge, so this is the one condition answered this way
+/// and [`MissingResource::Gateway`] is the answer everywhere a gateway ARN names the
+/// resource the call is about. Its `Username` / `Password` are parameters of the same
+/// configuration: a pair that is not the one the hypervisor the host resolves to was
+/// imported or updated with ([`StoredHypervisor::accepts_credentials`]) is a configuration
+/// backup gateway cannot connect with, so the request is refused here too rather than
+/// reported as a connection that was made. The refusal itself is composed in one place
 /// ([`invalid_request_parameters`]), and `tests/all/gateway_arn_refusal_depends_on_what_it_names.rs`
 /// pins both halves against each other.
 pub const INVALID_PARAMETER: &str = "InvalidParameter";
@@ -1382,15 +1394,68 @@ fn epoch_millis(span: ::std::time::Duration) -> i64 {
     i64::try_from(span.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// How many hex digits of a credential's digest [`StoredCredential`]'s `Debug` renders.
+///
+/// A rendering, not the fingerprint: the comparison is over the whole digest, and this is
+/// only how much of it a debug formatter shows. Enough that two different credentials
+/// render differently — so a write of one is visible in a dump of the store — and far too
+/// little to stand in for the digest itself.
+const CREDENTIAL_DIGEST_DIGITS: usize = 8;
+
+/// One credential of a hypervisor as this store keeps it: the SHA-256 fingerprint of the
+/// value, never the value.
+///
+/// `UpdateHypervisor` "updates a hypervisor metadata, including its host, username, and
+/// password" and `ImportHypervisorConfiguration` takes the pair a configuration is
+/// imported with (`smithy_query(query="operation",operation="UpdateHypervisor")`), so a
+/// record has to carry the credentials the last write STATED: an update that states a new
+/// pair has to be distinguishable from one that states none.
+///
+/// A fingerprint is all it has to carry. No response member of this service reports a
+/// credential (`smithy_query(query="shape",shape="HypervisorDetails,Hypervisor")`), and
+/// the one question this service asks of a stored credential is whether the value a later
+/// request states is the stored one (`TestHypervisorConfiguration`), which a one-way
+/// fingerprint answers — so the value itself is retained nowhere, this type's `Debug`
+/// included, and a credential the store does not hold cannot leak out of one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredCredential([u8; 32]);
+
+impl StoredCredential {
+    /// The fingerprint of `value`: what a write stores, and what [`Self::matches`]
+    /// recomputes to compare.
+    pub fn of(value: &str) -> Self {
+        Self(Sha256::digest(value.as_bytes()).into())
+    }
+
+    /// Whether `value` is the credential this fingerprint was taken of.
+    pub fn matches(&self, value: &str) -> bool {
+        *self == Self::of(value)
+    }
+}
+
+/// The leading [`CREDENTIAL_DIGEST_DIGITS`] hex digits of the digest, and nothing of the
+/// value it was taken of: a dump of this store (what a test snapshots) carries no
+/// credential, while a write of a different credential still shows up in it.
+impl ::std::fmt::Debug for StoredCredential {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        write!(
+            f,
+            "StoredCredential({})",
+            hex::encode(&self.0[..CREDENTIAL_DIGEST_DIGITS / 2])
+        )
+    }
+}
+
 /// One persisted hypervisor.
 ///
 /// Keyed in the store by [`StoredHypervisor::arn`], the identity every hypervisor
 /// operation takes (`GetHypervisor`, `ListHypervisors`, `UpdateHypervisor`,
-/// `DeleteHypervisor` all name or return a `ServerArn`). The members are exactly the
-/// ones `HypervisorDetails` reports
+/// `DeleteHypervisor` all name or return a `ServerArn`). The members are the ones
+/// `HypervisorDetails` reports
 /// (`smithy_query(query="shape",shape="HypervisorDetails")`), so a read serialises the
-/// record rather than recomputing anything from the request — the hypervisor's
-/// credentials are NOT among them and are not kept here.
+/// record rather than recomputing anything from the request, plus the hypervisor's
+/// CREDENTIALS, which an import and an update state and no read reports
+/// ([`StoredCredential`]).
 #[derive(Debug, Clone)]
 pub struct StoredHypervisor {
     /// The hypervisor's ARN — the store's key. The generated id is its
@@ -1438,6 +1503,14 @@ pub struct StoredHypervisor {
     /// state, so what every reader reports is a function of this record and the current
     /// time and no read has to poll for a transition to happen.
     pub metadata_sync_started: Option<SystemTime>,
+    /// The hypervisor's `Username` as last stated by an import or an update, absent for a
+    /// record no write has stated one for — the member is optional on both operations.
+    ///
+    /// Kept as a one-way fingerprint and reported by nothing: see [`StoredCredential`].
+    pub username: Option<StoredCredential>,
+    /// The hypervisor's `Password` as last stated by an import or an update, kept and
+    /// absent exactly as [`Self::username`] is.
+    pub password: Option<StoredCredential>,
     /// The hypervisor's property mappings, absent until they have been SET for it.
     ///
     /// An import never mints mappings: `PutHypervisorPropertyMappings` is the operation
@@ -1537,6 +1610,25 @@ impl StoredHypervisor {
             name: Some(self.name.clone()),
             state: Some(self.state_as_of(now).to_string()),
         }
+    }
+
+    /// Whether the credentials a request STATES are the ones this record holds — what
+    /// `TestHypervisorConfiguration` asks of the configuration it resolves.
+    ///
+    /// A member the request does not state is not a member that disagrees: both are
+    /// optional on every operation that takes them
+    /// (`smithy_query(query="operation",operation="TestHypervisorConfiguration")`), so a
+    /// request that omits one states nothing about it and the configuration's own stands.
+    /// A member this record does not hold cannot disagree either: nothing was ever stated
+    /// for it, so there is nothing here to resolve a stated value against.
+    pub fn accepts_credentials(&self, username: Option<&str>, password: Option<&str>) -> bool {
+        fn agrees(stated: Option<&str>, stored: Option<&StoredCredential>) -> bool {
+            match (stated, stored) {
+                (Some(stated), Some(stored)) => stored.matches(stated),
+                _ => true,
+            }
+        }
+        agrees(username, self.username.as_ref()) && agrees(password, self.password.as_ref())
     }
 
     /// Every tag a read of this resource reports: the AWS-assigned system tags, then the
@@ -1793,16 +1885,21 @@ pub struct StoredPropertyMappings {
 }
 
 /// What an import asks for a hypervisor to be created with: the members
-/// `ImportHypervisorConfiguration` takes that a later read reports
-/// (`smithy_query(query="operation",operation="ImportHypervisorConfiguration")`). Its
-/// `Username` / `Password` are `@sensitive` credentials no response member carries, so
-/// they are deliberately absent here and never persisted.
+/// `ImportHypervisorConfiguration` takes
+/// (`smithy_query(query="operation",operation="ImportHypervisorConfiguration")`), the
+/// `@sensitive` credentials among them — as the fingerprints the record keeps
+/// ([`StoredCredential`]), so the value a request carried does not reach this struct
+/// either.
 #[derive(Debug, Clone, Default)]
 pub struct HypervisorConfiguration {
     /// `Name` — required by the import's input.
     pub name: String,
     /// `Host` — required by the import's input.
     pub host: String,
+    /// `Username`, optional — `None` for an import that states none.
+    pub username: Option<StoredCredential>,
+    /// `Password`, optional — `None` for an import that states none.
+    pub password: Option<StoredCredential>,
     /// `KmsKeyArn`, optional.
     pub kms_key_arn: Option<String>,
     /// `Tags` — "the tags of the hypervisor configuration to import" — by key, as
@@ -1818,15 +1915,23 @@ pub struct HypervisorConfiguration {
 /// did not carry it": an update applies only what it states and leaves the rest of the
 /// record exactly as the previous write left it.
 ///
-/// Its `Username` / `Password` are `@sensitive` credentials no response member carries,
-/// so — as in [`HypervisorConfiguration`] — they are deliberately absent here and never
-/// persisted.
+/// Its `Username` / `Password` are the `@sensitive` credentials the operation's own
+/// documentation says it updates, carried — as in [`HypervisorConfiguration`] — as the
+/// fingerprints the record keeps ([`StoredCredential`]).
 #[derive(Debug, Clone, Default)]
 pub struct HypervisorUpdate {
     /// `Name`, or `None` to leave the stored name alone.
     pub name: Option<String>,
     /// `Host`, or `None` to leave the stored host alone.
     pub host: Option<String>,
+    /// `Username` — "the updated username for the hypervisor" — or `None` to leave the
+    /// stored one alone. The member is `@length(min: 1, …)`, so there is no value with
+    /// which a caller can state "no username": an update replaces a credential or leaves
+    /// it, exactly as it does the name.
+    pub username: Option<StoredCredential>,
+    /// `Password` — "the updated password for the hypervisor" — or `None` to leave the
+    /// stored one alone, read like [`Self::username`].
+    pub password: Option<StoredCredential>,
     /// `LogGroupArn`, or `None` to leave the stored log group alone.
     ///
     /// The member's pattern is `^$|^arn:…:log-group:…:\*$`, so the EMPTY string is a
@@ -2362,6 +2467,10 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
             created_time: creation.at,
             created_by: creation.by,
             tags: configuration.tags,
+            // The credentials the import STATED, as the fingerprints the record keeps: an
+            // import that states none leaves the record with none.
+            username: configuration.username,
+            password: configuration.password,
             // An import starts no metadata sync: `StartVirtualMachinesMetadataSync` is
             // the operation that does, for a hypervisor that already exists.
             metadata_sync_started: None,
@@ -2475,6 +2584,16 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
             // The empty string the member's pattern accepts means "no log group", so it is
             // stored as the absent value a read reports nothing for.
             record.log_group_arn = (!log_group_arn.is_empty()).then_some(log_group_arn);
+        }
+        // The credentials are written exactly like the members above — stated replaces,
+        // absent leaves alone — because the operation's documentation says an update is
+        // what changes them, and each is replaced on its own: a request that states only
+        // the password leaves the stored username standing.
+        if let Some(username) = update.username {
+            record.username = Some(username);
+        }
+        if let Some(password) = update.password {
+            record.password = Some(password);
         }
         // The record the store now holds, read back off the same borrow that wrote it:
         // nothing between the write and here could have removed it.

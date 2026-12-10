@@ -18,12 +18,17 @@
 //! because a test of a configuration is what a caller runs BEFORE associating a gateway
 //! with the server it will serve.
 //!
-//! The hypervisor's `Username` and `Password` decide nothing and are not persisted: they
-//! are `@sensitive` credentials of the hypervisor, no record of this service holds a
-//! hypervisor's credentials to resolve them against (see
-//! [`crate::state::StoredHypervisor`]), and a credential a store does not hold cannot
-//! leak out of one. Their modelled length and pattern are refused at the boundary before
-//! this handler runs.
+//! The hypervisor's `Username` and `Password` are part of the configuration under test:
+//! backup gateway connects to a hypervisor WITH them, so a pair that is not the one the
+//! hypervisor at that host was imported or updated with
+//! ([`crate::state::StoredHypervisor::accepts_credentials`]) is a configuration this
+//! service cannot connect with, and the test is refused rather than reporting a
+//! connection that was never made. A credential the request omits states nothing — both
+//! members are optional — and one the record does not hold cannot be contradicted, so
+//! neither narrows the test. Their modelled length and pattern are refused at the
+//! boundary before this handler runs, and the record holds a one-way fingerprint of each
+//! ([`crate::state::StoredCredential`]), so no value a caller sent is retained or
+//! reported anywhere.
 //!
 //! Nothing is written. This operation TESTS a configuration — it mints no resource and
 //! moves no status — so a test leaves the store exactly as it found it and every later
@@ -34,11 +39,13 @@
 //! invalid REQUEST (`ValidationException` with [`crate::state::INVALID_PARAMETER`],
 //! composed by [`crate::state::invalid_request_parameters`]), while a `Host` no record of
 //! this service names is the missing HYPERVISOR this service
-//! refuses one way everywhere ([`crate::state::MissingResource::Hypervisor`]). Before
-//! either, a `GatewayArn` that identifies no gateway of this endpoint at all — of another
-//! region, or of another resource type — is refused as the invalid resource identifier it
-//! is ([`crate::state::resolve_resource_arn`]) — a fact of the request, so it is
-//! settled before the store is asked anything.
+//! refuses one way everywhere ([`crate::state::MissingResource::Hypervisor`]); a host this
+//! service DOES hold a configuration for, with credentials that are not that
+//! configuration's, is an invalid REQUEST again, for the same reason the gateway half is.
+//! Before either, a `GatewayArn` that identifies no gateway of this endpoint at all — of
+//! another region, or of another resource type — is refused as the invalid resource
+//! identifier it is ([`crate::state::resolve_resource_arn`]) — a fact of the request, so
+//! it is settled before the store is asked anything.
 //!
 //! ## Shape of an operation
 //!
@@ -239,11 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is resolved through the host lookup — a host may name several records, and any
         // one of them THIS REGION holds is a configuration this endpoint has for that host.
         // A host with none is a resource the action requires and this service does not have.
-        if !store
+        let at_host: Vec<_> = store
             .hypervisors_for_host(&input.host)
-            .iter()
-            .any(|record| crate::state::arn_is_in_region(&record.arn, &region))
-        {
+            .into_iter()
+            .filter(|record| crate::state::arn_is_in_region(&record.arn, &region))
+            .collect();
+        if at_host.is_empty() {
             // This service answers a missing hypervisor with the modelled
             // `ResourceNotFoundException` at HTTP 400 carrying `ErrorCode`
             // `HypervisorNotFound` (`crate::state::MissingResource`), the one place that
@@ -255,8 +263,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The gateway exists and this service holds a configuration for the host, so the
-        // test passed. The modelled output carries no members: the answer IS the 200.
+        // A connection to a hypervisor is made WITH its credentials, so the pair the
+        // request states is resolved against the configurations this service holds for the
+        // host — the pair an import or an update last stated for them. A request whose
+        // credentials are none of theirs describes a configuration backup gateway cannot
+        // connect with, and it is refused the way the gateway half above is: the parameters
+        // of the configuration under test are what the caller asked this service to judge,
+        // so the whole REQUEST is invalid rather than the host naming a resource that is
+        // missing (the record is there). The refusal is composed in the one place that
+        // condition is answered and its sentence is fixed, so the credentials the caller
+        // sent are not echoed back.
+        let stated_username = input.username.as_deref();
+        let stated_password = input.password.as_deref();
+        if !at_host
+            .iter()
+            .any(|record| record.accepts_credentials(stated_username, stated_password))
+        {
+            return Err(crate::state::invalid_request_parameters(
+                TestHypervisorConfigurationErrorModeled::ValidationException,
+            ));
+        }
+
+        // The gateway exists and this service holds a configuration for the host that the
+        // stated credentials connect with, so the test passed. The modelled output carries
+        // no members: the answer IS the 200.
         //
         // No case here answers this operation's `ConflictException` — "the operation cannot
         // proceed because it is not supported" — because nothing about testing a

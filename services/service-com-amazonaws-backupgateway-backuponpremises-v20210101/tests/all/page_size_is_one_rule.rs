@@ -86,6 +86,9 @@ fn seed(engine: &Arc<engine::InMemoryEngine>) {
         HypervisorConfiguration {
             name: "hv-inventory-host".to_string(),
             host: "hv-inventory-host.example.internal".to_string(),
+            // No credentials: both members are optional on the import.
+            username: None,
+            password: None,
             kms_key_arn: None,
             tags: BTreeMap::new(),
         },
@@ -130,6 +133,9 @@ fn seed(engine: &Arc<engine::InMemoryEngine>) {
             HypervisorConfiguration {
                 name: format!("hv-seeded-{index}"),
                 host: format!("hv-seeded-{index}.example.internal"),
+                // No credentials: both members are optional on the import.
+                username: None,
+                password: None,
                 kms_key_arn: None,
                 tags: BTreeMap::new(),
             },

@@ -1189,6 +1189,10 @@ async fn a_record_imported_through_the_state_api_reads_back_the_same_way() {
         HypervisorConfiguration {
             name: "hv-seeded".to_string(),
             host: "198.51.100.77".to_string(),
+            // This seed states no credentials, which is a value the members allow:
+            // both are optional on the import.
+            username: None,
+            password: None,
             kms_key_arn: None,
             tags: BTreeMap::from([("env".to_string(), "test".to_string())]),
         },

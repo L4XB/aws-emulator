@@ -9,12 +9,15 @@
 //!
 //! The rule under test: the test is answered from the records this service holds — it
 //! passes with an empty 200 when the `GatewayArn` names a gateway in the store AND the
-//! `Host` is one the store holds a hypervisor configuration for, it refuses a gateway the
-//! store does not hold as an invalid REQUEST (`ValidationException` / `InvalidParameter`),
-//! and it
+//! `Host` is one the store holds a hypervisor configuration for whose credentials the
+//! request does not contradict, it refuses a gateway the store does not hold as an invalid
+//! REQUEST (`ValidationException` / `InvalidParameter`), and it
 //! refuses a host no record carries the way this service refuses a missing hypervisor. The
-//! credentials decide nothing, the gateway's own association decides nothing, and the test
-//! writes nothing, so the store is byte-for-byte what it was before every call.
+//! gateway's own association decides nothing, and the test writes nothing, so the store is
+//! byte-for-byte what it was before every call. The records every case here imports state
+//! no credentials, so there is nothing for a stated pair to contradict and the credentials
+//! decide nothing; what a record that HOLDS them decides is the
+//! `hypervisor_credentials` suite's rule.
 //!
 //! The tables below span that class — hosts differing in form and in length (both
 //! published bounds of the modelled member), a host carried by one record and by several,
@@ -78,7 +81,7 @@ fn gateway_arn_of_length(len: usize) -> String {
 /// The refusal message, wherever the envelope carries it: a refusal the framework made
 /// before the handler ran states it in `message`, a modelled error the handler returned in
 /// the `Message` member.
-fn message_of(reply: &Reply) -> String {
+pub(crate) fn message_of(reply: &Reply) -> String {
     reply
         .str_at("/message")
         .or_else(|| reply.str_at("/Message"))
@@ -118,19 +121,19 @@ async fn import(router: &MultiServiceRouter, name: &str, host: &str) -> String {
 }
 
 /// One `TestHypervisorConfiguration` request. `credentials` are the `Username` /
-/// `Password` members, omitted when `None`.
+/// `Password` members, omitted when `None` — built through the one request helper the
+/// `hypervisor_credentials` suite owns, so every suite states this request one way.
 async fn test_configuration(
     router: &MultiServiceRouter,
     gateway_arn: &str,
     host: &str,
     credentials: Option<(&str, &str)>,
 ) -> Reply {
-    let mut body = json!({ "GatewayArn": gateway_arn, "Host": host });
-    if let Some((username, password)) = credentials {
-        body["Username"] = json!(username);
-        body["Password"] = json!(password);
-    }
-    call(router, "TestHypervisorConfiguration", &body).await
+    let (username, password) = match credentials {
+        Some((username, password)) => (Some(username), Some(password)),
+        None => (None, None),
+    };
+    crate::hypervisor_credentials::test_with(router, gateway_arn, host, username, password).await
 }
 
 /// Credentials spanning the modelled members: `Username` is `@length(min: 1, max: 100)`

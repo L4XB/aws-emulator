@@ -2,8 +2,10 @@
 
 //! @op UpdateHypervisor
 //! Updates the metadata of the hypervisor an ARN names, in place in [`crate::state`],
-//! applying only the members the request carries. This is the ONLY file to touch for
-//! this operation.
+//! applying only the members the request carries — its `Username` and `Password`
+//! included, which the operation's own documentation says it updates and which the record
+//! keeps as the one-way fingerprints [`crate::state::StoredCredential`] describes. This
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -187,12 +189,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // validator before `handle` runs, so reaching here means the request satisfies
         // every one of them. What remains are facts of the STORE.
         //
-        // `Username` and `Password` are `@sensitive` credentials no response member
-        // carries, so they are not persisted — exactly as an import does not persist them:
-        // a credential a store does not hold cannot leak out of one.
+        // The operation "updates a hypervisor metadata, including its host, username, and
+        // password", so a credential the request states is written like any other member it
+        // states, and one it omits leaves the stored one alone. The record keeps a one-way
+        // fingerprint of each (`crate::state::StoredCredential`) because that is all this
+        // service ever asks of a stored credential and no response member reports one, so
+        // the value itself reaches neither the store nor this struct.
         let update = crate::state::HypervisorUpdate {
             name: input.name.clone(),
             host: input.host.clone(),
+            username: input
+                .username
+                .as_deref()
+                .map(crate::state::StoredCredential::of),
+            password: input
+                .password
+                .as_deref()
+                .map(crate::state::StoredCredential::of),
             log_group_arn: input.log_group_arn.clone(),
         };
 

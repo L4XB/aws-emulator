@@ -2,8 +2,9 @@
 
 //! @op ImportHypervisorConfiguration
 //! Connects to a hypervisor by importing its configuration: mints one hypervisor record
-//! in [`crate::state`] for the host the request names and hands back its ARN. This is
-//! the ONLY file to touch for this operation.
+//! in [`crate::state`] for the host the request names — with the credentials it states,
+//! kept as the one-way fingerprints [`crate::state::StoredCredential`] describes — and
+//! hands back its ARN. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -207,14 +208,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // starts the activation: the record is minted `PENDING` with the instant it falls
         // due, which is what a later `GetHypervisor` reports from.
         //
-        // `Username` and `Password` are `@sensitive` credentials no response member
-        // carries, so they are not persisted: nothing in this service reads them, and a
-        // credential a store does not hold cannot leak out of one.
+        // `Username` and `Password` are the configuration's credentials, so the record
+        // carries the pair this import stated — as the one-way fingerprints
+        // `crate::state::StoredCredential` describes, which is all this service ever asks
+        // of a stored credential and is reported by no response member, so the value
+        // itself is retained nowhere.
         let imported = store.import_hypervisor(
             &region,
             crate::state::HypervisorConfiguration {
                 name: input.name.clone(),
                 host: input.host.clone(),
+                username: input
+                    .username
+                    .as_deref()
+                    .map(crate::state::StoredCredential::of),
+                password: input
+                    .password
+                    .as_deref()
+                    .map(crate::state::StoredCredential::of),
                 kms_key_arn: input.kms_key_arn.clone(),
                 tags,
             },

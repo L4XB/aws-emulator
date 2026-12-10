@@ -466,6 +466,9 @@ fn seed_store(
                 HypervisorConfiguration {
                     name,
                     host,
+                    // No credentials: both members are optional on the import.
+                    username: None,
+                    password: None,
                     kms_key_arn: None,
                     tags: BTreeMap::new(),
                 },

@@ -263,12 +263,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // judged a second time under the lock that writes it, below, so a retry that
         // OVERLAPS the call it repeats is answered the same way.
         let client_token = input.client_token.clone();
-        if let Some(cluster) =
-            store
-                .lock()
-                .replayed_cluster(Self::NAME, client_token.as_deref(), None)
+        // Everything this create can be decided from the request and the store alone is
+        // judged HERE, in one critical section released before the socket below is opened
+        // (opening one is asynchronous and this service holds its store across no await):
+        // the retry ledger first, then the count the cap bounds, then the cluster-name
+        // index. These are the EARLY refusals, which spare a socket for a create that is
+        // already past the cap or asks for a name in use when it arrives, and which keep
+        // such a request's refusal its own — a request owed the quota or the taken-name
+        // answer is answered that way even where no socket can be opened at all. Each of
+        // them is asked AGAIN under the guard that INSERTS, below, which is the
+        // authoritative judgement.
         {
-            return Ok(CreateClusterOutput { cluster });
+            let guard = store.lock();
+            if let Some(cluster) =
+                guard.replayed_cluster(Self::NAME, client_token.as_deref(), None)
+            {
+                return Ok(CreateClusterOutput { cluster });
+            }
+            state::ensure_cluster_capacity(guard.clusters.len())
+                .map_err(CreateClusterErrorModeled::ServiceQuotaExceededException)?;
+            if let Some(existing_arn) = guard.cluster_names.get(&cluster_name) {
+                return Err(CreateClusterErrorModeled::ConflictException(
+                    state::name_conflict(state::ResourceKind::Cluster, existing_arn),
+                )
+                .into());
+            }
         }
 
         let cluster_id = state::new_resource_id();

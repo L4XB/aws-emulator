@@ -332,7 +332,10 @@ fn analysed_volumes() -> Vec<AnalysedVolume> {
             iops: Some(3_000),
             throughput: Some(125),
             tags: &[("Owner", "TeamB")],
-            attached_at: None,
+            // Amazon EBS publishes a volume's utilization while the volume is attached to a
+            // running instance, so a volume these suites observe demand on is one an instance
+            // holds — at a DATA device, which is what keeps it no instance's root volume.
+            attached_at: Some("/dev/sdf"),
             demand: vec![
                 VolumeDemand {
                     days_ago: 0.0,
@@ -360,7 +363,8 @@ fn analysed_volumes() -> Vec<AnalysedVolume> {
             iops: Some(8_000),
             throughput: None,
             tags: &[("Owner", "TeamB"), ("Environment", "production")],
-            attached_at: None,
+            // See the volume above: a volume demand was observed on is an attached volume.
+            attached_at: Some("/dev/sdg"),
             demand: vec![
                 VolumeDemand {
                     days_ago: 1.0,
@@ -386,7 +390,8 @@ fn analysed_volumes() -> Vec<AnalysedVolume> {
             iops: Some(3_000),
             throughput: Some(125),
             tags: &[],
-            attached_at: None,
+            // See the volumes above: a volume demand was observed on is an attached volume.
+            attached_at: Some("/dev/sdh"),
             demand: vec![VolumeDemand {
                 days_ago: 0.0,
                 read_ops: 700.0,
@@ -475,6 +480,59 @@ fn register_analysed_volumes(engine: &Arc<engine::InMemoryEngine>) {
 
 /// The instance the root volume of [`analysed_volumes`] is attached to.
 const ANALYSED_VOLUME_INSTANCE: &str = "i-0123456789abcdef0";
+
+/// Put ONE Amazon EBS volume into Amazon EC2's own volume store — the inventory Compute
+/// Optimizer's volume analyses read — held by an instance at `attached_at` when one holds it,
+/// and attached to nothing when none does.
+///
+/// Whether a volume is attached is the inventory fact the idle analysis reads for its
+/// `Unattached` finding, so a suite that drives that finding registers the volume HERE, in the
+/// store that owns it, rather than recording an analysis of its own.
+pub(crate) fn register_volume(
+    engine: &Arc<engine::InMemoryEngine>,
+    volume_id: &str,
+    volume_type: &str,
+    size: i32,
+    attached_at: Option<&str>,
+    tags: &[(&str, &str)],
+) {
+    use service_com_amazonaws_ec2_amazonec2 as ec2;
+
+    let now = ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::now_secs();
+    let ec2_state = ec2::state::service_state(&**engine)
+        .expect("the in-memory engine carries the account's Amazon EC2 store");
+    let mut store = ec2_state.lock();
+    let view = ec2::state::VolumeView {
+        volume_id: Some(volume_id.to_string()),
+        owner_id: Some(ACCOUNT.to_string()),
+        availability_zone: Some(ANALYSED_VOLUME_ZONE.to_string()),
+        volume_type: Some(volume_type.to_string()),
+        size: Some(size),
+        create_time: Some(DateTime::from_secs_f64(now)),
+        tags: Some(
+            tags.iter()
+                .map(|(key, value)| ec2::ops::types::Tag {
+                    key: Some((*key).to_string()),
+                    value: Some((*value).to_string()),
+                })
+                .collect(),
+        ),
+        attachments: attached_at.map(|device| {
+            vec![ec2::ops::types::AttachVolumeOutput {
+                volume_id: Some(volume_id.to_string()),
+                instance_id: Some(ANALYSED_VOLUME_INSTANCE.to_string()),
+                device: Some(device.to_string()),
+                state: Some(ec2::state::VOLUME_ATTACHMENT_STATE_ATTACHED.to_string()),
+                ..Default::default()
+            }]
+        }),
+        ..Default::default()
+    };
+    store.volumes.insert(
+        volume_id.to_string(),
+        ec2::state::VolumeRecord::created(view, std::time::Instant::now()),
+    );
+}
 
 /// The same emulator, with the engine it was built on — for a suite that has to seed a
 /// CloudWatch series of the AWS-reserved namespace space ([`seed_cloudwatch_series`]), which

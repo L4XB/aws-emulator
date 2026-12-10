@@ -32,7 +32,7 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
 
 use crate::harness::{
     call, call_in_region, emulator_with_engine, error_code, get_preferences, make_analysis_due,
-    management_account_emulator, opt_in, put_preference,
+    management_account_emulator, opt_in, put_preference, register_volume,
 };
 
 /// The ONE account this emulator presents, and so the only account any reader of this
@@ -94,10 +94,13 @@ impl Seeded {
     }
 }
 
-/// The idle resource analysis a freshly booted emulator holds, in record order — the resource
-/// kinds Compute Optimizer reports only as idle resources, plus an unattached Amazon EBS
-/// volume. Each cost is the price the store records for the resource; each look-back is the
-/// 14-day default capped by the days observed (the MemoryDB cluster has been observed for 9).
+/// The idle resource analysis an enrolled emulator reports, in the order it reports it: the
+/// records a freshly booted emulator holds for the resource kinds Compute Optimizer reports
+/// ONLY as idle resources, and then the resources of the account's own live inventory the
+/// analysis finds idle — here the UNATTACHED Amazon EBS volume [`unattached_volume`] puts in
+/// Amazon EC2's volume store. Each cost is the price the analysis computes for the resource;
+/// each look-back is the 14-day default capped by the days observed (the MemoryDB cluster has
+/// been observed for 9).
 fn seeded() -> Vec<Seeded> {
     vec![
         Seeded {
@@ -107,15 +110,6 @@ fn seeded() -> Vec<Seeded> {
             resource_type: "NatGateway",
             finding: "Unused",
             monthly_cost: 32.85,
-            look_back_days: 14.0,
-        },
-        Seeded {
-            arn_service: "ec2",
-            arn_resource: "volume/vol-0a1b2c3d4e5f60009",
-            resource_id: "vol-0a1b2c3d4e5f60009",
-            resource_type: "EBSVolume",
-            finding: "Unattached",
-            monthly_cost: 20.0,
             look_back_days: 14.0,
         },
         Seeded {
@@ -172,10 +166,59 @@ fn seeded() -> Vec<Seeded> {
             monthly_cost: 83.95,
             look_back_days: 14.0,
         },
+        // The account's own live inventory is reported after the records above; see
+        // [`live_volume`].
     ]
 }
 
-/// The ARN of every seeded resource at the endpoint in `region`, in record order.
+/// The idle resource of the account's own LIVE inventory these suites hold: a 200 GiB gp2
+/// Amazon EBS volume no instance holds, which the idle analysis of this endpoint finds
+/// `Unattached` — priced at the published $0.10 per GiB-month the volume analysis of this
+/// service prices a gp2 volume at, over the 14-day default look-back period.
+fn live_volume() -> Seeded {
+    Seeded {
+        arn_service: "ec2",
+        arn_resource: "volume/vol-0a1b2c3d4e5f60009",
+        resource_id: "vol-0a1b2c3d4e5f60009",
+        resource_type: "EBSVolume",
+        finding: "Unattached",
+        monthly_cost: 20.0,
+        look_back_days: 14.0,
+    }
+}
+
+/// The whole idle analysis an enrolled emulator of this suite reports, in the order it reports
+/// it: the records the store holds, then the idle resources of the account's own live
+/// inventory.
+fn analysed() -> Vec<Seeded> {
+    seeded().into_iter().chain([live_volume()]).collect()
+}
+
+/// The ARN of every resource [`analysed`] holds, at the endpoint in `region`, in reported
+/// order.
+fn analysed_arns(region: &str) -> Vec<String> {
+    analysed()
+        .iter()
+        .map(|resource| resource.arn_in(region))
+        .collect()
+}
+
+/// The Amazon EBS volume of the account's own inventory that nothing holds ([`live_volume`]),
+/// put into AMAZON EC2's volume store — the inventory that owns a volume — so the record the
+/// suite reads back over the wire is one the analysis COMPUTED from the account's own inventory
+/// rather than one the suite wrote into this service.
+fn register_unattached_volume(engine: &Arc<engine::InMemoryEngine>) {
+    register_volume(
+        engine,
+        "vol-0a1b2c3d4e5f60009",
+        "gp2",
+        200,
+        None,
+        &[("Owner", "TeamA")],
+    );
+}
+
+/// The ARN of every record the store holds at the endpoint in `region`, in record order.
 fn seeded_arns(region: &str) -> Vec<String> {
     seeded()
         .iter()
@@ -290,6 +333,7 @@ async fn analysed_emulator() -> (
     Arc<engine::InMemoryEngine>,
 ) {
     let (router, engine) = emulator_with_engine();
+    register_unattached_volume(&engine);
     opt_in(&router).await;
     tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
     (router, engine)
@@ -304,10 +348,7 @@ async fn emulator_with_recorded_resource() -> (
 ) {
     let (router, engine) = analysed_emulator().await;
     record(&engine, vec![recorded_instance()]);
-    let own_arns: Vec<String> = seeded_arns(REGION)
-        .into_iter()
-        .chain([recorded_instance_arn(REGION)])
-        .collect();
+    let own_arns: Vec<String> = own_arns_in(REGION);
     (router, engine, own_arns)
 }
 
@@ -326,8 +367,9 @@ async fn get_idle(
 }
 
 /// A freshly booted, enrolled emulator reports the analysis it holds, every member of every
-/// recommendation computed from the stored record — and reporting it twice changes nothing a
-/// later caller sees.
+/// recommendation computed from the analysis — the records the store holds and the idle
+/// resources of the account's own live inventory alike — and reporting it twice changes nothing
+/// a later caller sees.
 #[tokio::test]
 async fn the_seeded_analysis_is_reported_member_for_member() {
     let (router, engine) = analysed_emulator().await;
@@ -339,11 +381,11 @@ async fn the_seeded_analysis_is_reported_member_for_member() {
         .unwrap_or_else(|| panic!("expected a list of idleRecommendations, got {body}"));
     assert_eq!(
         reported.len(),
-        seeded().len(),
+        analysed().len(),
         "every idle resource the analysis found is reported, got {body}"
     );
 
-    for (resource, got) in seeded().iter().zip(reported) {
+    for (resource, got) in analysed().iter().zip(reported) {
         let case = resource.arn_resource;
         // The whole of what an idle resource costs is saved by dropping it, so the
         // opportunity is 100% of its monthly cost — before and after discounts alike, because
@@ -449,9 +491,9 @@ async fn a_recorded_analysis_is_reported_from_its_own_record() {
         "expected exactly the recorded resource, got {body}"
     );
     assert_eq!(
-        own_arns.last().map(String::as_str),
-        Some(recorded.as_str()),
-        "the recorded resource is the last one in record order"
+        own_arns.iter().find(|arn| *arn == &recorded),
+        Some(&recorded),
+        "the recorded resource is one of the account's idle resources"
     );
 
     let got = &body["idleRecommendations"][0];
@@ -491,7 +533,7 @@ async fn a_recorded_analysis_is_reported_from_its_own_record() {
 /// of the endpoint the request addressed, and nothing else about the record changes with it.
 #[tokio::test]
 async fn a_reported_arn_names_the_region_the_request_addressed() {
-    let (router, engine, own_arns) = emulator_with_recorded_resource().await;
+    let (router, engine, _own_arns) = emulator_with_recorded_resource().await;
 
     for region in [REGION, OTHER_REGION] {
         let (status, body) =
@@ -500,10 +542,17 @@ async fn a_reported_arn_names_the_region_the_request_addressed() {
             status, 200,
             "region {region}: expected 200, got {status}: {body}"
         );
-        let wanted: Vec<String> = seeded_arns(region)
-            .into_iter()
-            .chain([recorded_instance_arn(region)])
-            .collect();
+        // The records the store holds are REGION-FREE, so every endpoint reports them under
+        // its own ARNs; a resource of the account's own live inventory belongs to ONE Region —
+        // the one its Availability Zone is in — so it is reported at that endpoint alone.
+        let wanted: Vec<String> = if region == REGION {
+            own_arns_in(region)
+        } else {
+            seeded_arns(region)
+                .into_iter()
+                .chain([recorded_instance_arn(region)])
+                .collect()
+        };
         assert_eq!(
             reported_arns(&body),
             wanted,
@@ -533,7 +582,7 @@ async fn a_reported_arn_names_the_region_the_request_addressed() {
     );
     assert_eq!(
         stored_count(&engine),
-        own_arns.len(),
+        seeded().len() + 1,
         "reading two Regions must not duplicate a stored analysis"
     );
 }
@@ -544,7 +593,7 @@ async fn a_reported_arn_names_the_region_the_request_addressed() {
 #[tokio::test]
 async fn the_read_selects_by_resource_account_and_filter() {
     let (router, _engine, own_arns) = emulator_with_recorded_resource().await;
-    let [nat_gateway, volume, table, cache, memorydb, docdb, workspace, endpoint, instance] =
+    let [nat_gateway, table, cache, memorydb, docdb, workspace, endpoint, instance, volume] =
         <[String; 9]>::try_from(own_arns.clone()).expect("nine idle resources");
 
     // (case, request, the ARNs expected in the order expected)
@@ -575,9 +624,9 @@ async fn the_read_selects_by_resource_account_and_filter() {
             json!({"filters": [{"name": "Finding", "values": ["Unused", "Unattached"]}]}),
             vec![
                 nat_gateway.clone(),
-                volume.clone(),
                 memorydb.clone(),
                 workspace.clone(),
+                volume.clone(),
             ],
         ),
         (
@@ -590,7 +639,7 @@ async fn the_read_selects_by_resource_account_and_filter() {
             json!({"filters": [
                 {"name": "ResourceType", "values": ["DocumentDBCluster", "EBSVolume"]},
             ]}),
-            vec![volume.clone(), docdb.clone()],
+            vec![docdb.clone(), volume.clone()],
         ),
         (
             "a finding and a resource type are ANDed",
@@ -745,7 +794,7 @@ async fn a_request_about_another_account_is_refused() {
     // delete them.
     assert_eq!(
         stored_count(&engine),
-        own_arns.len() + foreign.len(),
+        seeded().len() + 1 + foreign.len(),
         "a read must not add or drop a stored analysis"
     );
 }
@@ -756,7 +805,7 @@ async fn a_request_about_another_account_is_refused() {
 #[tokio::test]
 async fn order_by_sorts_the_selection_on_the_requested_savings_dimension() {
     let (router, _engine, own_arns) = emulator_with_recorded_resource().await;
-    let [nat_gateway, volume, table, cache, memorydb, docdb, workspace, endpoint, instance] =
+    let [nat_gateway, table, cache, memorydb, docdb, workspace, endpoint, instance, volume] =
         <[String; 9]>::try_from(own_arns.clone()).expect("nine idle resources");
 
     // Monthly cost, which is what dropping each resource saves: table 11.39 < volume 20.00 <
@@ -1043,11 +1092,13 @@ async fn paging_walks_the_selection_exactly_once() {
 const OTHER_REGIONS: &[&str] = &[OTHER_REGION, "ap-southeast-2"];
 
 /// Every idle resource of the caller's own account as the endpoint in `region` names it, in
-/// record order: the seeded analysis plus [`recorded_instance`].
+/// reported order: the records the store holds, [`recorded_instance`] after them, and the idle
+/// resources of the account's own live inventory last.
 fn own_arns_in(region: &str) -> Vec<String> {
     seeded_arns(region)
         .into_iter()
         .chain([recorded_instance_arn(region)])
+        .chain([live_volume().arn_in(region)])
         .collect()
 }
 
@@ -1060,6 +1111,7 @@ fn own_arns_in(region: &str) -> Vec<String> {
 /// depends on elapsed time.
 async fn emulator_with_due_analysis() -> smithy_server_runtime::MultiServiceRouter {
     let (router, engine) = emulator_with_engine();
+    register_unattached_volume(&engine);
     opt_in(&router).await;
     make_analysis_due(&engine);
     record(&engine, vec![recorded_instance()]);
@@ -1404,7 +1456,7 @@ async fn a_requested_resource_with_no_recommendation_is_reported_in_errors() {
 async fn a_walk_answers_every_named_resource_once_within_the_page_size() {
     let (router, engine) = analysed_emulator().await;
     let before = stored_count(&engine);
-    let analysed = seeded_arns(REGION);
+    let analysed = analysed_arns(REGION);
     let own = |resource: &str| arn("ec2", REGION, own_account(), resource);
 
     // Resources of the caller's own account this emulator analyses none of, each a

@@ -105,9 +105,44 @@ const ROOT_DEVICE_NAMES: [&str; 2] = [
 /// Compute Optimizer has accumulated no metric history for yet — rather than reported with an
 /// invented finding.
 ///
+/// The selection is [`observed_volumes`] narrowed to the volumes utilization WAS published
+/// for, so the rightsizing analysis and the idle analysis — which reads the same sweep, for a
+/// finding that is about the volume's ATTACHMENT rather than its demand
+/// ([`idle_volume_analysis`]) — read ONE inventory sweep and cannot disagree about which
+/// volumes the account holds.
+///
 /// Reads only: the Amazon EC2 inventory and the CloudWatch series are another service's state,
 /// and this never writes to either, nor to this service's own store.
 pub fn analysed_volumes<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    region: &str,
+    account_id: &str,
+    now: f64,
+) -> Vec<ObservedVolume> {
+    let mut volumes = observed_volumes(engine, store, region, account_id, now);
+    // "Compute Optimizer generates recommendations for ... volumes that meet a specific set of
+    // requirements": the utilization observed on the volume over the look-back period is the
+    // analysis's input — Amazon EBS publishes it while the volume is attached to a running
+    // instance — so a volume the account published none for has no finding at all.
+    volumes.retain(|volume| !volume.samples.is_empty());
+    volumes
+}
+
+/// Every Amazon EBS volume of one account this endpoint's region holds, by volume id, as this
+/// service observes it: its configuration, whether Amazon EC2 holds it attached, and whatever
+/// utilization was published for it — which for a volume nothing has published is no sample at
+/// all.
+///
+/// The ONE inventory sweep of this service's volume surfaces: the rightsizing analysis takes
+/// it and keeps the volumes with utilization to compute a finding from ([`analysed_volumes`]),
+/// and the idle analysis takes it and keeps the volumes attached to nothing
+/// ([`idle_volume_analysis`]), so neither can report a volume the account does not hold and
+/// the two cannot disagree about one's configuration, attachment or observed demand.
+///
+/// Reads only: the Amazon EC2 inventory and the CloudWatch series are another service's state,
+/// and this never writes to either, nor to this service's own store.
+pub fn observed_volumes<Eng: Send + Sync + 'static>(
     engine: &Eng,
     store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
     region: &str,
@@ -143,16 +178,52 @@ pub fn analysed_volumes<Eng: Send + Sync + 'static>(
     // them further ([`ObservedVolume::analysed_samples`]).
     let oldest = now - longest_look_back_days() * SECONDS_PER_DAY;
     let live = ::std::time::Instant::now();
-    inventory
-        .volumes
-        .values()
+    // Keyed by volume id, so the sequence a reader pages is the same sequence on every call
+    // whatever order Amazon EC2's own store iterates in, and bounded by
+    // [`MAX_ANALYSED_VOLUMES`]: the work behind a read is capped by a number THIS service states
+    // rather than by how many volumes a caller created.
+    let mut observed: BTreeMap<String, ObservedVolume> = BTreeMap::new();
+    for record in inventory.volumes.values() {
         // A volume Amazon EC2 has taken back is one the account no longer holds, so it is no
         // more analysed than a deleted one is.
-        .filter(|record| !record.is_withdrawn_at(live))
-        .filter(|record| volume_region(record) == Some(region))
-        .filter_map(|record| observed_volume(record, &observations, account_id, live, oldest, now))
-        .collect()
+        if record.is_withdrawn_at(live) {
+            continue;
+        }
+        if volume_region(record) != Some(region) {
+            continue;
+        }
+        // The ceiling of the sweep: once this many volumes are held, one whose id sits past the
+        // last of them is no row at all, so nothing is built for it.
+        if observed.len() >= MAX_ANALYSED_VOLUMES
+            && record.view.volume_id.as_ref().is_some_and(|volume_id| {
+                observed
+                    .last_key_value()
+                    .is_some_and(|(held, _)| held <= volume_id)
+            })
+        {
+            continue;
+        }
+        let Some(volume) = observed_volume(record, &observations, account_id, live, oldest, now)
+        else {
+            continue;
+        };
+        observed.insert(volume.volume_id.clone(), volume);
+        if observed.len() > MAX_ANALYSED_VOLUMES {
+            observed.pop_last();
+        }
+    }
+    observed.into_values().collect()
 }
+
+/// How many volumes ONE analysis builds a row for, whatever the Amazon EC2 inventory holds: the
+/// ceiling of the sweep itself, so the work behind a read is bounded by a number THIS service
+/// states rather than by how many volumes a caller created.
+///
+/// Stated as a multiple of the largest page any reader of this service hands out
+/// ([`MAX_PAGE_SIZE`]) rather than as a figure of its own, so the bound can never cut a page
+/// short; past it the sweep stops rather than growing with the inventory. The same bound the
+/// Amazon EC2 instance and Lambda sweeps of this service take ([`MAX_ANALYSED_INSTANCES`]).
+pub const MAX_ANALYSED_VOLUMES: usize = 2 * MAX_PAGE_SIZE;
 
 /// The Region one stored EBS volume is in: the Region of its Availability Zone
 /// ([`ec2::state::region_of_zone_name`], Amazon EC2's own reading of which Region a zone
@@ -181,8 +252,7 @@ pub fn longest_look_back_days() -> f64 {
 }
 
 /// One volume of the account's Amazon EC2 inventory as an observation this service can
-/// analyse, or `None` for one the analysis has nothing to compute a finding from (see
-/// [`analysed_volumes`]).
+/// analyse (see [`observed_volumes`]), or `None` for a record naming no volume at all.
 fn observed_volume(
     record: &ec2::state::VolumeRecord,
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
@@ -192,18 +262,18 @@ fn observed_volume(
     now: f64,
 ) -> Option<ObservedVolume> {
     let volume_id = record.view.volume_id.clone()?;
-    // "Compute Optimizer generates recommendations for ... volumes that meet a specific set of
-    // requirements": the utilization observed on the volume over the look-back period is the
-    // analysis's input — Amazon EBS publishes it while the volume is attached to a running
-    // instance — so a volume the account published none for has no finding at all.
+    // The utilization published for the volume over the window, which Amazon EBS publishes
+    // while the volume is attached to a running instance — so a volume nothing has published
+    // for carries no sample, and the rightsizing analysis has no finding to compute for it
+    // ([`analysed_volumes`]).
     let samples = observed_samples(observations, &volume_id, oldest, now);
-    if samples.is_empty() {
-        return None;
-    }
     Some(ObservedVolume {
         volume_id,
         account_id: account_id.to_string(),
         configuration: volume_configuration(record, live),
+        // The attachments the volume holds NOW, as Amazon EC2 reports them — one whose attach
+        // the clock has finished counts, one whose detach it has finished does not.
+        attached: !record.attachments_at(live).is_empty(),
         tags: record
             .view
             .tags

@@ -1074,45 +1074,120 @@ async fn an_arn_that_names_no_account_selects_nothing_rather_than_being_refused(
     );
 }
 
-/// `idle` says whether this service also holds an IDLE recommendation for the database — the
-/// record `GetIdleRecommendations` reports — and the `Idle` filter selects on it.
+/// One row of the idle table below: what the case is, the database it is about, the peaks
+/// observed on it as `(RDSDBMetricName, value)` pairs, and whether that utilization leaves the
+/// database idle.
+type IdleCase = (
+    &'static str,
+    &'static str,
+    Vec<(&'static str, f64)>,
+    bool,
+);
+
+/// `idle` says whether the idle analysis of this endpoint found the database idle — the record
+/// `GetIdleRecommendations` reports — and the `Idle` filter selects on it.
+///
+/// A database is idle exactly when the utilization observed on it left every resource its DB
+/// instance class sizes next to unused, so the rows differ along the peaks observed: nothing at
+/// all, just under the ceiling, at it, just past it, a flat processor beside memory that is in
+/// use, and a database the analysis measured no utilization of at all.
 #[tokio::test]
-async fn idle_is_true_exactly_where_an_idle_recommendation_is_held() {
-    use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::IdleResourceAnalysis;
+async fn idle_is_true_exactly_where_the_observed_utilization_is_idle() {
+    let (router, engine) = emulator_with_engine();
+    opt_in(&router).await;
 
-    let (router, engine, corpus) = emulator_with_corpus().await;
-    let idle_row = corpus[1].clone();
-    let idle_database = idle_row.arn_in(REGION);
-    {
-        let state = service_state(&*engine).expect("the engine bears this service's state");
-        // Recorded the way Compute Optimizer's own idle analysis would: the resource's
-        // region-free identity, the finding it reached, and what the database costs.
-        state
-            .lock()
-            .idle_recommendations
-            .insert(IdleResourceAnalysis {
-                account_id: idle_row.account_id.clone(),
-                arn_service: idle_row.arn_service.clone(),
-                arn_resource: idle_row.arn_resource.clone(),
-                finding: "Idle".to_string(),
-                utilization_metrics: Vec::new(),
-                days_observed: 14.0,
-                monthly_cost: idle_row.current_monthly_cost,
-                tags: Vec::new(),
-            });
-    }
+    // (case, the database's identity, the peaks observed on it, whether it is then idle)
+    let rows: Vec<IdleCase> = vec![
+        (
+            "a database nothing touches",
+            "db:dormant-archive",
+            vec![("CPU", 0.0), ("Memory", 0.0)],
+            true,
+        ),
+        (
+            "a processor just under the idle ceiling",
+            "db:quiet-reports",
+            vec![("CPU", 0.9)],
+            true,
+        ),
+        (
+            "a processor and memory at the ceiling",
+            "db:barely-used",
+            vec![("CPU", 1.0), ("Memory", 1.0)],
+            true,
+        ),
+        (
+            "a processor just past the ceiling",
+            "db:light-but-used",
+            vec![("CPU", 1.1)],
+            false,
+        ),
+        (
+            "a flat processor beside memory that is in use",
+            "db:cached-reads",
+            vec![("CPU", 0.2), ("Memory", 64.0)],
+            false,
+        ),
+        (
+            "a database the analysis measured no utilization of",
+            "db:unmeasured",
+            Vec::new(),
+            false,
+        ),
+    ];
 
-    for resource in &corpus {
+    let observed: Vec<AnalysedResource> = rows
+        .iter()
+        .map(|(_, arn_resource, peaks, _)| {
+            analysed_database(
+                own_account(),
+                arn_resource,
+                "Optimized",
+                &[],
+                "VeryLow",
+                120.0,
+                120.0,
+                Some(RdsDatabaseDetail {
+                    engine: Some("postgres".to_string()),
+                    current_db_instance_class: Some("db.m6g.large".to_string()),
+                    utilization_metrics: peaks
+                        .iter()
+                        .map(|(name, value)| RDSDBUtilizationMetric {
+                            // `RDSDBMetricName` / `RDSDBMetricStatistic` values.
+                            name: Some((*name).to_string()),
+                            statistic: Some("Maximum".to_string()),
+                            value: *value,
+                        })
+                        .collect(),
+                    ..RdsDatabaseDetail::default()
+                }),
+            )
+        })
+        .collect();
+    record(&engine, &observed);
+    make_analysis_due(&engine);
+
+    for ((case, arn_resource, _, expected), resource) in rows.iter().zip(&observed) {
         let arn = resource.arn_in(REGION);
-        let reported = reported_for(&router, &arn, &arn).await;
-        let wanted = if arn == idle_database { "True" } else { "False" };
+        let reported = reported_for(&router, arn_resource, &arn).await;
+        let wanted = if *expected { "True" } else { "False" };
         assert_eq!(
             reported["idle"],
             json!(wanted),
-            "database {arn}: expected idle {wanted}, got {reported}"
+            "case {case:?}: expected idle {wanted} for {arn}, got {reported}"
         );
     }
 
+    // The `Idle` filter selects on exactly that member, and the idle resource reader reports
+    // exactly the same databases — one analysis, two surfaces. The idle reader reports the
+    // resources of the live inventory by their own identity, so the two sequences are compared
+    // as sets of the same databases.
+    let mut idle_arns: Vec<String> = rows
+        .iter()
+        .zip(&observed)
+        .filter(|((_, _, _, expected), _)| *expected)
+        .map(|(_, resource)| resource.arn_in(REGION))
+        .collect();
     let body = get_rds(
         &router,
         "the idle filter",
@@ -1121,8 +1196,37 @@ async fn idle_is_true_exactly_where_an_idle_recommendation_is_held() {
     .await;
     assert_eq!(
         reported_arns(&body),
-        vec![idle_database.clone()],
-        "only the database with an idle recommendation is idle, got {body}"
+        idle_arns,
+        "only a database the analysis found idle is idle, got {body}"
+    );
+    idle_arns.sort();
+
+    let (status, idle_body) = call(&router, "GetIdleRecommendations", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "expected the idle resource reader to answer, got {status}: {idle_body}"
+    );
+    let mut reported_idle: Vec<String> = idle_body["idleRecommendations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a list of idleRecommendations, got {idle_body}"))
+        .iter()
+        .filter(|recommendation| recommendation["resourceType"] == json!("RDSDBInstance"))
+        .map(|recommendation| {
+            assert_eq!(
+                recommendation["finding"],
+                json!("Idle"),
+                "a database showing next to no utilization is Idle, got {recommendation}"
+            );
+            recommendation["resourceArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    reported_idle.sort();
+    assert_eq!(
+        reported_idle, idle_arns,
+        "the idle resource reader reports exactly the databases reported idle, got {idle_body}"
     );
 }
 

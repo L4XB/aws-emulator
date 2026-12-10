@@ -400,12 +400,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|selected| selected.contains(resource_arn))
             })
             .map(|(resource_arn, resource)| {
+                // "Describes if an Amazon Aurora or RDS database is idle": it is exactly when
+                // the idle analysis of this endpoint finds the database idle — the utilization
+                // observed on it left every resource its DB instance class sizes next to unused
+                // ([`crate::state::idle_database_analysis`], the one idle test of this service)
+                // — which is the record `GetIdleRecommendations` reports.
+                let idle = crate::state::idle_database_analysis(
+                    resource,
+                    crate::state::look_back_period_in_days(
+                        &store
+                            .effective_preferences_for(
+                                &resource_arn,
+                                crate::state::SOURCE_TYPE_RDS_DB_INSTANCE,
+                                &resource.account_id,
+                            )
+                            .look_back_period,
+                    ),
+                )
+                .is_some();
                 // How a stored row is reported is the crate's one rule for it
                 // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::rds_recommendation`]),
                 // shared with the EXPORT of these recommendations, so a reported
                 // recommendation and an exported row of the same database cannot disagree.
-                let recommendation =
-                    store.rds_recommendation(resource, &region, Some(&requested_architectures));
+                let recommendation = store.rds_recommendation(
+                    resource,
+                    &region,
+                    Some(&requested_architectures),
+                    idle,
+                );
                 (resource_arn, recommendation)
             })
             .filter(|(_, recommendation)| {

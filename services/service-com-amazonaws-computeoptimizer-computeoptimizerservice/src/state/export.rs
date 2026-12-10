@@ -73,7 +73,7 @@ use ::service_com_amazonaws_s3_amazons3 as s3;
 
 use super::{
     external_metric_status, look_back_period_in_days, parse_resource_arn,
-    percentage_of, round_hundredths, stated_architectures, AnalysedResource, AnalyzedAutoScalingGroup,
+    percentage_of, reported_idle, round_hundredths, stated_architectures, AnalysedResource, AnalyzedAutoScalingGroup,
     ComAmazonawsComputeoptimizerComputeoptimizerserviceState, EffectivePreferences, ExportJob,
     GroupConfiguration, IdleResourceAnalysis, InstanceConfiguration, ObservedFunction,
     ObservedInstance, ObservedLicensedInstance, ObservedVolume, CURRENCY_USD, IDLE_FALSE,
@@ -249,6 +249,15 @@ pub struct ExportPlan {
     /// utilization). Empty for every other resource type's export, which no instance row
     /// belongs to.
     pub analysed_instances: Vec<ObservedInstance>,
+    /// The idle resource analysis the account held when the export was created
+    /// ([`super::analysed_idle_resources`]): the resources of its own live inventory the
+    /// analysis found idle, beside the records this service holds for the resource kinds it
+    /// reads no inventory of. Resolved with the plan, for the same reason the databases are, so
+    /// an exported file holds exactly the idle resources `GetIdleRecommendations` reported at
+    /// that moment — and the `Idle` column of an instance or database export states what that
+    /// reader said about the same resource. Empty for an export of a resource type whose rows
+    /// state nothing about an idle resource.
+    pub analysed_idle: Vec<IdleResourceAnalysis>,
 }
 
 /// The two objects an export job has computed but not yet written: the export file and its
@@ -709,6 +718,24 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         } else {
             Vec::new()
         },
+        // The idle resources the account holds, resolved through the ONE idle analysis of this
+        // service, so an export and a read of the same moment cannot differ on which resources
+        // are idle. An export of the idle resources themselves is of these records; an export
+        // of the instances or the databases states the same finding in its `Idle` column.
+        analysed_idle: if matches!(
+            request.resource_type,
+            RESOURCE_TYPE_IDLE | RESOURCE_TYPE_EC2_INSTANCE | RESOURCE_TYPE_RDS_DB_INSTANCE
+        ) {
+            super::analysed_idle_resources(
+                &**engine,
+                &guard,
+                &region,
+                ::engine::emulator_account_id(),
+                now,
+            )
+        } else {
+            Vec::new()
+        },
     };
     // The destination this call answers is the job's own, so it names exactly the objects
     // `DescribeRecommendationExportJobs` reports for the job and exactly the objects the
@@ -1122,16 +1149,20 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
                 &plan.cpu_vendor_architectures,
                 last_refresh,
             ),
-            RESOURCE_TYPE_IDLE => self.idle_export_rows(&plan.region, last_refresh),
+            RESOURCE_TYPE_IDLE => {
+                self.idle_export_rows(&plan.analysed_idle, &plan.region, last_refresh)
+            }
             RESOURCE_TYPE_LICENSE => self.license_export_rows(&plan.region, last_refresh),
             RESOURCE_TYPE_EC2_INSTANCE => self.instance_export_rows(
                 &plan.analysed_instances,
+                &plan.analysed_idle,
                 &plan.region,
                 &plan.cpu_vendor_architectures,
                 last_refresh,
             ),
             RESOURCE_TYPE_RDS_DB_INSTANCE => self.rds_database_export_rows(
                 &plan.analysed_databases,
+                &plan.analysed_idle,
                 &plan.region,
                 &plan.cpu_vendor_architectures,
                 last_refresh,
@@ -1230,10 +1261,13 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// cell is computed from that observation rather than from a findings-catalog row — which
     /// records none of an instance's own configuration or of its options — so an exported row
     /// and a `GetEC2InstanceRecommendations` response cannot disagree about which options the
-    /// recommendation consists of.
+    /// recommendation consists of. `idle` is the idle analysis the plan resolved
+    /// ([`ExportPlan::analysed_idle`]), the same analysis that reader states an instance's
+    /// `idle` member from.
     fn instance_export_rows(
         &self,
         instances: &[ObservedInstance],
+        idle_analyses: &[IdleResourceAnalysis],
         region: &str,
         requested_architectures: &[String],
         last_refresh: Option<f64>,
@@ -1258,10 +1292,10 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             let options = instance.admitted_options(&preferences, requested_architectures);
             let architectures =
                 stated_architectures(options.iter().map(|option| option.architecture.as_str()));
-            // "Describes if an Amazon EC2 instance is idle": it is exactly when this service
-            // also holds an IDLE recommendation for it, which is the record the reader of these
-            // recommendations reports it from.
-            let idle = self.idle_recommendations.get(&arn).is_some();
+            // "Describes if an Amazon EC2 instance is idle": it is exactly when the idle
+            // analysis of this endpoint found the instance idle, which is the record the reader
+            // of these recommendations reports it from.
+            let idle = reported_idle(idle_analyses, &arn);
             if options.is_empty() {
                 rows.push(instance_row(
                     instance,
@@ -1335,10 +1369,13 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// `databases` are the analysed databases the plan resolved
     /// ([`ExportPlan::analysed_databases`]), which is the SAME selection
     /// `GetRDSDatabaseRecommendations` reads, so a file and a read of that moment hold the
-    /// same databases.
+    /// same databases; `idle_analyses` is the idle analysis the plan resolved
+    /// ([`ExportPlan::analysed_idle`]), the same analysis that reader states a database's
+    /// `idle` member from.
     fn rds_database_export_rows(
         &self,
         databases: &[AnalysedResource],
+        idle_analyses: &[IdleResourceAnalysis],
         region: &str,
         requested_architectures: &[String],
         last_refresh: Option<f64>,
@@ -1350,8 +1387,12 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
                 // request asked for, exactly as the reader builds it under the ones a read
                 // asks for, so the file's `EffectiveRecommendationPreferences*` columns state
                 // the preferences the exported recommendation was generated under.
-                let recommendation =
-                    self.rds_recommendation(resource, region, Some(requested_architectures));
+                let recommendation = self.rds_recommendation(
+                    resource,
+                    region,
+                    Some(requested_architectures),
+                    reported_idle(idle_analyses, &resource.arn_in(region)),
+                );
                 rds_database_row(&recommendation, last_refresh)
             })
             .collect()
@@ -1486,9 +1527,19 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 
     /// The export rows of the idle resource analysis: one per resource the analysis found
     /// idle, with the utilization it observed as the evidence for the finding.
-    fn idle_export_rows(&self, region: &str, last_refresh: Option<f64>) -> Vec<ExportRow> {
+    ///
+    /// `analyses` is the idle analysis the plan resolved ([`ExportPlan::analysed_idle`]), which
+    /// is the SAME analysis `GetIdleRecommendations` reports, so a file and a read of that
+    /// moment hold the same idle resources.
+    fn idle_export_rows(
+        &self,
+        analyses: &[IdleResourceAnalysis],
+        region: &str,
+        last_refresh: Option<f64>,
+    ) -> Vec<ExportRow> {
         let account_id = ::engine::emulator_account_id();
-        self.visible_idle_recommendations()
+        analyses
+            .iter()
             .filter(|analysis| analysis.account_id == account_id)
             .map(|analysis| {
                 let arn = analysis.arn_in(region);

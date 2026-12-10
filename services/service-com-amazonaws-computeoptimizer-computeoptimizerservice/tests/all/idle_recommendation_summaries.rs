@@ -32,7 +32,10 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     reports_rightsizing_recommendations, service_state, IdleResourceAnalysis, ANALYSIS_DELAY,
 };
 
-use crate::harness::{call, emulator_with_engine, opt_in};
+use crate::harness::{
+    call, emulator_with_engine, make_analysis_due, opt_in, record_analysed_instances,
+    AnalysedInstanceSpec,
+};
 
 /// The ONE account this emulator presents, and so the only account a summary can cover.
 fn own_account() -> &'static str {
@@ -283,6 +286,71 @@ fn saving_of(summary: &Value, member: &str, case: &str) -> f64 {
         &summary[member]["estimatedMonthlySavings"]["value"],
         &format!("{case}/{member}"),
     )
+}
+
+/// A group of a resource type this service SWEEPS is summarised from the account's own LIVE
+/// inventory, not only from the records the store was built with: an Amazon EC2 instance
+/// nothing is using is counted in the `Ec2Instance` group at the `Idle` finding, and what
+/// dropping it saves is that group's idle saving — the figure the per-resource idle reader
+/// reports for the same instance. An instance carrying a workload is counted at no finding.
+#[tokio::test]
+async fn an_idle_resource_of_the_live_inventory_is_counted_in_its_own_group() {
+    let (router, engine) = emulator_with_engine();
+    // Two Amazon EC2 instances of the account's own inventory, under the same instance type:
+    // one nothing is using, one carrying a workload.
+    record_analysed_instances(
+        &engine,
+        &[
+            AnalysedInstanceSpec::new("i-0c1b2c3d4e5f80301", "m5.xlarge")
+                .observing("Cpu", 0.0, 0.0)
+                .observing("Memory", 0.0, 0.0),
+            AnalysedInstanceSpec::new("i-0c1b2c3d4e5f80302", "m5.xlarge")
+                .observing("Cpu", 61.0, 44.0)
+                .observing("Memory", 70.0, 52.0),
+        ],
+    );
+    opt_in(&router).await;
+    make_analysis_due(&engine);
+
+    let groups = idle_groups(&router).await;
+    let instances = groups.get("Ec2Instance").unwrap_or_else(|| {
+        panic!("expected the idle reader to report the idle instance, got {groups:?}")
+    });
+    assert_eq!(
+        instances.counts.get("Idle").copied(),
+        Some(1.0),
+        "expected exactly the instance nothing is using to be idle, got {instances:?}"
+    );
+    assert!(
+        instances.savings > 0.0,
+        "dropping an idle instance saves what it costs, got {instances:?}"
+    );
+
+    let summaries = all_summaries(&router).await;
+    let summary = summaries
+        .iter()
+        .find(|summary| summary["recommendationResourceType"] == json!("Ec2Instance"))
+        .unwrap_or_else(|| panic!("expected a summary of the Ec2Instance group, got {summaries:?}"));
+    let reported = summary["idleSummaries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("expected idleSummaries in {summary}"));
+    for entry in &reported {
+        let finding = entry["name"].as_str().unwrap_or_default().to_string();
+        let count = number(&entry["value"], &format!("Ec2Instance/{finding}"));
+        let want = instances.counts.get(&finding).copied().unwrap_or(0.0);
+        assert_eq!(
+            count, want,
+            "case {finding:?}: expected the {want} instances the idle reader reports at that \
+             finding, got {count}"
+        );
+    }
+    let idle = saving_of(summary, "idleSavingsOpportunity", "Ec2Instance");
+    assert!(
+        (idle - instances.savings).abs() < 0.01,
+        "expected the {} the idle reader says dropping the idle instance saves, got {idle}",
+        instances.savings
+    );
 }
 
 /// `idleSummaries` and `idleSavingsOpportunity` are the account's IDLE resources of the

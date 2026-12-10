@@ -1482,6 +1482,81 @@ async fn only_the_services_of_the_requested_region_are_analysed() {
     }
 }
 
+/// One row of the idle table below: the service it is about, the CPU and memory peaks published
+/// for it, and whether that utilization leaves the service idle.
+type IdleServiceCase = (&'static str, [f64; 2], [f64; 2], bool);
+
+/// An Amazon ECS service of the account whose tasks are doing next to nothing is an IDLE
+/// resource of the account: `GetIdleRecommendations` reports it as an `ECSService` found `Idle`,
+/// costed at what its tasks cost, while a service carrying a workload is reported by that
+/// reader not at all.
+///
+/// The rows differ along the utilization published for the service — nothing at all, under the
+/// idle ceiling, and a workload — so what decides the finding is the observed utilization and
+/// not which services the suite created.
+#[tokio::test]
+async fn a_service_nothing_is_using_is_reported_as_an_idle_resource() {
+    let (router, engine) = enrolled_emulator().await;
+    let cluster = "idleanalysis";
+    create_cluster(&router, cluster, "setup").await;
+    let published_at = now_secs() - 3_600;
+
+    // (service, the CPU peaks published, the memory peaks published, whether it is then idle)
+    let services: [IdleServiceCase; 3] = [
+        ("dormant", [0.0, 0.0], [0.0, 0.0], true),
+        ("quiet", [0.4, 0.2], [0.9, 0.5], true),
+        ("busy", [0.3, 0.2], [48.0, 30.0], false),
+    ];
+    for (service, cpu_values, memory_values, _) in services {
+        let family = format!("{service}family");
+        register_task_definition(&router, &family, "1024", "2048", service).await;
+        create_service(&router, cluster, service, &family, "FARGATE", 2, service).await;
+        publish(&engine, cluster, service, CPU_METRIC, &cpu_values, published_at);
+        publish(
+            &engine,
+            cluster,
+            service,
+            MEMORY_METRIC,
+            &memory_values,
+            published_at,
+        );
+    }
+
+    let (status, body) = call(&router, "GetIdleRecommendations", json!({})).await;
+    assert_eq!(status, 200, "expected 200, got {status}: {body}");
+    let reported = list(&body, "idleRecommendations", "the idle resources");
+    for (service, _, _, expected) in services {
+        let arn = service_arn(cluster, service);
+        let found = reported
+            .iter()
+            .find(|recommendation| recommendation["resourceArn"] == json!(arn));
+        assert_eq!(
+            found.is_some(),
+            expected,
+            "case {service:?}: expected an idle recommendation {expected} for {arn}, got {body}"
+        );
+        let Some(found) = found else { continue };
+        assert_eq!(
+            found["resourceType"],
+            json!("ECSService"),
+            "case {service:?}: an Amazon ECS service is reported as its own idle resource type, \
+             got {found}"
+        );
+        assert_eq!(
+            found["finding"],
+            json!("Idle"),
+            "case {service:?}: a service showing next to no utilization is Idle, got {found}"
+        );
+        // Dropping an idle resource saves the whole of what it costs, which for a service is
+        // what its tasks cost at the size it runs them.
+        let expected_cost = monthly_cost(1024.0, 2048.0, 2);
+        let saved = found["savingsOpportunity"]["estimatedMonthlySavings"]["value"]
+            .as_f64()
+            .unwrap_or_default();
+        assert_close(saved, expected_cost, service, "the idle saving");
+    }
+}
+
 /// A `serviceArns` entry this endpoint holds no analysed Amazon ECS service for is reported
 /// in NEITHER channel of the answer: `errors` describes "errors of the request" — the
 /// resources an analysis REJECTED, "an error is returned if you request recommendations for

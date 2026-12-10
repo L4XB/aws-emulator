@@ -422,7 +422,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::SOURCE_TYPE_AUTO_SCALING_GROUP,
             groups.iter().collect(),
         );
-        let idle = guard.idle_analyses_by_source_type(&account_id);
+        // The whole idle analysis of the account, grouped by the resource type a summary of it
+        // is reported under: the resources of its own live inventory the analysis finds idle
+        // and the records this service holds for the resource kinds it reads no inventory of
+        // ([`crate::state::analysed_idle_resources`], the ONE idle analysis of this service) —
+        // so a group's idle counts and savings are exactly the records
+        // `GetIdleRecommendations` reports for the same moment.
+        let idle_analyses = crate::state::analysed_idle_resources(
+            &*self.engine,
+            &guard,
+            &crate::state::request_region(ctx),
+            &account_id,
+            crate::state::now_secs(),
+        );
+        let idle = crate::state::idle_analyses_by_source_type(&idle_analyses, &account_id);
         // One summary per resource type this service TRACKS — every value of the
         // `RecommendationSourceType` vocabulary `RecommendationSummary$recommendationResourceType`
         // names ([`crate::state::TRACKED_SOURCE_TYPES`]), in that vocabulary's reported order —

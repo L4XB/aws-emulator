@@ -71,6 +71,9 @@ mod instances;
 mod licenses;
 mod functions;
 mod idle;
+// The resources of the account's LIVE inventory the idle analysis finds idle, read from the
+// same sweeps the rightsizing analysis of each resource type reads.
+mod idle_inventory;
 mod auto_scaling_groups;
 // The Amazon Aurora and RDS databases the account OWNS, analysed from the Amazon RDS
 // inventory that holds them and the utilization published for them.
@@ -102,6 +105,7 @@ pub use ebs_inventory::*;
 pub use ec2_inventory::*;
 pub use lambda_inventory::*;
 pub use idle::*;
+pub use idle_inventory::*;
 pub use functions::*;
 pub use licenses::*;
 pub use instances::*;
@@ -3343,11 +3347,17 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// Stated HERE rather than in the reader because an EXPORT of these recommendations fills
     /// each column of its export file from the member that column names ([`export`]), so the
     /// two readings of one catalog row cannot disagree about any of them.
+    ///
+    /// `idle` is whether the idle analysis of this endpoint found the database idle
+    /// ([`idle_database_analysis`], over the same row): the caller resolves it from the one
+    /// idle analysis of this service ([`analysed_idle_resources`]) so a database reported here
+    /// as idle is a database `GetIdleRecommendations` reports.
     pub fn rds_recommendation(
         &self,
         resource: &AnalysedResource,
         region: &str,
         requested_cpu_vendor_architectures: Option<&[String]>,
+        idle: bool,
     ) -> RDSDBRecommendation {
         let resource_arn = resource.arn_in(region);
         let detail = resource.rds_database.clone().unwrap_or_default();
@@ -3468,17 +3478,10 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             current_db_instance_class: detail.current_db_instance_class,
             current_storage_configuration: detail.current_storage_configuration,
             db_cluster_identifier: detail.db_cluster_identifier,
-            // "Describes if an Amazon Aurora or RDS database is idle": it is exactly when this
-            // service also holds an IDLE recommendation for it, which is the record
+            // "Describes if an Amazon Aurora or RDS database is idle": it is exactly when the
+            // idle analysis of this endpoint found the database idle, which is the record
             // `GetIdleRecommendations` reports.
-            idle: Some(
-                if self.idle_recommendations.get(&resource_arn).is_some() {
-                    IDLE_TRUE
-                } else {
-                    IDLE_FALSE
-                }
-                .to_string(),
-            ),
+            idle: Some(if idle { IDLE_TRUE } else { IDLE_FALSE }.to_string()),
             instance_finding: instance_finding.map(ToString::to_string),
             storage_finding: storage_finding.map(ToString::to_string),
             instance_finding_reason_codes: (!instance_finding_reason_codes.is_empty())
@@ -4133,12 +4136,12 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// for it ([`seed_analysed_resources`]), so no two readers of one resource can disagree
     /// about its finding, its risk or what it costs.
     pub analysed_resources: Vec<AnalysedResource>,
-    /// The resources Compute Optimizer's analysis found IDLE, which
-    /// `GetIdleRecommendations` reports. Part of the store's initial value rather than
-    /// something a reader writes on first use: that reader REPORTS this analysis and must
-    /// not mutate the store (see [`IdleRecommendationStore`] and
-    /// [`seed_idle_resource_analyses`]). It is the SINGLE source for an idle resource:
-    /// `GetRDSDatabaseRecommendations$idle` is derived from it too.
+    /// The resources Compute Optimizer's analysis found IDLE that this emulator reads no
+    /// inventory of, which `GetIdleRecommendations` reports beside the idle resources of the
+    /// account's own live inventory ([`analysed_idle_resources`], the whole analysis every
+    /// idle surface reports from). Part of the store's initial value rather than something a
+    /// reader writes on first use: that reader REPORTS this analysis and must not mutate the
+    /// store (see [`IdleRecommendationStore`] and [`seed_idle_resource_analyses`]).
     pub idle_recommendations: IdleRecommendationStore,
     /// The licensed Amazon EC2 instances Compute Optimizer observes, by instance id, so a
     /// page boundary is stable across calls and the iteration order is the order a reader
@@ -4360,7 +4363,11 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         self.licenses.values().filter(move |_| visible)
     }
 
-    /// The idle resource analysis a caller can read, in record order.
+    /// The idle resource analysis this store HOLDS that a caller can read, in record order:
+    /// the resource kinds this emulator reads no inventory of. The idle resources of the
+    /// account's own live inventory are found when a read asks ([`analysed_idle_resources`],
+    /// the whole analysis every idle surface reports from), so a reader goes through there
+    /// rather than here.
     ///
     /// The same gate [`visible_auto_scaling_group_analyses`] applies: Compute Optimizer reports recommendations
     /// for an ENROLLED account only, and only once the analysis that enrollment starts is
@@ -4628,37 +4635,12 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         grouped
     }
 
-    /// The idle resource analysis `account_id` owns, grouped by the
-    /// `RecommendationSourceType` a summary of it is reported under
-    /// ([`source_type_of_idle_resource_type`]) and keyed by it, so the summary reader walks
-    /// the idle groups in the SAME order it walks the findings catalog's
-    /// ([`Self::analysed_resources_by_type`]) and the two agree on which group a resource
-    /// belongs to.
-    ///
-    /// The records are the ones a caller can read ([`visible_idle_recommendations`]), so a
-    /// group an account has no analysis for yet is absent rather than summarised, and a
-    /// record of a resource kind the idle vocabulary does not cover is in no group at all.
-    ///
-    /// [`visible_idle_recommendations`]: Self::visible_idle_recommendations
-    pub fn idle_analyses_by_source_type(
-        &self,
-        account_id: &str,
-    ) -> BTreeMap<&'static str, Vec<&IdleResourceAnalysis>> {
-        let mut grouped: BTreeMap<&'static str, Vec<&IdleResourceAnalysis>> = BTreeMap::new();
-        for analysis in self.visible_idle_recommendations() {
-            if analysis.account_id != account_id {
-                continue;
-            }
-            let Some(source_type) = analysis
-                .resource_type()
-                .and_then(source_type_of_idle_resource_type)
-            else {
-                continue;
-            };
-            grouped.entry(source_type).or_default().push(analysis);
-        }
-        grouped
-    }
+    // The idle resource analysis `account_id` owns, grouped by the `RecommendationSourceType`
+    // a summary of it is reported under, is NOT read from the store: it is the grouping of the
+    // whole analysis one endpoint holds, which lives beside that analysis
+    // (`idle_analyses_by_source_type`) — the live idle resources of the account's inventory
+    // included, which is what keeps a summary counting exactly the records
+    // `GetIdleRecommendations` reports.
 }
 
 // ===========================================================================

@@ -7,10 +7,13 @@
 //! Resource requirements in the Compute Optimizer User Guide
 //!
 //! A REPORTING operation: it selects, orders and pages over the idle resource
-//! recommendations this service holds ([`crate::state::IdleRecommendationStore`]) and
+//! recommendations this endpoint holds ([`crate::state::analysed_idle_resources`]) and
 //! writes nothing. Compute Optimizer's own analysis of an observed workload is what
 //! produces an idle recommendation, so no request to this API creates one and this handler
-//! never invents one: every member it reports is computed from the stored analysis
+//! never invents one: a resource is reported because the account's own live inventory holds
+//! it and the utilization observed on it leaves it idle — or because it is one of the
+//! resource kinds this emulator reads no inventory of, whose analysis the store was built
+//! with — and every member reported is computed from that analysis
 //! ([`crate::state::IdleResourceAnalysis::to_recommendation`]).
 //!
 //! A resource the request NAMED that this endpoint reports no idle recommendation for is
@@ -368,9 +371,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with ([`crate::state::Enrollment::last_analysis_refresh`]).
         let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
 
-        // Every idle resource recommendation this endpoint has to report: the analysis the
-        // store holds, as the endpoint in this Region reports it — which a caller sees only
-        // once the analysis its enrollment started is due.
+        // Every idle resource recommendation this endpoint has to report: the whole idle
+        // analysis of the requested account, as the endpoint in this Region reports it — the
+        // resources of the account's own live inventory the analysis finds idle and the records
+        // this service holds for the resource kinds it reads no inventory of
+        // ([`crate::state::analysed_idle_resources`], the ONE idle analysis of this service,
+        // which a caller sees only once the analysis its enrollment started is due).
         //
         // The look-back period in force is the service's documented default for every idle
         // resource: `PutRecommendationPreferences$lookBackPeriod` "can only be set for the
@@ -390,30 +396,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only the requested account's analysis is reported. This service answers for ONE
         // account (see [`foreign_account`]), so a recommendation recorded against another
         // account is not part of what this caller can be told — scoping, not a selection the
-        // request can widen. A record naming no account belongs to the account whose analysis
-        // this is, the only analysis this service holds.
-        let analysed: Vec<IdleRecommendation> = guard
-            .visible_idle_recommendations()
-            .map(|analysis| {
-                let after_discounts = guard.reports_savings_after_discounts(
-                    &analysis.arn_in(&region),
-                    crate::state::RESOURCE_TYPE_IDLE,
-                    &analysis.account_id,
-                );
-                analysis.to_recommendation(
-                    &region,
-                    look_back_period,
-                    after_discounts,
-                    last_refresh_timestamp,
-                )
-            })
-            .filter(|recommendation| {
-                recommendation
-                    .account_id
-                    .as_deref()
-                    .is_none_or(|recorded| recorded == account_id)
-            })
-            .collect();
+        // request can widen.
+        let analysed: Vec<IdleRecommendation> = crate::state::analysed_idle_resources(
+            &*self.engine,
+            &guard,
+            &region,
+            &account_id,
+            crate::state::now_secs(),
+        )
+        .iter()
+        .map(|analysis| {
+            let after_discounts = guard.reports_savings_after_discounts(
+                &analysis.arn_in(&region),
+                crate::state::RESOURCE_TYPE_IDLE,
+                &analysis.account_id,
+            );
+            analysis.to_recommendation(
+                &region,
+                look_back_period,
+                after_discounts,
+                last_refresh_timestamp,
+            )
+        })
+        .collect();
 
         // The resources the request NAMED that this endpoint has no idle recommendation for:
         // the entries of the answer's `errors` list, which the model declares as the resources

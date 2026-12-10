@@ -221,6 +221,30 @@ pub fn analysed_ecs_service_resources<Eng: Send + Sync + 'static>(
         .collect()
 }
 
+/// The analysed Amazon ECS services as the findings-catalog row AND the recommendation of each,
+/// one pair per service [`analysed_ecs_services`] reports.
+///
+/// The ONE sweep for a caller that needs both readings of one service — what it costs its
+/// account today, which the row carries, and the utilization observed on it, which the
+/// recommendation carries. The idle analysis reads it ([`idle_ecs_service_analysis`]), so what
+/// it says about a service cannot disagree with what the recommendation reader and the summary
+/// say about the same service.
+pub fn analysed_ecs_service_rows<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ComAmazonawsComputeoptimizerComputeoptimizerserviceState,
+    region: &str,
+    account_id: &str,
+    now: f64,
+) -> Vec<(AnalysedResource, ECSServiceRecommendation)> {
+    analysed_ecs_service_analyses(engine, store, region, account_id, now)
+        .into_iter()
+        .map(|(candidate, recommendation)| {
+            let row = ecs_analysed_resource(&candidate, &recommendation);
+            (row, recommendation)
+        })
+        .collect()
+}
+
 /// The sweep both surfaces above read: each analysed service's recommendation beside the
 /// candidate it was computed from, so a caller that needs the service's persisted configuration
 /// (how many tasks it keeps running) as well as the recommendation reads one sweep rather than

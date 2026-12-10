@@ -199,14 +199,17 @@ impl IdleResourceAnalysis {
     }
 }
 
-/// The idle resource analysis this service holds, keyed by the REGION-FREE identity of the
+/// The idle resource analysis this service HOLDS, keyed by the REGION-FREE identity of the
 /// resource it is about, in the order the analysis recorded it.
 ///
 /// Compute Optimizer's own analysis of an observed workload is what produces an idle resource
-/// recommendation, so NO operation of this API creates one: the analysis is part of the
-/// store's initial value ([`seed_idle_resource_analyses`]) and `GetIdleRecommendations`
-/// reports what is held here, never anything a request carried. `insert` is the only writer,
-/// so the record order a page walks and the index a lookup uses cannot drift apart.
+/// recommendation, so NO operation of this API creates one. The records held here are the
+/// resource kinds this emulator reads no inventory of, which are part of the store's initial
+/// value ([`seed_idle_resource_analyses`]); the account's own instances, volumes, databases,
+/// Amazon ECS services and Auto Scaling groups are found idle in the live inventory when a read
+/// asks ([`analysed_idle_resources`], the whole analysis every idle surface reports from).
+/// `insert` is the only writer, so the record order a page walks and the index a lookup uses
+/// cannot drift apart.
 #[derive(Debug, Default)]
 pub struct IdleRecommendationStore {
     /// Resource identities in record order, so a page walks a stable sequence.
@@ -301,23 +304,31 @@ impl FromIterator<IdleResourceAnalysis> for IdleRecommendationStore {
     }
 }
 
-/// The idle resource analysis this emulator holds, built once when the store is created.
+/// The idle resource analysis this emulator holds for the resource kinds it has NO inventory
+/// reader for, built once when the store is created.
 ///
 /// Compute Optimizer "generates recommendations for idle resources that meet a specific set of
 /// requirements" from the utilization it observes, so WHICH resources are idle is analysis
-/// output and not something a request writes: like the EBS volume observation, the Auto
-/// Scaling group analysis and the findings catalog, it is part of the store's initial value,
-/// and every figure a reader reports is computed from what is recorded here.
+/// output and not something a request writes.
 ///
 /// The set holds the resource kinds Compute Optimizer reports ONLY as idle resources — a NAT
 /// gateway, a DynamoDB table, an ElastiCache cluster, a MemoryDB cluster, a DocumentDB
-/// cluster, a WorkSpace and a SageMaker endpoint — plus an UNATTACHED Amazon EBS volume,
-/// which the rightsizing analysis of the account's volumes ([`analysed_volumes`]) reports no
-/// recommendation for either, because a
-/// volume attached to nothing carries no workload to rightsize. Every `IdleFinding` value
-/// occurs, the costs all differ so an ordering is observable, the observed periods differ so a
-/// look-back preference is observable, and each row's metrics are the ones its own resource
-/// kind publishes.
+/// cluster, a WorkSpace and a SageMaker endpoint: this emulator reads no inventory of them, so
+/// their analysis is part of the store's initial value, as the Auto Scaling group analysis and
+/// the findings catalog are. A resource kind this service DOES sweep — an Amazon EC2 instance,
+/// an Amazon EBS volume, an Amazon ECS service, an Amazon Aurora or RDS database, an Auto
+/// Scaling group — has no row here at all: the idle analysis of one is computed from the
+/// account's own live inventory and the utilization published for it when a read asks for it
+/// ([`analysed_idle_resources`]), exactly as its rightsizing analysis is, which is what keeps
+/// the two agreeing about the same resource.
+///
+/// Every `IdleFinding` these records can reach occurs, the costs all differ so an ordering is
+/// observable, the observed periods differ so a look-back preference is observable, and each
+/// row's metrics are the ones its own resource kind publishes.
+///
+/// A row records the resource's REGION-FREE identity ([`resource_arn_in`]): Compute Optimizer
+/// is regional, so the region a reported ARN names is the region of the endpoint the request
+/// addressed.
 ///
 /// A row records the resource's REGION-FREE identity ([`resource_arn_in`]): Compute Optimizer
 /// is regional, so the region a reported ARN names is the region of the endpoint the request
@@ -368,32 +379,6 @@ pub(super) fn seed_idle_resource_analyses() -> Vec<IdleResourceAnalysis> {
             60.0,
             0.045 * HOURS_PER_MONTH,
             &[("Name", "legacy-egress")],
-        ),
-        // A 200 GiB gp2 volume attached to nothing: no read and no write operation reaches
-        // it, so no byte is consumed on it either. Priced by [`volume_monthly_cost`], the
-        // same table the volume reader prices from, so one volume type has one price in this
-        // service.
-        row(
-            "ec2",
-            "volume/vol-0a1b2c3d4e5f60009",
-            IDLE_FINDING_UNATTACHED,
-            vec![
-                metric("VolumeReadOpsPerSecond", 0.0),
-                metric("VolumeWriteOpsPerSecond", 0.0),
-                metric("VolumeConsumedBytes", 0.0),
-            ],
-            93.0,
-            volume_monthly_cost(&VolumeConfiguration {
-                volume_type: Some("gp2".to_string()),
-                volume_size: 200,
-                volume_baseline_iops: 600,
-                volume_burst_iops: 3_000,
-                volume_baseline_throughput: 128,
-                volume_burst_throughput: 128,
-                root_volume: Some(false),
-            })
-            .unwrap_or_default(),
-            &[("Owner", "TeamA")],
         ),
         // A provisioned DynamoDB table nothing reads or writes. Priced at its provisioned
         // capacity: 20 read and 20 write capacity units at the published $0.00013 and

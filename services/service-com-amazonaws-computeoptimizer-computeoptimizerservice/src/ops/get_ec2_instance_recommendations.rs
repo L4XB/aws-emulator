@@ -369,10 +369,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let instance_recommendations: Vec<InstanceRecommendation> = page
             .iter()
             .map(|(instance, arn, preferences)| {
-                // "Describes if an Amazon EC2 instance is idle": it is exactly when this
-                // service also holds an IDLE recommendation for it, which is the record
-                // `GetIdleRecommendations` reports.
-                let idle = guard.idle_recommendations.get(arn).is_some();
+                // "Describes if an Amazon EC2 instance is idle": it is exactly when the idle
+                // analysis of this endpoint finds the instance idle — the utilization observed
+                // on it over the look-back period in force left every resource its type sizes
+                // next to unused ([`crate::state::idle_instance_analysis`], the one idle test
+                // of this service) — which is the record `GetIdleRecommendations` reports.
+                let idle = crate::state::idle_instance_analysis(
+                    instance,
+                    crate::state::look_back_period_in_days(&preferences.look_back_period),
+                )
+                .is_some();
                 recommendation(
                     instance,
                     arn,

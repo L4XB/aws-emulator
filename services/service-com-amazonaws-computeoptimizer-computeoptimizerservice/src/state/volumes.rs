@@ -31,6 +31,14 @@ pub struct ObservedVolume {
     pub configuration: VolumeConfiguration,
     /// The volume's tags, as key/value pairs, in the order EC2 reports them.
     pub tags: Vec<(String, String)>,
+    /// Whether Amazon EC2 holds the volume attached to an instance NOW — one whose attach the
+    /// clock has finished counts, one whose detach it has finished does not
+    /// ([`analysed_volumes`]).
+    ///
+    /// The inventory fact the idle analysis reads: a volume attached to nothing is a resource
+    /// the account pays for that carries no workload at all, which is the `Unattached`
+    /// `IdleFinding` ([`idle_volume_analysis`]).
+    pub attached: bool,
     /// The metric samples observed for the volume, each one interval of the `AWS/EBS` series
     /// published for it ([`analysed_volumes`]).
     pub samples: Vec<VolumeSample>,

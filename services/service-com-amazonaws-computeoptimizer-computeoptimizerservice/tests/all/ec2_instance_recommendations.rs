@@ -918,6 +918,140 @@ async fn an_instance_without_published_utilization_has_no_recommendation() {
     );
 }
 
+/// One row of the idle table below: what the case is, the instance it is about, the peaks
+/// published for it as `(MetricName, value)` pairs, and whether that utilization leaves the
+/// instance idle.
+type IdleCase = (
+    &'static str,
+    &'static str,
+    Vec<(&'static str, f64)>,
+    bool,
+);
+
+/// `idle` says whether the idle analysis of this endpoint finds the instance idle — the record
+/// `GetIdleRecommendations` reports — so it is True for an instance whose observed utilization
+/// left every resource its instance type sizes next to unused, and False for every other.
+///
+/// The rows differ along the peaks published for the instance: nothing at all on it, just under
+/// the idle ceiling, at it, just past it, a flat processor beside memory that is in use, and a
+/// flat processor beside network traffic, which the instance type does not size and which
+/// therefore decides nothing. The same instances are read back through
+/// `GetIdleRecommendations`, so the two surfaces are checked against ONE analysis.
+#[tokio::test]
+async fn idle_is_true_exactly_where_the_published_utilization_is_idle() {
+    let (router, engine) = emulator_with_engine();
+
+    // (case, instance id, the peaks published for it, whether it is then idle)
+    let rows: Vec<IdleCase> = vec![
+        (
+            "an instance nothing is using",
+            "i-0c1b2c3d4e5f80201",
+            vec![(CPU, 0.0), (MEMORY, 0.0)],
+            true,
+        ),
+        (
+            "a processor just under the idle ceiling",
+            "i-0c1b2c3d4e5f80202",
+            vec![(CPU, 0.9)],
+            true,
+        ),
+        (
+            "a processor and memory at the ceiling",
+            "i-0c1b2c3d4e5f80203",
+            vec![(CPU, 1.0), (MEMORY, 1.0)],
+            true,
+        ),
+        (
+            "a processor just past the ceiling",
+            "i-0c1b2c3d4e5f80204",
+            vec![(CPU, 1.1)],
+            false,
+        ),
+        (
+            "a flat processor beside memory that is in use",
+            "i-0c1b2c3d4e5f80205",
+            vec![(CPU, 0.3), (MEMORY, 55.0)],
+            false,
+        ),
+    ];
+
+    let mut specs: Vec<AnalysedInstanceSpec> = rows
+        .iter()
+        .map(|(_, instance_id, peaks, _)| {
+            let mut spec = AnalysedInstanceSpec::new(instance_id, "m5.xlarge");
+            for (metric_name, peak) in peaks {
+                spec = spec.observing(metric_name, *peak, *peak);
+            }
+            spec
+        })
+        .collect();
+    // A sixth instance: flat processor, flat memory, and network traffic the instance type does
+    // not size — so the traffic is reported as evidence and the instance is still idle.
+    const TRAFFICKED: &str = "i-0c1b2c3d4e5f80206";
+    specs.push(
+        AnalysedInstanceSpec::new(TRAFFICKED, "m5.xlarge")
+            .observing(CPU, 0.4, 0.4)
+            .observing(MEMORY, 0.6, 0.6)
+            .observing_rate(NETWORK_IN, 4_096.0),
+    );
+    record_analysed_instances(&engine, &specs);
+    opt_in(&router).await;
+    make_analysis_due(&engine);
+
+    let body = recommendations(&router, "the whole inventory", json!({})).await;
+    let mut expected_idle: Vec<String> = Vec::new();
+    for (case, instance_id, _, expected) in &rows {
+        let recommendation = recommendation_for(&body, instance_id);
+        let wanted = if *expected { "True" } else { "False" };
+        assert_eq!(
+            recommendation["idle"],
+            json!(wanted),
+            "case {case:?}: expected idle {wanted}, got {recommendation}"
+        );
+        if *expected {
+            expected_idle.push(instance_arn(instance_id));
+        }
+    }
+    let trafficked = recommendation_for(&body, TRAFFICKED);
+    assert_eq!(
+        trafficked["idle"],
+        json!("True"),
+        "case \"traffic the instance type does not size\": expected idle True, got {trafficked}"
+    );
+    expected_idle.push(instance_arn(TRAFFICKED));
+    expected_idle.sort();
+
+    // The idle resource reader reports exactly those instances, each as the idle resource its
+    // ARN names, so the two surfaces answer from one analysis.
+    let (status, idle_body) = call(&router, "GetIdleRecommendations", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "expected the idle resource reader to answer, got {status}: {idle_body}"
+    );
+    let mut reported_idle: Vec<String> = idle_body["idleRecommendations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a list of idleRecommendations, got {idle_body}"))
+        .iter()
+        .filter(|recommendation| recommendation["resourceType"] == json!("EC2Instance"))
+        .map(|recommendation| {
+            assert_eq!(
+                recommendation["finding"],
+                json!("Idle"),
+                "an instance showing next to no utilization is Idle, got {recommendation}"
+            );
+            recommendation["resourceArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    reported_idle.sort();
+    assert_eq!(
+        reported_idle, expected_idle,
+        "the idle resource reader reports exactly the instances reported idle, got {idle_body}"
+    );
+}
+
 /// What a request SELECTS: `accountIds` reads the caller's own account only, `instanceArns`
 /// picks instances out of the inventory, an identifier the account does not run is simply absent
 /// from the answer, and an ARN of another Region names an instance this endpoint does not

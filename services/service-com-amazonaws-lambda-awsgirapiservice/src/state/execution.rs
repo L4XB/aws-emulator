@@ -78,8 +78,7 @@ pub mod package;
 
 /// What one run may spend, and what it came to: the same for every engine.
 pub mod outcome;
-pub use outcome::{Budget, Completion, Finished, Stop};
-
+pub use outcome::{Budget, Completion, Finished, SnapStartFailure, Stop};
 /// The clock a run's time-based bounds are read against, which the HOST owns.
 pub mod run_clock;
 pub use run_clock::Clock;
@@ -317,6 +316,11 @@ mod snapshot_restore_guest;
 /// version.
 pub mod snap_start_snapshot;
 pub use snap_start_snapshot::{take_snapshot, Snapshot, SnapshotRun};
+
+/// What that snapshot HOLDS of the initialization it was taken of, and how an environment
+/// restored from it reads that back.
+pub mod snapshot_entropy;
+pub use snapshot_entropy::{EntropyTape, SnapStartPhase, SnapshotCapture};
 
 /// Delivering one invocation's log to CloudWatch Logs, which is where a client reads it.
 pub mod log_delivery;
@@ -918,6 +922,16 @@ pub struct Invocation {
     /// restore endpoint belongs to ([`runtime_api`]): an environment initialized from the
     /// deployment package has none, and that endpoint is no route of its interface.
     pub restored_from_a_snapshot: bool,
+    /// The SNAPSHOT that environment is restored FROM, for an invocation of a published version
+    /// whose snapshot this emulator took ([`snapshot_entropy`]).
+    ///
+    /// It is what the restore of the environment reads: the entropy the snapshotted
+    /// initialization drew, so the state the handler sees is the state the snapshot was taken
+    /// of, and the after-restore hooks the initialization registered are run once in it. `None`
+    /// for every invocation whose environment is initialized from the deployment package —
+    /// including a SnapStart version this emulator took no snapshot of, which has nothing to
+    /// restore.
+    pub snapshot: Option<SnapshotCapture>,
     /// The AWS/Lambda series this invocation is metered on once it has RUN — what its run
     /// took, and the failure it came to ([`super::metrics::InvocationMetrics`]) — or `None`
     /// for a run metered nowhere.
@@ -953,6 +967,10 @@ pub enum Unrunnable {
     },
     /// Too many handlers are already running, or too many runs have been abandoned.
     Overloaded(String),
+    /// The SnapStart snapshot of the published version could not be RESTORED into an execution
+    /// environment, so the handler was never called ([`outcome::SnapStartFailure`]): an
+    /// after-restore runtime hook raised, or the restore ran past the span one is allowed.
+    SnapStartUnrestorable(SnapStartFailure),
     /// The run could not be started or driven at all. Never a guest failure.
     Internal(String),
 }
@@ -1315,6 +1333,9 @@ pub async fn run_invocation(
                     live: invocation.live.clone(),
                     durable,
                     file_systems,
+                    // The SNAPSHOT the environment serving this invocation is restored from,
+                    // where the version has one ([`snapshot_entropy`]).
+                    snapshot: invocation.snapshot.clone(),
                 },
             );
             let _ = sender.send(finished);
@@ -1384,6 +1405,13 @@ pub async fn run_invocation(
             )));
         }
     };
+
+    // A RESTORE that did not complete left no execution environment for this invocation, so
+    // nothing of the function ran: the caller is answered the modelled failure of the restore
+    // rather than a result no handler produced ([`warm_pool::serve_in`]).
+    if let Some(failure) = finished.restore_failure {
+        return Err(Unrunnable::SnapStartUnrestorable(failure));
+    }
 
     // WHICH log stream this run's records belong to: the one the EXECUTION ENVIRONMENT that
     // served it writes to, which is the environment's own for as long as it stands
@@ -2273,6 +2301,13 @@ fn run_log(
             init_ms: finished
                 .init_duration
                 .map(|spent| spent.as_secs_f64() * 1_000.0),
+            // ... and what the RESTORE of it took, for a run served in an environment restored
+            // from a SnapStart snapshot: such an environment was not initialized from the
+            // deployment package, so its report states that span in place of the one above
+            // (`crate::state::execution::warm_pool`).
+            restore_ms: finished
+                .restore_duration
+                .map(|spent| spent.as_secs_f64() * 1_000.0),
         },
     )));
     RunLog {
@@ -2847,6 +2882,7 @@ mod tests {
             file_systems: Ok(Vec::new()),
             metrics: None,
             restored_from_a_snapshot: false,
+            snapshot: None,
             streamed: false,
             live: None,
         }
@@ -3022,6 +3058,8 @@ mod tests {
                 init_records: Vec::new(),
                 initialized: true,
                 init_duration: None,
+                restore_duration: None,
+                restore_failure: None,
                 log_stream: None,
                 elapsed: budget.wall_clock,
                 unwaited: Duration::ZERO,
@@ -3096,6 +3134,8 @@ mod tests {
                     init_records: Vec::new(),
                     initialized: true,
                     init_duration: None,
+                    restore_duration: None,
+                    restore_failure: None,
                     log_stream: None,
                     elapsed: budget.wall_clock,
                     unwaited: Duration::ZERO,
@@ -3308,6 +3348,8 @@ mod tests {
                     init_records: Vec::new(),
                     initialized: true,
                     init_duration: None,
+                    restore_duration: None,
+                    restore_failure: None,
                     log_stream: None,
                     elapsed: Duration::ZERO,
                     unwaited: Duration::ZERO,
@@ -3363,6 +3405,8 @@ mod tests {
                     init_records: Vec::new(),
                     initialized: true,
                     init_duration: None,
+                    restore_duration: None,
+                    restore_failure: None,
                     log_stream: None,
                     elapsed: Duration::ZERO,
                     unwaited: Duration::ZERO,
@@ -3438,6 +3482,8 @@ mod tests {
                 init_records: Vec::new(),
                 initialized: true,
                 init_duration: None,
+                restore_duration: None,
+                restore_failure: None,
                 log_stream: None,
                 elapsed: Duration::ZERO,
                 unwaited: Duration::ZERO,

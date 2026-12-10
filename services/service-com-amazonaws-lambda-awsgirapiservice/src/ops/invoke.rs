@@ -50,6 +50,15 @@
 //! function's runtime, bounded and contained there; a package this emulator embeds no
 //! engine for is the modelled failure for it rather than a payload no function produced.
 //!
+//! An invocation of a PUBLISHED version of a function whose `SnapStart.ApplyOn` is
+//! `PublishedVersions` is served by RESTORING the snapshot taken of that version when it was
+//! published rather than by initializing the package again: the state the snapshotted
+//! initialization left is the state the handler sees, every registered after-restore runtime
+//! hook runs once per restored environment, and the run's report states what the restore took
+//! in place of an `Init Duration` (`crate::state::execution::snapshot_entropy`). A restore
+//! that cannot be performed is the modelled failure for it — the hook that raised, or the
+//! restore budget the phase ran past — and never a result no handler produced.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -907,6 +916,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         resolved_config.snap_start_apply_on.as_deref(),
                         &executed_version,
                     ),
+                    // ... and the SNAPSHOT it is restored from, which is the one taken of the
+                    // version this delivery resolved to
+                    // (`crate::state::execution::snapshot_entropy`).
+                    snapshot: record.snapshot_of(&executed_version),
                     // An event delivery is the BUFFERED delivery: nothing streams a queued
                     // event's answer anywhere, so the run answers under that quota.
                     streamed: false,
@@ -980,6 +993,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .serving_code_of(&executed_version)
             .zip_bytes
             .clone();
+        // The SnapStart SNAPSHOT of that version, where one was taken: the execution
+        // environment this invocation runs in is RESTORED from it rather than initialized from
+        // the package (`crate::state::execution::snapshot_entropy`).
+        let snap_start_snapshot = record.snapshot_of(&executed_version);
         // ... and the revision that deployment was made at, which is what says which
         // execution environments may serve this invocation
         // (`crate::state::FunctionRecord::serving_revision_of`).
@@ -1110,6 +1127,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resolved_config.snap_start_apply_on.as_deref(),
                 &executed_version,
             ),
+            // ... and the SNAPSHOT it is restored from, which is the one taken of the version
+            // this invocation resolved to (`crate::state::execution::snapshot_entropy`).
+            snapshot: snap_start_snapshot,
             // `Invoke` IS the buffered delivery — "BUFFERED … Invocation results are
             // available when the payload is complete" (`InvokeMode`) — so the run answers
             // under that quota and not the response-streaming one.
@@ -1432,6 +1452,28 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeError {
             })
             .into()
         }
+        // The SnapStart snapshot of the published version could not be RESTORED into an
+        // execution environment, so the handler was never called: each of the two ways a
+        // restore fails is the modelled failure `Invoke` declares for it
+        // (`crate::state::execution::SnapStartFailure`), and the sentence is the one AWS words
+        // for that failure — fixed text, because the condition is the version's and the request
+        // names no part of it.
+        crate::state::Unrunnable::SnapStartUnrestorable(failure) => match failure {
+            crate::state::execution::SnapStartFailure::HookRaised => {
+                InvokeErrorModeled::SnapStartException(SnapStartException {
+                    r#type: None,
+                    message: Some(crate::state::SNAP_START_HOOK_FAILURE_MESSAGE.to_string()),
+                })
+                .into()
+            }
+            crate::state::execution::SnapStartFailure::TimedOut => {
+                InvokeErrorModeled::SnapStartTimeoutException(SnapStartTimeoutException {
+                    r#type: None,
+                    message: Some(crate::state::SNAP_START_RESTORE_TIMEOUT_MESSAGE.to_string()),
+                })
+                .into()
+            }
+        },
         crate::state::Unrunnable::Internal(message) => {
             InvokeErrorModeled::ServiceException(ServiceException {
                 r#type: None,

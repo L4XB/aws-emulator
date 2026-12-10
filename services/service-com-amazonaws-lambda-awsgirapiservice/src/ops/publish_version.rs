@@ -573,7 +573,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|record| record.versions.get_mut(&version_number))
             {
                 match taken {
-                    crate::state::execution::Snapshot::Taken => {
+                    crate::state::execution::Snapshot::Taken(captured) => {
+                        // WHAT the snapshot holds of the initialization it was taken of, kept
+                        // on the version: every invocation of this version restores its
+                        // execution environment from it
+                        // (`crate::state::execution::snapshot_entropy`).
+                        published.snapshot = Some(captured);
                         if let Some(lifecycle) = published.lifecycle.as_mut() {
                             lifecycle.snapshot_taken(false, settled);
                         }

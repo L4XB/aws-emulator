@@ -79,8 +79,9 @@ pub struct SnapshotRun {
 #[derive(Debug, Clone)]
 pub enum Snapshot {
     /// The snapshot was taken: the initialization ran and every before-snapshot hook it
-    /// registered returned.
-    Taken,
+    /// registered returned. What it HOLDS of that initialization travels with it
+    /// ([`super::snapshot_entropy`]), which is what an environment restored from it reads.
+    Taken(super::snapshot_entropy::SnapshotCapture),
     /// The function's own initialization FAILED — its module-level code raised, its handler
     /// could not be resolved, one of its before-snapshot hooks raised, or the phase ran past
     /// one of its bounds — so there is no environment to snapshot. The version is not usable.
@@ -233,7 +234,7 @@ pub async fn take_snapshot(run: SnapshotRun) -> Snapshot {
         .saturating_add(super::ENVIRONMENT_BUILD_SPAN)
         .saturating_add(super::ABANDON_GRACE);
     match ::tokio::time::timeout(wait, receiver).await {
-        Ok(Ok(finished)) => outcome(&finished),
+        Ok(Ok((finished, captured))) => outcome(&finished, captured),
         Ok(Err(_)) => {
             Snapshot::NotTaken("the snapshot thread ended without reporting".to_string())
         }
@@ -251,9 +252,9 @@ pub async fn take_snapshot(run: SnapshotRun) -> Snapshot {
 /// the phase ran past is the same thing: nothing initialized. An INTERNAL failure is this
 /// emulator's own — the interpreter could not be stood up — so it is reported as no snapshot
 /// rather than as the function's failure.
-fn outcome(finished: &Finished) -> Snapshot {
+fn outcome(finished: &Finished, captured: super::snapshot_entropy::SnapshotCapture) -> Snapshot {
     match &finished.completion {
-        Completion::Returned(_) | Completion::Streamed { .. } => Snapshot::Taken,
+        Completion::Returned(_) | Completion::Streamed { .. } => Snapshot::Taken(captured),
         Completion::Raised { .. } | Completion::Stopped(_) => Snapshot::Failed,
         Completion::Internal(why) => Snapshot::NotTaken(why.clone()),
     }
@@ -300,6 +301,7 @@ fn initializing_invocation(run: &SnapshotRun, handler: &str, request_id: &str) -
         // The environment being initialized IS the one the snapshot is taken from, so it is
         // not itself restored from one.
         restored_from_a_snapshot: false,
+        snapshot: None,
         metrics: None,
     }
 }
@@ -371,13 +373,16 @@ mod tests {
                 init_records: Vec::new(),
                 initialized: true,
                 init_duration: None,
+                restore_duration: None,
+                restore_failure: None,
                 log_stream: None,
                 elapsed: ::std::time::Duration::ZERO,
                 unwaited: ::std::time::Duration::ZERO,
                 max_memory_bytes: None,
             };
-            let actual = match outcome(&finished) {
-                Snapshot::Taken => "taken",
+            let captured = super::super::snapshot_entropy::SnapshotCapture::default();
+            let actual = match outcome(&finished, captured) {
+                Snapshot::Taken(_) => "taken",
                 Snapshot::Failed => "failed",
                 Snapshot::NotTaken(_) => "not taken",
             };

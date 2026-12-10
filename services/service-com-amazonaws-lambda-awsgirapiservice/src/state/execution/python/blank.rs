@@ -122,6 +122,7 @@ impl Blank {
         self,
         request: &Run<'_>,
         clock: &Clock,
+        snapshot: Option<super::super::snapshot_entropy::SnapStartPhase<'_>>,
     ) -> Result<Prepared, Box<Finished>> {
         let Self {
             interpreter,
@@ -142,6 +143,9 @@ impl Blank {
         // host, like the interpreter was, so it is bounded by the span that work is allowed
         // until the INIT phase begins ([`super::initialize`]).
         bounds.begin_provisioning();
+        // WHICH entropy this environment's initialization reads ([`super::Session`]), set
+        // before the document below is built because the seed travels in it.
+        session.read_entropy_through(snapshot);
         // The host's own watch over the initialization, sampling the clock from OUTSIDE the
         // guest for as long as it lasts ([`super::watch_run`]).
         watch_run(&bounds);

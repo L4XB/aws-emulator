@@ -457,6 +457,9 @@ impl FunctionRecord {
                 // SUCCEED before it can serve, which the caller records on it
                 // ([`FunctionVersionRecord::lifecycle`]).
                 lifecycle: None,
+                // And no snapshot: one is taken by the call that publishes the version, which
+                // records what it came to here ([`FunctionVersionRecord::snapshot`]).
+                snapshot: None,
             },
         );
         self.latest_version = version;
@@ -997,6 +1000,29 @@ impl FunctionRecord {
             .ok()
             .and_then(|number| self.versions.get(&number))
             .map(|published| &published.config)
+    }
+
+    /// The SnapStart SNAPSHOT of `version`, for a published version this emulator took one of.
+    ///
+    /// It is what an invocation of that version RESTORES its execution environment from
+    /// ([`crate::state::execution::snapshot_entropy`]): a snapshot belongs to the version it
+    /// was taken of, so an invocation reads the one of the version it resolved to and never
+    /// another's. `None` for the unpublished version — no snapshot is ever taken of it — and
+    /// for a published version no snapshot was taken of.
+    #[must_use]
+    pub fn snapshot_of(
+        &self,
+        version: &str,
+    ) -> Option<crate::state::execution::SnapshotCapture> {
+        let resolved = self.resolved_version(version)?;
+        if resolved == VERSION_LATEST {
+            return None;
+        }
+        resolved
+            .parse::<u64>()
+            .ok()
+            .and_then(|number| self.versions.get(&number))
+            .and_then(|published| published.snapshot.clone())
     }
 
     /// The `AliasConfiguration` the wire reports for one of this function's aliases,

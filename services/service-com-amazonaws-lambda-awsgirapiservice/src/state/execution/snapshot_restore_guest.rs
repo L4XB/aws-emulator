@@ -25,9 +25,9 @@
 //! and every registered before-snapshot hook while taking the snapshot" — through this
 //! runtime's own snapshot phase ([`super::bootstrap`]'s `_snapshot`), so a hook that raises
 //! fails the version being published ([`super::snap_start_snapshot`]). The AFTER-RESTORE hooks
-//! belong to the RESTORE phase of an environment restored from such a snapshot
-//! ([`super::runtime_api`]), which no call of this emulator drives yet: they are recorded here
-//! and run by the change that implements that phase.
+//! belong to the RESTORE phase of an environment restored from such a snapshot, which is run
+//! once per restored environment before the first invocation is bound to it
+//! ([`super::bootstrap`]'s `_restore`, driven by [`super::python::Prepared::restore_once`]).
 
 use super::package::PackageModule;
 

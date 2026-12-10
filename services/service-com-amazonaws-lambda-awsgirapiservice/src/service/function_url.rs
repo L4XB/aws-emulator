@@ -788,6 +788,9 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
                 resolved_config.snap_start_apply_on.as_deref(),
                 &executed_version,
             ),
+            // ... and the SNAPSHOT it is restored from, which is the one taken of the version
+            // this request resolved to (`crate::state::execution::snapshot_entropy`).
+            snapshot: record.snapshot_of(&executed_version),
             // The DELIVERY this URL serves in, which is what the run's answer is bounded by:
             // a `RESPONSE_STREAM` URL answers the bytes the handler wrote
             // ([`served_as_a_stream`]), under the response-streaming quota rather than the

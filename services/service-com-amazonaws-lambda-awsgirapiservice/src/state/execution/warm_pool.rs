@@ -218,6 +218,13 @@ pub struct Served {
     /// The FILE SYSTEMS its execution environment mounts
     /// ([`super::super::file_system_mounts`]), resolved for this invocation.
     pub file_systems: Vec<crate::state::FileSystemMount>,
+    /// The SnapStart SNAPSHOT this invocation's execution environment is RESTORED FROM, for an
+    /// invocation of a published version of a function SnapStart applies to
+    /// ([`super::snapshot_entropy`]).
+    ///
+    /// `None` for every other invocation, whose environment is initialized from the deployment
+    /// package and has no restore phase at all.
+    pub snapshot: Option<super::snapshot_entropy::SnapshotCapture>,
 }
 
 impl Served {
@@ -239,6 +246,17 @@ impl Served {
             durable: self.durable.as_ref(),
             file_systems: &self.file_systems,
         }
+    }
+
+    /// WHICH SnapStart phase the environment serving this invocation is built in: it is
+    /// RESTORED from the version's own snapshot where the version has one
+    /// ([`super::snapshot_entropy`]), and `None` for every other invocation — whose
+    /// environment is initialized from the deployment package and reads this host's own
+    /// generator throughout.
+    fn as_snapshot_phase(&self) -> Option<super::snapshot_entropy::SnapStartPhase<'_>> {
+        self.snapshot
+            .as_ref()
+            .map(super::snapshot_entropy::SnapStartPhase::Restoring)
     }
 
     /// This invocation as the run the JAVASCRIPT engine is handed.
@@ -339,6 +357,10 @@ fn reported(why: String) -> Finished {
         // Nothing was initialized, because nothing ran at all.
         initialized: false,
         init_duration: None,
+        // Nothing was restored either, and no restore failed: a restore that did not complete
+        // says so on the answer it is reported with ([`serve_in`]).
+        restore_duration: None,
+        restore_failure: None,
         log_stream: None,
         elapsed: Duration::ZERO,
         // Nothing ran, so no handler asked to wait for anything and no span of a run is still
@@ -348,6 +370,13 @@ fn reported(why: String) -> Finished {
         max_memory_bytes: None,
     }
 }
+
+/// Why a run served in an environment whose RESTORE did not complete ran nothing: the
+/// environment the handler would have run in never stood, which is what the modelled failure
+/// the caller is answered with says ([`python::Restored`]). It is traced rather than answered —
+/// what the caller is told is that failure.
+const RESTORE_DID_NOT_COMPLETE: &str =
+    "the SnapStart snapshot of this version could not be restored into an execution environment";
 
 /// A standing environment, reached by handing it an invocation.
 struct Standing {
@@ -715,7 +744,11 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
     // What the environment is finally torn down against: the budget of the LAST invocation it
     // served, so a guest `atexit` callback is bounded like the handlers were.
     let mut budget = first.served.budget;
-    let prepared = match blank.adopt(&first.served.as_run(), clock) {
+    let prepared = match blank.adopt(
+        &first.served.as_run(),
+        clock,
+        first.served.as_snapshot_phase(),
+    ) {
         Ok(prepared) => prepared,
         Err(failed) => {
             // An initialization that failed is answered to the invocation that asked for it,
@@ -734,6 +767,34 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
     let mut cold = Some(initializing);
     let mut job = first;
     let mut served = 0u64;
+    // The RESTORE phase of an environment restored from a SnapStart snapshot, which is part of
+    // building that environment and happens once: the before-snapshot hooks the snapshot was
+    // taken with and then every after-restore hook, before the first invocation is bound
+    // ([`python::Prepared::restore_once`]). An environment of any other invocation has no such
+    // phase, and the invocations a RESTORED environment goes on to serve run no hook either —
+    // the hooks belong to the restore, not to a call.
+    let mut restore = None;
+    if job.served.snapshot.is_some() {
+        match prepared.restore_once() {
+            python::Restored::Ready(span) => restore = Some(span),
+            python::Restored::Failed(failure) => {
+                // A restore that did not complete leaves no environment an invocation could be
+                // served in, so the invocation that asked for one is answered that failure and
+                // nothing of the function runs.
+                let mut finished = reported(RESTORE_DID_NOT_COMPLETE.to_string());
+                finished.restore_failure = Some(failure);
+                finished.elapsed = initializing.elapsed();
+                finished.log_stream = log_stream.clone();
+                let _ = job.answer.send(Answered {
+                    finished,
+                    reusable: false,
+                    grown: 0,
+                });
+                prepared.finalize(budget, clock);
+                return;
+            }
+        }
+    }
     loop {
         served = served.saturating_add(1);
         // Every invocation served here reports the stream of the environment serving it,
@@ -755,6 +816,14 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
             // — which is the span the report of a cold start states as its `Init Duration`.
             finished.init_duration = Some(whole.saturating_sub(finished.elapsed));
             finished.elapsed = whole;
+            // ... and, for an environment RESTORED from a snapshot, what the restore itself
+            // took, which is the span that report states in place of an `Init Duration`: such
+            // an environment was not initialized from the deployment package, it was restored
+            // ([`python::Prepared::restore_once`]).
+            if let Some(span) = restore.take() {
+                finished.restore_duration = Some(span);
+                finished.init_duration = None;
+            }
         }
         // Whether this environment may stand: the invocation it just served has to have
         // COMPLETED, and the environment itself has to be within what a standing one may hold

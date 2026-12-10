@@ -317,6 +317,9 @@ fn run_in_process(
         // An application process mounts no Amazon EFS file system: the files it reaches are
         // the deployment's own, which this service holds.
         file_systems: Vec::new(),
+        // And it restores no SnapStart snapshot: snapshots are taken of a published version of
+        // a Lambda function, which an application process is not.
+        snapshot: None,
     };
     guest_run(warm_pool::serve(&key, served))
 }

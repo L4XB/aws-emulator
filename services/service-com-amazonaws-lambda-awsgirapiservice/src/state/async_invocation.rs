@@ -717,6 +717,21 @@ pub(crate) fn unrunnable_reason(why: &super::execution::Unrunnable, subject: &st
         super::execution::Unrunnable::Overloaded(detail) => format!(
             "no capacity was found to run the function for {subject}: {detail}"
         ),
+        super::execution::Unrunnable::SnapStartUnrestorable(failure) => {
+            let detail = match failure {
+                super::execution::SnapStartFailure::HookRaised => {
+                    "an after-restore runtime hook raised"
+                }
+                super::execution::SnapStartFailure::TimedOut => {
+                    "the restore ran past the span one is allowed"
+                }
+            };
+            format!(
+                "the SnapStart snapshot of the version {subject} was addressed to could not be \
+                 restored into an execution environment, because {detail}, so {subject} was \
+                 never executed"
+            )
+        }
         super::execution::Unrunnable::Internal(detail) => {
             format!("the function could not be run for {subject}: {detail}")
         }

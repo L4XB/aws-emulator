@@ -157,10 +157,26 @@ pub struct StreamFailure {
     pub stack_trace: Vec<String>,
 }
 
+/// What the RESTORE of an execution environment from a SnapStart snapshot came to, for a
+/// restore that did not complete.
+///
+/// A restore that fails fails the INVOCATION it was being performed for, because the
+/// environment the handler would have run in never stood: the two modelled failures are the
+/// ones `Invoke` declares for it, and each is a refusal rather than a result — nothing of the
+/// function ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapStartFailure {
+    /// An after-restore runtime hook RAISED: "The afterRestore() runtime hook encountered an
+    /// error" (`SnapStartException`).
+    HookRaised,
+    /// The restore ran past the span one is allowed: "Lambda couldn't restore the snapshot
+    /// within the timeout limit" (`SnapStartTimeoutException`).
+    TimedOut,
+}
+
 /// One finished run.
 #[derive(Debug, Clone)]
-pub struct Finished {
-    /// What the handler came to.
+pub struct Finished {    /// What the handler came to.
     pub completion: Completion,
     /// Everything the handler wrote to its output streams, capped.
     pub log: String,
@@ -192,6 +208,18 @@ pub struct Finished {
     /// How long that initialization took, for a run that paid it and reached its handler's
     /// own phase — what the run's report states as its `Init Duration`.
     pub init_duration: Option<Duration>,
+    /// How long the RESTORE of this run's own execution environment took, for a run served in
+    /// an environment restored from a SnapStart snapshot — what the run's report states as its
+    /// `Restore Duration`, in place of the `Init Duration` of a cold start.
+    ///
+    /// `None` for every other run: an invocation of a version SnapStart does not apply to
+    /// restores nothing, and one a standing environment served restored nothing either, which
+    /// is how a client tells a restore from a cold start and from a warm invocation.
+    pub restore_duration: Option<Duration>,
+    /// What the RESTORE of this run's execution environment came to, for a restore that did not
+    /// complete — which is a failure of the ENVIRONMENT rather than of any invocation, so the
+    /// handler was never called ([`SnapStartFailure`]).
+    pub restore_failure: Option<SnapStartFailure>,
     /// The log stream the EXECUTION ENVIRONMENT that served this run writes to, when that
     /// environment decided one of its own ([`super::warm_pool`]), and `None` for a run whose
     /// environment was built for it alone — whose stream is the one its caller composed.

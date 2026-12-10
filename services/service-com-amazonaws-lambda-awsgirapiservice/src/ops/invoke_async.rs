@@ -487,6 +487,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resolved_config.snap_start_apply_on.as_deref(),
                     &executed_version,
                 ),
+                // ... and the SNAPSHOT it is restored from, which is the one taken of the
+                // version this delivery resolved to
+                // (`crate::state::execution::snapshot_entropy`).
+                snapshot: record.snapshot_of(&executed_version),
                 // An event delivery is the BUFFERED delivery: nothing streams a queued
                 // event's answer anywhere, so the run answers under that quota.
                 streamed: false,

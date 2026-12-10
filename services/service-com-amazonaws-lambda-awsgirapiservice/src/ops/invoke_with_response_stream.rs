@@ -601,6 +601,9 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
                 resolved_config.snap_start_apply_on.as_deref(),
                 &executed_version,
             ),
+            // ... and the SNAPSHOT it is restored from, which is the one taken of the version
+            // this invocation resolved to (`crate::state::execution::snapshot_entropy`).
+            snapshot: record.snapshot_of(&executed_version),
             // This operation IS the response-streaming delivery, so the run answers under
             // that delivery's own quota rather than the buffered one
             // (`crate::state::execution::MAX_STREAMED_RESPONSE_BYTES`).
@@ -891,6 +894,30 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeWithResponseStreamError {
             )
             .into()
         }
+        // The SnapStart snapshot of the published version could not be RESTORED into an
+        // execution environment, so the handler was never called: each of the two ways a
+        // restore fails is the modelled failure this operation declares for it
+        // (`crate::state::execution::SnapStartFailure`).
+        crate::state::Unrunnable::SnapStartUnrestorable(failure) => match failure {
+            crate::state::execution::SnapStartFailure::HookRaised => {
+                InvokeWithResponseStreamErrorModeled::SnapStartException(SnapStartException {
+                    r#type: None,
+                    message: Some(crate::state::SNAP_START_HOOK_FAILURE_MESSAGE.to_string()),
+                })
+                .into()
+            }
+            crate::state::execution::SnapStartFailure::TimedOut => {
+                InvokeWithResponseStreamErrorModeled::SnapStartTimeoutException(
+                    SnapStartTimeoutException {
+                        r#type: None,
+                        message: Some(
+                            crate::state::SNAP_START_RESTORE_TIMEOUT_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into()
+            }
+        },
         crate::state::Unrunnable::Internal(message) => service_error(&message),
     }
 }

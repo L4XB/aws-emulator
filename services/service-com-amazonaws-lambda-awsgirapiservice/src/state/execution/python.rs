@@ -118,6 +118,7 @@ pub(super) use blank::Blank;
 // What one run may spend and what it came to are the same for every engine, so they are
 // the shared ones ([`super::outcome`]) rather than this interpreter's own.
 pub use super::outcome::{Budget, Completion, Finished, Stop};
+use super::outcome::SnapStartFailure;
 
 // So is the clock a run's time-based bounds are read against ([`super::run_clock`]): WHICH
 // clock a run is judged by is a property of the run ([`run_against`]) rather than a call to
@@ -133,6 +134,7 @@ use super::aws_api::{AwsAccess, CallerIdentity, Refusal, MAX_CALLS_PER_RUN};
 use super::outcome::{captured, Capture};
 use super::package::PackageModule;
 use super::run_memory::Held;
+use super::snapshot_entropy::{EntropyTape, SnapStartPhase, SnapshotCapture};
 
 /// The name of the module the host functions live on, as the runtime source imports it.
 const HOST_MODULE: &str = "_lambda_host";
@@ -459,15 +461,24 @@ pub fn run(request: &Run<'_>) -> Finished {
 /// Called on a thread of its own with no state guard of this service held, exactly as a run
 /// of a handler is ([`run`]).
 #[must_use]
-pub fn snapshot(request: &Run<'_>) -> Finished {
+pub fn snapshot(request: &Run<'_>) -> (Finished, SnapshotCapture) {
     let clock = Clock::host();
     let started = Instant::now();
-    let mut finished = match Prepared::start(request, &clock, LAMBDA_STORAGE_ROOT, None) {
+    let (mut finished, captured) = match Prepared::start(
+        request,
+        &clock,
+        LAMBDA_STORAGE_ROOT,
+        None,
+        // The snapshot of this environment is being TAKEN: what its initialization and its
+        // before-snapshot hooks read of the environment's own entropy is recorded into the
+        // snapshot ([`super::snapshot_entropy`]).
+        Some(SnapStartPhase::Taking),
+    ) {
         Ok(prepared) => prepared.snapshot_once(request),
-        Err(finished) => *finished,
+        Err(finished) => (*finished, SnapshotCapture::default()),
     };
     finished.elapsed = started.elapsed();
-    finished
+    (finished, captured)
 }
 
 /// [`run`], against the CLOCK this run's time-based bounds are read from.
@@ -526,7 +537,7 @@ pub fn run_against_rooted_in(
     // The run's own DURATION is this host's own elapsed time whatever clock bounds the run:
     // what it reports is how long the caller waited, which is not a bound.
     let started = Instant::now();
-    let mut finished = match Prepared::start(request, clock, storage_root, programs) {
+    let mut finished = match Prepared::start(request, clock, storage_root, programs, None) {
         Ok(prepared) => prepared.serve_once(request, clock),
         Err(finished) => *finished,
     };
@@ -606,6 +617,7 @@ impl Prepared {
         clock: &Clock,
         storage_root: &str,
         programs: Option<&Arc<dyn EnvironmentPrograms>>,
+        snapshot: Option<SnapStartPhase<'_>>,
     ) -> Result<Self, Box<Finished>> {
         let capture = Arc::new(Mutex::new(Capture::new(request.budget.log_bytes)));
         let bounds = Arc::new(Bounds::new(&request.budget, clock.clone()));
@@ -617,8 +629,13 @@ impl Prepared {
             request.file_systems,
             programs,
         );
-        let input = match runtime_input(request, &session, storage_root) {
-            Ok(input) => input,
+        // WHICH entropy this environment's initialization reads, which is decided before the
+        // document below is built because the SEED travels in it: the snapshot's own for an
+        // environment being restored, a recording for one a snapshot is being taken of, and
+        // this host's own generator for every other environment
+        // ([`super::snapshot_entropy`]).
+        session.read_entropy_through(snapshot);
+        let input = match runtime_input(request, &session, storage_root) {            Ok(input) => input,
             Err(error) => {
                 return Err(Box::new(settled(
                     Completion::Internal(error),
@@ -760,7 +777,7 @@ impl Prepared {
     /// spent against — they are the initialization's own continuation, and no invocation has
     /// been bound to this environment — so a hook that loops, allocates or waits is stopped on
     /// the same bounds as the module-level code that registered it.
-    pub(super) fn snapshot_once(self, request: &Run<'_>) -> Finished {
+    pub(super) fn snapshot_once(self, request: &Run<'_>) -> (Finished, SnapshotCapture) {
         let (capture, bounds) = match self.initializing.borrow_mut().take() {
             Some(spending) => spending,
             // An environment adopted before this call paid no initialization of its own, which
@@ -790,20 +807,75 @@ impl Prepared {
                 Err(exception) => Completion::Internal(formatted_exception(vm, &exception)),
             }
         });
+        // WHAT the snapshot holds of the environment it was taken of: the entropy its
+        // initialization and its before-snapshot hooks read, read off the tape they read it
+        // through ([`super::snapshot_entropy`]) before the environment is torn down.
+        let captured = self.session.captured_snapshot();
         let ran = started.elapsed();
         let started = Instant::now();
         self.torn_down();
-        settled(
-            completion,
-            &bounds,
-            &capture,
-            ran.saturating_add(started.elapsed()),
-            true,
+        (
+            settled(
+                completion,
+                &bounds,
+                &capture,
+                ran.saturating_add(started.elapsed()),
+                true,
+            ),
+            captured,
         )
     }
 
-    /// How much memory this environment has added to its thread since it was BUILT.
+    /// Run the RESTORE phase in this environment, which an environment restored from a
+    /// SnapStart snapshot is handed before the first invocation is bound to it.
     ///
+    /// SnapStart "create[s] a snapshot of the initialized execution environment when you
+    /// publish a function version", and every invocation of that version is served by
+    /// RESTORING that snapshot. What restoring it is, in an environment that is an interpreter
+    /// rather than a frozen address space, is three steps in order:
+    ///
+    /// 1. the initialization the snapshot was taken of, REPLAYED — already done by the time
+    ///    this is called, reading the entropy the snapshot holds
+    ///    ([`super::snapshot_entropy`]), so the module state the handler sees is the state the
+    ///    snapshot was taken of;
+    /// 2. the BEFORE-SNAPSHOT hooks that initialization registered, which ran while the
+    ///    snapshot was being taken and are therefore part of the state it holds — so their
+    ///    effects are visible to the handler of the restored environment;
+    /// 3. the AFTER-RESTORE hooks, run ONCE per restored environment and with this
+    ///    environment's own entropy rather than the snapshot's, which is what makes a value one
+    ///    of them mints differ per environment.
+    ///
+    /// The phase is spent against the bounds and written into the log the INITIALIZATION of
+    /// this environment was spent against — it IS that environment's own build — so a hook that
+    /// loops, allocates or waits is stopped on the same bounds, and the span an initialization
+    /// is allowed ([`super::INIT_PHASE_LIMIT`]) is the span a restore is allowed.
+    pub(super) fn restore_once(&self) -> Restored {
+        let Some((_, bounds)) = self.initializing.borrow().clone() else {
+            // An environment adopted before this call paid no initialization of its own, so
+            // there is no snapshot of one to restore into it.
+            return Restored::Ready(Duration::ZERO);
+        };
+        let started = Instant::now();
+        // The hooks the snapshot was taken WITH: their effects belong to the state it holds.
+        let completion = self.interpreter.enter(|vm| phase(vm, &self.entries.snapshot, &bounds));
+        if let Some(raised) = completion {
+            return restore_failed(&raised, &bounds);
+        }
+        // The replay of the snapshotted initialization is over: from here this environment
+        // reads its own entropy, which is what makes a value the hooks below mint differ per
+        // environment ([`super::snapshot_entropy`]).
+        self.session.restore_is_over();
+        let completion = self.interpreter.enter(|vm| phase(vm, &self.entries.restore, &bounds));
+        if let Some(raised) = completion {
+            return restore_failed(&raised, &bounds);
+        }
+        match bounds.stopped() {
+            Some(stop) => Restored::Failed(restore_failure(stop)),
+            None => Restored::Ready(started.elapsed()),
+        }
+    }
+
+    /// How much memory this environment has added to its thread since it was BUILT.    ///
     /// The same reading the per-run ceiling is measured with ([`Bounds::step`], [`Held`]), taken
     /// on the environment's own thread: the pages this thread has faulted in since the build,
     /// bounded by what this whole process has grown by over the same stretch. Neither reading
@@ -921,9 +993,65 @@ impl Prepared {
     }
 }
 
+/// What the RESTORE phase of an environment restored from a SnapStart snapshot came to.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Restored {
+    /// Every hook returned, and this is what the phase took — the span the run's report states
+    /// as its `Restore Duration`.
+    Ready(Duration),
+    /// The restore did not complete, so no invocation is served in this environment.
+    Failed(SnapStartFailure),
+}
+
+/// Run ONE phase of the runtime in a standing environment — the before-snapshot hooks, the
+/// after-restore hooks — and report what it ANSWERED, or `None` for a phase with nothing to
+/// report, which is one every hook of returned.
+fn phase(vm: &VirtualMachine, entry: &PyObjectRef, bounds: &Arc<Bounds>) -> Option<Completion> {
+    match entry.call((), vm) {
+        Ok(answered) => match answered.try_into_value::<String>(vm) {
+            Ok(answered) if answered.is_empty() => None,
+            Ok(answered) => Some(read_completion(
+                &answered,
+                bounds.response_bytes,
+                Phase::Initialization,
+            )),
+            Err(exception) => Some(Completion::Internal(formatted_exception(vm, &exception))),
+        },
+        Err(exception) => Some(Completion::Internal(formatted_exception(vm, &exception))),
+    }
+}
+
+/// Which modelled failure a restore the PLATFORM stopped is: a restore that ran out of TIME is
+/// the one the restore budget names, and every other bound a restore ran past is a restore that
+/// could not be performed, which is what the hook failure states.
+fn restore_failure(stop: Stop) -> SnapStartFailure {
+    if stop.out_of_time() {
+        SnapStartFailure::TimedOut
+    } else {
+        SnapStartFailure::HookRaised
+    }
+}
+
+/// What a restore whose phase ANSWERED came to: the bound the phase ran past where one was
+/// latched, and the hook's own failure otherwise.
+///
+/// What the hook raised is not the caller's answer — AWS words that refusal itself and points
+/// the caller at the log ([`crate::state::SNAP_START_HOOK_FAILURE_MESSAGE`]) — so it is traced
+/// rather than carried, exactly where the phase decided it.
+fn restore_failed(raised: &Completion, bounds: &Arc<Bounds>) -> Restored {
+    if let Some(stop) = bounds.stopped() {
+        return Restored::Failed(restore_failure(stop));
+    }
+    ::tracing::debug!(
+        answered = ?raised,
+        "a SnapStart runtime hook of an execution environment being restored answered rather \
+         than returning, so no invocation is served in it"
+    );
+    Restored::Failed(SnapStartFailure::HookRaised)
+}
+
 /// What one invocation came to, before the latch and the log are read off it ([`settled`]).
-struct Ran {
-    /// What the phases of this invocation answered.
+struct Ran {    /// What the phases of this invocation answered.
     completion: Completion,
     /// The bounds it was spent against.
     bounds: Arc<Bounds>,
@@ -988,6 +1116,17 @@ pub(super) struct Session {
     /// down. `None` for every managed runtime's environment, whose programs are the sandbox's
     /// own alone.
     programs: Option<Arc<dyn EnvironmentPrograms>>,
+    /// The ENTROPY SOURCE this environment reads through, for one built in a SnapStart phase
+    /// ([`super::snapshot_entropy`]): the tape that records what the initialization of an
+    /// environment being snapshotted reads, or answers what the snapshot an environment is
+    /// being restored from was taken of.
+    ///
+    /// It belongs to the ENVIRONMENT rather than to one invocation — a snapshot is taken of an
+    /// environment and restored into one — so it is set once, before the initialization reads
+    /// a byte, and goes live again once the restore of that environment is over
+    /// ([`EntropyTape::restored`]). `None` for every other environment, which reads this
+    /// host's own generator throughout.
+    snapshot: Mutex<Option<Arc<EntropyTape>>>,
 }
 
 /// The invocation an environment is serving right now.
@@ -1028,7 +1167,68 @@ impl Session {
             )),
             mounts: Mutex::new(Arc::new(MountedFiles::default())),
             programs: programs.map(Arc::clone),
+            snapshot: Mutex::new(None),
         })
+    }
+
+    /// Read this environment's entropy through the SnapStart phase `phase` names, for an
+    /// environment being snapshotted or restored.
+    ///
+    /// Called by the HOST before a byte of the function's own code is read, so what the
+    /// initialization draws is the snapshot's from its first read; a `None` phase leaves the
+    /// environment reading this host's own generator, which is what every environment SnapStart
+    /// does not apply to reads.
+    fn read_entropy_through(&self, phase: Option<SnapStartPhase<'_>>) {
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) =
+            phase.map(SnapStartPhase::tape);
+    }
+
+    /// `wanted` bytes of entropy for the code running in this environment: the snapshot's own
+    /// where this environment is reading one, and this host's generator otherwise
+    /// ([`super::snapshot_entropy`]).
+    fn entropy(&self, wanted: usize) -> Vec<u8> {
+        let tape = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        tape.and_then(|tape| tape.read(wanted))
+            .unwrap_or_else(|| super::snapshot_entropy::host_entropy(wanted))
+    }
+
+    /// The SEED this environment's `random` starts from, for an environment reading a snapshot,
+    /// and `None` for one that reads none — which seeds itself as any other process does.
+    fn entropy_seed(&self) -> Option<u64> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|tape| tape.seed())
+    }
+
+    /// Mark the RESTORE of this environment over: from here it reads this host's own generator,
+    /// which is what makes a value an after-restore hook or a handler mints differ per
+    /// environment.
+    fn restore_is_over(&self) {
+        if let Some(tape) = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            tape.restored();
+        }
+    }
+
+    /// The SNAPSHOT this environment's initialization was recorded into, for an environment a
+    /// snapshot was being taken of.
+    fn captured_snapshot(&self) -> SnapshotCapture {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|tape| tape.captured())
+            .unwrap_or_default()
     }
 
     /// The programs the environment provides, which a child this run starts is resolved
@@ -1255,6 +1455,10 @@ fn settled(
         // How long this environment's initialization took is measured by the pool that holds
         // it ([`super::warm_pool`]), which is where the span begins.
         init_duration: None,
+        // And so is the span its RESTORE took, for an environment restored from a SnapStart
+        // snapshot: the phase is driven by that same pool ([`Prepared::restore_once`]).
+        restore_duration: None,
+        restore_failure: None,
         // WHICH stream the records of this run belong to is the pool's, which holds the
         // environment they were written in ([`super::warm_pool`]).
         log_stream: None,
@@ -1285,6 +1489,10 @@ struct Entries {
     /// The SNAPSHOT phase: the before-snapshot runtime hooks the initialization of this
     /// environment registered ([`Prepared::snapshot_once`]).
     snapshot: PyObjectRef,
+    /// The RESTORE phase: the after-restore runtime hooks the initialization of this
+    /// environment registered, run once per environment restored from a snapshot
+    /// ([`Prepared::restore_once`]).
+    restore: PyObjectRef,
     /// The INIT phase: the import of the handler's own module, which the function this
     /// environment is adopted by is read for.
     initialize: PyObjectRef,
@@ -1335,6 +1543,7 @@ fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> Py
         invoke: scope.globals.get_item("__lambda_invoke", vm)?,
         bind: scope.globals.get_item("__lambda_bind", vm)?,
         snapshot: scope.globals.get_item("__lambda_snapshot", vm)?,
+        restore: scope.globals.get_item("__lambda_restore", vm)?,
         initialize: scope.globals.get_item("__lambda_prepare", vm)?,
         environ,
     };
@@ -2066,6 +2275,12 @@ fn runtime_input(
             super::environment_resolver::RESOLV_CONF_PATH:
                 super::environment_resolver::resolv_conf(),
         },
+        // The SEED the generator of this environment's `random` starts from, for an
+        // environment whose state is a SnapStart snapshot's: the snapshot froze the generator
+        // the snapshotted initialization left, so every environment restored from it starts
+        // where that one did ([`super::snapshot_entropy`]). `null` for every other
+        // environment, which seeds itself the way any other process does.
+        "snapshotSeed": session.entropy_seed(),
     });
     ::serde_json::to_string(&document).map_err(|error| error.to_string())
 }
@@ -3158,6 +3373,23 @@ fn narrow_posix(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<()> {
     // follow symbolic links out of this list. It is EMPTY, which is what says that none of
     // them does: there is no host descriptor and no host link to follow.
     system.set_attr("_have_functions", vm.ctx.new_list(Vec::new()), vm)?;
+    // The ENTROPY a program in this environment reads, which is the environment's own rather
+    // than this host's whenever the environment is reading a SnapStart snapshot
+    // ([`Session::entropy`]): the module's own call answers this host's generator, and an
+    // environment being snapshotted or restored reads through the tape its session holds, so
+    // `os.urandom` — and so `uuid4`, `secrets` and everything else built on it — reads the
+    // state the snapshot was taken of while the initialization is being replayed.
+    let drawing = Arc::clone(session);
+    let entropy = vm.new_function(
+        POSIX_RANDOM_BYTES,
+        move |wanted: usize, vm: &VirtualMachine| {
+            let wanted = wanted.min(super::host_posix::MAX_RANDOM_BYTES);
+            Ok::<PyObjectRef, ::rustpython_vm::builtins::PyBaseExceptionRef>(
+                vm.ctx.new_bytes(drawing.entropy(wanted)).into(),
+            )
+        },
+    );
+    system.set_attr(POSIX_RANDOM_BYTES, entropy, vm)?;
     for name in REFUSED_POSIX_CALLS {
         let refusing = vm.new_function(name, |_args: FuncArgs, vm: &VirtualMachine| {
             Err::<PyObjectRef, _>(vm.new_os_error(
@@ -3190,6 +3422,10 @@ fn install_operating_system_entry_points(vm: &VirtualMachine) -> PyResult<()> {
     }
     Ok(())
 }
+
+/// The name an operating-system module answers a read of the execution environment's own
+/// ENTROPY under, which is where a Python program's randomness comes from (`os.urandom`).
+const POSIX_RANDOM_BYTES: &str = "urandom";
 
 /// The name an immediate exit of the process is made through, which `os` re-exports as
 /// `os._exit`.

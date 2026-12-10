@@ -1800,6 +1800,19 @@ def _prepare(request, library):
     )
     _install_log_level(_configured_log_level(request.get("environment")))
 
+    # The GENERATOR of an environment whose state is a SNAPSHOT's starts where that snapshot
+    # left it: the snapshot is taken of an initialized environment, so every environment
+    # restored from it begins with the generator state the snapshotted initialization ended
+    # with — which is why re-seeding it is work a function does in an after-restore hook of its
+    # own. The seed travels with the snapshot, so the taking and every restore of it start from
+    # the same one; an environment reading no snapshot is handed none and seeds itself the way
+    # any other process does.
+    seed = request.get("snapshotSeed")
+    if seed is not None:
+        import random
+
+        random.seed(seed)
+
     handler = request["handler"]
     module_name, separator, attribute = handler.rpartition(".")
     if not separator or not module_name or not attribute:
@@ -1890,6 +1903,33 @@ def _snapshot():
     if registry is None:
         return None
     for hook, args, kwargs in registry.get_before_snapshot():
+        try:
+            hook(*args, **kwargs)
+        except BaseException as error:
+            return _raised(
+                type(error).__name__,
+                str(error),
+                _frames(error.__traceback__),
+            )
+    return None
+
+
+def _restore():
+    """The RESTORE phase: the after-restore runtime hooks the initialization registered.
+
+    An execution environment restored from a SnapStart snapshot runs every registered
+    after-restore hook ONCE, before the first invocation is bound to it: the snapshot was taken
+    of an initialized environment, so the hooks run on the state that initialization left and
+    each is called with the arguments it was registered with.
+
+    Answers ``None`` once every hook has returned, and the error document of the FIRST hook that
+    raised — which is the failure of the restore rather than of any invocation.
+    """
+
+    registry = sys.modules.get(_SNAPSHOT_RESTORE_MODULE)
+    if registry is None:
+        return None
+    for hook, args, kwargs in registry.get_after_restore():
         try:
             hook(*args, **kwargs)
         except BaseException as error:
@@ -2162,17 +2202,37 @@ def _main_snapshot():
     return ""
 
 
-# The five functions this source leaves behind, all called by the HOST: the first takes the
+def _main_restore():
+    try:
+        outcome = _restore()
+    except BaseException as error:
+        return json.dumps(
+            _raised(
+                type(error).__name__,
+                str(error),
+                _frames(error.__traceback__),
+            )
+        )
+    if outcome is not None:
+        return json.dumps(outcome)
+    # Nothing to report: every after-restore hook returned, so the restored environment is one
+    # an invocation may be bound to.
+    return ""
+
+
+# The six functions this source leaves behind, all called by the HOST: the first takes the
 # runtime's own library sources into the environment being stood up, the second runs the init
 # phase, the third binds one invocation's own request onto the prepared environment, the
-# fourth runs the handler itself, and the fifth runs the before-snapshot hooks of an
-# initialized environment a snapshot is being taken of. Nothing above has run any of the
+# fourth runs the handler itself, the fifth runs the before-snapshot hooks of an
+# initialized environment a snapshot is being taken of, and the sixth runs the after-restore
+# hooks of an environment restored from one. Nothing above has run any of the
 # caller's own code: the imports and definitions above are this runtime's own setup.
 __lambda_library = _main_library
 __lambda_prepare = _main_prepare
 __lambda_bind = _main_bind
 __lambda_invoke = _main_invoke
 __lambda_snapshot = _main_snapshot
+__lambda_restore = _main_restore
 "##
     )
     )

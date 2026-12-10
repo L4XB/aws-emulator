@@ -154,6 +154,19 @@ pub struct FunctionVersionRecord {
     /// configuration of a function" is all it takes to publish one, so such a version is as
     /// ready as the function it froze and reports the function's own state.
     pub lifecycle: Option<VersionLifecycle>,
+    /// The SnapStart SNAPSHOT taken of this version, for a version whose snapshot this
+    /// emulator took ([`crate::state::execution::snapshot_entropy`]).
+    ///
+    /// SnapStart "create[s] a snapshot of the initialized execution environment when you
+    /// publish a function version", and every invocation of such a version is served by
+    /// RESTORING that snapshot — so what the snapshot holds of the initialization it was taken
+    /// of belongs to the VERSION, is stored once when the version is published, and is read by
+    /// every invocation that resolves to it.
+    ///
+    /// `None` for every version no snapshot was taken of: one of a function SnapStart does not
+    /// apply to, one whose own initialization failed, and one of a runtime this emulator takes
+    /// no snapshot for.
+    pub snapshot: Option<crate::state::execution::SnapshotCapture>,
 }
 
 /// The lifecycle of ONE published version, apart from the function's.

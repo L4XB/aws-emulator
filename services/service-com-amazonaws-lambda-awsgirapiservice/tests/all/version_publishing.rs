@@ -822,6 +822,8 @@ async fn publishing_past_the_version_ceiling_is_refused() {
                     // As `publish_next_version` writes one: a version carries a lifecycle of
                     // its own only where something had to succeed before it could serve.
                     lifecycle: None,
+                    // And a snapshot only where SnapStart applies to the function it froze.
+                    snapshot: None,
                 },
             );
         }

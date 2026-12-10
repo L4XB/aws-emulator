@@ -18,8 +18,10 @@
 //!   guest code cannot reach this process's environment;
 //! * `getcwd` / `getcwdb` answer the task root the runtime reports, which is the directory
 //!   a Lambda function's code is at; there is no host directory to be in;
-//! * `urandom` answers bytes from the host's own generator, which is where a Python
-//!   program's randomness comes from; no host device is opened for it;
+//! * `urandom` answers bytes from the generator of the execution environment, which is where
+//!   a Python program's randomness comes from; no host device is opened for it, and an
+//!   environment reading a SnapStart snapshot has such a read answered out of that snapshot
+//!   instead ([`super::snapshot_entropy`]);
 //! * `getpid` answers the single process id a function sees;
 //! * `uname` answers what the function's own EXECUTION ENVIRONMENT is
 //!   ([`install_environment_identity`]) — the operating system a managed runtime runs on,
@@ -114,22 +116,20 @@ pub(crate) mod module {
         result.call((identity,), vm)
     }
 
-    /// `wanted` random bytes, from the host's own generator. No host device is opened: the
-    /// bytes come from the same generator this emulator mints identifiers with.
+    /// `wanted` random bytes, from the generator of this execution environment. No host
+    /// device is opened: the bytes come from the same generator this emulator mints
+    /// identifiers with, unless the environment is reading a SnapStart snapshot — in which
+    /// case the HOST answers this read through that snapshot instead
+    /// ([`super::snapshot_entropy`]), which is what makes a restored environment reach the
+    /// state its snapshot was taken of.
     #[pyfunction]
     fn urandom(wanted: usize, vm: &VirtualMachine) -> PyResult<PyObjectRef> {
-        let wanted = wanted.min(MAX_RANDOM_BYTES);
-        let mut bytes = Vec::with_capacity(wanted);
-        while bytes.len() < wanted {
-            bytes.extend_from_slice(::uuid::Uuid::new_v4().as_bytes());
-        }
-        bytes.truncate(wanted);
-        Ok(vm.ctx.new_bytes(bytes).into())
+        let wanted = wanted.min(super::MAX_RANDOM_BYTES);
+        Ok(vm
+            .ctx
+            .new_bytes(super::super::snapshot_entropy::host_entropy(wanted))
+            .into())
     }
-
-    /// The most bytes one `urandom` call answers, so a one-line handler cannot ask for an
-    /// unbounded buffer.
-    const MAX_RANDOM_BYTES: usize = 1024 * 1024;
 
     /// Set one variable of the invocation's environment. It reaches the mapping above and
     /// nothing else: this process's own environment is not touched.
@@ -204,6 +204,11 @@ pub(crate) mod module {
 
 #[cfg(test)]
 mod tests;
+
+/// The most bytes one read of the execution environment's entropy answers, so a one-line
+/// handler cannot ask for an unbounded buffer. Read by the module above and by the host's own
+/// reading of that call ([`super::python`]), so one bound holds whichever answers it.
+pub(super) const MAX_RANDOM_BYTES: usize = 1024 * 1024;
 
 /// The flag NUMBERS a POSIX module carries, as the platform's own C headers define them —
 /// read from `libc` rather than written out here, so what a run sees is this machine's.

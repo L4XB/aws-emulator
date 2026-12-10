@@ -699,6 +699,11 @@ fn finished_run(
         },
         log_stream: None,
         elapsed,
+        // SnapStart applies to no runtime this engine serves ([`crate::state::snap_start`]),
+        // so an environment of it restores nothing: it has no restore phase to report a span
+        // for and none to fail.
+        restore_duration: None,
+        restore_failure: None,
         // This engine WAITS OUT every wait its run asks for — a timer is waited for on the
         // run's own thread until it comes due ([`drive`]) — so none of the run's execution
         // span is still to pass once it has answered.

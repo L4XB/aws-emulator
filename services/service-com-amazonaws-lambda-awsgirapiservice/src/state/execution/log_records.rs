@@ -74,6 +74,13 @@ pub(super) struct Report {
     /// run that paid it — and `None` for one an already-initialized environment served, whose
     /// report states no such span.
     pub init_ms: Option<f64>,
+    /// How long the RESTORE of the execution environment took, in milliseconds, for a run
+    /// served in one restored from a SnapStart snapshot — and `None` for every other run.
+    ///
+    /// A restored environment was not initialized from the deployment package, so its report
+    /// states this span and the span it is BILLED for in place of an `Init Duration`, which is
+    /// how a client tells a restore from a cold start.
+    pub restore_ms: Option<f64>,
 }
 
 /// What the record of an environment's INITIALIZATION states: which kind of environment it
@@ -264,7 +271,12 @@ pub(super) fn report(
         memory_size,
         used_mb,
         init_ms,
+        restore_ms,
     } = measured;
+    // What the RESTORE is billed for, in whole milliseconds, which the report states beside
+    // the span it took: the same rounding the run's own billed duration carries, so the two
+    // figures of one line are read the same way.
+    let billed_restore_ms = restore_ms.map(billed_milliseconds);
     if !json {
         // Each figure is one FIELD of the line, closed by the separator the fields are laid
         // out with — so a client reading the report splits on that separator and finds the
@@ -273,10 +285,17 @@ pub(super) fn report(
         // separator of its own.
         let initialization =
             init_ms.map_or_else(String::new, |spent| format!("Init Duration: {spent:.2} ms\t"));
+        // ... and the two fields a RESTORED environment's report states in place of it.
+        let restoration = match (restore_ms, billed_restore_ms) {
+            (Some(spent), Some(billed)) => format!(
+                "Restore Duration: {spent:.2} ms\tBilled Restore Duration: {billed} ms\t"
+            ),
+            _ => String::new(),
+        };
         let mut line = format!(
             "REPORT RequestId: {request_id}\tDuration: {duration_ms:.2} ms\tBilled Duration: \
              {billed_ms} ms\tMemory Size: {memory_size} MB\tMax Memory Used: {used_mb} \
-             MB\t{initialization}"
+             MB\t{initialization}{restoration}"
         );
         if let Some(status) = reported_status(completion) {
             line.push_str("Status: ");
@@ -304,6 +323,20 @@ pub(super) fn report(
             ::serde_json::json!(round_hundredths(spent)),
         );
     }
+    // The two members a RESTORED environment's report carries in place of it, under the names
+    // the structured record states them with.
+    if let (Some(members), Some(spent), Some(billed)) =
+        (metrics.as_object_mut(), restore_ms, billed_restore_ms)
+    {
+        members.insert(
+            "restoreDurationMs".to_string(),
+            ::serde_json::json!(round_hundredths(spent)),
+        );
+        members.insert(
+            "billedRestoreDurationMs".to_string(),
+            ::serde_json::json!(billed),
+        );
+    }
     let mut record = ::serde_json::json!({
         "requestId": request_id,
         "metrics": metrics,
@@ -325,6 +358,18 @@ pub(super) fn report(
 /// The name the plain-text `REPORT` line states the class of a failure under, with the
 /// separator that closes a field name.
 const ERROR_TYPE_FIELD: &str = "Error Type: ";
+
+/// `spent` milliseconds as the WHOLE milliseconds a span is billed for: rounded up, and never
+/// less than the unit it is stated in — the one rounding every billed figure of a report
+/// carries.
+fn billed_milliseconds(spent: f64) -> i64 {
+    if !spent.is_finite() || spent <= 1.0 {
+        return 1;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let whole = spent.ceil() as i64;
+    whole.max(1)
+}
 
 /// The class the REPORT states beside its status, or `None` for a run whose report states
 /// none.
@@ -618,6 +663,7 @@ mod tests {
             memory_size: 256,
             used_mb: 42,
             init_ms: None,
+            restore_ms: None,
         }
     }
 
@@ -626,6 +672,16 @@ mod tests {
     fn initialized() -> Report {
         Report {
             init_ms: Some(123.456),
+            ..measured()
+        }
+    }
+
+    /// The same `Report` of a run served in an environment RESTORED from a SnapStart snapshot,
+    /// which states what the restore took and what it is billed for in place of the span
+    /// above.
+    fn restored() -> Report {
+        Report {
+            restore_ms: Some(402.564),
             ..measured()
         }
     }
@@ -668,6 +724,13 @@ mod tests {
                 report(false, at(), "req-1", &completion, initialized()),
                 "REPORT RequestId: req-1\tDuration: 12.35 ms\tBilled Duration: 13 ms\tMemory \
                  Size: 256 MB\tMax Memory Used: 42 MB\tInit Duration: 123.46 ms\t",
+            ),
+            (
+                "the same frame for a run served in an environment restored from a snapshot",
+                report(false, at(), "req-1", &completion, restored()),
+                "REPORT RequestId: req-1\tDuration: 12.35 ms\tBilled Duration: 13 ms\tMemory \
+                 Size: 256 MB\tMax Memory Used: 42 MB\tRestore Duration: 402.56 ms\tBilled \
+                 Restore Duration: 403 ms\t",
             ),
             (
                 "the same frame for a run stopped at the function's own Timeout, which \

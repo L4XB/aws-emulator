@@ -88,6 +88,26 @@ pub const PROVISIONED_CONCURRENCY_WITH_SNAP_START_MESSAGE: &str =
     "The operation cannot be performed at this time. Provisioned Concurrency is not \
      supported for SnapStart enabled functions";
 
+/// The refusal an invocation gets when the RESTORE of the execution environment it would have
+/// run in ran past the span a restore is allowed: `SnapStartTimeoutException`, "Lambda couldn't
+/// restore the snapshot within the timeout limit" (HTTP 408).
+///
+/// Fixed text: the condition belongs to the version being restored and the request names no
+/// part of it, so there is nothing of either in the sentence.
+pub const SNAP_START_RESTORE_TIMEOUT_MESSAGE: &str =
+    "Lambda couldn't restore the snapshot within the timeout limit.";
+
+/// The refusal an invocation gets when an AFTER-RESTORE runtime hook of the environment it
+/// would have run in raised: `SnapStartException`, whose own documentation words the answer —
+/// "The afterRestore() runtime hook encountered an error. For more information, check the
+/// Amazon CloudWatch logs." (HTTP 400).
+///
+/// Fixed text for the same reason, and it points the caller at the log, which is where the
+/// hook's own exception is.
+pub const SNAP_START_HOOK_FAILURE_MESSAGE: &str =
+    "The afterRestore() runtime hook encountered an error. For more information, check the \
+     Amazon CloudWatch logs.";
+
 /// Whether `apply_on` — a `SnapStart$ApplyOn` as a configuration holds it — asks for
 /// SnapStart at all. The member's other value and its absence both mean no snapshot is
 /// taken, so neither is a function SnapStart applies to.

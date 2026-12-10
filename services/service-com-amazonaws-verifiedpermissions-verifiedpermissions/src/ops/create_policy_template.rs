@@ -232,11 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.client_token.as_deref(),
             &parameters,
             crate::state::RESOURCE_TYPE_POLICY_TEMPLATE,
-            |state, policy_template_id| {
+            // Read the recorded template in the store the LEDGER ENTRY names,
+            // not the one THIS request addressed: a `policyTemplateId` is minted
+            // inside its own store, so the record's store is part of the
+            // identity it names.
+            |state, record| {
                 state
-                    .policy_stores
-                    .get(&store_id)
-                    .and_then(|store| store.policy_templates.get(policy_template_id))
+                    .recorded_resource(record, |store| &store.policy_templates)
                     .map(output_for)
             },
         )
@@ -342,6 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreatePolicyTemplate",
                 token,
                 &policy_template_id,
+                Some(&store_id),
                 parameters,
             );
         }

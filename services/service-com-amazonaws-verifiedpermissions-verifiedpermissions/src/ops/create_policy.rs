@@ -291,11 +291,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.client_token.as_deref(),
             &parameters,
             crate::state::RESOURCE_TYPE_POLICY,
-            |state, policy_id| {
+            // Read the recorded policy in the store the LEDGER ENTRY names, not
+            // the one THIS request addressed: a `policyId` is minted inside its
+            // own store, so the record's store is part of the identity it names.
+            |state, record| {
                 state
-                    .policy_stores
-                    .get(&store_id)
-                    .and_then(|store| store.policies.get(policy_id))
+                    .recorded_resource(record, |store| &store.policies)
                     .map(output_for)
             },
         )
@@ -462,7 +463,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         store.policies.insert(policy_id.clone(), policy);
         if let Some(token) = input.client_token.as_deref() {
-            state.record_idempotency("CreatePolicy", token, &policy_id, parameters);
+            state.record_idempotency(
+                "CreatePolicy",
+                token,
+                &policy_id,
+                Some(&store_id),
+                parameters,
+            );
         }
 
         // Read the response back out of persisted state.

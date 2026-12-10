@@ -267,11 +267,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.client_token.as_deref(),
             &parameters,
             crate::state::RESOURCE_TYPE_IDENTITY_SOURCE,
-            |state, identity_source_id| {
+            // Read the recorded identity source in the store the LEDGER ENTRY
+            // names, not the one THIS request addressed: an `identitySourceId` is
+            // minted inside its own store, so the record's store is part of the
+            // identity it names.
+            |state, record| {
                 state
-                    .policy_stores
-                    .get(&store_id)
-                    .and_then(|store| store.identity_sources.get(identity_source_id))
+                    .recorded_resource(record, |store| &store.identity_sources)
                     .map(output_for)
             },
         )
@@ -356,6 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateIdentitySource",
                 token,
                 &identity_source_id,
+                Some(&store_id),
                 parameters,
             );
         }

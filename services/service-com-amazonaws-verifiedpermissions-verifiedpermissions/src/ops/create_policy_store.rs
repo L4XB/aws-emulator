@@ -241,10 +241,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.client_token.as_deref(),
             &parameters,
             crate::state::RESOURCE_TYPE_POLICY_STORE,
-            |state, policy_store_id| {
+            // A policy store is what the ledger entry names here, and nothing
+            // holds it: the record's id IS the store's, looked up in the one map
+            // that holds stores.
+            |state, record| {
                 state
                     .policy_stores
-                    .get(policy_store_id)
+                    .get(&record.resource_id)
                     .map(|store| CreatePolicyStoreOutput {
                         policy_store_id: store.policy_store_id.clone(),
                         arn: store.arn.clone(),
@@ -343,7 +346,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         state.policy_stores.insert(policy_store_id.clone(), store);
         if let Some(token) = input.client_token.as_deref() {
-            state.record_idempotency("CreatePolicyStore", token, &policy_store_id, parameters);
+            state.record_idempotency(
+                "CreatePolicyStore",
+                token,
+                &policy_store_id,
+                None,
+                parameters,
+            );
         }
 
         // Read the response back out of what was just persisted, so a field that

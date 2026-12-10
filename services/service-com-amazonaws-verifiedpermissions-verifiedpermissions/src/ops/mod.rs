@@ -1134,9 +1134,16 @@ pub enum TokenReplay<Resource> {
 }
 
 /// The `@idempotencyToken` replay DECISION every create in this crate reaches:
-/// read the ledger under this operation's name, compare the rendered parameters,
-/// refuse a token reused with different ones, and otherwise answer with the
-/// resource the first call created.
+/// read the ledger under this operation's name, look the recorded resource up in
+/// state, and only then compare the rendered parameters — refusing a token reused
+/// with different ones and otherwise answering with the resource the first call
+/// created.
+///
+/// Those two steps are in that order because a record whose resource is no longer
+/// in state is a record of a call there is nothing left to answer or collide
+/// with: it is stale whatever parameters the request carries, so it produces
+/// [`TokenReplay::FreshCreate`] rather than a modelled error that would outlive
+/// the resource it named.
 ///
 /// It is decided HERE once, and each create lifts the outcome into its own
 /// modelled error enum — the same describe-once/lift-per-operation split
@@ -1148,14 +1155,20 @@ pub enum TokenReplay<Resource> {
 /// `parameters` the canonical rendering of the request's parameters
 /// ([`crate::state::idempotency_parameters`]), `resource_type` the kind of
 /// resource this create mints ([`crate::ops::types::RESOURCE_TYPE_VALUES`]) and
-/// `recorded` the lookup of a recorded resource id in this service's state,
-/// which answers `None` once the record is stale.
+/// `recorded` the lookup of the resource the LEDGER ENTRY names, which answers
+/// `None` once the record is stale. That lookup is handed the whole record and
+/// not just its id, because the identity a record names is the resource's own
+/// and not the replaying request's
+/// ([`crate::state::ComAmazonawsVerifiedpermissionsVerifiedpermissionsState::recorded_resource`]
+/// for a resource one policy store holds).
 ///
-/// A token replayed with different parameters is the `ConflictException` the
-/// model documents: its message is the exception's fixed summary ([`conflict`])
-/// and the resource the token already created is reported in the required
-/// `resources` list ([`resource_conflict`]), which also keeps the token value
-/// itself out of the response.
+/// A token replayed with different parameters, whose recorded resource is still
+/// in state, is the `ConflictException` the model documents: its message is the
+/// exception's fixed summary ([`conflict`]) and the resource the token already
+/// created is reported in the required `resources` list ([`resource_conflict`]),
+/// which also keeps the token value itself out of the response. That resource is
+/// one a reader of this service still resolves, which is what makes the
+/// `resources` list the collision it is documented to be.
 ///
 /// Reading the ledger materialises the expiry the clock already made due; the
 /// decision itself changes nothing a later caller sees.
@@ -1167,7 +1180,7 @@ pub fn token_replay<Resource>(
     resource_type: &str,
     recorded: impl FnOnce(
         &crate::state::ComAmazonawsVerifiedpermissionsVerifiedpermissionsState,
-        &str,
+        &crate::state::IdempotencyRecord,
     ) -> Option<Resource>,
 ) -> Result<TokenReplay<Resource>, self::types::ConflictException> {
     let Some(token) = client_token else {
@@ -1176,16 +1189,25 @@ pub fn token_replay<Resource>(
     let Some(record) = state.idempotency_replay(operation, token) else {
         return Ok(TokenReplay::FreshCreate);
     };
+    // Whether the record still names a resource is settled BEFORE the parameters
+    // are compared, because it decides whether there is a first call to be
+    // answered or collided with at all: a record whose resource was deleted
+    // answers no replay and names nothing this request could have collided with,
+    // so it is stale WHATEVER the parameters are and the call carries on as a
+    // fresh create that replaces it. Comparing the parameters first would refuse
+    // the token for the rest of its lifetime over a record that points at
+    // nothing, and would report as the collided-with resource an id that no
+    // reader of this service resolves.
+    let Some(resource) = recorded(state, &record) else {
+        return Ok(TokenReplay::FreshCreate);
+    };
     if record.parameters != parameters {
         return Err(conflict([resource_conflict(
             &record.resource_id,
             resource_type,
         )]));
     }
-    Ok(match recorded(state, &record.resource_id) {
-        Some(resource) => TokenReplay::FirstCall(resource),
-        None => TokenReplay::FreshCreate,
-    })
+    Ok(TokenReplay::FirstCall(resource))
 }
 
 /// The modelled `ServiceQuotaExceededException` for a write refused because a
@@ -1687,4 +1709,421 @@ pub fn audit(
         outcome = %outcome,
         "verifiedpermissions state change"
     );
+}
+
+/// What [`token_replay`] decides for a ledger record whose resource is no longer
+/// in state, driven through every create of this crate that carries an
+/// `@idempotencyToken`.
+///
+/// Every request goes over the wire through the same router the emulator binary
+/// serves, over ONE shared engine, so a resource is only visible here if the
+/// create really reached state.
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+    use smithy_server_runtime::MultiServiceRouter;
+
+    /// The region every request below is signed for. A user pool belongs to the
+    /// region its creating request named, and an identity source may only
+    /// reference a pool in its own region, so the two share this one constant.
+    const REGION: &str = "us-east-1";
+
+    /// A Cedar static policy the policy rows carry, so a row's two requests
+    /// differ only in the member the row is about.
+    const STATEMENT: &str = "permit(principal, action, resource);";
+
+    /// A Cedar policy TEMPLATE statement, which has to carry a placeholder.
+    const TEMPLATE_STATEMENT: &str = "permit(principal == ?principal, action, resource);";
+
+    /// A router serving this service and the Amazon Cognito user-pool service an
+    /// identity source resolves its pool reference against, over one shared
+    /// engine — the wiring the emulator's own binary uses.
+    fn router() -> MultiServiceRouter {
+        let engine: ::std::sync::Arc<::engine::InMemoryEngine> =
+            ::std::sync::Arc::new(::engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(::std::sync::Arc::clone(&engine)));
+        router.register_service(
+            ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::
+                EmulatedService::new(engine),
+        );
+        router
+    }
+
+    /// Dispatch one request and return `(http status, parsed body)`.
+    async fn dispatch(
+        router: &MultiServiceRouter,
+        target: &str,
+        content_type: &str,
+        body: &Value,
+        signing_name: &str,
+    ) -> (u16, Value) {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+            .header("content-type", content_type)
+            .header("x-amz-target", target)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIAEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
+                     SignedHeaders=host;x-amz-target, Signature=0"
+                ),
+            )
+            .body(::bytes::Bytes::from(
+                ::serde_json::to_vec(body).expect("a test request body always serializes"),
+            ))
+            .expect("a valid test request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed = if response.body().is_empty() {
+            Value::Null
+        } else {
+            ::serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+        };
+        (status, parsed)
+    }
+
+    /// Call one operation of this service and return `(http status, parsed body)`.
+    async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+        dispatch(
+            router,
+            &format!("VerifiedPermissions.{operation}"),
+            "application/x-amz-json-1.0",
+            body,
+            "verifiedpermissions",
+        )
+        .await
+    }
+
+    /// Call one operation of this service, requiring success.
+    async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+        let (status, parsed) = call(router, operation, body).await;
+        assert_eq!(status, 200, "{operation} failed: {parsed}");
+        parsed
+    }
+
+    /// The error code an awsJson1_0 fault carries in `__type`, without its
+    /// namespace.
+    fn error_code(body: &Value) -> String {
+        body["__type"]
+            .as_str()
+            .unwrap_or_default()
+            .rsplit(['#', ':'])
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// A policy store with validation `OFF`, to hold the resources of the rows
+    /// that live inside one.
+    async fn policy_store(router: &MultiServiceRouter) -> String {
+        ok(
+            router,
+            "CreatePolicyStore",
+            &json!({ "validationSettings": { "mode": "OFF" } }),
+        )
+        .await["policyStoreId"]
+            .as_str()
+            .expect("policyStoreId is required on the CreatePolicyStore response")
+            .to_string()
+    }
+
+    /// The ARN of an Amazon Cognito user pool MINTED by the service that owns
+    /// pools, so the identity-source row references a pool that really exists.
+    async fn user_pool_arn(router: &MultiServiceRouter, name: &str) -> String {
+        let (status, created) = dispatch(
+            router,
+            "AWSCognitoIdentityProviderService.CreateUserPool",
+            "application/x-amz-json-1.1",
+            &json!({ "PoolName": name }),
+            "cognito-idp",
+        )
+        .await;
+        assert_eq!(status, 200, "CreateUserPool failed: {created}");
+        let pool = created["UserPool"]["Id"]
+            .as_str()
+            .expect("a minted user pool id");
+        format!(
+            "arn:aws:cognito-idp:{REGION}:{}:userpool/{pool}",
+            ::engine::emulator_account_id()
+        )
+    }
+
+    /// The request a read or a delete of one created resource carries: the store
+    /// it lives in, and the id member the create reported it under. For a policy
+    /// store those are the same member, so the reference is the store itself.
+    fn reference(store_id: &str, id_member: &str, resource_id: &str) -> Value {
+        let mut body = json!({ "policyStoreId": store_id });
+        body[id_member] = json!(resource_id);
+        body
+    }
+
+    /// The id a create reported, under the member it reports it in.
+    fn minted_id(created: &Value, id_member: &str) -> String {
+        created[id_member].as_str().unwrap_or_default().to_string()
+    }
+
+    /// One `@idempotencyToken` create of this crate, with two requests to it that
+    /// can never render alike, and where a read reports the member they differ in.
+    struct TokenCreate {
+        case: &'static str,
+        /// The kind of resource the create mints, spelled as this service's
+        /// operation names spell it: `Create<kind>`, `Get<kind>`, `Delete<kind>`.
+        kind: &'static str,
+        /// The member the create reports the resource under, which is also the
+        /// member a read or a delete addresses it by.
+        id_member: &'static str,
+        /// The `ResourceType` a conflict over this kind of resource reports, from
+        /// `smithy_query(query="shape", shape="ResourceType")`.
+        resource_type: &'static str,
+        /// Two requests differing in exactly one member, each carrying no
+        /// `clientToken` of its own.
+        first: Value,
+        second: Value,
+        /// Where `Get<kind>` reports the member the two differ in, as a JSON
+        /// pointer, and what it must report once `second` is the request that was
+        /// served.
+        pointer: &'static str,
+        second_value: Value,
+        /// The operation that lists the resources of this kind inside ONE policy
+        /// store, and the member of its response carrying them — `None` for a
+        /// policy store, which no store holds and which therefore has no
+        /// cross-store case.
+        listed_in_a_store: Option<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a ledger record whose resource is no longer in state cannot answer a
+    /// replay and names nothing a request could have collided with, so the create
+    /// carries on as a FRESH create whatever parameters the request carries —
+    /// and the `ConflictException` a reused token does raise names a resource a
+    /// reader of this service still resolves.
+    ///
+    /// The rows are one per create that carries an `@idempotencyToken`, and they
+    /// differ in the kind of resource the record names and in which member the
+    /// two requests differ in; each is driven through the whole decision: delete
+    /// the recorded resource, re-use its token with DIFFERENT parameters, read
+    /// what that created back, and then re-use it once more to see the conflict
+    /// name the live resource — from the store the record names and from another
+    /// store, since an id minted inside a store is unique only there.
+    #[tokio::test]
+    async fn a_token_whose_resource_was_deleted_creates_afresh_whatever_its_parameters() {
+        let router = router();
+        let store_id = policy_store(&router).await;
+        // A second, empty store, for the rows whose resource lives inside one: a
+        // request addressing it reuses the token against another store.
+        let other_store = policy_store(&router).await;
+        let pool = user_pool_arn(&router, "stale-record-pool").await;
+
+        let rows = [
+            TokenCreate {
+                case: "CreatePolicyStore, differing in its description",
+                kind: "PolicyStore",
+                id_member: "policyStoreId",
+                resource_type: "POLICY_STORE",
+                first: json!({
+                    "validationSettings": { "mode": "OFF" },
+                    "description": "the first call",
+                }),
+                second: json!({
+                    "validationSettings": { "mode": "OFF" },
+                    "description": "another call entirely",
+                }),
+                pointer: "/description",
+                second_value: json!("another call entirely"),
+                listed_in_a_store: None,
+            },
+            TokenCreate {
+                case: "CreatePolicy, differing in its definition's description",
+                kind: "Policy",
+                id_member: "policyId",
+                resource_type: "POLICY",
+                first: json!({
+                    "policyStoreId": store_id,
+                    "definition": {
+                        "static": { "statement": STATEMENT, "description": "the first call" }
+                    },
+                }),
+                second: json!({
+                    "policyStoreId": store_id,
+                    "definition": {
+                        "static": { "statement": STATEMENT, "description": "another call entirely" }
+                    },
+                }),
+                pointer: "/definition/static/description",
+                second_value: json!("another call entirely"),
+                listed_in_a_store: Some(("ListPolicies", "policies")),
+            },
+            TokenCreate {
+                case: "CreatePolicyTemplate, differing in its description",
+                kind: "PolicyTemplate",
+                id_member: "policyTemplateId",
+                resource_type: "POLICY_TEMPLATE",
+                first: json!({
+                    "policyStoreId": store_id,
+                    "statement": TEMPLATE_STATEMENT,
+                    "description": "the first call",
+                }),
+                second: json!({
+                    "policyStoreId": store_id,
+                    "statement": TEMPLATE_STATEMENT,
+                    "description": "another call entirely",
+                }),
+                pointer: "/description",
+                second_value: json!("another call entirely"),
+                listed_in_a_store: Some(("ListPolicyTemplates", "policyTemplates")),
+            },
+            TokenCreate {
+                case: "CreateIdentitySource, differing in its principalEntityType",
+                kind: "IdentitySource",
+                id_member: "identitySourceId",
+                resource_type: "IDENTITY_SOURCE",
+                first: json!({
+                    "policyStoreId": store_id,
+                    "configuration": { "cognitoUserPoolConfiguration": { "userPoolArn": pool } },
+                    "principalEntityType": "MyCorp::User",
+                }),
+                second: json!({
+                    "policyStoreId": store_id,
+                    "configuration": { "cognitoUserPoolConfiguration": { "userPoolArn": pool } },
+                    "principalEntityType": "MyCorp::Visitor",
+                }),
+                pointer: "/principalEntityType",
+                second_value: json!("MyCorp::Visitor"),
+                listed_in_a_store: Some(("ListIdentitySources", "identitySources")),
+            },
+        ];
+
+        for (index, row) in rows.iter().enumerate() {
+            let case = row.case;
+            let create = format!("Create{}", row.kind);
+            let read = format!("Get{}", row.kind);
+            let remove = format!("Delete{}", row.kind);
+            let token = format!("stale-record-{index}");
+
+            // The token's first call, and the delete that leaves its ledger entry
+            // pointing at nothing.
+            let mut first = row.first.clone();
+            first["clientToken"] = json!(token);
+            let created = ok(&router, &create, &first).await;
+            let created_id = minted_id(&created, row.id_member);
+            assert!(
+                !created_id.is_empty(),
+                "case {case:?}: expected {create} to report a {}, got {created}",
+                row.id_member
+            );
+            let gone_reference = reference(&store_id, row.id_member, &created_id);
+            ok(&router, &remove, &gone_reference).await;
+            let (status, gone) = call(&router, &read, &gone_reference).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected {read} of the deleted {created_id} to answer 404, \
+                 got {status} {gone}"
+            );
+
+            // That same token with DIFFERENT parameters: a fresh create, not a
+            // refusal over a record that points at nothing.
+            let mut second = row.second.clone();
+            second["clientToken"] = json!(token);
+            let (status, fresh) = call(&router, &create, &second).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected a stale record to create afresh, got {status} {fresh}"
+            );
+            let fresh_id = minted_id(&fresh, row.id_member);
+            assert_ne!(
+                fresh_id, created_id,
+                "case {case:?}: expected a resource of its own, got {fresh}"
+            );
+
+            // It is backed by state: the fresh resource reads back carrying what
+            // THIS request asked for, and the deleted one is still gone.
+            let fresh_reference = reference(&store_id, row.id_member, &fresh_id);
+            let read_back = ok(&router, &read, &fresh_reference).await;
+            let reported = read_back
+                .pointer(row.pointer)
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                reported, row.second_value,
+                "case {case:?}: expected {read} to report {} at {}, got {reported}",
+                row.second_value, row.pointer
+            );
+            let (status, still_gone) = call(&router, &read, &gone_reference).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected the deleted {created_id} to stay gone, \
+                 got {status} {still_gone}"
+            );
+
+            // The stale record was REPLACED by the call that was served: the token
+            // now replays this resource, and re-using it with the first call's
+            // parameters is the modelled 409 — naming a resource a read resolves,
+            // never the deleted one.
+            let replayed = ok(&router, &create, &second).await;
+            assert_eq!(
+                replayed, fresh,
+                "case {case:?}: expected the token to replay {fresh}, got {replayed}"
+            );
+            let mut again = row.first.clone();
+            again["clientToken"] = json!(token);
+            let (status, refused) = call(&router, &create, &again).await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected HTTP 409 for a token reused with different parameters, \
+                 got {status} {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ConflictException",
+                "case {case:?}: expected a ConflictException, got {refused}"
+            );
+            assert_eq!(
+                refused["resources"],
+                json!([{ "resourceId": fresh_id, "resourceType": row.resource_type }]),
+                "case {case:?}: expected the conflict to name {fresh_id} as a {}, got {refused}",
+                row.resource_type
+            );
+            ok(&router, &read, &fresh_reference).await;
+
+            // The same token reused from ANOTHER store: the record still names a
+            // resource that is in state, so this is the same 409 naming it — the
+            // other store neither answers for it with a resource of its own of
+            // that id nor makes the record look stale — and that store is left
+            // holding nothing.
+            if let Some((list_operation, list_member)) = row.listed_in_a_store {
+                let mut elsewhere = row.second.clone();
+                elsewhere["policyStoreId"] = json!(other_store);
+                elsewhere["clientToken"] = json!(token);
+                let (status, refused) = call(&router, &create, &elsewhere).await;
+                assert_eq!(
+                    status, 409,
+                    "case {case:?}: expected HTTP 409 for the token reused from another store, \
+                     got {status} {refused}"
+                );
+                assert_eq!(
+                    refused["resources"],
+                    json!([{ "resourceId": fresh_id, "resourceType": row.resource_type }]),
+                    "case {case:?}: expected the conflict to name {fresh_id} as a {}, got \
+                     {refused}",
+                    row.resource_type
+                );
+                let listed = ok(
+                    &router,
+                    list_operation,
+                    &json!({ "policyStoreId": other_store }),
+                )
+                .await;
+                let held = listed[list_member].as_array().map_or(0, Vec::len);
+                assert_eq!(
+                    held, 0,
+                    "case {case:?}: expected the refused create to leave the other store empty, \
+                     got {listed}"
+                );
+            }
+        }
+    }
 }

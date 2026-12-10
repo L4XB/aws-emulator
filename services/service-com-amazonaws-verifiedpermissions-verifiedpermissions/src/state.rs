@@ -397,6 +397,16 @@ pub struct ComAmazonawsVerifiedpermissionsVerifiedpermissionsState {
 pub struct IdempotencyRecord {
     /// The id of the resource the first call created.
     pub resource_id: String,
+    /// The policy store that HOLDS that resource, for a resource one store holds;
+    /// `None` where the resource IS a policy store, which nothing holds.
+    ///
+    /// It is part of the identity the record names, not a copy of a request
+    /// member: an id minted inside a store is drawn from THAT store's own counter
+    /// ([`PolicyStore::next_id_seq`]), so the same id names a different resource
+    /// in another store, and a record that carried the id alone could be answered
+    /// — or reported as a collision — with a resource the first call never
+    /// created.
+    pub policy_store_id: Option<String>,
     /// A canonical rendering of that first call's parameters. A later call with
     /// the same token but a different rendering is a `ConflictException`.
     pub parameters: String,
@@ -1214,19 +1224,45 @@ impl ComAmazonawsVerifiedpermissionsVerifiedpermissionsState {
             .cloned()
     }
 
+    /// The resource an idempotency ledger entry names, as this service still
+    /// holds it: `inside` picks one kind of record out of the policy store the
+    /// entry names, and the entry's own id is looked up in it.
+    ///
+    /// The store comes from the RECORD and not from the replaying request,
+    /// because the record names a resource of this service: a request addressing
+    /// another store must neither make a record of a resource that is still there
+    /// look stale nor be answered with that other store's resource of the same id
+    /// (ids minted inside a store are unique only within it,
+    /// [`IdempotencyRecord::policy_store_id`]). A record whose store, or whose
+    /// resource inside it, is gone answers `None`.
+    pub fn recorded_resource<'state, Record>(
+        &'state self,
+        record: &IdempotencyRecord,
+        inside: impl FnOnce(&'state PolicyStore) -> &'state BTreeMap<String, Record>,
+    ) -> Option<&'state Record> {
+        let store = self.policy_stores.get(record.policy_store_id.as_deref()?)?;
+        inside(store).get(&record.resource_id)
+    }
+
     /// Remember that `token` created `resource_id` with `parameters` under
     /// `operation`.
+    ///
+    /// `policy_store_id` is the store that holds the new resource, or `None` when
+    /// the resource is a policy store itself
+    /// ([`IdempotencyRecord::policy_store_id`]).
     pub fn record_idempotency(
         &mut self,
         operation: &str,
         token: &str,
         resource_id: &str,
+        policy_store_id: Option<&str>,
         parameters: String,
     ) {
         self.client_tokens.insert(
             (operation.to_string(), token.to_string()),
             IdempotencyRecord {
                 resource_id: resource_id.to_string(),
+                policy_store_id: policy_store_id.map(str::to_string),
                 parameters,
                 recorded_at: SystemTime::now(),
             },

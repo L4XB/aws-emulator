@@ -251,15 +251,21 @@
 //! definition" (`CreateService`), so the end of such a container is not a verdict a caller polls
 //! for — it is the task leaving the set the service holds, which the scheduler replaces.
 //!
-//! A container OCCUPYING a container instance's capacity ([`ContainerShell::holding_a_hosts_capacity`])
-//! keeps a ceiling, but one stated in the periods that capacity is reported over rather than in
-//! work spans ([`hosted_capacity_wait_ceiling`]): what a client reads such a container for is
-//! the share of its host it holds — the host's `remainingResources`, the reservation its cluster
-//! publishes of the capacity its container instances registered, the reservation the capacity
-//! provider behind that host carries — and those readings arrive once a period and are graded
-//! over whole CLOSED ones, so a client cannot judge one until a period has closed. A cap of a
-//! few seconds would free the host before the first such period closed, which is the same
-//! reading the cap in work spans is chosen to protect, one window wider.
+//! A container whose task is read through a series PUBLISHED ONCE A PERIOD
+//! ([`ContainerShell::watched_over_published_periods`]) keeps a ceiling, but one stated in those
+//! periods rather than in work spans ([`published_period_wait_ceiling`]): such readings arrive
+//! once a period and are graded over whole CLOSED ones, so a client cannot judge one until a
+//! period has closed, and a cap of a few seconds would end the container before the first such
+//! period did — which is the same reading the cap in work spans is chosen to protect, one window
+//! wider. Two containers are read that way. One is OCCUPYING a container instance's capacity:
+//! what a client reads it for is the share of its host it holds — the host's
+//! `remainingResources`, the reservation its cluster publishes of the capacity its container
+//! instances registered, the reservation the capacity provider behind that host carries. The
+//! other is a container of a cluster Container Insights COLLECTS for: `Cluster$settings`
+//! "indicates whether CloudWatch Container Insights is on or off for a cluster", and such a
+//! cluster's collection reads the tasks it holds once a cadence of whole minutes
+//! ([`super::container_insights`]), so the task running that container is itself what a client
+//! watching those minutes is reading.
 //!
 //! Neither has a container of a task Amazon ECS MONITORS
 //! ([`ContainerShell::monitored_by_a_health_check`]): a definition that declares a `healthCheck`
@@ -346,7 +352,7 @@ const EXIT_SUCCESS: i32 = 0;
 /// whose task declares a health check, take no ceiling at all: see the module docs for why none
 /// of them has a verdict behind it. A container occupying a CONTAINER INSTANCE's capacity is
 /// watched over a window of whole minutes instead of seconds, so its waits are held to
-/// [`hosted_capacity_wait_ceiling`].
+/// [`published_period_wait_ceiling`].
 #[must_use]
 pub fn wait_ceiling(stated: Duration) -> Duration {
     wait_ceiling_capped(
@@ -355,31 +361,33 @@ pub fn wait_ceiling(stated: Duration) -> Duration {
     )
 }
 
-/// The same reading for a wait of a container whose task is occupying the capacity of one of
-/// its cluster's registered CONTAINER INSTANCES, which is sampled over whole MINUTES rather
-/// than over seconds — so the cap is stated in those periods
-/// ([`HOSTED_CAPACITY_WAIT_CEILING_PERIODS`]) and nothing else about the reading changes.
+/// The same reading for a wait of a container whose task is read through a series published
+/// once a period — one occupying the capacity of one of its cluster's registered CONTAINER
+/// INSTANCES, and one of a cluster Container Insights COLLECTS for — which is sampled over
+/// whole MINUTES rather than over seconds, so the cap is stated in those periods
+/// ([`PUBLISHED_PERIOD_WAIT_CEILING_PERIODS`]) and nothing else about the reading changes.
 ///
-/// What such a container is read by is the capacity it holds on that host: the
-/// `remainingResources` the host reports, the share of the cluster's registered resources the
-/// tasks placed on it reserve — which Amazon ECS publishes once a
-/// [`super::service_utilization::PUBLISH_INTERVAL`] and an alarm grades over whole closed
-/// periods of — and the reservation the capacity provider behind that host carries. A client
-/// judging any of them has to wait for a period to CLOSE before it can read one at all, so a
-/// cap of a few seconds would report the host free again before the first period the client is
-/// waiting for had closed: the container would be gone while the client was still watching it
-/// hold the host's capacity, which is the very reading a ceiling stated in work spans is chosen
-/// to protect ([`wait_ceiling`]).
+/// What such a container is read by is a reading published once a period: the capacity it
+/// holds on a host — the `remainingResources` the host reports, the share of the cluster's
+/// registered resources the tasks placed on it reserve, the reservation the capacity provider
+/// behind that host carries — or the Container Insights collection of its cluster, which reads
+/// the tasks the cluster holds ([`super::container_insights`]). Amazon ECS publishes each of
+/// them once a [`super::service_utilization::PUBLISH_INTERVAL`] and an alarm grades them over
+/// whole closed periods, so a client judging one has to wait for a period to CLOSE before it
+/// can read it at all: a cap of a few seconds would report the host free again, and the
+/// cluster's series silent, before the first period the client is waiting for had closed —
+/// the container would be gone while the client was still watching what it holds, which is
+/// the very reading a ceiling stated in work spans is chosen to protect ([`wait_ceiling`]).
 ///
 /// It is still a CEILING and still ordered: the program carries on from the wait when it is
 /// spent, so the terminal status of such a task, and the capacity it frees, are reached in a
 /// bounded span of this emulator's rather than in the seconds a request named.
 #[must_use]
-pub fn hosted_capacity_wait_ceiling(stated: Duration) -> Duration {
+pub fn published_period_wait_ceiling(stated: Duration) -> Duration {
     wait_ceiling_capped(
         stated,
         super::service_utilization::PUBLISH_INTERVAL
-            .saturating_mul(HOSTED_CAPACITY_WAIT_CEILING_PERIODS),
+            .saturating_mul(PUBLISHED_PERIOD_WAIT_CEILING_PERIODS),
     )
 }
 
@@ -433,13 +441,13 @@ const WAIT_CEILING_WORK_SPANS: u32 = 10;
 
 /// How many PUBLISH PERIODS of the series a cluster reports its capacity's reservation on the
 /// longest wait of a container holding that capacity may spend
-/// ([`hosted_capacity_wait_ceiling`]).
+/// ([`published_period_wait_ceiling`]).
 ///
 /// More than the two such a client has to wait out to read one closed period of the series —
 /// the period that begins after the task came up, and the one the client waits for it to close
 /// in — so it reads several closed periods at the reservation the task holds rather than the
 /// one it just caught.
-const HOSTED_CAPACITY_WAIT_CEILING_PERIODS: u32 = 5;
+const PUBLISHED_PERIOD_WAIT_CEILING_PERIODS: u32 = 5;
 
 /// The exit status of a command that ran and answered failure, which is what the `false`
 /// utility is specified to do ("exit with a status code indicating failure").
@@ -1373,11 +1381,13 @@ pub struct ContainerShell {
     /// health check its task declares ([`Self::monitored_by_a_health_check`]) — so no ceiling
     /// is put on the waits it names ([`Self::wait_ceiling_for`]).
     end_awaited_by_nobody: bool,
-    /// Whether this container is OCCUPYING the capacity of one of its cluster's registered
-    /// container instances ([`Self::holding_a_hosts_capacity`]), which is read over whole
-    /// published periods rather than over seconds — so the waits it names are held to the
-    /// ceiling stated in those periods ([`hosted_capacity_wait_ceiling`]).
-    holds_a_hosts_capacity: bool,
+    /// Whether this container's task is read through a series PUBLISHED ONCE A PERIOD — it is
+    /// occupying the capacity of one of its cluster's registered container instances, or its
+    /// cluster is one Container Insights collects for
+    /// ([`Self::watched_over_published_periods`]) — rather than over seconds, so the waits it
+    /// names are held to the ceiling stated in those periods
+    /// ([`published_period_wait_ceiling`]).
+    watched_over_published_periods: bool,
     /// The memory HARD LIMIT this container runs under, in bytes — what its definition gives
     /// it ([`super::container_process::ContainerProcess::memory_limit_bytes`]) — and `None`
     /// for a container whose launch states none, which runs under no limit of its own.
@@ -1485,7 +1495,7 @@ impl ContainerShell {
             executing_since: Instant::now(),
             terminal: None,
             end_awaited_by_nobody: false,
-            holds_a_hosts_capacity: false,
+            watched_over_published_periods: false,
             memory_limit: None,
             memory_killed: false,
             allocations: container_byte_copy::ContainerAllocations::new(),
@@ -1532,15 +1542,15 @@ impl ContainerShell {
         self
     }
 
-    /// This session performing the program of a container whose task is placed ON one of its
-    /// cluster's registered container instances, so it is OCCUPYING that host's capacity while
-    /// it runs: what a client reads such a container for is the share of the host it holds, a
-    /// reading published once a period and graded over whole closed ones, so its waits are held
-    /// to the ceiling stated in those periods ([`hosted_capacity_wait_ceiling`]) rather than to
-    /// the one a container holding no host's capacity takes.
+    /// This session performing the program of a container whose task is read through a series
+    /// PUBLISHED ONCE A PERIOD: the share of a host's capacity it occupies while it runs, or the
+    /// Container Insights collection of its cluster, both published once a period and graded
+    /// over whole closed ones — so its waits are held to the ceiling stated in those periods
+    /// ([`published_period_wait_ceiling`]) rather than to the one a container nothing publishes a
+    /// series off takes.
     #[must_use]
-    pub fn holding_a_hosts_capacity(mut self) -> Self {
-        self.holds_a_hosts_capacity = true;
+    pub fn watched_over_published_periods(mut self) -> Self {
+        self.watched_over_published_periods = true;
         self
     }
 
@@ -2364,16 +2374,17 @@ impl ContainerShell {
     /// maintains or whose task declares a health check, neither of which has a verdict waiting
     /// on its end (see the module docs).
     ///
-    /// Which ceiling it is depends on the window the container is WATCHED over: one occupying a
-    /// container instance's capacity is read through readings published once a period and graded
-    /// over whole closed ones ([`hosted_capacity_wait_ceiling`]), and every other one through
-    /// reads a client makes seconds apart ([`wait_ceiling`]).
+    /// Which ceiling it is depends on the window the container is WATCHED over: one read through
+    /// a series published once a period and graded over whole closed ones — the capacity it
+    /// holds on a host, the Container Insights collection of its cluster — takes the ceiling
+    /// stated in those periods ([`published_period_wait_ceiling`]), and every other one the
+    /// ceiling for reads a client makes seconds apart ([`wait_ceiling`]).
     fn wait_ceiling_for(&self, stated: Duration) -> Option<Duration> {
         if self.end_awaited_by_nobody {
             return None;
         }
-        Some(if self.holds_a_hosts_capacity {
-            hosted_capacity_wait_ceiling(stated)
+        Some(if self.watched_over_published_periods {
+            published_period_wait_ceiling(stated)
         } else {
             wait_ceiling(stated)
         })

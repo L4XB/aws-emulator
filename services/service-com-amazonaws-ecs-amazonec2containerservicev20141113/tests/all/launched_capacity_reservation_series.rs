@@ -18,7 +18,7 @@
 //! capacity provider behind it — wait for a whole period to CLOSE and still find the task
 //! holding the host, instead of reading an idle cluster whose only task is already gone.
 //!
-//! The reading is `state::hosted_capacity_wait_ceiling`, a pure function of the seconds the wait
+//! The reading is `state::published_period_wait_ceiling`, a pure function of the seconds the wait
 //! named, so this suite asserts it directly; what it means end to end — a task that goes on
 //! holding its host's capacity, and a cluster that goes on publishing the share it holds — is
 //! pinned in [`crate::hosted_capacity_holds_its_reservation`].
@@ -31,7 +31,7 @@
 use std::time::Duration;
 
 use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
-    hosted_capacity_wait_ceiling, wait_ceiling, CONTAINER_WORK_SPAN, PUBLISH_INTERVAL,
+    published_period_wait_ceiling, wait_ceiling, CONTAINER_WORK_SPAN, PUBLISH_INTERVAL,
 };
 
 /// How many published periods the longest such wait may spend, and how many work spans the
@@ -130,7 +130,7 @@ fn one_wait_of_a_hosted_container_spends_the_span_the_published_period_bounds() 
     for row in READINGS {
         let case = row.case;
         let stated = Duration::from_millis(row.stated_millis);
-        let spends = hosted_capacity_wait_ceiling(stated);
+        let spends = published_period_wait_ceiling(stated);
         assert_eq!(
             spends,
             Duration::from_millis(row.spends_millis),
@@ -166,7 +166,7 @@ fn the_hosted_reading_is_bounded_and_never_falls_as_the_wait_grows() {
     // A sweep from nothing to well past the cap, in steps far finer than one work span.
     for step in 0..=1_000_u64 {
         let stated = Duration::from_millis(step * 2_000);
-        let spends = hosted_capacity_wait_ceiling(stated);
+        let spends = published_period_wait_ceiling(stated);
         assert!(
             spends <= stated && spends <= cap,
             "case a wait of {stated:?}: may spend neither more than it named nor more than \
@@ -199,7 +199,7 @@ fn the_two_readings_agree_until_the_narrower_cap_binds() {
     // Short waits: both readings are the ordered span, so they are the same reading.
     for seconds in [0_u64, 1, 3, 6, 30, 60, 90] {
         let stated = Duration::from_secs(seconds);
-        let hosted = hosted_capacity_wait_ceiling(stated);
+        let hosted = published_period_wait_ceiling(stated);
         let unhosted = wait_ceiling(stated);
         assert_eq!(
             hosted, unhosted,
@@ -211,7 +211,7 @@ fn the_two_readings_agree_until_the_narrower_cap_binds() {
     // period, which is what a client that has to wait for a period to close needs of it.
     for seconds in [120_u64, 600, 1_700, 3_600] {
         let stated = Duration::from_secs(seconds);
-        let hosted = hosted_capacity_wait_ceiling(stated);
+        let hosted = published_period_wait_ceiling(stated);
         let unhosted = wait_ceiling(stated);
         assert!(
             hosted > unhosted,
@@ -221,10 +221,10 @@ fn the_two_readings_agree_until_the_narrower_cap_binds() {
     }
     let hour = Duration::from_secs(3_600);
     assert!(
-        hosted_capacity_wait_ceiling(hour) >= wait_ceiling(hour) + PUBLISH_INTERVAL * 2,
+        published_period_wait_ceiling(hour) >= wait_ceiling(hour) + PUBLISH_INTERVAL * 2,
         "case \"a wait of an hour\": expected the hosted reading to cover the two periods a \
          client waits out to read one closed one, got {:?} against {:?}",
-        hosted_capacity_wait_ceiling(hour),
+        published_period_wait_ceiling(hour),
         wait_ceiling(hour)
     );
 }

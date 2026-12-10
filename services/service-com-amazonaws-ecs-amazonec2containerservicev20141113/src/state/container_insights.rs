@@ -493,6 +493,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             })
     }
 
+    /// Whether the cluster `cluster_arn` names is one this collection COLLECTS for — the same
+    /// question [`Self::container_insights_on`] answers, asked of a record by the ARN the
+    /// records of that cluster carry.
+    ///
+    /// What a container of such a cluster's tasks is read by: the collection samples the tasks
+    /// the cluster holds once a cadence of whole minutes, so the task running that container is
+    /// itself what a client watching those minutes reads, which is what decides the window its
+    /// program's waits are bounded over ([`super::container_shell::published_period_wait_ceiling`]).
+    /// A reference this store holds no cluster for is collected for by nothing.
+    pub(super) fn cluster_collects_container_insights(&self, cluster_arn: &str) -> bool {
+        self.cluster_of_arn(cluster_arn)
+            .is_some_and(|cluster| self.container_insights_on(cluster))
+    }
+
     /// When the next Container Insights collection this store owes comes due, if any.
     ///
     /// What keeps the clock pump awake while a cluster is being collected FOR: Container

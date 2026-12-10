@@ -38,7 +38,7 @@
 //! plus the BOUNDARY, a task that declares no check at all, whose program of the same shape this
 //! emulator's bound on one named wait does end (`state::wait_ceiling` and the reading a container
 //! occupying a container instance's capacity takes,
-//! `state::hosted_capacity_wait_ceiling`, pinned by [`crate::container_wait_ceiling`] and
+//! `state::published_period_wait_ceiling`, pinned by [`crate::container_wait_ceiling`] and
 //! [`crate::launched_capacity_reservation_series`]).
 //!
 //! Nothing here is asserted on the wall clock: each reading is waited for as a CONDITION, and the
@@ -76,7 +76,7 @@ const RETRIES: i64 = 1;
 ///
 /// It is stated LONGER than the span this emulator holds the boundary row's unmonitored named
 /// wait for — the reading a container occupying a container instance's capacity takes of it
-/// (`state::hosted_capacity_wait_ceiling`, which holds a wait of a minute to the window a
+/// (`state::published_period_wait_ceiling`, which holds a wait of a minute to the window a
 /// watching client samples a hold over) — so a container that reports the verdict this period
 /// suppressed is a container that was still up long after an unmonitored one would have been
 /// read past its wait.
@@ -245,7 +245,7 @@ fn rows() -> Vec<Row> {
             // wait it names is the one whose bound this suite's own budget can observe: the
             // container occupies a container instance's capacity, so its bound is stated in the
             // periods that capacity is published over
-            // (`state::hosted_capacity_wait_ceiling`), which a wait of minutes would put far
+            // (`state::published_period_wait_ceiling`), which a wait of minutes would put far
             // beyond this suite.
             case: "the same program in a task that declares no check at all",
             family: "unmonitoredwait",

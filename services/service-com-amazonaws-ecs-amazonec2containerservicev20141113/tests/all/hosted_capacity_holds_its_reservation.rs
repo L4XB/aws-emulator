@@ -36,7 +36,7 @@
 //!
 //! The spans are never written out here: each is the emulator's own published reading of the
 //! seconds a program named ([`wait_ceiling`] for a container holding no host's capacity,
-//! [`hosted_capacity_wait_ceiling`] for one holding a host's), so this suite asserts the
+//! [`published_period_wait_ceiling`] for one holding a host's), so this suite asserts the
 //! ORDER of the two rather than a number of seconds of its own.
 
 use std::collections::BTreeMap;
@@ -44,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
-    hosted_capacity_wait_ceiling, wait_ceiling, CONTAINER_WORK_SPAN, PUBLISH_INTERVAL,
+    published_period_wait_ceiling, wait_ceiling, CONTAINER_WORK_SPAN, PUBLISH_INTERVAL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -539,10 +539,10 @@ async fn a_task_holds_its_hosts_capacity_for_as_long_as_the_capacity_is_read_ove
     // reading rather than to that one. Both spans are the emulator's own published readings.
     let unhosted_span = wait_ceiling(long_wait);
     assert!(
-        hosted_capacity_wait_ceiling(long_wait) > unhosted_span + PUBLISH_INTERVAL,
+        published_period_wait_ceiling(long_wait) > unhosted_span + PUBLISH_INTERVAL,
         "case {case:?}: expected a host's capacity to be held for more than one published \
          period past the span a container holding none is given, got {:?} against {unhosted_span:?}",
-        hosted_capacity_wait_ceiling(long_wait)
+        published_period_wait_ceiling(long_wait)
     );
     let window = unhosted_span + CONTAINER_WORK_SPAN * 2;
 

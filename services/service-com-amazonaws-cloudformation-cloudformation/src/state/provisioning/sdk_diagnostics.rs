@@ -1169,6 +1169,33 @@ const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
         BEDROCK_SDK_NAME,
         SdkDiagnostic::Attempts,
     ),
+    // ...and the three calls the APPLICATION INFERENCE PROFILE arms make
+    // ([`provisioner::bedrock_inference_profiles`]), read from the recorded
+    // `ResourceStatusReason` of an `AWS::Bedrock::ApplicationInferenceProfile` whose declared
+    // `ModelSource.CopyFrom` names no model that service holds (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `bedrock__cloudformation.deploy-application-\
+    // inference-profile-absent-model-source-rejected-and-rolled-back`, whose handler reason
+    // reads `Model not found. (Service: Bedrock, Status Code: 404, Request ID: …) (SDK Attempt
+    // Count: …)` with `HandlerErrorCode: NotFound`) — the same attempt-counting shape every
+    // other call of that control plane carries.
+    (
+        "bedrock",
+        "CreateInferenceProfile",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetInferenceProfile",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeleteInferenceProfile",
+        BEDROCK_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon SES MAIL MANAGER, the fourth claimant of the `ses` signing name — which Amazon
     // SES's classic surface, its v2 surface and this one share — named by that model's own
     // `sdkId` (`MailManager`, `smithy_query(query="service_info")` on that service's model).

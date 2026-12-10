@@ -11,15 +11,21 @@
 //!    back out of the stored record, for profiles differing in description, tag count,
 //!    name form and model source, and under BOTH spellings of an
 //!    `InferenceProfileIdentifier` (the ARN and the bare `inferenceProfileId`).
-//! 2. **The profile tracks the model its `modelSource.copyFrom` names**, as a
-//!    `FoundationModelArn` in the region the source carries: a `foundation-model` source
-//!    names the model directly, and a system-defined `inference-profile` source names the
-//!    model behind its geography prefix.
-//! 3. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
+//! 2. **The profile routes where its `modelSource.copyFrom` routes**, as
+//!    `FoundationModelArn`s of the regions that source reaches: a `foundation-model` source
+//!    names one model in one region, and a system-defined `inference-profile` source routes
+//!    to the whole set that profile routes to — one model per region it spans — while a
+//!    source naming no profile this service publishes tracks the model its own id carries.
+//! 3. **A source that names no model mints nothing**: a value outside
+//!    `InferenceProfileModelSourceArn`'s `@length` or `@pattern` is refused with the modelled
+//!    `ValidationException` (400) naming `modelSource.copyFrom`, and one whose form the model
+//!    admits that names no model this service holds with the modelled
+//!    `ResourceNotFoundException` (404).
+//! 4. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
 //!    two profiles.
-//! 4. **`inferenceProfileName` is not unique** — the member's doc states no uniqueness, so
+//! 5. **`inferenceProfileName` is not unique** — the member's doc states no uniqueness, so
 //!    a second create of one name mints a second profile.
-//! 5. **A delete forgets the profile**, whatever else refers to it (a prompt router naming
+//! 6. **A delete forgets the profile**, whatever else refers to it (a prompt router naming
 //!    it as a target model), and an identifier naming no profile of this account and
 //!    region is 404 for both the read and the delete.
 //!
@@ -42,10 +48,19 @@ use crate::support::{emulator, label, Emulator, Reply, ACCOUNT, REGION};
 const CATALOG_MODEL: &str = "amazon.nova-pro-v1:0";
 const OTHER_CATALOG_MODEL: &str = "amazon.nova-pro-v1:0";
 
-/// A base model id the published catalog does NOT carry, which the real service does: the
-/// rule reads the source ARN, so a model outside this emulator's subset is tracked the
-/// same way.
-const MODEL_OUTSIDE_THE_CATALOG: &str = "anthropic.claude-3-5-sonnet-20240620-v1:0";
+/// A base model id this service OFFERS NO LONGER, whose published cross-region profiles
+/// still name it (`crate::state`'s `PAST_END_OF_LIFE_MODELS`): a model the published
+/// catalogues carry a row for, so it is a source a profile may track.
+const MODEL_OFFERED_NO_LONGER: &str = "anthropic.claude-3-5-sonnet-20240620-v1:0";
+
+/// A base model id this service RECOGNISES and offers no longer, which no published routing
+/// resource names either (`crate::state`'s `RETIRED_FOUNDATION_MODELS`): the model is
+/// offered under nothing, and the id still names a model rather than nothing at all.
+const MODEL_RECOGNISED_ONLY: &str = "amazon.titan-text-lite-v1";
+
+/// A base model id no published row of this service answers to at all — the shape of value
+/// that names NO model, whatever its ARN looks like.
+const MODEL_NOTHING_ANSWERS_TO: &str = "acme.not-a-model-v1:0";
 
 /// A `foundation-model` source ARN, as `InferenceProfileModelSourceArn`'s pattern spells
 /// one (`smithy_query(query="shape",shape="InferenceProfileModelSource")`).
@@ -363,12 +378,13 @@ fn the_date_time_members_of_a_profile_read_carry_the_format() {
 
 #[tokio::test]
 async fn the_tracked_model_is_the_one_the_model_source_names() {
-    // (case, copyFrom, the FoundationModelArn the profile must track). The rows differ
-    // along what the rule generalises over: the source's resource type
-    // (`foundation-model` / system-defined `inference-profile`), the region field the
-    // source carries (this one, another, none at all), the geography prefix a
-    // system-defined profile id carries, and whether the model is one the published
-    // catalog happens to carry.
+    // (case, copyFrom, the FoundationModelArn the profile must track). Every row's source is
+    // a `foundation-model` ARN, which names ONE model in one region, so the profile routes to
+    // that one model; a source naming a system-defined profile routes to the whole set that
+    // profile does, which is the next test. The rows differ along what the rule generalises
+    // over: the region field the source carries (this one, another, none at all) and whether
+    // the model is one this service still offers or one it offers no longer whose published
+    // profiles still name it.
     let rows: &[(&str, String, String)] = &[
         (
             "a foundation model of this region",
@@ -386,29 +402,14 @@ async fn the_tracked_model_is_the_one_the_model_source_names() {
             model_arn(REGION, CATALOG_MODEL),
         ),
         (
-            "a foundation model the published catalog does not carry",
-            foundation_model_source(REGION, MODEL_OUTSIDE_THE_CATALOG),
-            model_arn(REGION, MODEL_OUTSIDE_THE_CATALOG),
+            "a foundation model this service offers no longer",
+            foundation_model_source(REGION, MODEL_OFFERED_NO_LONGER),
+            model_arn(REGION, MODEL_OFFERED_NO_LONGER),
         ),
         (
-            "a system-defined profile with the us geography prefix",
-            system_profile_source(REGION, &format!("us.{CATALOG_MODEL}")),
-            model_arn(REGION, CATALOG_MODEL),
-        ),
-        (
-            "a system-defined profile with the eu geography prefix",
-            system_profile_source("eu-west-1", &format!("eu.{OTHER_CATALOG_MODEL}")),
-            model_arn("eu-west-1", OTHER_CATALOG_MODEL),
-        ),
-        (
-            "a system-defined profile over a model outside the catalog",
-            system_profile_source(REGION, &format!("us.{MODEL_OUTSIDE_THE_CATALOG}")),
-            model_arn(REGION, MODEL_OUTSIDE_THE_CATALOG),
-        ),
-        (
-            "a system-defined profile id with no geography prefix to drop",
-            system_profile_source(REGION, CATALOG_MODEL),
-            model_arn(REGION, CATALOG_MODEL),
+            "a foundation model this service recognises and nothing routes to",
+            foundation_model_source(REGION, MODEL_RECOGNISED_ONLY),
+            model_arn(REGION, MODEL_RECOGNISED_ONLY),
         ),
     ];
 
@@ -428,6 +429,312 @@ async fn the_tracked_model_is_the_one_the_model_source_names() {
             "case {case:?}: the profile created from {source} must track {expected}"
         );
     }
+}
+
+/// The system-defined profiles Amazon Bedrock publishes in `region`, as
+/// `ListInferenceProfiles` reports them: each row's `inferenceProfileId` and the
+/// `modelArn`s it routes to. The catalogue is the SERVICE's, so the rows below are read off
+/// it rather than written out here.
+async fn published_profiles(emu: &Emulator, region: &str) -> Vec<(String, Vec<String>)> {
+    let listed = emu
+        .call_in_region(region, "GET", "/inference-profiles?type=SYSTEM_DEFINED", None)
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "ListInferenceProfiles must answer 200 in {region}, got {} {:?}",
+        listed.status, listed.body
+    );
+    listed
+        .get("inferenceProfileSummaries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| {
+            let id = row
+                .get("inferenceProfileId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let models = row
+                .get("models")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|model| {
+                    model
+                        .get("modelArn")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            (id, models)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_profile_copied_from_a_system_defined_profile_routes_where_that_profile_routes() {
+    // A profile created from a system-defined (cross-region) profile routes to the same set
+    // of foundation models that profile does — one per region it spans — so the two report
+    // the SAME `models` list. The rows differ along what the rule generalises over: the
+    // geography the source belongs to and so how many regions it spans (the three
+    // geographies this service publishes are of three different sizes), which model the
+    // source routes (every profile the listing carries in that region, up to the cap below),
+    // and how the source ARN spells its account field, which `copyFrom`'s own pattern admits
+    // empty (`smithy_query(query="shape",shape="InferenceProfileModelSource")`).
+    const SOURCES_PER_REGION: usize = 3;
+
+    let emu = emulator();
+    let mut widest = 0;
+    let mut sizes: Vec<usize> = Vec::new();
+    for region in ["us-west-2", "eu-west-1", "ap-northeast-1"] {
+        let published = published_profiles(&emu, region).await;
+        assert!(
+            !published.is_empty(),
+            "case {region:?}: this service publishes system-defined profiles in {region}, so \
+             the listing must carry at least one"
+        );
+        for (index, (id, source_models)) in
+            published.iter().take(SOURCES_PER_REGION).enumerate()
+        {
+            let case = format!("{region}/{id}");
+            // The source addressed as the listing spells it, and — for the first row of each
+            // region — the same profile spelled with no account field.
+            let mut spellings = vec![(
+                "with the account field",
+                system_profile_source(region, id),
+            )];
+            if index == 0 {
+                spellings.push((
+                    "with no account field",
+                    format!("arn:aws:bedrock:{region}::inference-profile/{id}"),
+                ));
+            }
+            for (spelling, source) in spellings {
+                let name = format!("copy-{region}-{index}");
+                let created = create_in_region(&emu, region, create_body(&name, &source)).await;
+                assert_eq!(
+                    created.status, 201,
+                    "case {case:?} ({spelling}): CreateInferenceProfile must answer 201 for \
+                     {source}, got {} {:?}",
+                    created.status, created.body
+                );
+                let read = get_in_region(&emu, region, &created.text("inferenceProfileArn")).await;
+                assert_eq!(
+                    read.status, 200,
+                    "case {case:?} ({spelling}): GetInferenceProfile must answer 200, got {} {:?}",
+                    read.status, read.body
+                );
+                let routed = reported_models(&case, &read);
+                assert_eq!(
+                    &routed, source_models,
+                    "case {case:?} ({spelling}): the copied profile must route to the source \
+                     profile's own models {source_models:?}, got {routed:?}"
+                );
+                // `InferenceProfileModels` is `@length(min: 1, max: 5)`
+                // (`smithy_query(query="shape",shape="InferenceProfileModels")`), so the
+                // copied set is a list that member can hold.
+                assert!(
+                    (1..=5).contains(&routed.len()),
+                    "case {case:?} ({spelling}): models is @length(min: 1, max: 5), got \
+                     {} entries: {routed:?}",
+                    routed.len()
+                );
+            }
+            widest = widest.max(source_models.len());
+            sizes.push(source_models.len());
+        }
+    }
+    // The rows really did span sources of different widths, so the equality above is not a
+    // table of one-model profiles agreeing with themselves.
+    assert!(
+        widest > 1,
+        "the rows must include a source that routes to more than one region, got sizes \
+         {sizes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_model_source_that_names_no_model_mints_nothing() {
+    // TWO refusals, one per class of bad source, and neither leaves a profile behind.
+    //
+    // `copyFrom` targets `InferenceProfileModelSourceArn`: `@length(min: 1, max: 2048)` over
+    // `^arn:aws(|-us-gov|-cn|-iso|-iso-b):bedrock:(|[0-9a-z-]{0,20}):(|[0-9]{12}):(inference-profile|foundation-model)/[a-zA-Z0-9-:.]+$`
+    // (`smithy_query(query="shape",shape="InferenceProfileModelSourceArn")`). A value outside
+    // that FORM is a bad request — 400 `ValidationException`, in the clause the constraint
+    // carries — while a value the form admits that names no model this service holds is a
+    // MISSING RESOURCE: 404 `ResourceNotFoundException` (both are modelled for this
+    // operation, `smithy_query(query="operation",operation="CreateInferenceProfile")`).
+    const MIN_LENGTH_CLAUSE: &str = "Member must have length greater than or equal to 1";
+    const MAX_LENGTH_CLAUSE: &str = "Member must have length less than or equal to 2048";
+    const PATTERN_CLAUSE: &str = "Member must satisfy regular expression pattern: ";
+    const NOT_FOUND_MESSAGE: &str = "Model not found.";
+    let foundation_prefix = format!("arn:aws:bedrock:{REGION}::foundation-model/");
+    // One character past the published maximum, and a value of exactly that maximum: the
+    // bound itself is INSIDE the form, so the longest admitted value is refused for the model
+    // it names rather than for its size.
+    let one_past_the_maximum = format!(
+        "{foundation_prefix}{}",
+        "a".repeat(2049 - foundation_prefix.len())
+    );
+    let at_the_maximum = format!(
+        "{foundation_prefix}{}",
+        "a".repeat(2048 - foundation_prefix.len())
+    );
+
+    // (case, copyFrom, the requirement the clause must state). The rows differ along the
+    // class of malformation: no value at all, no ARN, an ARN of another service, an ARN of
+    // this service naming a resource type the member does not admit, an ARN with no resource
+    // id, and a value one character past the maximum length.
+    let outside_the_form: &[(&str, String, &str)] = &[
+        ("no value at all", String::new(), MIN_LENGTH_CLAUSE),
+        ("no ARN at all", "nonsense".to_string(), PATTERN_CLAUSE),
+        (
+            "an ARN of another service",
+            format!("arn:aws:s3:::bucket/{CATALOG_MODEL}"),
+            PATTERN_CLAUSE,
+        ),
+        (
+            "an ARN of a resource type the member does not admit",
+            format!("{}zzzzzzzzzzzz", arn_prefix(REGION)),
+            PATTERN_CLAUSE,
+        ),
+        (
+            "a foundation-model ARN with no resource id",
+            foundation_prefix.clone(),
+            PATTERN_CLAUSE,
+        ),
+        (
+            "one character past the maximum length",
+            one_past_the_maximum,
+            MAX_LENGTH_CLAUSE,
+        ),
+    ];
+
+    // (case, copyFrom) — the form is admitted and the source names nothing. The rows differ
+    // along the resource type the ARN names and WHY nothing answers to it: a model id no
+    // published row carries, the same inside a value of the longest admitted length, a
+    // system-defined profile id this service publishes no profile over, one published in
+    // another geography than the region the ARN names, and one carrying no geography prefix
+    // at all.
+    let names_no_model: &[(&str, String)] = &[
+        (
+            "a foundation model nothing answers to",
+            foundation_model_source(REGION, MODEL_NOTHING_ANSWERS_TO),
+            ),
+        (
+            "a value of exactly the maximum length",
+            at_the_maximum,
+        ),
+        (
+            "a system-defined profile id no published profile answers to",
+            system_profile_source(REGION, "us.cohere.embed-english-v3"),
+        ),
+        (
+            "a system-defined profile id of another geography",
+            system_profile_source(REGION, &format!("eu.{CATALOG_MODEL}")),
+        ),
+        (
+            "a system-defined profile id with no geography prefix",
+            system_profile_source(REGION, CATALOG_MODEL),
+        ),
+    ];
+
+    let emu = emulator();
+    for (case, source, clause) in outside_the_form {
+        let reply = create(&emu, create_body("refused source", source)).await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: a source outside the member's form must be refused 400, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: the refusal must be the modelled ValidationException, got {:?}",
+            reply.error
+        );
+        let message = reply.text("message");
+        assert!(
+            message.contains("modelSource.copyFrom"),
+            "case {case:?}: the clause must name the member it refused, got {message:?}"
+        );
+        assert!(
+            message.contains(clause),
+            "case {case:?}: the clause must state {clause:?}, got {message:?}"
+        );
+    }
+
+    for (case, source) in names_no_model {
+        let reply = create(&emu, create_body("unknown source", source)).await;
+        assert_eq!(
+            reply.status, 404,
+            "case {case:?}: a source naming no model must be refused 404, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: the refusal must be the modelled ResourceNotFoundException, got \
+             {:?}",
+            reply.error
+        );
+        assert_eq!(
+            reply.text("message"),
+            NOT_FOUND_MESSAGE,
+            "case {case:?}: the refusal states that the model was not found"
+        );
+    }
+
+    // The controls: every form the member admits that DOES name a model is created.
+    let admitted: &[(&str, String)] = &[
+        (
+            "a foundation-model ARN",
+            foundation_model_source(REGION, CATALOG_MODEL),
+        ),
+        (
+            "a foundation model offered no longer",
+            foundation_model_source(REGION, MODEL_OFFERED_NO_LONGER),
+        ),
+        (
+            "a system-defined profile ARN",
+            system_profile_source(REGION, &format!("us.{CATALOG_MODEL}")),
+        ),
+    ];
+    for (case, source) in admitted {
+        let reply = create(&emu, create_body("admitted source", source)).await;
+        assert_eq!(
+            reply.status, 201,
+            "case {case:?}: a source the member admits and a model answers to must be \
+             created, got {} {:?}",
+            reply.status, reply.body
+        );
+    }
+
+    // And every refused create minted NOTHING: the account holds one profile per accepted
+    // control and no more.
+    let listed = emu.call("GET", "/inference-profiles?type=APPLICATION", None).await;
+    assert_eq!(
+        listed.status, 200,
+        "ListInferenceProfiles must answer 200, got {} {:?}",
+        listed.status, listed.body
+    );
+    let held = listed
+        .get("inferenceProfileSummaries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .len();
+    assert_eq!(
+        held,
+        admitted.len(),
+        "the refused creates must mint nothing, so only the accepted controls are held, got \
+         {held}: {:?}",
+        listed.body
+    );
 }
 
 // ---------------------------------------------------------------------------------------

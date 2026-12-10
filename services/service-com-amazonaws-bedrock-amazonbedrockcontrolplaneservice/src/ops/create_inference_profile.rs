@@ -10,8 +10,19 @@
 //!
 //! The profile's `models` is derived from `modelSource.copyFrom`, the only member that
 //! union carries: the source is the ARN of a foundation model or of a system-defined
-//! inference profile, and either way the profile tracks the foundation model it names
-//! ([`tracked_models`]).
+//! inference profile, and the profile routes to the same models that source does — the one
+//! foundation model a `foundation-model` source names, and the WHOLE set a system-defined
+//! cross-region profile fans its requests out to ([`routed_models`]).
+//!
+//! A source outside the member's own modelled form names no model at all, and is refused
+//! with the modelled `ValidationException` before anything is minted
+//! ([`refused_model_source`]): `copyFrom` is a member of a UNION, whose member schema
+//! carries its name and type without the `@length` and `@pattern` its target shape
+//! declares, so the boundary walk cannot hold a value submitted there to them and this
+//! handler does. A source whose FORM the model admits but that names no model this service
+//! holds is a missing resource instead — the modelled `ResourceNotFoundException` (404,
+//! [`MODEL_SOURCE_NOT_FOUND`]) — because a profile tracks the metrics and costs of a model
+//! and there would be none to track.
 //!
 //! A replay of the same `clientRequestToken` answers with the profile that token already
 //! minted (`@idempotencyToken`). A name is NOT unique: unlike `promptRouterName`, the
@@ -92,6 +103,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use smithy_server_runtime::{Violation, ViolationKind};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -181,6 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // The model source's OWN modelled form, held to here because the boundary walk
+        // cannot reach it: a value outside `copyFrom`'s `@length` or `@pattern` names no
+        // model for the profile to route to, so the create is refused — in the clause the
+        // walk would have refused it with — and nothing is minted or published.
+        if let Some(message) = refused_model_source(&input.model_source) {
+            return Err(CreateInferenceProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let tag_count = input.tags.as_ref().map_or(0, Vec::len);
         if tag_count > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(CreateInferenceProfileErrorModeled::TooManyTagsException(
@@ -231,7 +257,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let models = tracked_models(&input.model_source, &region);
+        // The models the profile routes to, which is also the question WHETHER its source
+        // names anything at all: a `copyFrom` naming no model this service holds is a missing
+        // resource rather than a bad request, so the create is refused 404 and nothing is
+        // minted, published or left behind ([`routed_models`]).
+        let Some(models) = routed_models(&input.model_source, &region) else {
+            return Err(
+                CreateInferenceProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(MODEL_SOURCE_NOT_FOUND.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
         let id = store.mint_inference_profile_id(now);
         let arn = crate::state::application_inference_profile_arn(&region, &id);
         let InferenceProfileModelSource::copyFrom(source_arn) = &input.model_source;
@@ -282,72 +321,171 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The foundation models a profile created from `source` tracks metrics and costs for.
+/// The foundation models a profile created from `source` routes to, or `None` when that
+/// source names no model this service holds.
 ///
 /// `InferenceProfileModelSource` carries one member, `copyFrom`, "the ARN of the model or
 /// system-defined inference profile that is the source for the inference profile"
 /// (`smithy_query(query="shape",shape="InferenceProfileModelSource")`), and its pattern
-/// admits a `foundation-model/<id>` or an `inference-profile/<id>` ARN — so the model the
-/// profile tracks is the one that source NAMES, read off the ARN's own resource type
-/// ([`source_model_id`]).
+/// admits a `foundation-model/<id>` or an `inference-profile/<id>` ARN. A profile created
+/// from a source routes to the MODELS THAT SOURCE ROUTES TO, which is one list per form of
+/// source:
 ///
-/// The list is rebuilt as a `FoundationModelArn`
-/// (`…:bedrock:<region>::foundation-model/<modelId>`,
-/// [`crate::state::foundation_model_arn`]) rather than echoing the submitted spelling,
-/// whose region and account fields the source's own pattern admits empty; the region is
-/// the one the source ARN carries, falling back to the region the request addresses when
-/// the source carries none.
+/// * a `foundation-model/<modelId>` source names one model in one region, so the profile
+///   reports that one model — as a `FoundationModelArn`
+///   (`…:bedrock:<region>::foundation-model/<modelId>`,
+///   [`crate::state::foundation_model_arn`]) rather than the submitted spelling, whose
+///   region and account fields the source's own pattern admits empty; the region is the one
+///   the source ARN carries, falling back to the region the request addresses when the
+///   source carries none;
+/// * an `inference-profile/<id>` source names a system-defined cross-region profile, which
+///   fans a request out to every region of its geography that holds a copy of its model and
+///   reports one model per region it routes to — so a profile copied from it reports that
+///   SAME set, read off that profile's own report
+///   ([`crate::state::published_inference_profile`], which is what `GetInferenceProfile`
+///   answers a published profile from), not merely the copy in one region of it. The two
+///   therefore cannot disagree about where the profile's traffic can go.
 ///
-/// A value `copyFrom` admits that is no ARN of this service at all is tracked as it
-/// stands: the member's pattern is enforced ahead of this handler, so there is no such
-/// value to read here, and nothing about the request is invented for one.
-fn tracked_models(
+/// `None` is the source naming NOTHING: an `inference-profile` ARN no profile this service
+/// publishes answers to, and a `foundation-model` ARN whose id this service does not
+/// recognise at all ([`names_a_model`]). It is what the create reports as a missing
+/// resource, because a profile tracks the metrics and costs of a model, and there is no
+/// model to track.
+fn routed_models(
     source: &InferenceProfileModelSource,
     region: &str,
-) -> Vec<InferenceProfileModel> {
+) -> Option<Vec<InferenceProfileModel>> {
     let InferenceProfileModelSource::copyFrom(source_arn) = source;
-    let parsed = ::service_common::arn::parse_of(source_arn, crate::state::ARN_NAMESPACE);
-    let source_region = parsed
-        .map(|arn| arn.region)
-        .filter(|field| !field.is_empty())
-        .unwrap_or(region);
-    vec![InferenceProfileModel {
-        model_arn: Some(crate::state::foundation_model_arn(
-            source_region,
-            source_model_id(source_arn),
-        )),
-    }]
+    let parsed = ::service_common::arn::parse_of(source_arn, crate::state::ARN_NAMESPACE)?;
+    let source_region = if parsed.region.is_empty() {
+        region
+    } else {
+        parsed.region
+    };
+    let (resource_type, id) = parsed.resource.split_once('/')?;
+    if resource_type == SYSTEM_DEFINED_PROFILE_RESOURCE_TYPE {
+        let published = crate::state::published_inference_profile(id, source_region)?;
+        // `InferenceProfileModels` is `@length(min: 1, …)`, so an empty set is no list a
+        // profile could report; a published profile reports one model per region it routes
+        // to, so it carries at least one.
+        return (!published.models.is_empty()).then_some(published.models);
+    }
+    names_a_model(id).then(|| {
+        vec![InferenceProfileModel {
+            model_arn: Some(crate::state::foundation_model_arn(source_region, id)),
+        }]
+    })
 }
 
-/// The base model id a `copyFrom` source names, read off the resource type its ARN
-/// carries.
+/// Whether `model_id` names a base model this service RECOGNISES: one it offers
+/// ([`crate::state::published_row`]) or one it offers no longer
+/// ([`crate::state::is_past_end_of_life`]).
 ///
-/// A `foundation-model/<modelId>` source names the model directly, so its resource id IS
-/// the base model id. An `inference-profile/<id>` source names one of the cross-region
-/// profiles Amazon Bedrock publishes, whose id is a base model id behind a geography
-/// prefix (`<geography>.<provider>.<model>`), so the model it routes to is what follows
-/// that first dot-separated segment.
+/// The same three-answer reading the catalogue gives a base model id
+/// (`crate::state::FoundationModelCatalog::resolve_base_model`): an id naming a model that
+/// is offered under nothing still NAMES a model, and only an id naming none at all is a
+/// missing resource. Which is why a profile may be created over a model past its end of
+/// life — the published routing resources over such a model outlive its offering — while an
+/// id no record of this service answers to has nothing for the profile to track.
 ///
-/// The prefix is dropped only while what remains is still a `<provider>.<model>` id —
-/// `FoundationModelArn`'s pattern requires at least that much
-/// (`[a-z0-9-]{1,63}[.]…[a-z0-9-]{1,63}`) — so an id carrying no prefix to drop is taken
-/// as it stands rather than cut down to a value no model ARN could hold.
-fn source_model_id(source_arn: &str) -> &str {
-    let Some(parsed) = ::service_common::arn::parse_of(source_arn, crate::state::ARN_NAMESPACE)
-    else {
-        return source_arn;
-    };
-    let Some((resource_type, id)) = parsed.resource.split_once('/') else {
-        return parsed.resource;
-    };
-    if resource_type != SYSTEM_DEFINED_PROFILE_RESOURCE_TYPE {
-        return id;
-    }
-    match id.split_once('.') {
-        Some((_, behind_prefix)) if behind_prefix.contains('.') => behind_prefix,
-        _ => id,
+/// A `:`-qualified spelling of a recognised id names a variant of that same model, so it is
+/// read at a `:` boundary down to the id its unqualified prefix names — the same reading the
+/// catalogue gives a base model id written into a resource ARN — and one model id is never
+/// read as the prefix of another.
+fn names_a_model(model_id: &str) -> bool {
+    let mut candidate = model_id;
+    loop {
+        if crate::state::published_row(candidate).is_some()
+            || crate::state::is_past_end_of_life(candidate)
+        {
+            return true;
+        }
+        let Some((base, _)) = candidate.rsplit_once(':') else {
+            return false;
+        };
+        candidate = base;
     }
 }
+
+/// What this service answers for a `modelSource.copyFrom` that names no model it holds.
+///
+/// RECORDED behaviour: Amazon Bedrock refuses such a create with the modelled
+/// `ResourceNotFoundException` (HTTP 404) and this sentence, which interpolates no part of
+/// the request — neither the source ARN nor the model id inside it.
+const MODEL_SOURCE_NOT_FOUND: &str = "Model not found.";
+
+/// What this service answers for a `modelSource` whose `copyFrom` is outside the form the
+/// model declares for it, or `None` for one the model admits.
+///
+/// `copyFrom` targets `InferenceProfileModelSourceArn`
+/// (`smithy_query(query="shape",shape="InferenceProfileModelSource")`), whose `@length` and
+/// `@pattern` are stated below. Those constraints are the MODEL's, and they are applied
+/// here because the framework's boundary walk cannot reach them: a UNION member's schema
+/// carries that member's name and type without its target shape's constraint traits, so a
+/// value submitted inside a union travels past the walk whatever it holds. The refusal is
+/// therefore the one that walk would have produced — the same clause, at the same member
+/// path, in the same envelope every constraint refusal of this service is stated in
+/// ([`crate::service::validation::envelope`]) — rather than a second wording for one class
+/// of failure.
+///
+/// The bound is reported ahead of the expression, as the walk reports the two for a leaf
+/// it does reach, and the clause's value is the echo every clause of this service is held
+/// to while the checks themselves are made against the value the caller sent. The
+/// expression is a MODEL CONSTANT, never built from a request, and the value is held to it
+/// by the one shared reading of a modelled `@pattern`
+/// (`service_common::unapplied_patterns`), so one request buys one bounded match.
+fn refused_model_source(source: &InferenceProfileModelSource) -> Option<String> {
+    let InferenceProfileModelSource::copyFrom(submitted) = source;
+    let path = ::aws_smithy_schema_server::constraints::path::join(&[
+        ::aws_smithy_schema_server::constraints::path::member(MODEL_SOURCE_MEMBER),
+        ::aws_smithy_schema_server::constraints::path::member(COPY_FROM_MEMBER),
+    ]);
+    let echo = ::service_common::validation::quoted_echo(submitted).into_owned();
+    let mut violations: Vec<Violation> = Vec::new();
+    // A `@length` on a string member bounds its CHARACTER count, which is what the walk
+    // measures a string leaf by.
+    let length = i64::try_from(submitted.chars().count()).unwrap_or(i64::MAX);
+    if length < MODEL_SOURCE_ARN_MIN_LENGTH {
+        violations.push(Violation {
+            path: path.clone(),
+            kind: ViolationKind::MinLength(MODEL_SOURCE_ARN_MIN_LENGTH),
+            value: Some(echo.clone()),
+            sensitive: false,
+        });
+    } else if length > MODEL_SOURCE_ARN_MAX_LENGTH {
+        violations.push(Violation {
+            path: path.clone(),
+            kind: ViolationKind::MaxLength(MODEL_SOURCE_ARN_MAX_LENGTH),
+            value: Some(echo.clone()),
+            sensitive: false,
+        });
+    }
+    if !::service_common::unapplied_patterns::modelled_pattern_admits(
+        MODEL_SOURCE_ARN_PATTERN,
+        submitted,
+    ) {
+        violations.push(Violation {
+            path,
+            kind: ViolationKind::Pattern(MODEL_SOURCE_ARN_PATTERN.to_string()),
+            value: Some(echo),
+            sensitive: false,
+        });
+    }
+    crate::service::validation::envelope(&violations, &::std::collections::HashMap::new())
+}
+
+/// The member the model source is submitted in, and the member of that union the source ARN
+/// is carried in: the two steps of the path a clause about the source states it at
+/// (`modelSource.copyFrom`).
+const MODEL_SOURCE_MEMBER: &str = "modelSource";
+const COPY_FROM_MEMBER: &str = "copyFrom";
+
+/// The form `InferenceProfileModelSourceArn` admits: the `@length` bounds and the
+/// expression the model declares for it
+/// (`smithy_query(query="shape",shape="InferenceProfileModelSourceArn")`).
+const MODEL_SOURCE_ARN_MIN_LENGTH: i64 = 1;
+const MODEL_SOURCE_ARN_MAX_LENGTH: i64 = 2048;
+const MODEL_SOURCE_ARN_PATTERN: &str = "^arn:aws(|-us-gov|-cn|-iso|-iso-b):bedrock:(|[0-9a-z-]{0,20}):(|[0-9]{12}):(inference-profile|foundation-model)/[a-zA-Z0-9-:.]+$";
 
 /// The ARN resource type a system-defined inference profile carries, as `copyFrom`'s
 /// pattern spells it beside `foundation-model`

@@ -843,7 +843,8 @@ async fn every_profile_states_the_toolbox_it_is_bound_to() {
 }
 
 /// A published profile is a `modelSource.copyFrom` a create accepts, and the application
-/// profile it mints tracks the base model behind that profile's geography prefix.
+/// profile it mints routes where that published profile routes: to its whole set of models,
+/// one per region it spans.
 #[tokio::test]
 async fn a_published_profile_is_a_model_source_a_create_accepts() {
     let emu = emulator();
@@ -874,16 +875,20 @@ async fn a_published_profile_is_a_model_source_a_create_accepts() {
             "case {case:?}: the created profile must read back, got {} {:?}",
             read.status, read.body
         );
-        // The model behind the geography prefix, as the published profile's own id carries
-        // it, tracked as a `FoundationModelArn` of this region.
-        let model_id = profile_id
-            .split_once('.')
-            .map(|(_, model_id)| model_id)
-            .unwrap_or_default();
+        // The set the SOURCE profile routes to, read back through its own
+        // `GetInferenceProfile`: a copy routes where the profile it was copied from does.
+        let source_read = get(&emu, &source).await;
+        assert_eq!(
+            source_read.status, 200,
+            "case {case:?}: the published source profile must read back, got {} {:?}",
+            source_read.status, source_read.body
+        );
         assert_eq!(
             read.get("models"),
-            json!([{ "modelArn": foundation_model_arn(REGION, model_id) }]),
-            "case {case:?}: the profile must track {model_id}, got {:?}",
+            source_read.get("models"),
+            "case {case:?}: the profile copied from {profile_id} must route to that profile's \
+             own models {:?}, got {:?}",
+            source_read.get("models"),
             read.body
         );
     }

@@ -115,6 +115,14 @@ const PROFILE_REPORTED_PROPERTIES: &[(&str, &str)] = &[
     ("Description", "description"),
 ];
 
+/// The operations the calls below invoke, stated so a refusal of one carries the diagnostic
+/// that service's own SDK words around it ([`call_rest_json_named`]): the signing name
+/// `bedrock` is shared by several services, and it is the OPERATION that says which of them
+/// answered ([`super::sdk_diagnostics`]).
+const CREATE_PROFILE_OPERATION: &str = "CreateInferenceProfile";
+const GET_PROFILE_OPERATION: &str = "GetInferenceProfile";
+const DELETE_PROFILE_OPERATION: &str = "DeleteInferenceProfile";
+
 /// Create the application inference profile an `AWS::Bedrock::ApplicationInferenceProfile`
 /// declares, so a client that read the ARN out of the stack's outputs finds the profile in
 /// Amazon Bedrock's own `GetInferenceProfile` — and so an invocation addressed to that ARN
@@ -162,10 +170,11 @@ pub(super) async fn create_bedrock_inference_profile(
             tags_as_list(&tags, LOWER_CASED_TAG),
         );
     }
-    let answered = call_rest_json(
+    let answered = call_rest_json_named(
         ctx,
         BEDROCK_SIGNING_NAME,
         region,
+        CREATE_PROFILE_OPERATION,
         "POST",
         INFERENCE_PROFILES_URI,
         Some(&Value::Object(request)),
@@ -209,10 +218,11 @@ pub(super) async fn delete_bedrock_inference_profile(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    match call_rest_json(
+    match call_rest_json_named(
         ctx,
         BEDROCK_SIGNING_NAME,
         region,
+        DELETE_PROFILE_OPERATION,
         "DELETE",
         &profile_uri(physical_resource_id),
         None,
@@ -249,10 +259,11 @@ async fn reported_profile(
     region: &str,
     identifier: &str,
 ) -> Result<Option<Value>, Refusal> {
-    match call_rest_json(
+    match call_rest_json_named(
         ctx,
         BEDROCK_SIGNING_NAME,
         region,
+        GET_PROFILE_OPERATION,
         "GET",
         &profile_uri(identifier),
         None,

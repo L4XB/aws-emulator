@@ -58,7 +58,7 @@ use service_com_amazonaws_codecommit_codecommit_20150413::state::trigger_notific
 use crate::harness::error_with_message;
 use crate::repository_lifecycle::{base64, is_object_id, is_uuid, ok, string_at, REGION};
 use crate::repository_trigger_destination_grant::{
-    grant_invoke, repository_arn, DESTINATION_INACCESSIBLE_MESSAGE,
+    grant_invoke, repository_arn, DESTINATION_ABSENT_MESSAGE,
 };
 use crate::wire::{
     caller_arn, fresh_client_request_token, hold_long_term_key, DEFAULT_ACCESS_KEY_ID,
@@ -861,34 +861,33 @@ async fn a_function_destination_is_invoked_and_a_missing_one_is_reported() {
     .await;
 
     // (case, the trigger's name, the destination it names, whether the destination
-    // accepts the record, whether the failure is stated in CodeCommit's OWN fixed
-    // wording for a destination it cannot reach rather than carrying the destination
-    // service's answer)
-    let rows: Vec<(&str, &str, String, bool, bool)> = vec![
+    // accepts the record, and the fixed sentence CodeCommit states the failure in —
+    // `None` where the failure carries the destination service's own answer instead)
+    let rows: Vec<(&str, &str, String, bool, Option<&str>)> = vec![
         (
             "a function this account holds, granting this repository the invocation",
             "to-a-function",
             function_arn("on-reference-change"),
             true,
-            false,
+            None,
         ),
         (
             "a function no account holds",
             "to-a-missing-function",
             function_arn("never-created"),
             false,
-            true,
+            Some(DESTINATION_ABSENT_MESSAGE),
         ),
         (
             "a topic no account holds",
             "to-a-missing-topic",
             topic_arn("never-created"),
             false,
-            false,
+            Some(DESTINATION_ABSENT_MESSAGE),
         ),
     ];
 
-    for (case, name, destination, accepted, codecommit_wording) in rows {
+    for (case, name, destination, accepted, fixed_sentence) in rows {
         let sent = json!([{
             "name": name,
             "destinationArn": destination,
@@ -918,11 +917,16 @@ async fn a_function_destination_is_invoked_and_a_missing_one_is_reported() {
             trigger, name,
             "case {case:?}: a failure names the trigger that did not run, got {trigger:?}"
         );
-        if codecommit_wording {
+        if let Some(expected) = fixed_sentence {
             assert_eq!(
-                message, DESTINATION_INACCESSIBLE_MESSAGE,
-                "case {case:?}: a destination CodeCommit cannot reach is stated in its own \
-                 fixed wording, got {message:?}"
+                message, expected,
+                "case {case:?}: this failure is stated in CodeCommit's own fixed wording, got \
+                 {message:?}"
+            );
+            assert!(
+                !message.contains(&destination),
+                "case {case:?}: a fixed sentence names no destination of its own, got \
+                 {message:?}"
             );
             continue;
         }

@@ -1615,13 +1615,13 @@ async fn a_request_that_cannot_be_served_names_the_modeled_error() {
             "CommitDoesNotExistException",
         ),
         (
-            "a source specifier carrying nothing specifies no commit",
+            "a source specifier carrying nothing is a value naming no commit",
             {
                 let mut input = request(repository, THREE_WAY_MERGE, None, None);
                 input["sourceCommitSpecifier"] = json!("");
                 input
             },
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             // Space is not a reference name, so a specifier of spaces is a

@@ -96,10 +96,17 @@ fn not_a_relative_file_version() -> String {
     )
 }
 
-/// `CommitDoesNotExistException`'s text for a commit a comment operation named and
-/// the repository does not hold.
+/// `CommitDoesNotExistException`'s text for a commit a comment WRITE named and the
+/// repository does not hold.
 fn commit_not_found(commit_id: &str) -> String {
     format!("Could not find commit {commit_id}")
+}
+
+/// `CommitDoesNotExistException`'s text where the INITIAL commit of a comparison a
+/// comment LISTING reports names a commit the repository does not hold: the before
+/// side when the request names one, and otherwise the after side.
+fn initial_commit_absent(commit_id: &str) -> String {
+    format!("The initial commit {commit_id} does not exist")
 }
 
 /// One emulator holding one repository with a pull request between two branches,
@@ -570,8 +577,13 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
         );
         // The rows differ along which side of the comparison names the absent
         // commit, and along the operation that resolves it: the two writes and the
-        // read of the same comparison.
-        let requests: Vec<(&str, Value)> = vec![
+        // read of the same comparison. The writes state the lookup's own miss
+        // whichever side carried the id; the LISTING names the comparison's INITIAL
+        // commit as such ([`initial_commit_absent`]) — the before side when the
+        // request names one, and otherwise the after side — and answers the lookup's
+        // short miss for the LATER side of a named pair, since the side is what picks
+        // the template.
+        let requests: Vec<(&str, Value, String)> = vec![
             (
                 "PostCommentForComparedCommit",
                 json!({
@@ -580,6 +592,7 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
                     "content": "a comment",
                     "clientRequestToken": fresh_client_request_token(),
                 }),
+                commit_not_found(commit_id),
             ),
             (
                 "PostCommentForComparedCommit",
@@ -590,6 +603,7 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
                     "content": "a comment",
                     "clientRequestToken": fresh_client_request_token(),
                 }),
+                commit_not_found(commit_id),
             ),
             (
                 "PostCommentForPullRequest",
@@ -601,6 +615,7 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
                     "content": "a comment",
                     "clientRequestToken": fresh_client_request_token(),
                 }),
+                commit_not_found(commit_id),
             ),
             (
                 "GetCommentsForComparedCommit",
@@ -608,9 +623,28 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
                     "repositoryName": f.pr.repository,
                     "afterCommitId": commit_id,
                 }),
+                initial_commit_absent(commit_id),
+            ),
+            (
+                "GetCommentsForComparedCommit",
+                json!({
+                    "repositoryName": f.pr.repository,
+                    "beforeCommitId": commit_id,
+                    "afterCommitId": f.pr.after_commit,
+                }),
+                initial_commit_absent(commit_id),
+            ),
+            (
+                "GetCommentsForComparedCommit",
+                json!({
+                    "repositoryName": f.pr.repository,
+                    "beforeCommitId": f.pr.before_commit,
+                    "afterCommitId": commit_id,
+                }),
+                commit_not_found(commit_id),
             ),
         ];
-        for (operation, body) in requests {
+        for (operation, body, expected) in requests {
             let case = format!("{operation} naming {commit_id}");
             let (code, message) =
                 error_with_message(&f.router, operation, &body, CLIENT_ERROR_STATUS).await;
@@ -619,7 +653,6 @@ async fn a_side_of_the_comparison_naming_no_commit_is_a_commit_lookup_miss() {
                 "case {case:?}: expected CommitDoesNotExistException, got {code:?} saying \
                  {message:?}"
             );
-            let expected = commit_not_found(commit_id);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected message {expected:?}, got {message:?}"

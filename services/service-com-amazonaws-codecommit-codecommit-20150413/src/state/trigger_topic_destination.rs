@@ -23,9 +23,10 @@
 //! and is answered from the same attributes: the topic's own access policy, and the policy of
 //! the key it seals its messages under.
 //!
-//! What a read establishes is one of four things ([`TopicDelivery`]). Nothing is established at
-//! all for a topic this call could not read — a destination no account holds, or a service that
-//! did not answer — and then the publish itself is what reports how it went.
+//! What a read establishes is one of five things ([`TopicDelivery`]). Nothing is established at
+//! all for a topic this call could not read — a service that did not answer — and then the
+//! publish itself is what reports how it went; a destination Amazon SNS answers no topic for is
+//! settled here, because a record has nowhere to go.
 //!
 //! Every hop travels the in-process callback into this same emulator, on the client this
 //! workspace holds one construction of ([`::service_common::sns_client`]): it opens no socket
@@ -62,6 +63,9 @@ pub enum TopicDelivery {
     /// The topic is one CodeCommit delivers to, and every document in force admits the record:
     /// it is published.
     Admitted,
+    /// Amazon SNS ANSWERED that there is no such topic, so there is nothing to publish to
+    /// ([`super::trigger_destination_access::DESTINATION_ABSENT_MESSAGE`]).
+    Absent,
     /// The destination is a topic of a type CodeCommit does not deliver to, so nothing is
     /// published to it ([`FIFO_TOPIC_UNSUPPORTED_MESSAGE`]).
     UnsupportedTopicType,
@@ -88,14 +92,17 @@ pub async fn topic_delivery(
     topic_arn: &str,
     repository_arn: &str,
 ) -> TopicDelivery {
-    let Some(attributes) = topic_attributes(callback, region, topic_arn).await else {
-        return TopicDelivery::Unanswered;
+    let attributes = match topic_attributes(callback, region, topic_arn).await {
+        TopicRead::Reported(attributes) => attributes,
+        TopicRead::NoSuchTopic => return TopicDelivery::Absent,
+        TopicRead::Unanswered => return TopicDelivery::Unanswered,
     };
     if is_fifo_topic(&attributes) {
         return TopicDelivery::UnsupportedTopicType;
     }
     match topic_publish_grant(callback, region, topic_arn, &attributes, repository_arn).await {
         InvocationGrant::Admitted => TopicDelivery::Admitted,
+        InvocationGrant::Absent => TopicDelivery::Absent,
         InvocationGrant::Withheld => TopicDelivery::Withheld,
         InvocationGrant::Unanswered => TopicDelivery::Unanswered,
     }
@@ -108,20 +115,32 @@ fn is_fifo_topic(attributes: &::std::collections::HashMap<String, String>) -> bo
         .is_some_and(|value| value.trim().eq_ignore_ascii_case(FIFO_TOPIC_VALUE))
 }
 
-/// The attributes the topic `topic_arn` reports, or `None` when this call could not read them
-/// — where there is nothing to decide and the delivery itself answers.
+/// What asking a topic for its attributes answered.
+enum TopicRead {
+    /// The topic reported them, so what it IS and the documents in force on it are read from
+    /// these.
+    Reported(::std::collections::HashMap<String, String>),
+    /// Amazon SNS answered that there is no such topic, which settles the delivery: there is
+    /// nothing to publish to.
+    NoSuchTopic,
+    /// Nothing was answered, so nothing is established and the delivery itself reports how it
+    /// went.
+    Unanswered,
+}
+
+/// What the topic `topic_arn` reports, or why nothing of it was read.
 async fn topic_attributes(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     topic_arn: &str,
-) -> Option<::std::collections::HashMap<String, String>> {
+) -> TopicRead {
     let answered = ::service_common::sns_client::sns_client(callback, region)
         .get_topic_attributes()
         .topic_arn(topic_arn)
         .send()
         .await;
     match answered {
-        Ok(answer) => Some(answer.attributes.unwrap_or_default()),
+        Ok(answer) => TopicRead::Reported(answer.attributes.unwrap_or_default()),
         Err(error) => {
             // The destination's own ARN is rendered in its escaped `Debug` form, so a trigger
             // naming one that carries a newline cannot forge a log line.
@@ -129,10 +148,16 @@ async fn topic_attributes(
                 destination = ?topic_arn,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "a repository trigger's topic destination could not be read, so neither its \
-                 type nor the documents in force on it are read here and the delivery answers \
-                 for it"
+                 type nor the documents in force on it are read here"
             );
-            None
+            let code = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error)
+                .unwrap_or_default();
+            if super::trigger_destination_access::names_no_destination(code) {
+                // Amazon SNS answered that the topic is not there, which is a fact about the
+                // destination rather than a failed read: the record has nowhere to go.
+                return TopicRead::NoSuchTopic;
+            }
+            TopicRead::Unanswered
         }
     }
 }

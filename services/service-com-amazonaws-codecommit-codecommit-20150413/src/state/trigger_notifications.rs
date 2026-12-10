@@ -467,6 +467,17 @@ impl TriggerNotification {
         )
         .await
         {
+            TopicDelivery::Absent => {
+                ::tracing::debug!(
+                    destination = %self.destination_arn,
+                    trigger = %self.trigger_name,
+                    "a repository trigger's destination names no topic, so there is nothing \
+                     for its record to be sent to"
+                );
+                return Err(
+                    super::trigger_destination_access::DESTINATION_ABSENT_MESSAGE.to_string(),
+                );
+            }
             TopicDelivery::UnsupportedTopicType => {
                 ::tracing::debug!(
                     destination = %self.destination_arn,
@@ -514,30 +525,47 @@ impl TriggerNotification {
     /// The function's own grant to this service is read FIRST, and a function that admits
     /// this service nothing is never invoked: the invocation CodeCommit would make is the
     /// one such a grant permits, so a destination without it is a destination the record
-    /// was not sent to ([`super::trigger_destination_access`]).
+    /// was not sent to ([`super::trigger_destination_access`]). A name no function resolves
+    /// to is settled by that same read and reported as the destination that is not there.
     async fn invoke(
         &self,
         callback: &::smithy_server_runtime::EmbeddedEmulator,
         region: &str,
     ) -> Result<(), String> {
+        use super::trigger_destination_access::InvocationGrant;
+
         let client = lambda_client(callback, region);
-        if super::trigger_destination_access::function_invocation_grant(
+        match super::trigger_destination_access::function_invocation_grant(
             &client,
             &self.destination_arn,
             &self.repository_arn,
         )
         .await
-            == super::trigger_destination_access::InvocationGrant::Withheld
         {
-            ::tracing::debug!(
-                destination = %self.destination_arn,
-                trigger = %self.trigger_name,
-                "a repository trigger's function destination does not grant this service the \
-                 invocation, so no record is sent to it"
-            );
-            return Err(
-                super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE.to_string(),
-            );
+            InvocationGrant::Absent => {
+                ::tracing::debug!(
+                    destination = %self.destination_arn,
+                    trigger = %self.trigger_name,
+                    "a repository trigger's destination names no function, so there is \
+                     nothing for its record to be sent to"
+                );
+                return Err(
+                    super::trigger_destination_access::DESTINATION_ABSENT_MESSAGE.to_string(),
+                );
+            }
+            InvocationGrant::Withheld => {
+                ::tracing::debug!(
+                    destination = %self.destination_arn,
+                    trigger = %self.trigger_name,
+                    "a repository trigger's function destination does not grant this service \
+                     the invocation, so no record is sent to it"
+                );
+                return Err(
+                    super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE
+                        .to_string(),
+                );
+            }
+            InvocationGrant::Admitted | InvocationGrant::Unanswered => {}
         }
         client
             .invoke()
@@ -552,18 +580,34 @@ impl TriggerNotification {
             .map_err(|error| self.failure_message(&error))
     }
 
-    /// The `failureMessage` of this trigger's `failedExecutions` entry: the destination
-    /// the record could not be sent to, and the answer the service that owns it gave.
+    /// The `failureMessage` of this trigger's `failedExecutions` entry.
     ///
-    /// The destination's own refusal is what says why the trigger did not run — a topic
-    /// or function that does not exist, or one that refused the delivery — so it is
-    /// reported rather than replaced by wording of this service's own.
+    /// A destination the owning service answers no resource for is reported as the
+    /// destination that is not there
+    /// ([`super::trigger_destination_access::DESTINATION_ABSENT_MESSAGE`]), the same
+    /// sentence a delivery settled before it was attempted earns — so what this service
+    /// reports for an absent destination does not vary with which read learned it was
+    /// absent, and neither the destination's ARN nor the owning service's own code and
+    /// message reaches the wire.
+    ///
+    /// For every other refusal the destination's own answer is what says why the trigger
+    /// did not run, so it is reported rather than replaced by wording of this service's
+    /// own.
     fn failure_message<E>(&self, error: &E) -> String
     where
         E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata,
     {
         use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
         let code = ProvideErrorMetadata::code(error).unwrap_or_default();
+        if super::trigger_destination_access::names_no_destination(code) {
+            ::tracing::debug!(
+                destination = %self.destination_arn,
+                trigger = %self.trigger_name,
+                "a repository trigger's destination answered that it does not exist, so its \
+                 record was not sent"
+            );
+            return super::trigger_destination_access::DESTINATION_ABSENT_MESSAGE.to_string();
+        }
         let message = ProvideErrorMetadata::message(error).unwrap_or_default();
         let reason = match (code.is_empty(), message.is_empty()) {
             (false, false) => format!("{code}: {message}"),

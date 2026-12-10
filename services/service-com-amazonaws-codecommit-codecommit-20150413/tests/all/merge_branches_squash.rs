@@ -677,12 +677,12 @@ async fn a_squash_merge_is_refused_for_what_it_cannot_be_asked_about() {
         (
             "a blank source specifier",
             with(&mergeable, "sourceCommitSpecifier", json!("   ")),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a blank destination specifier",
             with(&mergeable, "destinationCommitSpecifier", json!("")),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a target branch that is no reference name at all",

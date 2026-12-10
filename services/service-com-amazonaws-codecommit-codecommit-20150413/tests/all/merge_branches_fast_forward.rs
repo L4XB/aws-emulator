@@ -491,12 +491,12 @@ async fn a_fast_forward_is_refused_for_what_it_cannot_be_asked_about() {
         (
             "a blank source specifier",
             request("   ", DESTINATION, None),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a blank destination specifier",
             request(SOURCE, "", None),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a target branch that is no reference name at all",

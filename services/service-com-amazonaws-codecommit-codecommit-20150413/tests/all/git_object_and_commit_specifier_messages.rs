@@ -22,8 +22,12 @@
 //!   be pushed yet.
 //! * A member the model types `CommitId` is a raw object name looked up rather
 //!   than resolved, so the same code is worded as the lookup's own miss naming
-//!   that id: a WRITE answers the git plumbing's `Object missing:` sentence, while
-//!   a COMMENT operation answers the shorter `Could not find commit` one.
+//!   that id: a WRITE answers the git plumbing's `Object missing:` sentence, and a
+//!   comment WRITE the shorter `Could not find commit` one. A comment LISTING words
+//!   it by the SIDE the id sits on: the comparison's initial commit — the before side
+//!   when the request names one, otherwise the after side — is stated as the initial
+//!   commit that does not exist, and the later side of a named pair answers the short
+//!   miss.
 //! * `ParentCommitDoesNotExistException` names NOTHING: the parent commit id a
 //!   write was rejected for, and the repository it was looked for in, stay out of
 //!   the text. `BlobIdDoesNotExistException` — a well-formed object name that no
@@ -89,9 +93,16 @@ fn commit_specifier_not_found(specifier: &str) -> String {
 
 /// `CommitDoesNotExistException`'s text where the git lookup found no commit to
 /// work from: a single-commit CONTENT read with no commit to read the path out of,
-/// and a COMMENT operation whose side of the comparison names no commit.
+/// and a comment WRITE whose side of the comparison names no commit.
 fn commit_not_found(specifier: &str) -> String {
     format!("Could not find commit {specifier}")
+}
+
+/// `CommitDoesNotExistException`'s text where the INITIAL commit of a comparison a
+/// comment listing reports names a commit the repository does not hold: the before
+/// side when the request names one, and otherwise the after side.
+fn initial_commit_absent(commit_id: &str) -> String {
+    format!("The initial commit {commit_id} does not exist")
 }
 
 /// `CommitDoesNotExistException`'s text for a raw commit object name a WRITE named
@@ -665,7 +676,7 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
             (
                 "GetCommentsForComparedCommit",
                 json!({ "repositoryName": repository, "afterCommitId": commit_id }),
-                commit_not_found(commit_id),
+                initial_commit_absent(commit_id),
             ),
             (
                 "GetCommentsForComparedCommit",
@@ -673,6 +684,15 @@ async fn a_raw_commit_id_the_repository_does_not_hold_is_an_object_miss() {
                     "repositoryName": repository,
                     "beforeCommitId": commit_id,
                     "afterCommitId": tip,
+                }),
+                initial_commit_absent(commit_id),
+            ),
+            (
+                "GetCommentsForComparedCommit",
+                json!({
+                    "repositoryName": repository,
+                    "beforeCommitId": tip,
+                    "afterCommitId": commit_id,
                 }),
                 commit_not_found(commit_id),
             ),

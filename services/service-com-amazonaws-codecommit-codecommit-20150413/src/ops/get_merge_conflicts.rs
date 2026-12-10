@@ -346,9 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetMergeConflictsErrorModeled::InvalidConflictDetailLevelException(
                     InvalidConflictDetailLevelException {
-                        message: Some(format!(
-                            "the conflict detail level {detail_level} is not valid"
-                        )),
+                        message: Some(crate::state::merge::invalid_conflict_detail_level_message()),
                     },
                 )
                 .into(),
@@ -372,16 +370,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Both specifiers are required, so the boundary already refused an absent
-        // one; one that carries nothing at all specifies no commit, and one that
-        // is neither an object id nor a reference name cannot name a commit —
-        // which is what a specifier of spaces is, since git refuses a reference
-        // name holding one.
+        // one; one that carries nothing at all is a value that names no commit, and
+        // one that is neither an object id nor a reference name cannot name a commit
+        // either — which is what a specifier of spaces is, since git refuses a
+        // reference name holding one.
         let source_specifier = input.source_commit_specifier.as_str();
         let destination_specifier = input.destination_commit_specifier.as_str();
         if source_specifier.is_empty() || destination_specifier.is_empty() {
-            return Err(GetMergeConflictsErrorModeled::CommitRequiredException(
-                CommitRequiredException {
-                    message: Some("a commit was not specified".to_string()),
+            return Err(GetMergeConflictsErrorModeled::InvalidCommitException(
+                InvalidCommitException {
+                    message: Some(crate::state::EMPTY_COMMIT_SPECIFIER_MESSAGE.to_string()),
                 },
             )
             .into());

@@ -45,6 +45,7 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod absent_commit_specifier;
 pub mod blob_id_refusals;
 pub mod conflict_resolution;
 pub mod git_authorization;
@@ -107,10 +108,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`conflict_resolution`]). Held on the service because that seam hands the
     /// router a BORROW of an operation; it carries no state of its own.
     unhonourable_conflict_resolution: conflict_resolution::UnhonourableConflictResolution<Eng>,
-    /// The refusal the same seam hands back for a request that sent no blob id,
-    /// which this service answers with the error code and the status alone
-    /// ([`blob_id_refusals`]). Held for the same reason, and carries no state either.
-    absent_blob_id: blob_id_refusals::AbsentBlobId<Eng>,
+    /// The refusal the same seam hands back for a request that sent no commit
+    /// specifier, which this service answers with the error code and the status alone
+    /// ([`absent_commit_specifier`]). Held for the same reason, and carries no state
+    /// either.
+    absent_commit_specifier: absent_commit_specifier::AbsentCommitSpecifier<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -123,7 +125,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             engine,
             unhonourable_conflict_resolution:
                 conflict_resolution::UnhonourableConflictResolution::new(),
-            absent_blob_id: blob_id_refusals::AbsentBlobId::new(),
+            absent_commit_specifier: absent_commit_specifier::AbsentCommitSpecifier::new(),
         }
     }
 }
@@ -231,6 +233,12 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
     // that the service names an error for, so it is answered by its own table.
     if member == "triggers" {
         return trigger_refusal_for(violation);
+    }
+    // A blob id member the request did not send is the one refusal here whose message
+    // carries a value — the member at fault — so it is worded by its own module,
+    // which is where this crate states that rule ([`blob_id_refusals`]).
+    if let Some(refused) = blob_id_refusals::refusal_for(violation) {
+        return Some(refused);
     }
     let (code, requirement) = match (member, &violation.kind) {
         // A `repositoryName` names a repository wherever it sits: as the top-level
@@ -363,11 +371,10 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // listed. `ObjectId` carries no modelled constraint, so a value that names no
         // git object reaches the handler, which is what refuses it as
         // `InvalidBlobIdException` naming the rejected id
-        // (`crate::state::invalid_blob_id_message`) — which this seam cannot do,
+        // (`crate::state::invalid_blob_id_message`) — which this table cannot do,
         // because it words a refusal with a fixed sentence. And the ABSENCE of one is
-        // `BlobIdRequiredException`, which CodeCommit answers with its code and
-        // status alone: a refusal with NO message, which this seam cannot state
-        // either, so it is answered by `blob_id_refusals` before dispatch.
+        // `BlobIdRequiredException`, whose message names the absent member, so it is
+        // answered above by [`blob_id_refusals`] for the same reason.
         ("commitMessage", ViolationKind::MaxLength(_)) => (
             "CommitMessageLengthExceededException",
             "The commit message is too long.",
@@ -437,10 +444,17 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "InvalidMergeOptionException",
             "The specified merge option is not valid for this operation. Not all merge strategies are supported for all operations.",
         ),
-        ("conflictDetailLevel", ViolationKind::EnumValue(_)) => (
-            "InvalidConflictDetailLevelException",
-            "The specified conflict detail level is not valid.",
-        ),
+        ("conflictDetailLevel", ViolationKind::EnumValue(_)) => {
+            return Some(Refused {
+                code: "InvalidConflictDetailLevelException".to_string(),
+                // The one place this crate words that code
+                // (`crate::state::merge::invalid_conflict_detail_level_message`), so
+                // this refusal and the merge handlers' own check state it alike; it
+                // enumerates the accepted values, which no fixed row of this table
+                // could keep in step with the enum.
+                message: crate::state::merge::invalid_conflict_detail_level_message(),
+            })
+        }
         ("conflictResolutionStrategy", ViolationKind::EnumValue(_)) => (
             "InvalidConflictResolutionStrategyException",
             "The specified conflict resolution strategy is not valid.",
@@ -525,13 +539,13 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "InvalidContinuationTokenException",
             "The specified continuation token is not valid.",
         ),
-        // The two commit specifiers a merge is evaluated between: each models the
-        // error named for it, and each "must provide a valid branch name, tag, or
-        // full commit ID"; an absent one specifies no commit at all.
-        ("sourceCommitSpecifier" | "destinationCommitSpecifier", _) if missing => (
-            "CommitRequiredException",
-            "A commit was not specified.",
-        ),
+        // The two commit specifiers a merge is evaluated between, and the after side
+        // of a comparison: each "must provide a valid branch name, tag, or full commit
+        // ID". An ABSENT one is deliberately NOT listed — it is
+        // `CommitRequiredException`, which this service answers with its code and
+        // status alone, a refusal with NO message that this table cannot state,
+        // because it words a refusal with a sentence, so it is answered by
+        // [`absent_commit_specifier`] before dispatch.
         ("sourceCommitSpecifier", _) => (
             "InvalidSourceCommitSpecifierException",
             "The source commit specifier is not valid. You must provide a valid branch name, tag, or full commit ID.",
@@ -717,15 +731,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             if conflict_resolution::refusal_for::<Eng>(key, protocol, req).is_some() {
                 return Some(&self.unhonourable_conflict_resolution);
             }
-            // A request that sent no blob id is refused with the error code and the
-            // status ALONE — no `message` member at all — which the refusal seam
-            // below cannot state, because it words a refusal with a sentence. This
-            // seam is the one that runs before the framework renders that refusal, so
-            // the answer is given from here; [`blob_id_refusals`] carries the whole
-            // argument, decides it from the framework's own deserializer and
-            // constraint walk, and answers `None` for every other request.
-            if blob_id_refusals::refusal_response_for::<Eng>(key, protocol, req).is_some() {
-                return Some(&self.absent_blob_id);
+            // A request that sent no commit specifier is refused with the error code
+            // and the status ALONE — no `message` member at all — which the refusal
+            // seam below cannot state, because it words a refusal with a sentence.
+            // This seam is the one that runs before the framework renders that
+            // refusal, so the answer is given from here;
+            // [`absent_commit_specifier`] carries the whole argument, decides it from
+            // the framework's own deserializer and constraint walk, and answers
+            // `None` for every other request.
+            if absent_commit_specifier::refusal_response_for::<Eng>(key, protocol, req).is_some()
+            {
+                return Some(&self.absent_commit_specifier);
             }
         }
         // Everything else resolves through the generated routing table.

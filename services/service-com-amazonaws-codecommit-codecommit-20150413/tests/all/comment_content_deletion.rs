@@ -279,13 +279,16 @@ async fn deleting_a_comments_content_keeps_the_comment_and_refuses_a_second_dele
             );
             assert_eq!(
                 message,
-                comment_deleted_message(operation),
+                comment_deleted_message(operation, comment_id),
                 "case {label:?}: {operation} on a deleted comment: unexpected message {message:?}"
             );
-            assert!(
-                !message.contains(comment_id.as_str()),
-                "case {label:?}: {operation}: expected a message carrying no request value, got \
-                 {message:?}"
+            assert_eq!(
+                message.contains(comment_id.as_str()),
+                crate::comment_deleted_refusals::comment_deleted_message_names_the_comment(
+                    operation
+                ),
+                "case {label:?}: {operation}: only the reaction calls' template names the \
+                 comment, got {message:?}"
             );
         }
 

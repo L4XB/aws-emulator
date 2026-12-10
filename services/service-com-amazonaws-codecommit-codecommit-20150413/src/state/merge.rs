@@ -1024,6 +1024,27 @@ pub fn invalid_conflict_resolution_message(strategy: &str) -> String {
     )
 }
 
+/// `InvalidConflictDetailLevelException`'s message for a `conflictDetailLevel`
+/// outside the enum the model declares for it.
+///
+/// The text states the member that is at fault, ENUMERATES the values the service
+/// accepts for it — read off [`CONFLICT_DETAIL_LEVELS`], so the sentence cannot
+/// name a value the service does not take or omit one it does — and then what the
+/// caller has to do. Nothing of the request reaches it: the rejected value is not
+/// named, because the sentence lists the values that would have been accepted
+/// instead.
+///
+/// The one place this crate words that code, so the request boundary
+/// (`crate::service`, where a value outside a modelled enum is refused before any
+/// handler runs) and every merge handler that reads the member state it identically.
+pub fn invalid_conflict_detail_level_message() -> String {
+    format!(
+        "The conflict detail level parameter is not valid. The supported values are: {}. \
+         Provide a valid value for the conflict detail level parameter, and then try again.",
+        CONFLICT_DETAIL_LEVELS.join(", ")
+    )
+}
+
 /// Does this `conflictResolution` ask for anything at all? An absent block, and
 /// one whose three lists are all absent or empty, ask for nothing.
 pub fn resolution_supplied(resolution: Option<&ConflictResolution>) -> bool {

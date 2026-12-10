@@ -470,9 +470,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 MergePullRequestByThreeWayErrorModeled::InvalidConflictDetailLevelException(
                     InvalidConflictDetailLevelException {
-                        message: Some(format!(
-                            "the conflict detail level {detail_level} is not valid"
-                        )),
+                        message: Some(crate::state::merge::invalid_conflict_detail_level_message()),
                     },
                 )
                 .into(),

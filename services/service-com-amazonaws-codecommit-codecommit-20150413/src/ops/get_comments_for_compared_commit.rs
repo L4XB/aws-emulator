@@ -257,18 +257,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // Both sides of the comparison have to be commits this repository holds.
-        // Each side is a raw object name rather than a specifier to resolve, so the
-        // refusal is the git object lookup's own.
-        for commit_id in [Some(input.after_commit_id.as_str()), before_commit_id]
-            .into_iter()
-            .flatten()
-        {
+        // Both sides of the comparison have to be commits this repository holds. Each
+        // side is a raw object name rather than a specifier to resolve, and WHICH side
+        // the id sits on decides the wording: the comparison's INITIAL commit — the
+        // version it starts from, which is the before side when the request names one
+        // and otherwise the after side, since a request naming one side alone compares
+        // that commit against the state before it — is stated as the initial commit
+        // that is not there (`crate::state::initial_commit_absent_message`), while the
+        // later side of a named pair answers the lookup's own short miss.
+        let (initial, later) = match before_commit_id {
+            Some(before) => (before, Some(input.after_commit_id.as_str())),
+            None => (input.after_commit_id.as_str(), None),
+        };
+        let sides = [
+            (
+                Some(initial),
+                crate::state::initial_commit_absent_message as fn(&str) -> String,
+            ),
+            (later, crate::state::commit_not_found_message as fn(&str) -> String),
+        ];
+        for (commit_id, wording) in sides {
+            let Some(commit_id) = commit_id else { continue };
             if !repository.commits.contains_key(commit_id) {
                 return Err(
                     GetCommentsForComparedCommitErrorModeled::CommitDoesNotExistException(
                         CommitDoesNotExistException {
-                            message: Some(crate::state::commit_not_found_message(commit_id)),
+                            message: Some(wording(commit_id)),
                         },
                     )
                     .into(),

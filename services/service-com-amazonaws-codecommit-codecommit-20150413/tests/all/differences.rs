@@ -551,9 +551,9 @@ async fn a_request_that_cannot_be_served_names_the_modeled_error() {
             "CommitDoesNotExistException",
         ),
         (
-            "a blank after specifier names no commit",
+            "a blank after specifier is a value naming no commit",
             request(REPOSITORY, None, "   ", None, None),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a before commit id the repository does not hold",

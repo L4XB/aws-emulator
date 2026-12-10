@@ -251,18 +251,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         // A comment whose content has been deleted is no longer reported on, and
-        // the refusal carries the sentence the exception is recorded with — no
-        // clause of this operation's own, since this call only asks ABOUT the
-        // comment rather than to edit or delete it.
+        // the refusal carries the template this service words that code with for a
+        // call about a REACTION on such a comment: the content is gone, and the
+        // comment the request asked about is named.
         if comment.deleted {
             return Err(GetCommentReactionsErrorModeled::CommentDeletedException(
                 CommentDeletedException {
-                    message: Some(
-                        crate::state::comment_deleted_message(
-                            crate::state::CommentDeletedRefusal::AlreadyDeleted,
-                        )
-                        .to_string(),
-                    ),
+                    message: Some(crate::state::comment_deleted_message(
+                        crate::state::CommentDeletedRefusal::ContentDeleted,
+                        comment_id,
+                    )),
                 },
             )
             .into());

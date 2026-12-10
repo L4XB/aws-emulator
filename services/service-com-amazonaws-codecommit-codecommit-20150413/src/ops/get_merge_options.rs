@@ -210,13 +210,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
 
         // Both specifiers are required, so the boundary already refused an absent
-        // one; a blank one names no commit either.
+        // one; a blank one is a value that names no commit, which is the INVALID
+        // commit rather than the missing one.
         let source_specifier = input.source_commit_specifier.trim();
         let destination_specifier = input.destination_commit_specifier.trim();
         if source_specifier.is_empty() || destination_specifier.is_empty() {
-            return Err(GetMergeOptionsErrorModeled::CommitRequiredException(
-                CommitRequiredException {
-                    message: Some("a commit was not specified".to_string()),
+            return Err(GetMergeOptionsErrorModeled::InvalidCommitException(
+                InvalidCommitException {
+                    message: Some(crate::state::EMPTY_COMMIT_SPECIFIER_MESSAGE.to_string()),
                 },
             )
             .into());
@@ -236,9 +237,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetMergeOptionsErrorModeled::InvalidConflictDetailLevelException(
                     InvalidConflictDetailLevelException {
-                        message: Some(format!(
-                            "the conflict detail level {conflict_detail_level} is not valid"
-                        )),
+                        message: Some(crate::state::merge::invalid_conflict_detail_level_message()),
                     },
                 )
                 .into(),

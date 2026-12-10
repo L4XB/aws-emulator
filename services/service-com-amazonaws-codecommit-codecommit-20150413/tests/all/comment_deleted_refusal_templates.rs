@@ -6,25 +6,27 @@
 //! The rule under test: a modelled exception's message belongs to the call that
 //! raised it, not to the exception — where the service is recorded wording one
 //! operation's refusal differently from another's, each operation answers its own
-//! fixed template rather than one string shared by every raiser. For
-//! `CommentDeletedException` there are two: the sentence pair "The specified
+//! template rather than one string shared by every raiser. For
+//! `CommentDeletedException` there are three: the sentence pair "The specified
 //! comment has already been marked as deleted." / "Verify that you specified a
-//! valid comment ID, and then try again.", and that pair led by "You cannot delete
-//! this comment." for the calls that ask to EDIT OR DELETE the comment whose
-//! content is already gone (an `UpdateComment`, a repeated
-//! `DeleteCommentContent`) — the two actions the exception's own modelled sentence
-//! names. So an editing client and a reading client see DIFFERENT text, both as a
-//! 400 `CommentDeletedException`.
+//! valid comment ID, and then try again." for a call that only REPORTS on the
+//! comment; that pair led by "You cannot delete this comment." for the calls that
+//! ask to EDIT OR DELETE the comment whose content is already gone (an
+//! `UpdateComment`, a repeated `DeleteCommentContent`) — the two actions the
+//! exception's own modelled sentence names; and, for a call about a REACTION on such
+//! a comment (`GetCommentReactions`, `PutCommentReaction`), the sentence that states
+//! the content has been deleted and names the comment the request asked about. So an
+//! editing client, a reading client and a reacting client see DIFFERENT text, all
+//! three as a 400 `CommentDeletedException`.
 //!
 //! `comment_deleted_refusals.rs` spans the comments, principals and operations
 //! this refusal generalises over and asserts the whole message against the
-//! expectation helper both suites share. What is asserted HERE is only what a
-//! single shared string would also satisfy there: that the template is chosen by
-//! the CALL (the lead clause is present exactly for the editing calls), that the
-//! two templates are therefore UNEQUAL across the groups and equal within them,
-//! and that the choice is fixed rather than derived from the request — which is
-//! why the second test varies the content the refused edit carries (ASCII,
-//! unicode, multi-line, the documented 10,240-character maximum).
+//! expectation helper both suites share. What is asserted HERE is that the template
+//! is chosen by the CALL, that the three templates are therefore UNEQUAL across the
+//! groups and equal within them, and that the choice is fixed rather than derived
+//! from the request — which is why the second test varies the content the refused
+//! edit carries (ASCII, unicode, multi-line, the documented 10,240-character
+//! maximum).
 
 use serde_json::{json, Value};
 
@@ -37,45 +39,75 @@ use crate::wire::{ok_as, refusal_as, DEFAULT_ACCESS_KEY_ID};
 /// by.
 const LEAD_CLAUSE: &str = "You cannot delete this comment.  ";
 
-/// The sentence pair itself, which every template ends with whichever call was
-/// refused.
+/// The sentence pair the reporting and the editing templates end with.
 const ALREADY_DELETED: &str = "The specified comment has already been marked as deleted.  Verify \
                                that you specified a valid comment ID, and then try again.";
 
-/// One refused call: the operation, the members it needs beyond `commentId`, and
-/// whether the service is recorded leading its message with [`LEAD_CLAUSE`] —
-/// true exactly for the calls that ask to edit or delete the comment itself.
+/// Which template the service is recorded answering a refused call with. Spelled out
+/// here rather than read from the crate, so the suite states the requirement rather
+/// than echoing the implementation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Template {
+    /// The sentence pair alone: the call only reports on the comment.
+    Reporting,
+    /// That pair led by [`LEAD_CLAUSE`]: the call asks to edit or delete the comment.
+    EditOrDelete,
+    /// The content-deleted sentence, naming the comment the request asked about: the
+    /// call is about a reaction on it.
+    Reaction,
+}
+
+impl Template {
+    /// The whole message this template carries about the comment `comment_id` names.
+    fn message(self, comment_id: &str) -> String {
+        match self {
+            Template::Reporting => ALREADY_DELETED.to_string(),
+            Template::EditOrDelete => format!("{LEAD_CLAUSE}{ALREADY_DELETED}"),
+            Template::Reaction => {
+                format!("The content for the comment ID has been deleted. Comment ID: {comment_id}.")
+            }
+        }
+    }
+}
+
+/// One refused call: the operation, the members it needs beyond `commentId`, and the
+/// template the service is recorded answering it with.
 struct Refused {
     operation: &'static str,
     extra: Value,
-    leads_with_clause: bool,
+    template: Template,
 }
 
 /// Every call that names a comment by id, with the template it is recorded
 /// answering with: the two that ask to edit or delete the comment lead their
-/// message with the clause; the two that only report on it, or on a reaction
-/// hanging off it, do not.
+/// message with the clause, the two about a reaction name the comment id, and the
+/// one that only reports on it carries the sentence pair alone.
 fn refused_calls() -> Vec<Refused> {
     vec![
         Refused {
             operation: "GetComment",
             extra: json!({}),
-            leads_with_clause: false,
+            template: Template::Reporting,
         },
         Refused {
             operation: "PutCommentReaction",
             extra: json!({ "reactionValue": ":thumbsup:" }),
-            leads_with_clause: false,
+            template: Template::Reaction,
+        },
+        Refused {
+            operation: "GetCommentReactions",
+            extra: json!({}),
+            template: Template::Reaction,
         },
         Refused {
             operation: "UpdateComment",
             extra: json!({ "content": "after the deletion" }),
-            leads_with_clause: true,
+            template: Template::EditOrDelete,
         },
         Refused {
             operation: "DeleteCommentContent",
             extra: json!({}),
-            leads_with_clause: true,
+            template: Template::EditOrDelete,
         },
     ]
 }
@@ -132,14 +164,14 @@ fn body(refused: &Refused, comment_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn the_editing_and_the_reporting_refusals_are_not_one_message() {
+async fn each_group_of_calls_answers_its_own_message() {
     let fixture = fixture("comment-deleted-template-repo").await;
 
     // Both principals: the template is the call's, so neither authorship nor who
     // is asking selects it.
     for caller in [DEFAULT_ACCESS_KEY_ID, OTHER_ACCESS_KEY_ID] {
         let comment_id = emptied_comment(&fixture, "the comment under test").await;
-        let mut answers: Vec<(&str, bool, String)> = Vec::new();
+        let mut answers: Vec<(&str, Template, String)> = Vec::new();
 
         for refused in refused_calls() {
             let operation = refused.operation;
@@ -155,26 +187,20 @@ async fn the_editing_and_the_reporting_refusals_are_not_one_message() {
                 code, "CommentDeletedException",
                 "case ({operation}, {caller}): expected CommentDeletedException, got {code:?}"
             );
-            assert!(
-                message.ends_with(ALREADY_DELETED),
-                "case ({operation}, {caller}): expected a message ending with the exception's \
-                 sentence pair, got {message:?}"
-            );
+            let expected = refused.template.message(&comment_id);
             assert_eq!(
-                message.starts_with(LEAD_CLAUSE),
-                refused.leads_with_clause,
-                "case ({operation}, {caller}): expected leads_with_clause={}, got {message:?}",
-                refused.leads_with_clause
+                message, expected,
+                "case ({operation}, {caller}): expected {expected:?}, got {message:?}"
             );
-            answers.push((operation, refused.leads_with_clause, message));
+            answers.push((operation, refused.template, message));
         }
 
-        // The two templates are not one string: a client that tells the refusals
-        // apart by their text sees the editing calls and the reporting calls
+        // The three templates are not one string: a client that tells the refusals
+        // apart by their text sees the editing, the reporting and the reacting calls
         // differ, while the calls within each group agree.
-        for (operation, leads, message) in &answers {
-            for (other, other_leads, other_message) in &answers {
-                let same_template = leads == other_leads;
+        for (operation, template, message) in &answers {
+            for (other, other_template, other_message) in &answers {
+                let same_template = template == other_template;
                 assert_eq!(
                     message == other_message,
                     same_template,
@@ -211,7 +237,7 @@ async fn the_edit_refusal_does_not_depend_on_the_content_the_edit_carries() {
             );
             assert_eq!(
                 message,
-                format!("{LEAD_CLAUSE}{ALREADY_DELETED}"),
+                Template::EditOrDelete.message(&comment_id),
                 "case ({label}, {caller}): unexpected message {message:?}"
             );
             assert!(

@@ -11,11 +11,13 @@
 //! comment ID, and then try again.", separated by the TWO spaces the recording
 //! carries, led by "You cannot delete this comment." for the calls that ask to
 //! edit or delete the dead comment itself (a repeated `DeleteCommentContent`, an
-//! `UpdateComment`), and never carrying a value taken from the request. The
-//! deleted record is what decides this, so the
-//! refusal does not depend on which comment it is, who is asking, or whether the
-//! caller is the author; and being refused changes nothing about the stored
-//! comment.
+//! `UpdateComment`), and replaced, for a call about a REACTION on such a comment
+//! (`GetCommentReactions`, `PutCommentReaction`), by the sentence that states the
+//! content has been deleted and names the comment the request asked about — the one
+//! template of the three that carries a value from the request. The deleted record
+//! is what decides this, so the refusal does not depend on which comment it is, who
+//! is asking, or whether the caller is the author; and being refused changes nothing
+//! about the stored comment.
 //!
 //! The table below spans what the rule generalises over — the comment (content
 //! kind and size, where it sits in the comparison, whether another principal had
@@ -33,15 +35,16 @@ use crate::wire::{ok_as, refusal_as, DEFAULT_ACCESS_KEY_ID};
 const REACTOR_ACCESS_KEY_ID: &str = "AKIDREACTINGUSER";
 
 /// The message `CommentDeletedException` carries, by the OPERATION that refused
-/// the call. The sentence pair alone is the recorded answer where the call only
-/// asks about the comment whose content has been deleted (`GetComment`) or about
-/// something hanging off it (`PutCommentReaction`, for which no lead clause is
-/// recorded); the calls that ask to edit or delete the dead comment itself — a
-/// repeated `DeleteCommentContent` and an `UpdateComment` — are recorded leading
-/// it with "You cannot delete this comment.". The sentences are separated by TWO
-/// spaces, which is part of the recorded constant — hence the explicit `concat!`,
-/// whose line continuation cannot swallow them.
-pub(crate) fn comment_deleted_message(operation: &str) -> String {
+/// the call, about the comment `comment_id` names. The sentence pair alone is the
+/// recorded answer where the call only asks about the comment whose content has been
+/// deleted (`GetComment`); the calls that ask to edit or delete the dead comment
+/// itself — a repeated `DeleteCommentContent` and an `UpdateComment` — are recorded
+/// leading it with "You cannot delete this comment."; and a call about a REACTION on
+/// it (`GetCommentReactions`, `PutCommentReaction`) is recorded stating that the
+/// content has been deleted and naming the comment. The sentences of the first two
+/// are separated by TWO spaces, which is part of the recorded constant — hence the
+/// explicit `concat!`, whose line continuation cannot swallow them.
+pub(crate) fn comment_deleted_message(operation: &str, comment_id: &str) -> String {
     let already_deleted = concat!(
         "The specified comment has already been marked as deleted.",
         "  ",
@@ -51,8 +54,18 @@ pub(crate) fn comment_deleted_message(operation: &str) -> String {
         "DeleteCommentContent" | "UpdateComment" => {
             format!("You cannot delete this comment.  {already_deleted}")
         }
+        "GetCommentReactions" | "PutCommentReaction" => {
+            format!("The content for the comment ID has been deleted. Comment ID: {comment_id}.")
+        }
         _ => already_deleted.to_string(),
     }
+}
+
+/// Does the template `operation` answers name the comment the request asked about?
+/// True for the reaction calls alone, which is why they are the only rows whose
+/// message may carry a value from the request.
+pub(crate) fn comment_deleted_message_names_the_comment(operation: &str) -> bool {
+    matches!(operation, "GetCommentReactions" | "PutCommentReaction")
 }
 
 /// One row of the table: a comment, as it is posted and reacted to before its
@@ -125,6 +138,7 @@ fn operations() -> Vec<(&'static str, Value)> {
             "PutCommentReaction",
             json!({ "reactionValue": ":thumbsup:" }),
         ),
+        ("GetCommentReactions", json!({})),
     ]
 }
 
@@ -231,16 +245,21 @@ async fn a_deleted_comment_is_refused_with_the_exceptions_recorded_sentence() {
                 );
                 assert_eq!(
                     message,
-                    comment_deleted_message(operation),
+                    comment_deleted_message(operation, &comment_id),
                     "case {label:?}: {operation} as {caller}: unexpected message {message:?}"
                 );
-                for from_request in [
-                    comment_id.as_str(),
+                // Only the reaction calls' template names the comment; no template
+                // carries anything else of the request.
+                let mut forbidden = vec![
                     case.content.as_str(),
                     fixture.repository.as_str(),
                     PATH,
                     caller,
-                ] {
+                ];
+                if !comment_deleted_message_names_the_comment(operation) {
+                    forbidden.push(comment_id.as_str());
+                }
+                for from_request in forbidden {
                     assert!(
                         !message.contains(from_request),
                         "case {label:?}: {operation} as {caller}: expected a message carrying no \

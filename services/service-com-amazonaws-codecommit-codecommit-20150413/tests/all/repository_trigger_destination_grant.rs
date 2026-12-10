@@ -10,11 +10,14 @@
 //! resource-based policy is what permits the delivery: a function reached by a trigger has
 //! to grant that principal `lambda:InvokeFunction` on itself for that repository. A function
 //! whose policy states no such grant — one granting another principal, another action,
-//! another repository, or carrying no policy at all, and a name no function resolves to —
-//! admits nothing, so its trigger did not run: `TestRepositoryTriggers` reports it under
-//! `failedExecutions` with the one fixed sentence CodeCommit states such a destination in,
-//! and leaves it out of `successfulExecutions`. The grant is read on EVERY delivery, so
-//! adding it makes the identical test succeed, which is how an operator confirms a repair.
+//! another repository, or carrying no policy at all — admits nothing, so its trigger did not
+//! run: `TestRepositoryTriggers` reports it under `failedExecutions` with the one fixed
+//! sentence CodeCommit states such a destination in, and leaves it out of
+//! `successfulExecutions`. A destination that is NOT THERE is reported with the service's
+//! other fixed sentence, the one for a destination that does not exist: a permission an
+//! operator can add is a different repair from a resource that has to be created. The grant is
+//! read on EVERY delivery, so adding it makes the identical test succeed, which is how an
+//! operator confirms a repair.
 //!
 //! The table below spans what that rule generalises over: which of the four things a
 //! statement names differs from the delivery being made (the principal, the action, the
@@ -40,10 +43,15 @@ use crate::repository_trigger_test_notifications::{
 
 /// The `failureMessage` CodeCommit reports for a trigger whose destination it could not
 /// reach: ONE fixed sentence, naming nothing of the request, because the service does not
-/// tell the three conditions it covers apart — a destination it is not permitted to act on,
-/// a destination whose encryption key it cannot use, and a destination that is not there.
+/// tell the two conditions it covers apart — a destination it is not permitted to act on,
+/// and a destination whose encryption key it cannot use.
 pub(crate) const DESTINATION_INACCESSIBLE_MESSAGE: &str = "AWS CodeCommit does not have \
      access to the destination, the destination's KMS key or the destination does not exist.";
+
+/// The `failureMessage` CodeCommit reports for a trigger whose destination DOES NOT EXIST:
+/// one fixed sentence and the whole of it, naming neither the destination nor the answer its
+/// owning service gave.
+pub(crate) const DESTINATION_ABSENT_MESSAGE: &str = "The destination does not exist.";
 
 /// The service principal a repository trigger's delivery is made as, which is what a
 /// destination's policy grants for the delivery to be permitted.
@@ -330,9 +338,9 @@ async fn a_function_is_reached_only_when_its_policy_grants_this_service_the_invo
     let missing = failure_of(&failed, "withheld-missing-function");
     assert_eq!(
         missing.as_deref(),
-        Some(DESTINATION_INACCESSIBLE_MESSAGE),
-        "case \"a destination no account holds\": the same fixed sentence covers a destination \
-         that does not exist, got {missing:?}"
+        Some(DESTINATION_ABSENT_MESSAGE),
+        "case \"a destination no account holds\": a destination that is not there is reported \
+         with the sentence for one that does not exist, got {missing:?}"
     );
     assert_eq!(
         failed.len(),

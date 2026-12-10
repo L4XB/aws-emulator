@@ -397,14 +397,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A named side of the comparison has to be a commit this repository holds:
         // an id it never had addresses no version of the pull request's files. Each
-        // side is a raw object name rather than a specifier to resolve, so the
-        // refusal is the git object lookup's own.
-        for commit_id in [before_commit_id, after_commit_id].into_iter().flatten() {
+        // side is a raw object name rather than a specifier to resolve, and WHICH side
+        // the id sits on decides the wording, exactly as it does for the comparison's
+        // own comment listing: the comparison's INITIAL commit — the before side when
+        // the request names one, and otherwise the after side — is stated as the
+        // initial commit that is not there, while the later side of a named pair
+        // answers the lookup's own short miss.
+        let initial = before_commit_id.or(after_commit_id);
+        let later = before_commit_id.and(after_commit_id);
+        let sides = [
+            (
+                initial,
+                crate::state::initial_commit_absent_message as fn(&str) -> String,
+            ),
+            (
+                later,
+                crate::state::commit_not_found_message as fn(&str) -> String,
+            ),
+        ];
+        for (commit_id, wording) in sides {
+            let Some(commit_id) = commit_id else { continue };
             if !repository.commits.contains_key(commit_id) {
                 return Err(
                     GetCommentsForPullRequestErrorModeled::CommitDoesNotExistException(
                         CommitDoesNotExistException {
-                            message: Some(crate::state::commit_not_found_message(commit_id)),
+                            message: Some(wording(commit_id)),
                         },
                     )
                     .into(),

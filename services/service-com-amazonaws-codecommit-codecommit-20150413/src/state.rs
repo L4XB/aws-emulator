@@ -25,6 +25,9 @@ pub mod approval_rule_content;
 pub mod approval_rule_template_events;
 /// How a read of a repository's comments is grouped into the entries it reports.
 mod comment_groups;
+/// What this service says about a commit a request names: the specifier it reads when
+/// a request names none, and the wording of every refusal about the commit asked for.
+mod commit_refusals;
 pub mod conflict_report;
 /// Which KMS key a repository is encrypted under: the selector forms this service
 /// accepts, and the resolution of one to the key it names.
@@ -61,6 +64,7 @@ pub mod trigger_topic_destination;
 
 pub use approval_rule_content::*;
 pub use comment_groups::*;
+pub use commit_refusals::*;
 pub use encryption_key::*;
 pub use triggers::*;
 
@@ -841,72 +845,6 @@ pub const BRANCH_NAME_IS_TAG_NAME_MESSAGE: &str =
     "The specified branch name is not valid. Branch names cannot be tag names. Provide a valid \
      branch name, and then try again.";
 
-/// The commit specifier an operation reads when the request names none.
-///
-/// `CommitName` documents the default on every member that takes one — GetFile's
-/// and ListFileCommitHistory's "If none is provided, the head commit is used" and
-/// GetFolder's "If no specifier is provided, the folder content is returned as it
-/// exists in the HEAD commit" — so an absent specifier RESOLVES to `HEAD`
-/// ([`Repository::resolve_commit`] takes it from there, to the repository's
-/// default branch) and a refusal names `HEAD` rather than an empty string.
-pub const DEFAULT_COMMIT_SPECIFIER: &str = "HEAD";
-
-/// `CommitDoesNotExistException`'s message where a COMPARISON or a MERGE resolved
-/// a commit SPECIFIER — a branch name, a tag, `HEAD` or a full commit id, the
-/// forms `CommitName` documents — to no commit.
-///
-/// The template's single slot is that specifier, so the message names the
-/// reference that resolved to nothing (`HEAD` for a request that named none) and
-/// NOT the repository. The second sentence is the actionable half of the text for
-/// those operations: a side of a diff or a merge that names nothing here is as
-/// often a reference the caller holds only locally as one that does not exist at
-/// all.
-///
-/// The single-commit CONTENT reads word the same code with the shorter
-/// [`commit_not_found_message`], and a member the model types as a raw object id
-/// (`CommitId`) rather than as a specifier is NOT resolved at all, so it is worded
-/// by [`commit_object_missing_message`]: one code, three templates, each picked by
-/// what the operation was doing when it failed to find the commit.
-pub fn commit_does_not_exist_message(specifier: &str) -> String {
-    format!(
-        "AWS CodeCommit could not find the commit specifier {specifier}. Either the specifier \
-         does not exist, or the commit has not yet been pushed to the remote repository."
-    )
-}
-
-/// `CommitDoesNotExistException`'s message where the git lookup found no commit to
-/// work from: the fixed words `Could not find commit ` and then the commit the call
-/// named. Nothing else of the request reaches the text — not the repository, not the
-/// path, not the other side of a comparison.
-///
-/// Two kinds of call word the code this way: a single-commit CONTENT read — one that
-/// resolves ONE specifier and then looks a path up in that commit's tree, where the
-/// slot is the request's `commitSpecifier` when it names one and
-/// [`DEFAULT_COMMIT_SPECIFIER`] when it names none — and the COMMENT operations,
-/// whose sides of the comparison are members the model types as raw `CommitId`s, so
-/// the slot is the id that named no commit. It is the commit sibling of
-/// [`file_does_not_exist_message`], the same lookup's miss on the path: such a call
-/// states which thing it could not find and stops there, where a comparison read or
-/// a merge adds the second sentence ([`commit_does_not_exist_message`]).
-pub fn commit_not_found_message(specifier: &str) -> String {
-    format!("Could not find commit {specifier}")
-}
-
-/// `CommitDoesNotExistException`'s message for a WRITE that named a raw commit
-/// OBJECT id — a member the model types `CommitId` — that the repository does not
-/// hold.
-///
-/// Such a member is not a reference to resolve: it is a git object name, looked up
-/// in the repository's object store, so the refusal is the git plumbing's own and
-/// carries exactly the id that named no object. Nothing else of the request
-/// reaches the text — in particular not the repository, and not the reference the
-/// caller was pointing at that object. The COMMENT operations' sides of a
-/// comparison are `CommitId`s too, and they answer the lookup's other short
-/// sentence ([`commit_not_found_message`]).
-pub fn commit_object_missing_message(commit_id: &str) -> String {
-    format!("Object missing: {commit_id}")
-}
-
 /// `FileDoesNotExistException`'s message, built from the path the request asked
 /// for — the one place this crate words that code, the path sibling of
 /// [`commit_does_not_exist_message`].
@@ -1105,20 +1043,24 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
     )
 }
 
-/// What `BlobIdRequiredException` says: NOTHING. CodeCommit answers a request that
-/// sent no blob id with the code and the status alone and serializes no `message`
-/// member at all, so the absence of one is as much part of that refusal as its code
-/// is. The shape's DOCUMENTATION sentence states the refusal for a reader of the
-/// model; the member is "any message associated with the exception", and this refusal
-/// associates none with it.
+/// `BlobIdRequiredException`'s message, built from the blob id member the request
+/// did not send — the one place this crate words that code.
 ///
-/// The one place this crate words that code. A blob id member the request did not send
-/// is refused before any handler runs, so that is where this is read
-/// (`crate::service::blob_id_refusals`). A blob id that IS present and names no git
-/// object is a different refusal with a message of its own — `InvalidBlobIdException`
-/// naming the rejected value ([`invalid_blob_id_message`]) — because `ObjectId`
-/// carries no length bound, so such a value reaches the handler that reads it.
-pub const BLOB_ID_REQUIRED_MESSAGE: Option<String> = None;
+/// The template's single slot is that member's name as the model spells it on the
+/// wire, which is the only variable part: the refusal is that a value the operation
+/// cannot run without was not supplied, and a comparison takes TWO blob id members,
+/// so naming the one at fault is what tells a caller which value to add. Nothing
+/// else of the request reaches the text — not the repository, not the other side.
+///
+/// A member the model marks `@required` never reaches a handler, so this is read
+/// where such a request is refused (`crate::service`). A blob id that IS present and
+/// names no git object is a different refusal with a message of its own —
+/// `InvalidBlobIdException` naming the rejected value ([`invalid_blob_id_message`]) —
+/// because `ObjectId` carries no length bound, so such a value reaches the handler
+/// that reads it.
+pub fn blob_id_required_message(member: &str) -> String {
+    format!("{member} is required.")
+}
 
 /// `InvalidBlobIdException`'s message, built from the id that was rejected — the
 /// one place this crate words that code.
@@ -3965,19 +3907,16 @@ pub fn normalize_comment_id(raw: &str) -> Result<&str, CommentIdProblem> {
     Ok(trimmed)
 }
 
-/// Which of `CommentDeletedException`'s two fixed templates a refusal carries.
+/// Which of `CommentDeletedException`'s three fixed templates a refusal carries.
 ///
 /// The exception is raised by several operations, and CodeCommit does not word
 /// them all alike: what the caller ASKED decides the text, so the template is
-/// chosen here by the kind of call rather than shared by every raiser. Neither
-/// template carries a value from the request.
+/// chosen here by the kind of call rather than shared by every raiser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommentDeletedRefusal {
     /// The exception's own sentence pair, with no lead clause: the recorded
     /// answer where the call only asks ABOUT the comment whose content is gone
-    /// (`GetComment`), or about something that hangs off it rather than the
-    /// comment itself (`PutCommentReaction`, for which no lead clause is
-    /// recorded).
+    /// (`GetComment`).
     AlreadyDeleted,
     /// That pair led by "You cannot delete this comment.": the recorded answer
     /// where the call asks to EDIT OR DELETE the comment itself, which is the
@@ -3985,25 +3924,31 @@ pub enum CommentDeletedRefusal {
     /// edit or delete a deleted comment") — a repeated `DeleteCommentContent`
     /// and an `UpdateComment`.
     EditOrDeleteRefused,
+    /// The recorded answer where the call is about a REACTION on the comment
+    /// whose content is gone (`GetCommentReactions`, `PutCommentReaction`): it
+    /// states that the content has been deleted and then names the comment the
+    /// request asked about, which is the one template of the three that carries a
+    /// value from the request.
+    ContentDeleted,
 }
 
-/// The message `CommentDeletedException` carries for `refusal`: a FIXED sentence
-/// carrying no value from the request, which is why each template is a constant
-/// rather than built per call.
+/// The message `CommentDeletedException` carries for `refusal`, about the comment
+/// `comment_id` names.
 ///
 /// CodeCommit answers a call against a comment whose content has been deleted with
 /// "The specified comment has already been marked as deleted. Verify that you
 /// specified a valid comment ID, and then try again.", led — where the call asked
-/// to edit or delete that comment — by "You cannot delete this comment.". Both
-/// templates are stated once here, so two operations can differ only by naming a
-/// different [`CommentDeletedRefusal`] and never by wording the same template
-/// twice.
+/// to edit or delete that comment — by "You cannot delete this comment.", while a
+/// call about a REACTION on such a comment states that the content has been deleted
+/// and names the comment it was asked about. All three templates are stated once
+/// here, so two operations can differ only by naming a different
+/// [`CommentDeletedRefusal`] and never by wording the same template twice.
 ///
 /// The sentences of each template are separated by TWO spaces, which is part of
 /// the recorded text rather than formatting latitude — hence the explicit
 /// `concat!` rather than a line-continued literal, whose continuation would
 /// swallow them.
-pub fn comment_deleted_message(refusal: CommentDeletedRefusal) -> &'static str {
+pub fn comment_deleted_message(refusal: CommentDeletedRefusal, comment_id: &str) -> String {
     const ALREADY_DELETED: &str = concat!(
         "The specified comment has already been marked as deleted.",
         "  ",
@@ -4017,8 +3962,11 @@ pub fn comment_deleted_message(refusal: CommentDeletedRefusal) -> &'static str {
         "Verify that you specified a valid comment ID, and then try again.",
     );
     match refusal {
-        CommentDeletedRefusal::AlreadyDeleted => ALREADY_DELETED,
-        CommentDeletedRefusal::EditOrDeleteRefused => EDIT_OR_DELETE_REFUSED,
+        CommentDeletedRefusal::AlreadyDeleted => ALREADY_DELETED.to_string(),
+        CommentDeletedRefusal::EditOrDeleteRefused => EDIT_OR_DELETE_REFUSED.to_string(),
+        CommentDeletedRefusal::ContentDeleted => format!(
+            "The content for the comment ID has been deleted. Comment ID: {comment_id}."
+        ),
     }
 }
 

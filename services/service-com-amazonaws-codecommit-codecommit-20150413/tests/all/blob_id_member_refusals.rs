@@ -7,12 +7,10 @@
 //! `ObjectId` (`smithy_query(query="operation",operation="GetBlob,GetBlobDifferences")`
 //! — `GetBlob`'s `blobId` and `GetBlobDifferences`'s `afterBlobId`):
 //!
-//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, with
-//!   the error code and the status ALONE — the body carries no `message` member at
-//!   all, because the service associates no message with that refusal and an error
-//!   shape's documentation sentence is not a wire message (`message` is "any message
-//!   associated with the exception",
-//!   `smithy_query(query="shape",shape="BlobIdRequiredException")`);
+//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, whose
+//!   message is the name of that member followed by the fixed text ` is required.` —
+//!   the member is the one variable part, because a comparison carries two blob id
+//!   members and the code alone does not say which of them was left out;
 //! * a member that IS present and does not name a git object — the 40 hexadecimal
 //!   characters an object name is wide — is `InvalidBlobIdException`, HTTP 400, whose
 //!   message is the value the request sent followed by the fixed text
@@ -48,6 +46,13 @@ fn invalid_blob_id(blob_id: &str) -> String {
     format!("{blob_id} is not a valid git object ID")
 }
 
+/// `BlobIdRequiredException`'s text for a blob id member the request did not send:
+/// the member's own name, as the model spells it on the wire, and the fixed text that
+/// follows it. Spelled out here for the same reason.
+fn blob_id_required(member: &str) -> String {
+    format!("{member} is required.")
+}
+
 /// The error code an awsJson error body names, which may be namespace-qualified.
 fn code_of(body: &Value) -> String {
     let named = string_at(body, "/__type");
@@ -81,48 +86,53 @@ async fn seeded(router: &smithy_server_runtime::MultiServiceRouter, repository: 
     string_at(&written, "/blobId")
 }
 
-/// A blob id member the request did not send is refused with the code and the status
-/// alone: the body carries NO `message` member.
+/// A blob id member the request did not send is refused with the code and a message
+/// naming THAT member.
 ///
 /// The rows differ along which operation and which `@required` member was left out,
 /// and along what else the request carried — nothing beyond the repository, the
 /// comparison's other (optional) side, and members that are valid in their own right
 /// — because none of that changes the refusal.
 #[tokio::test]
-async fn a_blob_id_the_request_did_not_send_is_refused_with_no_message() {
+async fn a_blob_id_the_request_did_not_send_names_the_member_it_requires() {
     let router = emulator();
     let repository = "absent-blob-id";
     let held = seeded(&router, repository).await;
 
-    let rows: Vec<(&str, &str, Value)> = vec![
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
         (
             "GetBlob with no blobId",
             "GetBlob",
+            "blobId",
             json!({ "repositoryName": repository }),
         ),
         (
             "GetBlob with no blobId and a repository that does not exist",
             "GetBlob",
+            "blobId",
             json!({ "repositoryName": "no-such-repository" }),
         ),
         (
             "GetBlobDifferences with no afterBlobId",
             "GetBlobDifferences",
+            "afterBlobId",
             json!({ "repositoryName": repository }),
         ),
         (
             "GetBlobDifferences with no afterBlobId but a beforeBlobId",
             "GetBlobDifferences",
+            "afterBlobId",
             json!({ "repositoryName": repository, "beforeBlobId": held }),
         ),
         (
             "GetBlobDifferences with no afterBlobId and a page size",
             "GetBlobDifferences",
+            "afterBlobId",
             json!({ "repositoryName": repository, "MaxResults": 5 }),
         ),
     ];
 
-    for (case, operation, body) in rows {
+    for (case, operation, member, body) in rows {
         let (status, answered) = call(&router, operation, &body).await;
         assert_eq!(
             status, CLIENT_ERROR_STATUS,
@@ -133,9 +143,11 @@ async fn a_blob_id_the_request_did_not_send_is_refused_with_no_message() {
             "BlobIdRequiredException",
             "case {case:?}: expected BlobIdRequiredException, got {answered}"
         );
-        assert!(
-            answered.get("message").is_none() && answered.get("Message").is_none(),
-            "case {case:?}: this refusal carries no message member at all, got {answered}"
+        let expected = blob_id_required(member);
+        assert_eq!(
+            answered.get("message").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {answered}"
         );
     }
 

@@ -231,17 +231,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         // A deleted comment can no longer be reacted to. The refusal carries the
-        // exception's own sentence pair: a reaction is not an edit or a deletion
-        // of the comment itself, and no lead clause is recorded for it.
+        // template this service words that code with for a call about a REACTION on
+        // such a comment: the content is gone, and the comment the request named is
+        // named back.
         if comment.deleted {
             return Err(PutCommentReactionErrorModeled::CommentDeletedException(
                 CommentDeletedException {
-                    message: Some(
-                        crate::state::comment_deleted_message(
-                            crate::state::CommentDeletedRefusal::AlreadyDeleted,
-                        )
-                        .to_string(),
-                    ),
+                    message: Some(crate::state::comment_deleted_message(
+                        crate::state::CommentDeletedRefusal::ContentDeleted,
+                        &comment_id,
+                    )),
                 },
             )
             .into());

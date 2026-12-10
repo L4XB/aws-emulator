@@ -51,10 +51,10 @@
 //! [`::service_common::iam_authorization`], the tree's one evaluation of policy documents,
 //! so this service and every other one handed the same document decide alike.
 //!
-//! What a read establishes is one of three things ([`InvocationGrant`]): the destination's
-//! policy admits this service, the owning service ANSWERED something that admits it nothing,
-//! or nothing answered at all — in which case nothing is established here and the delivery
-//! itself is what reports how it went.
+//! What a read establishes is one of four things ([`InvocationGrant`]): the destination's
+//! policy admits this service, the owning service ANSWERED that there is no such destination,
+//! it answered something that admits this service nothing, or nothing answered at all — in
+//! which case nothing is established here and the delivery itself is what reports how it went.
 //!
 //! Every hop travels the in-process callback into this same emulator — on the client the
 //! sending module builds for a function ([`super::trigger_notifications`]), and on the one
@@ -114,27 +114,58 @@ const KMS_MASTER_KEY_ID_ATTRIBUTE: &str = "KmsMasterKeyId";
 /// The error code the owning service refuses a read of a policy that is not there with, which
 /// is the answer both a resource holding no policy and a name resolving to no resource earn.
 ///
-/// For a delivery those are the same thing — there is no document granting this service
-/// anything — so that answer is read as the absence of a grant rather than as a failed read.
+/// For a delivery those are different things — one destination withholds the grant, the other is
+/// not there at all — and the two are reported differently
+/// ([`DESTINATION_INACCESSIBLE_MESSAGE`], [`DESTINATION_ABSENT_MESSAGE`]), so a read that
+/// answers this is followed by the question of whether the destination exists at all.
 const POLICY_ABSENT_CODE: &str = "ResourceNotFoundException";
 
 /// The `failureMessage` of a trigger whose destination this service could not reach.
 ///
-/// One FIXED sentence, naming nothing of the request: CodeCommit does not tell the three
-/// conditions it covers apart — a destination it is not permitted to act on, a destination
-/// whose encryption key it cannot use, and a destination that is not there — so a trigger
-/// that did not run for any of them is reported with this one wording rather than with the
-/// answer the destination's own service gave.
+/// One FIXED sentence, naming nothing of the request: CodeCommit does not tell the conditions
+/// it covers apart — a destination it is not permitted to act on, and a destination whose
+/// encryption key it cannot use — so a trigger that did not run for either of them is reported
+/// with this one wording rather than with the answer the destination's own service gave.
 pub const DESTINATION_INACCESSIBLE_MESSAGE: &str = "AWS CodeCommit does not have access to \
      the destination, the destination's KMS key or the destination does not exist.";
+
+/// The `failureMessage` of a trigger whose destination DOES NOT EXIST.
+///
+/// One FIXED sentence too, and the whole of it: a destination the owning service reports no
+/// resource for is reported as one that is not there, not with that service's own refusal — so
+/// neither the destination's ARN nor the code and message Amazon SNS or Lambda answered with
+/// reaches the wire, where they would make this service's report vary with its own reads.
+///
+/// It is the sibling of [`DESTINATION_INACCESSIBLE_MESSAGE`]: a destination that IS there and
+/// admits this service nothing is a permission an operator can add, while one that is not there
+/// is a configuration naming something that has to be created first.
+pub const DESTINATION_ABSENT_MESSAGE: &str = "The destination does not exist.";
+
+/// The error codes a destination's OWNING service answers a call addressed to a resource it
+/// does not hold with: Lambda's [`POLICY_ABSENT_CODE`], and the code Amazon SNS reports for a
+/// topic no account holds (its `NotFoundException` carries `@awsQueryError(code: "NotFound")`,
+/// which is what an SDK reports for it, so both spellings are read).
+const ABSENT_DESTINATION_CODES: &[&str] = &[POLICY_ABSENT_CODE, "NotFound", "NotFoundException"];
+
+/// Does `code` say that the destination a delivery was addressed to is not there?
+///
+/// Read wherever one of those services answers about a destination — the reads that settle a
+/// delivery before it is attempted, and the delivery itself — so a trigger whose destination
+/// does not exist is reported with [`DESTINATION_ABSENT_MESSAGE`] whichever call learned it.
+pub fn names_no_destination(code: &str) -> bool {
+    ABSENT_DESTINATION_CODES.contains(&code)
+}
 
 /// What reading a destination's grant of this service's delivery established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvocationGrant {
     /// The destination's resource-based policy admits this service's delivery.
     Admitted,
-    /// The owning service ANSWERED that there is no such destination, or that the policy it
-    /// holds for it admits this service's delivery nothing.
+    /// The owning service ANSWERED that there is no such destination at all, so there is
+    /// nothing for the record to be sent to ([`DESTINATION_ABSENT_MESSAGE`]).
+    Absent,
+    /// The destination is there, and the policy the owning service holds for it admits this
+    /// service's delivery nothing ([`DESTINATION_INACCESSIBLE_MESSAGE`]).
     Withheld,
     /// Nothing answered: the read failed in a way nothing can be concluded from, so nothing
     /// about the destination was established and the delivery itself reports how it went.
@@ -160,9 +191,15 @@ pub async fn function_invocation_grant(
             if ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error)
                 == Some(POLICY_ABSENT_CODE) =>
         {
-            // Nothing to evaluate: a function holding no policy, and a name no function
-            // resolves to, both grant this service nothing.
-            return InvocationGrant::Withheld;
+            // Nothing to evaluate — but the two cases this one answer covers are reported
+            // differently, so which one it is is asked of the function itself: a function
+            // that is there and holds no policy grants this service nothing, while a name no
+            // function resolves to is a destination that does not exist.
+            return match function_exists(client, function_arn).await {
+                Some(true) => InvocationGrant::Withheld,
+                Some(false) => InvocationGrant::Absent,
+                None => InvocationGrant::Unanswered,
+            };
         }
         Err(error) => {
             ::tracing::warn!(
@@ -180,6 +217,41 @@ pub async fn function_invocation_grant(
         function_arn,
         repository_arn,
     )
+}
+
+/// Whether the function `function_arn` names is there at all, or `None` when nothing Lambda
+/// answered says: the question a read of a policy that is not there leaves open, since Lambda
+/// refuses a function holding no policy and a name naming no function with one answer.
+///
+/// The configuration of the function is what is read, because that is the smallest read that
+/// resolves the name — nothing of what it reports is used beyond whether it answered.
+async fn function_exists(
+    client: &::aws_sdk_lambda::Client,
+    function_arn: &str,
+) -> Option<bool> {
+    match client
+        .get_function_configuration()
+        .function_name(function_arn)
+        .send()
+        .await
+    {
+        Ok(_) => Some(true),
+        Err(error)
+            if ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error)
+                == Some(POLICY_ABSENT_CODE) =>
+        {
+            Some(false)
+        }
+        Err(error) => {
+            ::tracing::warn!(
+                destination = %function_arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "nothing answered whether a trigger's function destination is there, so \
+                 neither its absence nor its grant is established here"
+            );
+            None
+        }
+    }
 }
 
 /// Read whether the record a trigger sends to the topic at `topic_arn` may be PUBLISHED to it:

@@ -295,13 +295,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let after_filter = after_path.clone().or(before_path);
 
         // `afterCommitSpecifier` is required, so the boundary already refused an
-        // absent one; a blank one names no commit. `beforeCommitSpecifier` is
+        // absent one; a blank one is a value that names no commit, which is the
+        // INVALID commit rather than the missing one. `beforeCommitSpecifier` is
         // optional, and a blank one is the same as leaving it out.
         let after_specifier = input.after_commit_specifier.trim();
         if after_specifier.is_empty() {
-            return Err(GetDifferencesErrorModeled::CommitRequiredException(
-                CommitRequiredException {
-                    message: Some("a commit was not specified".to_string()),
+            return Err(GetDifferencesErrorModeled::InvalidCommitException(
+                InvalidCommitException {
+                    message: Some(crate::state::EMPTY_COMMIT_SPECIFIER_MESSAGE.to_string()),
                 },
             )
             .into());

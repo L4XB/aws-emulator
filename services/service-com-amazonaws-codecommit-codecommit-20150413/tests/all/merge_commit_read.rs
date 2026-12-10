@@ -673,7 +673,7 @@ async fn a_merge_commit_read_refuses_what_it_cannot_answer() {
                 "sourceCommitSpecifier": "   ",
                 "destinationCommitSpecifier": DESTINATION,
             }),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a blank destination specifier",
@@ -682,7 +682,7 @@ async fn a_merge_commit_read_refuses_what_it_cannot_answer() {
                 "sourceCommitSpecifier": SOURCE,
                 "destinationCommitSpecifier": "",
             }),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a conflict detail level outside the enum",

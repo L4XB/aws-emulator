@@ -434,18 +434,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Both specifiers are required members, so only an EMPTY one reaches here:
-        // a request that named no commit.
+        // Both specifiers are required members, so only an EMPTY one reaches here: a
+        // value that names no commit, which is the INVALID commit rather than the
+        // missing one.
         if input.source_commit_specifier.is_empty() || input.destination_commit_specifier.is_empty()
         {
             return Err(
-                CreateUnreferencedMergeCommitErrorModeled::CommitRequiredException(
-                    CommitRequiredException {
-                        message: Some(
-                            "a source commit specifier and a destination commit specifier are \
-                             required"
-                                .to_string(),
-                        ),
+                CreateUnreferencedMergeCommitErrorModeled::InvalidCommitException(
+                    InvalidCommitException {
+                        message: Some(crate::state::EMPTY_COMMIT_SPECIFIER_MESSAGE.to_string()),
                     },
                 )
                 .into(),
@@ -462,9 +459,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateUnreferencedMergeCommitErrorModeled::InvalidConflictDetailLevelException(
                     InvalidConflictDetailLevelException {
-                        message: Some(format!(
-                            "the conflict detail level {detail_level} is not valid"
-                        )),
+                        message: Some(crate::state::merge::invalid_conflict_detail_level_message()),
                     },
                 )
                 .into(),

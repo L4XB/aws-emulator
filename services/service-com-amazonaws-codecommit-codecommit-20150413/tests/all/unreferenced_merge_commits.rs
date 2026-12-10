@@ -963,7 +963,7 @@ async fn an_unreferenced_merge_commit_is_refused_with_the_modeled_error() {
                 "destinationCommitSpecifier": "main",
                 "mergeOption": "THREE_WAY_MERGE",
             }),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a source specifier that names no commit",

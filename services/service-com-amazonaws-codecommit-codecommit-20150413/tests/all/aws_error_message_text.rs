@@ -1151,8 +1151,11 @@ async fn invalid_resource_arn_message_is_a_constant() {
 // ---------------------------------------------------------------------------
 
 /// The message's sentences are separated by TWO spaces, which is part of the
-/// recorded constant: the read paths carry the two sentences, and the calls that
-/// ask to edit or delete the dead comment lead them with a third.
+/// recorded constant: the read path carries the two sentences, and the calls that
+/// ask to edit or delete the dead comment lead them with a third. (A call about a
+/// REACTION on such a comment answers a template of one sentence naming the comment,
+/// so it has no separation to assert; `comment_deleted_refusal_templates.rs` pins
+/// which call answers which template.)
 ///
 /// `comment_deleted_refusals.rs` spans the comments, operations and principals this
 /// refusal generalises over; what is asserted here is the whitespace itself, which a
@@ -1192,11 +1195,6 @@ async fn comment_deleted_message_separates_its_sentences_with_two_spaces() {
             "UpdateComment",
             json!({"commentId": comment_id, "content": "an edit"}),
             vec!["You cannot delete this comment.", already_deleted, verify],
-        ),
-        (
-            "PutCommentReaction",
-            json!({"commentId": comment_id, "reactionValue": ":thumbsup:"}),
-            vec![already_deleted, verify],
         ),
         (
             "DeleteCommentContent",

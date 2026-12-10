@@ -579,12 +579,12 @@ async fn a_merge_question_is_refused_for_what_it_cannot_be_asked_about() {
         (
             "a blank source specifier",
             request("   ", "main", None, None),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a blank destination specifier",
             request("feature", "", None, None),
-            "CommitRequiredException",
+            "InvalidCommitException",
         ),
         (
             "a conflict detail level outside the enum",

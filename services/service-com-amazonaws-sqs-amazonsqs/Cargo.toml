@@ -59,6 +59,11 @@ service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = tr
 # `GetMetricStatistics`, `ListMetrics` and the alarm evaluation read — rather than to a second
 # copy of them (`state::queue_depth_metrics`).
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
+# The Account API owns which Regions this account has turned on (`EnableRegion` /
+# `DisableRegion`), so the Region admission in front of every request reads that service's
+# own store rather than keeping a second copy of the opt-in here
+# (`state::region_opt_in`).
+service-com-amazonaws-account-account = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

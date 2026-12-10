@@ -303,6 +303,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryServedApi<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // The REGION the request was addressed to is decided first of all, exactly as it
+            // is on this endpoint's other request form: a Region the account has not turned on
+            // serves it nothing, whichever form the request arrived in
+            // ([`super::region_admission`]).
+            if let Some(refused) = super::region_admission::refusal(&*self.engine, req, ctx) {
+                return refused;
+            }
             let served = named_action(req).and_then(|action| self.served.get(action));
             let answered = match served {
                 Some(operation) => operation.run(svc, req, ctx).await,

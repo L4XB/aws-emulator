@@ -194,6 +194,9 @@ pub mod queue_addressing;
 /// and the counters its data-plane calls are counted into, with the clock that keeps taking
 /// those readings.
 pub mod queue_depth_metrics;
+/// Whether the regional endpoint a request reached serves this account at all: the Region
+/// opt-in the Account API owns, read ahead of every operation.
+pub mod region_opt_in;
 /// The two redrive attributes a queue carries, and what each document has to look like to
 /// be stored at all.
 mod redrive;

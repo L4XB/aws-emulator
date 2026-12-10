@@ -44,6 +44,18 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## The Region a request was addressed to
+//!
+//! Amazon SQS is reached through a REGIONAL endpoint, and an account reaches a Region only
+//! once that Region is turned on for it. A request addressed to a Region the account has not
+//! turned on is therefore refused ahead of every operation, in the wrappers every request this
+//! service claims passes through ([`QueryCompatibleErrors`] for the JSON request form and
+//! [`query_protocol::QueryServedApi`] for the AWS Query one) rather than in a handler: it is a
+//! fact of the endpoint the request reached and not of the operation it named. Which Regions
+//! are on for the account is the Account API's own state, read through
+//! [`crate::state::region_opt_in`]; what is held to it is a CLIENT's request, so the call one
+//! emulated service makes into this one in-process is not (see [`region_admission`]).
 
 /// This front door's AUDIT leg: what this service contributes to the record of each
 /// queue-level call it serves, and the routing table those calls are served through.
@@ -52,6 +64,10 @@ pub mod management_events;
 /// The documents this endpoint answers a query-form request in: that form's own XML, and the
 /// same documents as JSON for a caller that asked for them.
 pub mod query_json;
+
+/// Whether the regional endpoint a request reached serves this account at all, decided ahead
+/// of every operation this service serves.
+pub mod region_admission;
 
 /// The AWS Query request form this endpoint serves the same API over, beside `awsJson1_0`.
 pub mod query_protocol;
@@ -296,8 +312,10 @@ const UNKNOWN_ATTRIBUTE_NAME: &str = "InvalidAttributeName";
 /// per-operation sequence, from a code and a message alone, with no error value left to ask
 /// — and a parameter refusal of the request-validation framework in front of this service.
 /// The code itself comes from the MODEL for a class the model declares
-/// ([`modelled_query_error_code`]) and from the error channel that words the others
-/// ([`crate::scaffolded::legacy_query_code_of_shape`]) for the rest, so no name is invented
+/// ([`modelled_query_error_code`]) and from the layer that words each class OUTSIDE that
+/// model ([`crate::scaffolded::legacy_query_code_of_shape`],
+/// [`serialization_faults::legacy_query_code_of_shape`],
+/// [`region_admission::legacy_query_code_of_shape`]) for the rest, so no name is invented
 /// here.
 ///
 /// A body naming anything else is left without a report rather than given a guessed one: the
@@ -309,6 +327,7 @@ fn legacy_query_code(resp: &aws_smithy_runtime_api::http::Response) -> Option<&'
     modelled_query_error_code(named.split('#').next_back().unwrap_or(named))
         .or_else(|| crate::scaffolded::legacy_query_code_of_shape(named))
         .or_else(|| serialization_faults::legacy_query_code_of_shape(named))
+        .or_else(|| region_admission::legacy_query_code_of_shape(named))
 }
 
 /// The body member the JSON error renderers name the error shape in.
@@ -559,6 +578,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryCompatibleErrors<Eng> 
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
+            // The REGION the request was addressed to is decided first of all: Amazon SQS is
+            // reached through a REGIONAL endpoint, and a Region the account has not turned on
+            // serves it nothing at all — every request addressed there is refused rather than
+            // answered with an empty listing, which is what lets a client tell "this Region is
+            // not available to me" from "this Region holds nothing of mine". It belongs here
+            // rather than in any one handler because it is a fact of the ENDPOINT the request
+            // reached, not of the operation it named, and it is decided before anything of the
+            // request is read because such a request performs nothing at all
+            // ([`region_admission`]).
+            if let Some(refused) = region_admission::refusal(&*self.engine, req, ctx) {
+                return refused;
+            }
             // The definition is read and dropped inside this one statement: the operation
             // it hands back is `Send`, the `&dyn ErasedServiceDefinition` it was read from
             // is not, so holding it across the await below would make this future

@@ -18,11 +18,18 @@
 //! * the policy is a resource under the feed (`/v1/feed/{id}/policy`), so an id no live
 //!   feed of the endpoint has — an unknown id, and a feed whose deletion has completed —
 //!   is `ResourceNotFoundException` (HTTP 404) with this service's one fixed not-found
-//!   message, and nothing is written.
+//!   message, and nothing is written;
+//! * a feed whose deletion has already been ACCEPTED takes no write to its policy, so a
+//!   delete arriving then is `ConflictException` (HTTP 409)
+//!   (`smithy_query(query="operation",operation="DeleteFeedPolicy")` declares it) with
+//!   this service's invariant "being deleted" sentence, and the document it refused to
+//!   detach is still attached.
 
 use crate::harness::{call, enabled_output, past_the_transition_span, router};
 use serde_json::{json, Value};
-use service_com_amazonaws_elementalinference_elementalinference::state::NOT_FOUND_MESSAGE;
+use service_com_amazonaws_elementalinference_elementalinference::state::{
+    FEED_BEING_DELETED_MESSAGE, NOT_FOUND_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// `PolicyDocument`'s modelled maximum length
@@ -355,10 +362,34 @@ async fn a_delete_detaches_only_the_named_feeds_policy() {
 }
 
 /// One row per SETTLED feed status this service reports (`FeedStatus`: `AVAILABLE`,
-/// `ACTIVE`, `ARCHIVED`, `DELETING`). A policy may be detached from a feed that exists in
-/// any of them: `DeleteFeedPolicy` models no conflict error, and revoking the grant on a
-/// feed whose deletion is already accepted runs with that deletion rather than against it.
+/// `ACTIVE`, `ARCHIVED`, `DELETING`). A policy may be detached from a feed in any status
+/// that holds it, EXCEPT while its deletion is in flight: a record being deleted takes no
+/// write to it, which is the conflict `DeleteFeedPolicy` models
+/// (`smithy_query(query="operation",operation="DeleteFeedPolicy")`).
 const STATUSES: [&str; 4] = ["AVAILABLE", "ACTIVE", "ARCHIVED", "DELETING"];
+
+/// The status in which the feed's deletion is in flight, so a write to it conflicts.
+const DELETING: &str = "DELETING";
+
+/// The modelled conflict refusal, as this service answers a write to a feed whose
+/// deletion has already been accepted.
+fn assert_being_deleted_conflict(label: &str, status: u16, body: &Value) {
+    assert_eq!(
+        status, 409,
+        "case {label:?}: expected the modelled 409, got {status} with {body}"
+    );
+    assert_eq!(
+        body["__type"],
+        json!("ConflictException"),
+        "case {label:?}: that 409 is a ConflictException, got {body}"
+    );
+    assert_eq!(
+        body["message"],
+        json!(FEED_BEING_DELETED_MESSAGE),
+        "case {label:?}: the refusal is this rule's invariant sentence, naming neither the \
+         feed nor its status, got {body}"
+    );
+}
 
 /// Create a feed, attach `document` to it, then drive it into `status_under_test` — the
 /// policy is attached first so the `DELETING` row has one to detach (a put onto a feed
@@ -415,9 +446,10 @@ async fn feed_in_status(
     id
 }
 
-/// A delete is taken from every status that holds a feed, and moves no status.
+/// A delete is taken from every status that holds a settled feed, and moves no status;
+/// a feed whose deletion is in flight refuses it and keeps its document.
 #[tokio::test]
-async fn a_delete_is_taken_from_every_status_that_holds_a_feed() {
+async fn a_delete_is_taken_from_every_settled_status_and_refused_while_deleting() {
     for status_under_test in STATUSES {
         // One router per row: a row's own setup is the only thing that has moved the
         // clock for the feed it deletes from.
@@ -426,10 +458,21 @@ async fn a_delete_is_taken_from_every_status_that_holds_a_feed() {
         let id = feed_in_status(&router, status_under_test, &document).await;
 
         let (status, answered) = delete_policy(&router, &id).await;
-        assert_empty_success(status_under_test, status, &answered);
-
-        let (status, error) = get_policy(&router, &id).await;
-        assert_not_found(status_under_test, status, &error);
+        if status_under_test == DELETING {
+            assert_being_deleted_conflict(status_under_test, status, &answered);
+            // A refused write leaves the policy as it was: the document is still there.
+            let (status, got) = get_policy(&router, &id).await;
+            assert_eq!(
+                (status, &got["policy"]),
+                (200, &json!(document)),
+                "case {status_under_test:?}: the refused delete detached nothing, got {status} \
+                 with {got}"
+            );
+        } else {
+            assert_empty_success(status_under_test, status, &answered);
+            let (status, error) = get_policy(&router, &id).await;
+            assert_not_found(status_under_test, status, &error);
+        }
 
         let record = get_feed(&router, &id, status_under_test).await;
         assert_eq!(

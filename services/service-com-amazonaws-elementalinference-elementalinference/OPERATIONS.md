@@ -42,7 +42,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /v1/fixtures -> 200`
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=fixtures), @readonly
-- **Input:** `sport` (DataSourceSport, one of: american-football | basketball, required), `startDate` (string, pattern ^\d{4}-\d{2}-\d{2}$, required), `endDate` (string, pattern ^\d{4}-\d{2}-\d{2}$), `filters` (list<SearchFilter>, len ..10), `maxResults` (integer), `nextToken` (string)
+- **Input:** `sport` (DataSourceSport, one of: american-football | basketball | ice-hockey | soccer, required), `startDate` (string, pattern ^\d{4}-\d{2}-\d{2}$, required), `endDate` (string, pattern ^\d{4}-\d{2}-\d{2}$), `filters` (list<SearchFilter>, len ..10), `maxResults` (integer), `nextToken` (string)
 - **Output:** `fixtures` (list<FixtureSummary>, required), `nextToken` (string)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `GatewayTimedOutException (HTTP 504)`, `InternalServerErrorException (HTTP 500)`, `ServiceUnavailableException (HTTP 503)`, `TooManyRequestException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -122,7 +122,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `GET /v1/feed/{id} -> 200`
 - **Traits:** @readonly
 - **Input:** `id` (string, pattern ^[a-z0-9]{19}$, @httpLabel, required)
-- **Output:** `inputs` (FeedInputs, from `smithy-model/local-additions.json`), `arn` (string, required), `name` (string, pattern ^[a-zA-Z0-9]([a-zA-Z0-9-_]{0,126}[a-zA-Z0-9])?$, required), `id` (string, pattern ^[a-z0-9]{19}$, required), `dataEndpoints` (list<string>, required), `outputs` (list<GetOutput>, required), `accessRoleArn` (string, len 32..255, pattern ^arn:aws[a-z\-]*:iam::[0-9]{12}:role/.+$), `status` (FeedStatus, one of: ACTIVE | ARCHIVED | AVAILABLE | CREATING | DELETED | DELETING | UPDATING, required), `association` (FeedAssociation), `tags` (map<string,string>)
+- **Output:** `arn` (string, required), `name` (string, pattern ^[a-zA-Z0-9]([a-zA-Z0-9-_]{0,126}[a-zA-Z0-9])?$, required), `id` (string, pattern ^[a-z0-9]{19}$, required), `dataEndpoints` (list<string>, required), `outputs` (list<GetOutput>, required), `accessRoleArn` (string, len 32..255, pattern ^arn:aws[a-z\-]*:iam::[0-9]{12}:role/.+$), `status` (FeedStatus, one of: ACTIVE | ARCHIVED | AVAILABLE | CREATING | DELETED | DELETING | UPDATING, required), `association` (FeedAssociation), `tags` (map<string,string>), `inputs` (FeedInputs)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerErrorException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `TooManyRequestException (HTTP 429)`
 
 ## UpdateFeed
@@ -171,7 +171,7 @@ contents — read that shape in the model above when you need its own members.
 - **Traits:** @idempotent
 - **Input:** `id` (string, pattern ^[a-z0-9]{19}$, @httpLabel, required)
 - **Output:** (no members)
-- **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerErrorException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `TooManyRequestException (HTTP 429)`, `ValidationException (HTTP 400)`
+- **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerErrorException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `TooManyRequestException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## DeleteScheduleAction
 

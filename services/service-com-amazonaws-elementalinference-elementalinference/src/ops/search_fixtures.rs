@@ -78,9 +78,9 @@
 //!   service returns the first batch of results (up to 5) and a nextToken value. To see the
 //!   next batch of results, you submit the SearchFixtures request a second time, with the
 //!   same search criteria, and specify the nextToken value.
-//! * `sport` (DataSourceSport, one of: american-football | basketball) **required** — The
-//!   sport to search for fixtures. Valid values: basketball (search for basketball fixtures),
-//!   american-football (search for american-football fixtures).
+//! * `sport` (DataSourceSport, one of: american-football | basketball | ice-hockey | soccer)
+//!   **required** — The sport to search for fixtures. Valid values: basketball,
+//!   american-football, ice-hockey, soccer.
 //! * `startDate` (FixtureDate, pattern ^\d{4}-\d{2}-\d{2}$) **required** — The first day of
 //!   the search window, in UTC. The search includes fixtures that are scheduled on this day.
 //!   Specify the date in ISO 8601 format, as YYYY-MM-DD. For example, 2026-03-14.
@@ -287,11 +287,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The modelled `DataSourceSport` enum has already refused any other value at
-        // the boundary; this is what turns it into the catalog's sport.
+        // the boundary; this is what turns it into the catalog's sport. The sentence
+        // states the sports the enum declares, read from the enum itself, so a model
+        // that declares another sport cannot leave a stale list here.
         let Some(sport) = crate::state::DataSourceSport::from_wire(&input.sport) else {
+            let valid: Vec<&str> = crate::state::DataSourceSport::ALL
+                .iter()
+                .map(|sport| sport.as_wire())
+                .collect();
             return Err(validation(format!(
-                "sport '{}' is not a supported sport. Valid values: basketball, american-football.",
-                input.sport
+                "sport '{}' is not a supported sport. Valid values: {}.",
+                input.sport,
+                valid.join(", ")
             )));
         };
 

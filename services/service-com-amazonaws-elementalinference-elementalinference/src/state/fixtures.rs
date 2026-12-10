@@ -82,24 +82,27 @@ pub const FIXTURE_STATUS_COMPLETED: &str = "Completed";
 
 /// The sports the data source covers: exactly the `DataSourceSport` enum
 /// (`smithy_query(query="shape",shape="DataSourceSport")` — `basketball`,
-/// `american-football`).
+/// `american-football`, `ice-hockey`, `soccer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataSourceSport {
     /// `basketball`.
     Basketball,
     /// `american-football`.
     AmericanFootball,
+    /// `ice-hockey`.
+    IceHockey,
+    /// `soccer`.
+    Soccer,
 }
 
 impl DataSourceSport {
     /// The sport a `DataSourceSport` value names, or `None` for a value that enum
     /// does not declare.
     pub fn from_wire(value: &str) -> Option<Self> {
-        match value {
-            "basketball" => Some(Self::Basketball),
-            "american-football" => Some(Self::AmericanFootball),
-            _ => None,
-        }
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|sport| sport.as_wire() == value)
     }
 
     /// The value this sport takes on the wire, as the `DataSourceSport` enum spells it.
@@ -107,11 +110,18 @@ impl DataSourceSport {
         match self {
             Self::Basketball => "basketball",
             Self::AmericanFootball => "american-football",
+            Self::IceHockey => "ice-hockey",
+            Self::Soccer => "soccer",
         }
     }
 
     /// Every sport the enum declares, in model order.
-    pub const ALL: &'static [Self] = &[Self::Basketball, Self::AmericanFootball];
+    pub const ALL: &'static [Self] = &[
+        Self::Basketball,
+        Self::AmericanFootball,
+        Self::IceHockey,
+        Self::Soccer,
+    ];
 }
 
 /// One fixture the data source holds: a sports event, as the store keeps it.
@@ -299,6 +309,26 @@ pub(super) fn sport_teams(sport: DataSourceSport) -> &'static [&'static str] {
             "Quarry Quakes",
             "Beacon Bulldogs",
         ],
+        DataSourceSport::IceHockey => &[
+            "Glacier Grizzlies",
+            "Frostpeak Falcons",
+            "Tundra Timberwolves",
+            "Icebound Otters",
+            "Northwind Narwhals",
+            "Snowline Sabres",
+            "Crystal Caribou",
+            "Polar Puffins",
+        ],
+        DataSourceSport::Soccer => &[
+            "Meadowbrook Martins",
+            "Seaside Swifts",
+            "Clayfield Crickets",
+            "Highgate Herons",
+            "Westport Wrens",
+            "Orchard Orioles",
+            "Bramble Badgers",
+            "Fernvale Foxes",
+        ],
     }
 }
 
@@ -309,6 +339,8 @@ pub(super) fn sport_competition(sport: DataSourceSport) -> &'static str {
     match sport {
         DataSourceSport::Basketball => "Continental Basketball League",
         DataSourceSport::AmericanFootball => "Continental Gridiron League",
+        DataSourceSport::IceHockey => "Continental Ice Hockey League",
+        DataSourceSport::Soccer => "Continental Soccer League",
     }
 }
 

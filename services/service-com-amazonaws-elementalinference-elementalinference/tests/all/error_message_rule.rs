@@ -518,7 +518,9 @@ async fn an_inverted_window_answers_one_invariant_sentence_naming_the_members() 
         ("years apart", "2026-06-15", "2019-06-15"),
     ];
 
-    // Both sports the model declares (`smithy_query(query="shape",shape="DataSourceSport")`).
+    // Two of the sports the model declares
+    // (`smithy_query(query="shape",shape="DataSourceSport")`): the sentence is about the
+    // two date members, so it must not vary with the sport either.
     for sport in ["basketball", "american-football"] {
         for (how, start, end) in inverted {
             let label = format!("{how} ({sport})");

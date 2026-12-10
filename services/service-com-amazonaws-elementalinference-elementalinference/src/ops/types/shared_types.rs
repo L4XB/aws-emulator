@@ -92,10 +92,10 @@ pub enum OutputConfig {
     Function(FunctionConfig),
 }
 
-// `CroppingConfig`, `ClippingConfig` and `SubtitlingConfig` are declared in
-// `feed_audio_input_types.rs` instead, from the overlay model
-// `smithy-model/local-additions.json`: AWS reports an `audioInput` member on each of them
-// that the published snapshot does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+// `CroppingConfig` is declared in `feed_audio_input_types.rs` instead, from the overlay
+// model `smithy-model/local-additions.json`: AWS reports an `audioInput` member on this
+// output config that the published snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#TemplateGroup")]
 #[derive(Debug, Clone, Default)]
@@ -104,11 +104,21 @@ pub struct TemplateGroup {
     pub template_uris: Vec<String>,
 }
 
+// `ClippingConfig` is declared in `feed_audio_input_types.rs` instead, from the overlay
+// model `smithy-model/local-additions.json`: AWS reports an `audioInput` member on this
+// output config that the published snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+
 #[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#DataSourceConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct DataSourceConfiguration {
     pub fixture_id: String,
 }
+
+// `SubtitlingConfig` is declared in `feed_audio_input_types.rs` instead, from the overlay
+// model `smithy-model/local-additions.json`: AWS reports an `audioInput` member on this
+// output config that the published snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#AspectRatio")]
 #[derive(Debug, Clone, Default)]
@@ -344,7 +354,7 @@ pub const CONTEXT_TYPE_VALUES: &[&str] = &["CLIP_METADATA", "CONTEXTUAL_METADATA
 
 
 /// The values `DataSourceSport` accepts on the wire.
-pub const DATA_SOURCE_SPORT_VALUES: &[&str] = &["american-football", "basketball"];
+pub const DATA_SOURCE_SPORT_VALUES: &[&str] = &["american-football", "basketball", "ice-hockey", "soccer"];
 
 
 /// The values `DictionaryLanguage` accepts on the wire.

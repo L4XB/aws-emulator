@@ -52,6 +52,15 @@
 // name under `tests/all/new_resources/`.
 #[path = "new_resources/lifecycles.rs"]
 mod lifecycles;
+/// The request bodies those suites build beyond the harness's own.
+#[path = "new_resources/wire.rs"]
+mod wire;
+#[path = "new_resources/functions.rs"]
+mod functions;
+#[path = "new_resources/question_sets.rs"]
+mod question_sets;
+#[path = "new_resources/schedule_actions.rs"]
+mod schedule_actions;
 
 use crate::harness::{
     call, create_function, create_question_set, custom_questions_config, function_output_config,

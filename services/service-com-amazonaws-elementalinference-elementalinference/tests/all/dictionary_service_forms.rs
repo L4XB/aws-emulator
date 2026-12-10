@@ -225,7 +225,7 @@ async fn an_enum_with_no_stated_order_keeps_the_models_declaration_order() {
             "/v1/fixtures".to_string(),
             json!({"sport": "cricket", "startDate": "2026-03-14", "endDate": "2026-03-15"}),
             "cricket",
-            "basketball, american-football",
+            "basketball, american-football, ice-hockey, soccer",
         ),
         (
             "CreateFeed.outputs.subtitling.language",

@@ -28,7 +28,9 @@
 
 use crate::harness::{call, router_with_engine};
 use serde_json::{json, Value};
-use service_com_amazonaws_elementalinference_elementalinference::ops::types::Competitor;
+use service_com_amazonaws_elementalinference_elementalinference::ops::types::{
+    Competitor, DATA_SOURCE_SPORT_VALUES,
+};
 use service_com_amazonaws_elementalinference_elementalinference::state::{
     fixture_start_secs, parse_fixture_date,
     ComAmazonawsElementalinferenceElementalinferenceState, DataSourceSport, Fixture,
@@ -91,7 +93,7 @@ impl SeedRow {
 
 /// The catalog these suites install.
 ///
-/// The rows differ along everything the rule generalises over: both sports the
+/// The rows differ along everything the rule generalises over: every sport the
 /// `DataSourceSport` enum declares, days decades apart (a leap day, a year end, a day
 /// in the past and one in the future), days holding one, two or no fixture of a sport,
 /// kick-offs at both ends of a UTC day (midnight and the last minute), a group present
@@ -197,6 +199,28 @@ fn seed_rows() -> Vec<SeedRow> {
                 ("Juno Jackals", false),
                 ("Iron Ibises", false),
             ],
+        },
+        SeedRow {
+            id: "rink-opener",
+            sport: DataSourceSport::IceHockey,
+            day: "2024-02-29",
+            hour: 21,
+            minute: 45,
+            name: "Kilo Kestrels at Lima Lynx",
+            group: Some("Winter Rink Series"),
+            status: FIXTURE_STATUS_COMPLETED,
+            competitors: &[("Lima Lynx", true), ("Kilo Kestrels", false)],
+        },
+        SeedRow {
+            id: "pitch-derby",
+            sport: DataSourceSport::Soccer,
+            day: "2024-02-29",
+            hour: 15,
+            minute: 0,
+            name: "Mike Martins at November Nightjars",
+            group: None,
+            status: FIXTURE_STATUS_SCHEDULED,
+            competitors: &[("November Nightjars", true), ("Mike Martins", false)],
         },
     ]
 }
@@ -444,6 +468,34 @@ fn window_cases() -> Vec<WindowCase> {
             end: None,
             expected: &[],
         },
+        WindowCase {
+            label: "the leap day, for the ice-hockey the enum also declares",
+            sport: "ice-hockey",
+            start: "2024-02-29",
+            end: None,
+            expected: &["rink-opener"],
+        },
+        WindowCase {
+            label: "the leap day, for the soccer the enum also declares",
+            sport: "soccer",
+            start: "2024-02-29",
+            end: None,
+            expected: &["pitch-derby"],
+        },
+        WindowCase {
+            label: "a two-day window from the leap day, for ice-hockey",
+            sport: "ice-hockey",
+            start: "2024-02-29",
+            end: Some("2024-03-01"),
+            expected: &["rink-opener"],
+        },
+        WindowCase {
+            label: "the day after the leap day, for soccer",
+            sport: "soccer",
+            start: "2024-03-01",
+            end: None,
+            expected: &[],
+        },
     ]
 }
 
@@ -455,10 +507,16 @@ fn sports_are_the_modelled_enum() {
         .iter()
         .map(|sport| sport.as_wire())
         .collect();
+    // The value set the model declares, as this crate renders it from the snapshot
+    // (`smithy_query(query="shape",shape="DataSourceSport")`), compared as a SET: the
+    // rendered constant is sorted, while the enum keeps the model's declaration order.
+    let mut covered = declared.clone();
+    covered.sort_unstable();
+    let mut modelled: Vec<&str> = DATA_SOURCE_SPORT_VALUES.to_vec();
+    modelled.sort_unstable();
     assert_eq!(
-        declared,
-        vec!["basketball", "american-football"],
-        "the DataSourceSport enum declares exactly these two sports \
+        covered, modelled,
+        "the data source covers exactly the sports the DataSourceSport enum declares \
          (smithy_query(query=\"shape\",shape=\"DataSourceSport\")), got {declared:?}"
     );
     for sport in &declared {

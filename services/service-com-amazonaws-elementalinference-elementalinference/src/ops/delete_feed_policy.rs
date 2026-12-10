@@ -4,7 +4,8 @@
 //! IMPLEMENTED: detaches the resource-based policy document from the stored feed, so the
 //! grant it carried is revoked and `GetFeedPolicy` has nothing left to report. Refuses an
 //! id no live feed of the request's Region has with `ResourceNotFoundException`
-//! (HTTP 404), and answers the modelled 204 for a feed that holds no policy, since the
+//! (HTTP 404), a feed whose deletion has already been accepted with `ConflictException`
+//! (HTTP 409), and answers the modelled 204 for a feed that holds no policy, since the
 //! call is `@idempotent` and that is the state a served delete leaves behind.
 //!
 //! ## Shape of an operation
@@ -57,6 +58,7 @@
 //!
 //! * `AccessDeniedException` (HTTP 403) — You do not have sufficient access to perform this
 //!   action.
+//! * `ConflictException` (HTTP 409) — The request could not be completed due to a conflict.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error occurred. This is a
 //!   temporary condition and the request can be retried. If the problem persists, contact AWS
 //!   Support.
@@ -111,6 +113,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteFeedPolicyOutput {
 #[derive(Debug)]
 pub enum DeleteFeedPolicyErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ConflictException(ConflictException),
     InternalServerErrorException(InternalServerErrorException),
     ResourceNotFoundException(ResourceNotFoundException),
     TooManyRequestException(TooManyRequestException),
@@ -202,15 +205,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A feed whose deletion has been accepted is on its way out of the store, and a
+        // record being deleted takes no mutation: detaching its policy is refused with
+        // the modelled ConflictException (HTTP 409), exactly as `PutFeedPolicy`,
+        // `UntagResource` and `UpdateFeed` refuse a write to the same feed. The rule is a
+        // property of the stored feed, so the message is that rule's invariant sentence
+        // and reports neither the feed nor its status.
+        if feed.status == crate::state::FeedStatus::Deleting {
+            return Err(DeleteFeedPolicyErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::FEED_BEING_DELETED_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
         // A feed holds AT MOST ONE policy, so the delete CLEARS that member whether or
         // not a document was there: the call is `@idempotent`, so repeating it answers
         // the modelled 204 again rather than refusing the state the first call left
         // behind, and a feed that was never given a policy is already in that state. The
         // policy is the only thing a delete touches — the feed's own status, outputs,
-        // association and tags are not a policy's to move — and a feed whose deletion is
-        // already accepted is not refused here: this operation models no conflict error,
-        // and revoking a grant on a feed that is on its way out runs with its removal
-        // rather than against it.
+        // association and tags are not a policy's to move.
         feed.policy = None;
 
         Ok(DeleteFeedPolicyOutput)

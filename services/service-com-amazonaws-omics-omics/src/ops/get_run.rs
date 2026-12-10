@@ -346,9 +346,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             log_level: run.log_level.clone(),
             // `resourceDigests` reports the digests of the container images the run pulled
-            // and `logLocation` the CloudWatch log streams it wrote. This emulator pulls no
-            // image and creates no log stream — a task's command is performed in this
-            // process — so neither is reported.
+            // and `logLocation` the CloudWatch log streams it wrote — the engine's, the
+            // run's and the run manifest's alike. This emulator pulls no image and creates
+            // no log group or stream for a run — a task's command is performed in this
+            // process — so neither member is reported.
             resource_digests: None,
             // `startedBy` is the principal that started the run. The emulator verifies
             // every signature but models no principal resolution for this service, so

@@ -53,7 +53,7 @@ pub(crate) const WORKFLOW_ENGINES: &[&str] = &["CWL", "NEXTFLOW", "WDL", "WDL_LE
 pub(crate) const STORAGE_TYPES: &[&str] = &["STATIC", "DYNAMIC"];
 /// Every value the modelled `RunLogLevel` enum admits.
 /// Source: `smithy_query(query="shape",shape="RunLogLevel")` -> OFF | FATAL | ERROR | ALL.
-const RUN_LOG_LEVELS: &[&str] = &["OFF", "FATAL", "ERROR", "ALL"];
+pub(crate) const RUN_LOG_LEVELS: &[&str] = &["OFF", "FATAL", "ERROR", "ALL"];
 /// Every value the modelled `RunRetentionMode` enum admits.
 /// Source: `smithy_query(query="shape",shape="RunRetentionMode")` -> RETAIN | REMOVE.
 const RUN_RETENTION_MODES: &[&str] = &["RETAIN", "REMOVE"];

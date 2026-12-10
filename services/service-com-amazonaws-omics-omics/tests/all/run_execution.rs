@@ -55,7 +55,7 @@ fn definition_zip(documents: &[(&str, String)]) -> String {
 }
 
 /// Create a workflow carrying `documents` as its definition, and answer its id.
-async fn workflow_with(
+pub(crate) async fn workflow_with(
     router: &MultiServiceRouter,
     case: &str,
     engine: &str,
@@ -324,7 +324,7 @@ fn execution_cases() -> Vec<Case> {
 }
 
 /// A document declaring one task whose command is `command_text`, called by the workflow.
-fn speaking_document(command_text: &str) -> String {
+pub(crate) fn speaking_document(command_text: &str) -> String {
     format!(
         "version 1.1\n\n\
          task speak {{\n  \

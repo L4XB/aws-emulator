@@ -27,7 +27,7 @@ use crate::private_workflow_runs::{
 /// Source: `smithy_query(query="shape",shape="RunStatus")` -> PENDING | STARTING |
 /// RUNNING | STOPPING | COMPLETED | DELETED | CANCELLED | FAILED, less the three
 /// in-flight values and the transient `STOPPING`.
-const TERMINAL_RUN_STATUSES: &[&str] = &["COMPLETED", "DELETED", "CANCELLED", "FAILED"];
+pub(crate) const TERMINAL_RUN_STATUSES: &[&str] = &["COMPLETED", "DELETED", "CANCELLED", "FAILED"];
 
 /// The two `RunStatus` values a run put on the cancel path can report: it is winding down,
 /// or the clock has already stopped it. Source: the same modelled enum.

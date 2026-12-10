@@ -52,7 +52,7 @@ const REFERENCE_ARN_MAX: usize = 127;
 // ---------------------------------------------------------------------------
 
 /// This service's own Smithy model, as shipped in this crate.
-fn model() -> Value {
+pub(crate) fn model() -> Value {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/smithy-model/com-amazonaws-omics-omics.json"

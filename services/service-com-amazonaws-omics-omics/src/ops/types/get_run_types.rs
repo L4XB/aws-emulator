@@ -74,5 +74,6 @@ pub struct GetRunOutput {
 pub struct RunLogLocation {
     pub engine_log_stream: Option<String>,
     pub run_log_stream: Option<String>,
+    pub manifest_log_stream: Option<String>,
 }
 

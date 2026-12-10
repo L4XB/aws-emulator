@@ -41,7 +41,10 @@
 //! the device's reserved MQTT topics, so the command's payload is published on
 //! `$aws/commands/things/{thingName}/executions/{executionId}/request/{format}`
 //! (`service_common::iot_mqtt_broker::commands`), where the device acts on it and reports
-//! back on the execution's response topic.
+//! back on the execution's response topic. The stored execution is also the device's next
+//! PENDING job execution, so the enqueue is announced on
+//! `$aws/things/{thingName}/jobs/notify-next` as every enqueue of an execution for a device
+//! is (the IoT control plane's `state::notify_next`).
 //!
 //! ## Shape of an operation
 //!
@@ -642,6 +645,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             commands.deliver_request(&broker, &thing_name, &execution_id, &input.command_arn);
         }
+        // The execution this start enqueued is QUEUED and so PENDING, which makes it what
+        // `$next` hands the device out and what its pending lists report: the device's next
+        // pending execution changed at the insert above. That change is announced on
+        // `$aws/things/{thingName}/jobs/notify-next`, exactly as it is for an execution a
+        // job create enqueues or a retry requeues — every enqueue of an execution for a
+        // device is announced there, and this one is no exception. The announcement is the
+        // IoT control plane's own reserved-topic exchange (`state::notify_next`), made with
+        // this store released.
+        ::service_com_amazonaws_iot_awsiotservice::state::notify_next(&*self.engine, &thing_name);
 
         Ok(ResponseDocument::new(
             StartCommandExecutionOutput {

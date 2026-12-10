@@ -7,12 +7,16 @@
 //!
 //! Every request goes over the wire (restJson1 through the multi-service router),
 //! so what is asserted is the HTTP behaviour a device agent sees, and each
-//! assertion is made over a SET of inputs rather than one recorded case.
+//! assertion is made over a SET of inputs rather than one recorded case. The one
+//! step of that lifecycle a device is not asked for — the announcement an enqueue
+//! makes on the device's own reserved `jobs/notify-next` topic — is read out of the
+//! shared broker's session, so no test here holds a socket open or waits on a span.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_iot_awsiotservice::state::mqtt_jobs::notify_next_topic;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::ops::types::JOB_EXECUTION_STATUS_VALUES;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
     command_registry, iot_commands::CommandFacts, MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING,
@@ -20,6 +24,7 @@ use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservic
     MAX_STATUS_DETAIL_PAIRS, MAX_STATUS_DETAIL_VALUE_LEN, MAX_TERMINAL_EXECUTIONS_PER_THING,
 };
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
+use service_common::iot_mqtt_broker::{broker_state, MqttSession};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// A SigV4 `Authorization` header whose credential scope names this service's
@@ -51,6 +56,9 @@ const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
 /// One emulator holding one shared engine, driven over HTTP.
 struct Emulator {
     router: MultiServiceRouter,
+    /// The shared engine the router's service was built from — the store the broker's
+    /// sessions live in too, which is where a device's announcements are delivered.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -70,8 +78,8 @@ impl Emulator {
         let mut router = MultiServiceRouter::new();
         // These tests exercise handler behaviour, not request signing.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
@@ -139,6 +147,48 @@ impl Emulator {
             Some(body),
         )
         .await
+    }
+
+    /// Put a device's MQTT session in the shared broker, subscribed to the one topic its
+    /// jobs announcements arrive on and OFFLINE — a persistent session, so what the
+    /// service published for it is readable from the session itself instead of over a
+    /// socket this test would have to hold open.
+    fn subscribe_to_announcements(&self, thing_name: &str) {
+        let session = MqttSession {
+            client_id: thing_name.to_string(),
+            subscriptions: [(notify_next_topic(thing_name), 1)].into_iter().collect(),
+            ..MqttSession::default()
+        };
+        broker_state(&*self.engine)
+            .expect("the shared MQTT broker store")
+            .lock()
+            .sessions
+            .insert(thing_name.to_string(), session);
+    }
+
+    /// What the service has published to that device's session since this was last asked,
+    /// each message as its topic and its parsed body, oldest first.
+    fn announcements(&self, thing_name: &str) -> Vec<(String, Value)> {
+        let broker = broker_state(&*self.engine).expect("the shared MQTT broker store");
+        let mut broker = broker.lock();
+        let session = broker
+            .sessions
+            .get_mut(thing_name)
+            .unwrap_or_else(|| panic!("{thing_name} must hold an MQTT session"));
+        session
+            .queued_messages
+            .drain(..)
+            .map(|message| {
+                let body: Value = serde_json::from_slice(&message.payload).unwrap_or_else(|error| {
+                    panic!(
+                        "the message on {} is not JSON ({error}): {:?}",
+                        message.topic,
+                        String::from_utf8_lossy(&message.payload)
+                    )
+                });
+                (message.topic, body)
+            })
+            .collect()
     }
 }
 
@@ -319,6 +369,308 @@ async fn every_started_command_is_persisted_as_a_queued_execution_of_its_thing()
                 "case {case:?}: no timer was asked for, got {execution}"
             ),
         }
+    }
+}
+
+/// One row of [`every_enqueue_announces_the_device_s_next_pending_execution`]: the case
+/// name, the thing the starts target, the `parameters` of each start the row makes in
+/// order, whether the device takes its first execution up (`$next`) before the last
+/// start, whether it then reports that execution FINISHED, which of the row's starts the
+/// last announcement names, and the status that execution is in when it is announced.
+type AnnouncedEnqueue = (
+    &'static str,
+    &'static str,
+    Vec<Option<Value>>,
+    bool,
+    bool,
+    usize,
+    &'static str,
+);
+
+/// RULE: enqueuing a pending job execution for a device CHANGES what that device's next
+/// work is, and the service announces the device's next pending execution — with the job
+/// document it has to run — on that device's own
+/// `$aws/things/{thingName}/jobs/notify-next` topic, so a device learns of work queued
+/// for it without asking.
+///
+/// The rows differ in what the start carries and in what the device ALREADY holds —
+/// nothing, an execution still queued, one it has already taken up, one it has already
+/// finished — and so in which execution is its next pending one when the announcement is
+/// made.
+#[tokio::test]
+async fn every_enqueue_announces_the_device_s_next_pending_execution() {
+    let emulator = Emulator::new();
+    // A device listening on its OWN announcement topic: what another device's work must
+    // never be announced to.
+    let bystander = "laser-bystander";
+    emulator.subscribe_to_announcements(bystander);
+
+    // (case, thing name, the parameters of each start the row makes in order, whether
+    //  the device takes its first execution up before the last start, whether it then
+    //  reports it finished, which of the row's starts the last announcement names, the
+    //  status that execution is in)
+    let cases: Vec<AnnouncedEnqueue> = vec![
+        (
+            "a first execution",
+            "laser-n1",
+            vec![None],
+            false,
+            false,
+            0,
+            "QUEUED",
+        ),
+        (
+            "a first execution with parameters",
+            "laser_n2",
+            vec![Some(json!({"mode": {"S": "pulse"}}))],
+            false,
+            false,
+            0,
+            "QUEUED",
+        ),
+        (
+            "a second execution while the first is still queued",
+            "plant:laser:n3",
+            vec![None, Some(json!({"power": {"I": 7}}))],
+            false,
+            false,
+            0,
+            "QUEUED",
+        ),
+        (
+            "a second execution after the device took the first up",
+            "laser-n4",
+            vec![Some(json!({"mode": {"S": "continuous"}})), None],
+            true,
+            false,
+            0,
+            "IN_PROGRESS",
+        ),
+        (
+            "a second execution after the first one finished",
+            "laser-n5",
+            vec![None, Some(json!({"power": {"I": 3}}))],
+            true,
+            true,
+            1,
+            "QUEUED",
+        ),
+    ];
+
+    for (case, thing, starts, takes_up_first, finishes_first, announced, status) in cases {
+        emulator.subscribe_to_announcements(thing);
+        let last = starts.len() - 1;
+        let mut ids: Vec<String> = Vec::new();
+
+        for (step, parameters) in starts.iter().enumerate() {
+            if step == last && takes_up_first {
+                let (code, handed) = emulator.start_next(thing, json!({})).await;
+                assert_eq!(
+                    code, 200,
+                    "case {case:?}: expected 200 from $next, got {code} {handed}"
+                );
+                let published = emulator.announcements(thing);
+                assert!(
+                    published.is_empty(),
+                    "case {case:?}: handing work OUT enqueues nothing, so it announces \
+                     nothing, got {published:?}"
+                );
+            }
+            if step == last && finishes_first {
+                // `$next` left the execution IN_PROGRESS at version 2, so this is the
+                // device's report that it is done — which enqueues nothing either, and
+                // leaves the device with no pending work at all.
+                let (code, reported) = emulator
+                    .update(
+                        thing,
+                        &ids[0],
+                        json!({"status": "SUCCEEDED", "expectedVersion": 2}),
+                    )
+                    .await;
+                assert_eq!(
+                    code, 200,
+                    "case {case:?}: expected 200 finishing the execution, got {code} {reported}"
+                );
+                let published = emulator.announcements(thing);
+                assert!(
+                    published.is_empty(),
+                    "case {case:?}: finishing work enqueues nothing, so it announces \
+                     nothing, got {published:?}"
+                );
+            }
+
+            let mut request = json!({
+                "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
+                "commandArn": COMMAND_ARN,
+            });
+            if let Some(parameters) = parameters.clone() {
+                request["parameters"] = parameters;
+            }
+            let (code, body) = emulator.start_command(request).await;
+            assert_eq!(
+                code, 200,
+                "case {case:?} start {step}: expected 200, got {code} {body}"
+            );
+            ids.push(execution_id(&body).to_string());
+
+            let published = emulator.announcements(thing);
+            assert_eq!(
+                published.len(),
+                1,
+                "case {case:?} start {step}: one enqueue is announced once, got {published:?}"
+            );
+            let (topic, message) = &published[0];
+            assert_eq!(
+                topic,
+                &notify_next_topic(thing),
+                "case {case:?} start {step}: expected the device's notify-next topic, \
+                 got {topic} with {message}"
+            );
+            if step != last {
+                continue;
+            }
+
+            let execution = &message["execution"];
+            assert_eq!(
+                execution["jobId"],
+                json!(ids[announced]),
+                "case {case:?}: expected the device's next pending execution {:?}, \
+                 got {execution}",
+                ids[announced]
+            );
+            assert_eq!(
+                execution["status"],
+                json!(status),
+                "case {case:?}: expected {status}, got {execution}"
+            );
+            assert_eq!(
+                execution["thingName"],
+                json!(thing),
+                "case {case:?}: the announcement names the device it is for, got {execution}"
+            );
+            // The announcement carries the WORK: the document the start built from the
+            // command and the parameters of the execution being announced.
+            assert_eq!(
+                execution["jobDocument"]["commandArn"],
+                json!(COMMAND_ARN),
+                "case {case:?}: the announced document names the command, got {execution}"
+            );
+            assert_eq!(
+                execution["jobDocument"]["parameters"],
+                starts[announced].clone().unwrap_or_else(|| json!({})),
+                "case {case:?}: the announced document carries that execution's \
+                 parameters, got {execution}"
+            );
+            assert!(
+                message["timestamp"].as_i64().unwrap_or_default() > 0,
+                "case {case:?}: every message on these topics is stamped with the instant \
+                 it was published, got {message}"
+            );
+        }
+    }
+
+    let published = emulator.announcements(bystander);
+    assert!(
+        published.is_empty(),
+        "a device is told about its OWN next work only, got {published:?}"
+    );
+}
+
+/// RULE, the other half: a call that enqueues NOTHING leaves every device's next pending
+/// execution as it was, so it announces nothing — whether it was refused or answered from
+/// the `clientToken` index.
+///
+/// The rows differ in why nothing was enqueued: an idempotent replay, a token reused with
+/// other parameters, a command the shared index does not hold, a target that names no
+/// thing, and a device already at its concurrency limit.
+#[tokio::test]
+async fn a_call_that_enqueues_nothing_announces_nothing() {
+    let emulator = Emulator::new();
+    let thing = "laser-silent";
+    let target = format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}");
+    emulator.subscribe_to_announcements(thing);
+
+    // The replay's FIRST call is an enqueue, so it is announced; everything after it
+    // enqueues nothing.
+    let first = json!({
+        "targetArn": target,
+        "commandArn": COMMAND_ARN,
+        "clientToken": "tok-silent",
+    });
+    let (code, body) = emulator.start_command(first.clone()).await;
+    assert_eq!(code, 200, "the first start must be served, got {code} {body}");
+    let announced = emulator.announcements(thing);
+    assert_eq!(
+        announced.len(),
+        1,
+        "the first start enqueues an execution, which is announced, got {announced:?}"
+    );
+
+    // (case, the request, the status it is answered with)
+    let mut silent: Vec<(&str, Value, u16)> = vec![
+        ("an idempotent replay", first.clone(), 200),
+        (
+            "a token reused with other parameters",
+            json!({
+                "targetArn": target,
+                "commandArn": COMMAND_ARN,
+                "parameters": {"mode": {"S": "pulse"}},
+                "clientToken": "tok-silent",
+            }),
+            409,
+        ),
+        (
+            "a command the index does not hold",
+            json!({
+                "targetArn": target,
+                "commandArn": "arn:aws:iot:us-east-1:111122223333:command/never-created",
+            }),
+            400,
+        ),
+        (
+            "a target that names no thing",
+            json!({
+                "targetArn": "arn:aws:iot:us-east-1:111122223333:job/laser-silent",
+                "commandArn": COMMAND_ARN,
+            }),
+            400,
+        ),
+    ];
+
+    // The device at its concurrency limit: a further start is refused, so it enqueues
+    // nothing either.
+    for index in 1..MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING {
+        let (code, body) = emulator
+            .start_command(json!({"targetArn": target, "commandArn": COMMAND_ARN}))
+            .await;
+        assert_eq!(
+            code, 200,
+            "start {index} up to the limit must be served, got {code} {body}"
+        );
+    }
+    let filled = emulator.announcements(thing);
+    assert_eq!(
+        filled.len(),
+        MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING - 1,
+        "each enqueue up to the limit is announced once, got {filled:?}"
+    );
+    silent.push((
+        "a device already at its concurrency limit",
+        json!({"targetArn": target, "commandArn": COMMAND_ARN}),
+        402,
+    ));
+
+    for (case, request, expected) in silent {
+        let (code, body) = emulator.start_command(request).await;
+        assert_eq!(
+            code, expected,
+            "case {case:?}: expected {expected}, got {code} {body}"
+        );
+        let announced = emulator.announcements(thing);
+        assert!(
+            announced.is_empty(),
+            "case {case:?}: nothing was enqueued, so nothing is announced, got {announced:?}"
+        );
     }
 }
 

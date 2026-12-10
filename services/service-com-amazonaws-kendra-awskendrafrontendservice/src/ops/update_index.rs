@@ -180,7 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.capacity_units.is_some()
             || input.user_token_configurations.is_some()
             || input.user_context_policy.is_some()
-            || input.user_group_resolution_configuration.is_some()
         {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "UpdateIndex capacity or user context configuration",
@@ -207,6 +206,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             );
+        }
+
+        // UpdateIndex does not accept a group-resolution configuration on Gen AI Enterprise.
+        // On the other editions this stores only the requested mode, like CreateIndex.
+        if index.edition == "GEN_AI_ENTERPRISE_EDITION"
+            && input.user_group_resolution_configuration.is_some()
+        {
+            return Err(validation(
+                "UserGroupResolutionConfiguration is not supported for a GEN_AI_ENTERPRISE_EDITION index"
+                    .to_string(),
+            ));
         }
 
         let rename = input.name.filter(|name| *name != index.name);
@@ -245,6 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             && rename.is_none()
             && input.role_arn.is_none()
             && input.description.is_none()
+            && input.user_group_resolution_configuration.is_none()
         {
             return Ok(UpdateIndexOutput);
         }
@@ -258,6 +269,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(description) = input.description {
             index.description = Some(description);
+        }
+        if let Some(configuration) = input.user_group_resolution_configuration {
+            index.user_group_resolution_configuration = Some(configuration);
         }
         for field in updates {
             match index.document_metadata.entry(field.name.clone()) {

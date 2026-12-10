@@ -1749,3 +1749,95 @@ async fn provider_metadata_and_tag_roundtrip() {
     assert_eq!(list_tags(subject).await, (200, json!({"Tags": []})));
     assert_eq!(list_tags(peer).await, (200, json!({"Tags": tags})));
 }
+
+#[tokio::test]
+async fn explicit_group_resolution_updates_round_trip_on_the_bound_index() {
+    let router = kendra();
+    let mut ids = Vec::new();
+    for name in ["group-configuration", "untouched-peer"] {
+        let (status, created) = call(
+            &router,
+            "CreateIndex",
+            json!({"Name": name, "RoleArn": ROLE_ARN, "Edition": "ENTERPRISE_EDITION"}),
+        )
+        .await;
+        assert_eq!(status, 200, "{created:?}");
+        let id = created["Id"].as_str().expect("index id").to_string();
+        wait_until_active(&router, &id).await;
+        ids.push(id);
+    }
+    let [index, peer] = ids.as_slice() else {
+        unreachable!("two independently created indexes");
+    };
+
+    let (status, before) = call(&router, "DescribeIndex", json!({"Id": index})).await;
+    assert_eq!(status, 200);
+    assert_eq!(before["Edition"], "ENTERPRISE_EDITION");
+    assert!(before.get("UserGroupResolutionConfiguration").is_none());
+    let field = json!({"Name": "department", "Type": "STRING_VALUE"});
+    for mode in ["AWS_SSO", "NONE"] {
+        let config = json!({"UserGroupResolutionMode": mode});
+        let (status, body) = call(
+            &router,
+            "UpdateIndex",
+            json!({"Id": index, "UserGroupResolutionConfiguration": config}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body:?}");
+        let (status, body) = call(
+            &router,
+            "UpdateIndex",
+            json!({"Id": index, "DocumentMetadataConfigurationUpdates": [field]}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body:?}");
+        let (status, after) = call(&router, "DescribeIndex", json!({"Id": index})).await;
+        assert_eq!(status, 200);
+        assert_eq!(after["Id"], before["Id"]);
+        assert_eq!(after["CreatedAt"], before["CreatedAt"]);
+        assert_eq!(after["UserGroupResolutionConfiguration"], config);
+        assert_eq!(after["DocumentMetadataConfigurations"], json!([field]));
+    }
+
+    let (status, peer) = call(&router, "DescribeIndex", json!({"Id": peer})).await;
+    assert_eq!(status, 200);
+    assert!(peer.get("UserGroupResolutionConfiguration").is_none());
+    assert!(peer.get("DocumentMetadataConfigurations").is_none());
+}
+
+#[tokio::test]
+async fn gen_ai_enterprise_rejects_group_resolution_before_writing_other_operands() {
+    let router = kendra();
+    let (status, created) = call(
+        &router,
+        "CreateIndex",
+        json!({
+            "Name": "gen-ai-group-configuration",
+            "RoleArn": ROLE_ARN,
+            "Edition": "GEN_AI_ENTERPRISE_EDITION",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{created:?}");
+    let index = created["Id"].as_str().expect("index id");
+    wait_until_active(&router, index).await;
+
+    let (status, rejected) = call(
+        &router,
+        "UpdateIndex",
+        json!({
+            "Id": index,
+            "Description": "must not be saved",
+            "UserGroupResolutionConfiguration": {"UserGroupResolutionMode": "NONE"},
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&rejected).as_str()),
+        (400, "ValidationException"),
+    );
+    let (status, after) = call(&router, "DescribeIndex", json!({"Id": index})).await;
+    assert_eq!(status, 200);
+    assert!(after.get("Description").is_none());
+    assert!(after.get("UserGroupResolutionConfiguration").is_none());
+}

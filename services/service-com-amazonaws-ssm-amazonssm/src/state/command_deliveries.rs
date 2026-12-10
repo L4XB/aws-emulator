@@ -46,6 +46,8 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use ::service_com_amazonaws_ec2_amazonec2::state::GuestRun;
+
 use super::commands::{InvocationOutcome, MAX_GUEST_DELIVERIES_PER_SEND};
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -63,6 +65,15 @@ struct OwedDelivery {
     commands: Vec<String>,
     /// The instant the send fixed for the invocation's move off `Pending`.
     due_at: SystemTime,
+    /// When the COMMAND itself expires: "`ExpiresAfter` is calculated based on the total
+    /// timeout for the overall command" (`Command$ExpiresAfter`,
+    /// [`super::commands::CommandRecord::expires_after`]).
+    ///
+    /// This is the instant an invocation stops waiting for a run whose end never arrives
+    /// ([`super::commands::InvocationOutcome::running_until`]) — far later than [`Self::due_at`],
+    /// which is only when the move off `Pending` falls due, and already behind a caller that
+    /// waited for this run at all.
+    undelivered_at: SystemTime,
     /// The CloudWatch Logs log group this command's output is streamed into, for a send that
     /// enabled CloudWatch output ([`super::command_cloudwatch_output::log_group`]); `None`
     /// for one that enabled none.
@@ -98,10 +109,21 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
     // What the guest PROGRAMS of this one request may spend between them, made once and
     // handed to every delivery of it — the same bound a send's own deliveries share.
     let programs = super::guest_python::ProgramAllowance::for_one_request();
+    // Until when THIS call waits for the runs it performs, over every delivery it settles: the
+    // span a send waits for its own deliveries in, for the same reason — a script that waits
+    // would otherwise hold this read open for as long as it waits
+    // ([`super::commands::SEND_WAITS_FOR_DELIVERIES`]). A delivery this call did not get to
+    // stays owed for the next read of the command, and one it started and did not see the end
+    // of reports its own outcome when that run ends ([`settle_one`]).
+    let waits_until = ::std::time::Instant::now() + super::commands::SEND_WAITS_FOR_DELIVERIES;
     for owed in owed {
         // One delivery per node, each performing a bounded run: the yield between them is
         // what keeps the calling handler's task cancellable while they are performed.
         ::tokio::task::yield_now().await;
+        let left = waits_until.saturating_duration_since(::std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
         let delivery = super::guest_execution::delivery_in_guest(
             &**engine,
             ctx,
@@ -110,7 +132,7 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
             SystemTime::now(),
             &programs,
         );
-        settle_one(engine, ctx.callback(), region, &owed, delivery).await;
+        settle_one(engine, ctx.callback(), region, &owed, delivery, Some(left)).await;
     }
 }
 
@@ -121,29 +143,123 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
 /// The one place a delivery owed to the clock is performed, so the read that materialises one
 /// ([`settle_due_deliveries`]) and the task a send arms for one ([`arm_owed_deliveries`]) cannot
 /// record or stream it differently. Call it with NO guard of this service's store held.
+///
+/// `waits_for` is how long the CALLER waits for the run to end, or `None` to wait for its end
+/// however long it takes — which is what a task of this process's own does, since no request is
+/// held open behind it. A run still going when a caller's wait is spent is one the agent has
+/// TAKEN and is performing: the invocation reports the step as running
+/// ([`super::commands::InvocationOutcome::running`]) — which is also what takes the delivery off
+/// the owed list, so no later read performs the same script a second time — and what the run
+/// comes to is recorded on it when it ends ([`record_finishing_deliveries`]).
 async fn settle_one<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     owed: &OwedDelivery,
     delivery: super::guest_execution::GuestDelivery,
+    waits_for: Option<::std::time::Duration>,
 ) {
-    let Some(state) = super::service_state(&**engine) else {
-        return;
-    };
     // The run is synchronous and CPU-bound and is performed with the guard of the store
     // that owns the guest held, so it happens on a BLOCKING thread rather than on a
     // worker of this runtime, exactly as a send's own delivery does.
     let spawned = Arc::clone(engine);
     let node = owed.instance_id.clone();
     let commands = owed.commands.clone();
-    let performed = ::tokio::task::spawn_blocking(move || {
+    let mut running = ::tokio::task::spawn_blocking(move || {
         super::guest_execution::perform_delivery(&*spawned, &node, &commands, delivery)
-    })
-    .await;
+    });
+    let performed = match waits_for {
+        None => (&mut running).await,
+        Some(waits_for) => match ::tokio::time::timeout(waits_for, &mut running).await {
+            Ok(performed) => performed,
+            Err(_elapsed) => {
+                claim_running_delivery(engine, callback, region, owed, running);
+                return;
+            }
+        },
+    };
     // A guest that is still not up has taken nothing, so the delivery stays owed and
     // nothing is written for it: no outcome is reported for a run that did not happen.
     let Some(run) = performed.ok().flatten() else {
+        return;
+    };
+    record_run(engine, callback, region, owed, run, true).await;
+}
+
+/// Report the step `owed` delivered as RUNNING on its invocation, and follow `running` for what
+/// it comes to — the answer for a run the caller stopped waiting for.
+///
+/// Recording the run as taken is what takes this delivery off the owed list
+/// ([`owed_deliveries`] walks the invocations still waiting for their agent), so the script is
+/// never performed a second time by a later read while this one is still going. An invocation
+/// another caller settled in the meantime keeps what that caller recorded.
+fn claim_running_delivery<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    owed: &OwedDelivery,
+    running: ::tokio::task::JoinHandle<Option<GuestRun>>,
+) {
+    let Some(state) = super::service_state(&**engine) else {
+        return;
+    };
+    {
+        let mut store = state.lock();
+        let Some(invocation) = store
+            .command_mut(region, &owed.command_id)
+            .and_then(|command| command.invocations.get_mut(&owed.instance_id))
+        else {
+            return;
+        };
+        if invocation.awaiting.is_none() {
+            return;
+        }
+        invocation.delivered(super::commands::InvocationOutcome::running(
+            owed.plugin_name.clone(),
+            SystemTime::now(),
+            // Where the end of the run never arrives, the invocation stops waiting for it at
+            // the command's own delivery timeout, exactly as one no agent took does — never at
+            // the instant the move off `Pending` fell due, which this run has already outlasted.
+            owed.undelivered_at,
+        ));
+    }
+    record_finishing_deliveries(
+        engine,
+        callback,
+        region,
+        vec![FinishingDelivery {
+            command_id: owed.command_id.clone(),
+            instance_id: owed.instance_id.clone(),
+            plugin_name: owed.plugin_name.clone(),
+            due_at: owed.due_at,
+            log_group: owed.log_group.clone(),
+            run: running,
+        }],
+    );
+}
+
+/// Record what ONE delivery's run came to on the invocation it belongs to, and stream what it
+/// wrote into the command's CloudWatch Logs group.
+///
+/// The one place a run performed outside a send is written down, so a delivery the clock owed
+/// ([`settle_one`]) and one the send handed over ([`record_finishing_deliveries`]) cannot be
+/// recorded or streamed differently. Call it with NO guard of this service's store held.
+///
+/// `awaited` says the invocation must still be WAITING for its agent to pick the script up for
+/// this run to be recorded: that is the guard a delivery owed to the clock needs, because
+/// another caller may have settled the same one while the run was being performed and an agent
+/// takes one command once. A run the SEND handed over is waiting for no such pick-up — its
+/// invocation already reports the step as running — so nothing but a cancel stands between it
+/// and the outcome of its own run.
+async fn record_run<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    owed: &OwedDelivery,
+    run: GuestRun,
+    awaited: bool,
+) {
+    let Some(state) = super::service_state(&**engine) else {
         return;
     };
     // The record is written with the guard held and the guard ends with this block, so
@@ -156,9 +272,12 @@ async fn settle_one<Eng: Send + Sync + 'static>(
         else {
             return;
         };
-        // Read again under this guard: another caller may have settled the same delivery
-        // while this run was being performed, and an agent takes one command once.
-        if invocation.awaiting.is_none() {
+        if awaited && invocation.awaiting.is_none() {
+            return;
+        }
+        // An invocation a client CANCELLED was terminated before it was completed, so what the
+        // step went on to do is no longer what it reports: the cancel stands.
+        if invocation.cancel_settles_at.is_some() {
             return;
         }
         let outcome = InvocationOutcome {
@@ -182,6 +301,8 @@ async fn settle_one<Eng: Send + Sync + 'static>(
             delivered: true,
             // The agent picked the script up and ran it, so nothing of this node was withheld.
             withheld: false,
+            // This run has ENDED: what it came to is what the invocation reports from here.
+            running_until: None,
         };
         // The run this call performed is the one whose output is streamed, so the records
         // to deliver are read off the outcome THIS call recorded — a delivery another
@@ -222,6 +343,9 @@ pub struct ArmedDelivery {
     /// The instant the send fixed for the invocation's move off `Pending`, which is the
     /// instant this delivery is waited for.
     pub due_at: SystemTime,
+    /// When the COMMAND itself expires ([`super::commands::CommandRecord::expires_after`]),
+    /// which is where an invocation stops waiting for a run whose end never arrives.
+    pub undelivered_at: SystemTime,
     /// The CloudWatch Logs log group the command's output is streamed into, or `None` for a
     /// send that enabled none.
     pub log_group: Option<String>,
@@ -229,6 +353,97 @@ pub struct ArmedDelivery {
     /// context: what the agent is handed was fixed when the command was sent, exactly as the
     /// step and the lines it delivers were ([`super::commands::AwaitedDelivery`]).
     pub delivery: super::guest_execution::GuestDelivery,
+}
+
+/// One delivery whose RUN the send did not wait for the end of: the agent took the script and
+/// is still performing it, so what it comes to is recorded on the invocation when it ends
+/// ([`record_finishing_deliveries`]).
+pub struct FinishingDelivery {
+    /// The command whose invocation the run belongs to.
+    pub command_id: String,
+    /// The node whose guest is performing it.
+    pub instance_id: String,
+    /// The step of the document whose plugin it is performing.
+    pub plugin_name: String,
+    /// The instant the send fixed for the invocation's move off `Pending`, which the end of the
+    /// run cannot stand before ([`super::commands::run_finishes_at`]).
+    pub due_at: SystemTime,
+    /// The CloudWatch Logs log group the command's output is streamed into, or `None` for a
+    /// send that enabled none.
+    pub log_group: Option<String>,
+    /// The run itself, in flight on the blocking thread the send started it on: it answers what
+    /// the guest wrote and the status it ended on, or nothing for a run this process could not
+    /// perform at all.
+    pub run: ::tokio::task::JoinHandle<Option<GuestRun>>,
+}
+
+/// Wait for the runs `finishing` are still performing and record what each came to on its
+/// invocation, so a send that answered while a script was still running is followed by the
+/// outcome of that script rather than by silence.
+///
+/// Returns at once: a send answers the status Run Command answers a send with and the agent's
+/// run goes on ([`super::commands::SEND_WAITS_FOR_DELIVERIES`]), so the waiting happens in a
+/// task of its own. One task per run, because the runs are independent: a node whose script
+/// waits for a queue does not hold back the node beside it.
+///
+/// With no async runtime to wait on there is no task, and the invocation reports the step as
+/// running until the command's own delivery timeout, which is where a run nothing reports back
+/// leaves it.
+pub fn record_finishing_deliveries<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    finishing: Vec<FinishingDelivery>,
+) {
+    if finishing.is_empty() || ::tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    for delivery in finishing {
+        // The place this task holds among the ones waiting on a run, taken before it starts and
+        // given back however it ends. Past the ceiling the run is not waited on: the invocation
+        // reports the step as running until the command's delivery timeout.
+        let Some(place) = Armed::take(&**engine) else {
+            ::tracing::warn!(
+                region = %region,
+                "{MAX_ARMED_DELIVERY_TASKS} command deliveries are already waiting in this \
+                 process; what this one's run comes to is not recorded"
+            );
+            return;
+        };
+        let engine = Arc::clone(engine);
+        let callback = callback.clone();
+        let region = region.to_string();
+        ::tokio::spawn(async move {
+            let _place = place;
+            let FinishingDelivery {
+                command_id,
+                instance_id,
+                plugin_name,
+                due_at,
+                log_group,
+                run,
+            } = delivery;
+            // A run this process could not perform at all, or a thread that ended without
+            // answering, reports nothing: the invocation keeps the step it is running until the
+            // command's own delivery timeout, exactly as one no agent ever took does.
+            let Ok(Some(run)) = run.await else {
+                return;
+            };
+            let owed = OwedDelivery {
+                command_id,
+                instance_id,
+                plugin_name,
+                // The lines are not needed again: this run has already been performed.
+                commands: Vec::new(),
+                due_at,
+                // ... and so is the instant an invocation would stop waiting for this run:
+                // what it came to is being recorded right here.
+                undelivered_at: due_at,
+                log_group,
+            };
+            record_run(&engine, &callback, &region, &owed, run, false).await;
+        });
+    }
 }
 
 /// How many deferred deliveries this process waits on at once.
@@ -292,6 +507,7 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 plugin_name,
                 commands,
                 due_at,
+                undelivered_at,
                 log_group,
                 delivery,
             } = owed;
@@ -301,9 +517,10 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 plugin_name,
                 commands,
                 due_at,
+                undelivered_at,
                 log_group,
             };
-            settle_one(&engine, &callback, &region, &owed, delivery).await;
+            settle_one(&engine, &callback, &region, &owed, delivery, None).await;
         }
     });
 }
@@ -363,6 +580,7 @@ fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<O
                         plugin_name: awaited.plugin_name.clone(),
                         commands: awaited.commands.clone(),
                         due_at: awaited.due_at,
+                        undelivered_at: command.expires_after(),
                         log_group: super::command_cloudwatch_output::log_group(
                             command.cloud_watch_output_config.as_ref(),
                             command.document(),

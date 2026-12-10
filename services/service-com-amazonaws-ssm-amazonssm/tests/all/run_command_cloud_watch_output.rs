@@ -59,7 +59,11 @@ const PLUGIN_IN_A_STREAM_NAME: &str = "aws-runShellScript";
 /// The group a configuration that names none is delivered into, for [`RUN_SHELL_SCRIPT`]: the
 /// format the member documents, under the leading separator every group a service vends
 /// carries — CloudWatch Logs holds no group whose name starts with `aws/`.
-const DEFAULT_GROUP: &str = "/aws/ssm/AWS-RunShellScript";
+///
+/// `pub(crate)`: the suite about WHEN a send answers over a script that waits
+/// ([`crate::send_answers_over_a_script_that_waits`]) reads the same group, and the one
+/// reading of this format belongs in one place.
+pub(crate) const DEFAULT_GROUP: &str = "/aws/ssm/AWS-RunShellScript";
 
 /// The expression a refused log-group name's clause states, unanchored as the service
 /// publishes it.
@@ -167,7 +171,10 @@ async fn streams(emulator: &Emulator, group: &str) -> Vec<String> {
 /// The messages of the log events `stream` of `group` holds, oldest first — empty where
 /// CloudWatch Logs holds no such group or stream yet, which is the answer before the delivery
 /// that creates them has been made.
-async fn events(emulator: &Emulator, group: &str, stream: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the same reason [`DEFAULT_GROUP`] is: the suite about when a send answers
+/// reads a command's streamed output the same way.
+pub(crate) async fn events(emulator: &Emulator, group: &str, stream: &str) -> Vec<String> {
     let (status, answered) = emulator
         .logs(
             "GetLogEvents",
@@ -233,7 +240,9 @@ async fn events_when_delivered(
 }
 
 /// The stream one invocation writes `stream` to, as the rule names it.
-fn stream_name(command_id: &str, instance: &str, stream: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`DEFAULT_GROUP`] is.
+pub(crate) fn stream_name(command_id: &str, instance: &str, stream: &str) -> String {
     format!("{command_id}/{instance}/{PLUGIN_IN_A_STREAM_NAME}/{stream}")
 }
 

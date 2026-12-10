@@ -825,6 +825,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // when it reached it — armed below for the instants the clock owes them at
         // (`crate::state::command_deliveries::arm_owed_deliveries`).
         let mut armed: Vec<crate::state::command_deliveries::ArmedDelivery> = Vec::new();
+        // The deliveries whose RUN this send did not wait for the end of — one per node whose
+        // script was still running when the send had spent the span it waits for its deliveries
+        // in (`crate::state::commands::SEND_WAITS_FOR_DELIVERIES`). What each of those runs comes
+        // to is recorded on its invocation when it ends
+        // (`crate::state::command_deliveries::record_finishing_deliveries`).
+        let mut finishing: Vec<crate::state::command_deliveries::FinishingDelivery> = Vec::new();
+        // Until when this send waits for the runs it delivers, read off this host's monotonic
+        // clock: Run Command answers a send before the script has run, so a script that WAITS is
+        // one the send answers over rather than one it holds the request open for
+        // (`crate::state::commands::SEND_WAITS_FOR_DELIVERIES`).
+        let waits_until = ::std::time::Instant::now()
+            + crate::state::commands::SEND_WAITS_FOR_DELIVERIES;
         // The command's own ERROR BUDGET: "the maximum number of errors allowed without the
         // command failing. When the command fails one more time beyond the value of MaxErrors,
         // the systems stops sending the command to additional targets"
@@ -844,6 +856,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is what keeps this handler's task cancellable and the runtime responsive while
             // a send to many nodes is being delivered.
             ::tokio::task::yield_now().await;
+            // The span this send waits for the runs it delivers is SPENT: the agent has not
+            // taken this node's script at all, so no run is started for it here — the delivery
+            // stays owed and is performed when the clock makes it due, exactly as one for a
+            // node whose guest has not come up is
+            // (`crate::state::command_deliveries::arm_owed_deliveries`). This is also what
+            // holds the runs ONE request can leave going behind it to the single run it was
+            // already waiting for when the span ran out: a send cannot start a run of its own
+            // and walk away from it.
+            let left = waits_until.saturating_duration_since(::std::time::Instant::now());
+            if left.is_zero() {
+                if let Some(invocation) = invocations.get_mut(&id) {
+                    invocation.awaits_delivery(crate::state::commands::AwaitedDelivery {
+                        plugin_name: step.name.clone(),
+                        commands: step.commands.clone(),
+                        due_at,
+                    });
+                }
+                armed.push(crate::state::command_deliveries::ArmedDelivery {
+                    command_id: record.command_id.clone(),
+                    instance_id: id.clone(),
+                    plugin_name: step.name,
+                    commands: step.commands,
+                    due_at,
+                    undelivered_at,
+                    log_group: cloud_watch_log_group.clone(),
+                    delivery: crate::state::guest_execution::delivery_in_guest(
+                        &*self.engine,
+                        ctx,
+                        &region,
+                        &id,
+                        now,
+                        &programs,
+                    ),
+                });
+                continue;
+            }
             // What this delivery installs in that guest, resolved with THIS request's own
             // context (`guest_execution::delivery_in_guest`), so the run itself borrows
             // nothing of the request.
@@ -863,12 +911,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let engine = ::std::sync::Arc::clone(&self.engine);
             let node = id.clone();
             let commands = step.commands.clone();
-            let performed = ::tokio::task::spawn_blocking(move || {
+            let mut running = ::tokio::task::spawn_blocking(move || {
                 crate::state::guest_execution::perform_delivery(
                     &*engine, &node, &commands, delivery,
                 )
-            })
-            .await;
+            });
+            // The send waits for the run only for as long as it may: a script that is still
+            // running when that span is spent is one the agent has TAKEN and is performing, so
+            // the invocation reports the step as running and this send answers — what the run
+            // comes to is recorded on the invocation when it ends. A client learns it by
+            // reading the invocation, which is the only way it learns it from Run Command
+            // either.
+            let performed = match ::tokio::time::timeout(left, &mut running).await {
+                Ok(performed) => performed,
+                Err(_elapsed) => {
+                    if let Some(invocation) = invocations.get_mut(&id) {
+                        invocation.delivered(crate::state::commands::InvocationOutcome::running(
+                            step.name.clone(),
+                            ::std::time::SystemTime::now(),
+                            undelivered_at,
+                        ));
+                        // The agent took this command, so the loop below leaves the node alone:
+                        // it is neither a node nothing reached nor one the error budget withheld
+                        // the command from. Its run has not failed yet either — nothing has come
+                        // of it — so it spends none of that budget and delivery carries on.
+                        ran_on.push(id.clone());
+                        finishing.push(crate::state::command_deliveries::FinishingDelivery {
+                            command_id: record.command_id.clone(),
+                            instance_id: id.clone(),
+                            plugin_name: step.name.clone(),
+                            due_at,
+                            log_group: cloud_watch_log_group.clone(),
+                            run: running,
+                        });
+                    }
+                    continue;
+                }
+            };
             // A run this process could not perform at all — no thread for it, or a thread that
             // ended without answering — is a node nothing was delivered to, exactly as one
             // with no guest to run in is.
@@ -900,6 +979,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     plugin_name: step.name,
                     commands: step.commands,
                     due_at,
+                    undelivered_at,
                     log_group: cloud_watch_log_group.clone(),
                     delivery: crate::state::guest_execution::delivery_in_guest(
                         &*self.engine,
@@ -933,6 +1013,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The agent took the command and ran it, so nothing about this node was
                 // withheld.
                 withheld: false,
+                // The run ENDED inside this send: what it came to is what the invocation
+                // reports.
+                running_until: None,
             };
             // What the plugin wrote is streamed into the log group the send asked for, each
             // of its two streams on its own — delivered with NO guard of this store held,
@@ -995,6 +1078,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 delivered: false,
                 // The command WAS on its way to this node; nothing of it was withheld.
                 withheld: false,
+                // No run was started, so none is still going.
+                running_until: None,
             });
         }
 
@@ -1076,6 +1161,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     delivered: true,
                     // This service performed the step itself, so nothing was withheld.
                     withheld: false,
+                    // ... and it has finished, so nothing is still running.
+                    running_until: None,
                 });
             }
         }
@@ -1094,6 +1181,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.callback(),
             &region,
             armed,
+        );
+        // ... and the runs this send answered over are followed by their own outcomes, from a
+        // task each: the command is in the store, so the invocation each of them records on is
+        // there to be found when its run ends.
+        crate::state::command_deliveries::record_finishing_deliveries(
+            &self.engine,
+            ctx.callback(),
+            &region,
+            finishing,
         );
 
         Ok(SendCommandOutput {

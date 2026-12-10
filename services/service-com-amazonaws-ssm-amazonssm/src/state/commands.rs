@@ -66,6 +66,13 @@ pub const ERROR_INVOCATION_STATUSES: &[&str] = &["Failed", "TimedOut"];
 /// (`CommandInvocation$StatusDetails`). What `Command$DeliveryTimedOutCount` counts.
 pub const DELIVERY_TIMED_OUT_STATUS_DETAILS: &str = "Delivery Timed Out";
 
+/// The `StatusDetails` of an invocation whose step STARTED and did not finish in time:
+/// "Execution Timed Out: The command started on the managed node, but the execution wasn't
+/// complete before the execution timeout expired" (`CommandInvocation$StatusDetails`) — what an
+/// invocation reports where the end of its run never arrives at all
+/// ([`InvocationOutcome::running_until`]).
+pub const EXECUTION_TIMED_OUT_STATUS_DETAILS: &str = "Execution Timed Out";
+
 /// The `MaxConcurrency` a send that names none runs with: "The default value is 50"
 /// (`SendCommandRequest$MaxConcurrency`).
 pub const DEFAULT_MAX_CONCURRENCY: &str = "50";
@@ -275,9 +282,47 @@ pub struct InvocationOutcome {
     /// and no plugin output — it is not the node that TIMED OUT either, because the command was
     /// never on its way there.
     pub withheld: bool,
+    /// For a run that has NOT ENDED yet, the instant the invocation stops waiting for its end;
+    /// `None` for every outcome that is what a run came to.
+    ///
+    /// An invocation whose agent is still performing the step has nothing finished for the clock
+    /// to make due, so it is "In Progress: The command has been sent to the managed node but
+    /// hasn't reached a terminal state" (`CommandInvocation$StatusDetails`) whatever instant the
+    /// clock has reached, until what the run came to replaces this outcome
+    /// ([`super::command_deliveries::record_finishing_deliveries`]). Where that end never
+    /// arrives, this instant is where the invocation stops waiting for it, reporting an
+    /// execution that did not complete in time ([`EXECUTION_TIMED_OUT_STATUS_DETAILS`]).
+    pub running_until: Option<SystemTime>,
 }
 
 impl InvocationOutcome {
+    /// The outcome of an invocation whose agent has TAKEN the script and is still RUNNING it,
+    /// with the end of that run owed at `due_at`.
+    ///
+    /// "In Progress: The command has been sent to the managed node but hasn't reached a terminal
+    /// state" (`CommandInvocation$StatusDetails`): the step is still running, so there is no exit
+    /// code to report and nothing written on either stream yet, and the invocation reports the
+    /// run as unfinished until what it came to replaces this outcome
+    /// ([`super::command_deliveries::record_finishing_deliveries`]). `due_at` is therefore the
+    /// command's own delivery timeout — the instant the invocation stops waiting for an end that
+    /// never arrives ([`Self::running_until`]).
+    #[must_use]
+    pub fn running(plugin_name: String, taken_at: SystemTime, due_at: SystemTime) -> Self {
+        Self {
+            plugin_name,
+            output: Vec::new(),
+            errors: Vec::new(),
+            output_ends_with_newline: false,
+            errors_end_with_newline: false,
+            response_code: NO_RESPONSE_CODE,
+            due_at,
+            taken_at,
+            delivered: true,
+            withheld: false,
+            running_until: Some(due_at),
+        }
+    }
+
     /// The outcome of a node the system WITHHELD the command from, with the invocation's move
     /// off `Pending` owed at `due_at`.
     ///
@@ -300,6 +345,8 @@ impl InvocationOutcome {
             taken_at: due_at,
             delivered: false,
             withheld: true,
+            // Nothing is running: this is what the invocation came to.
+            running_until: None,
         }
     }
     /// The `CommandInvocationStatus` this outcome leaves the invocation in: "Success: The
@@ -308,6 +355,11 @@ impl InvocationOutcome {
     /// this indicates that the result code was not zero" (`CommandInvocation$StatusDetails`)
     /// — and "Delivery Timed Out: The command wasn't delivered to the managed node before
     /// the delivery timeout expired" for one no guest took.
+    ///
+    /// A run that has NOT ENDED yet leaves the invocation "In Progress" instead: no exit code
+    /// has come back for a status to be read off ([`Self::running_until`]), and what the
+    /// invocation reports once it stops waiting for that end is
+    /// [`CommandInvocationRecord::materialize_due`]'s to say.
     pub fn status(&self) -> &'static str {
         if self.withheld {
             // The modelled `CommandInvocationStatus` has no `Terminated` member
@@ -317,6 +369,8 @@ impl InvocationOutcome {
             STATUS_CANCELLED
         } else if !self.delivered {
             INVOCATION_STATUS_TIMED_OUT
+        } else if self.running_until.is_some() {
+            INVOCATION_STATUS_IN_PROGRESS
         } else if self.response_code == 0 {
             INVOCATION_STATUS_SUCCESS
         } else {
@@ -328,6 +382,8 @@ impl InvocationOutcome {
     pub fn status_details(&self) -> &'static str {
         if self.withheld {
             STATUS_DETAILS_TERMINATED
+        } else if self.running_until.is_some() {
+            IN_PROGRESS_STATUS_DETAILS
         } else if self.delivered {
             self.status()
         } else {
@@ -550,6 +606,25 @@ pub const COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG: &str = "NoInstancesInTag";
 /// inside any budget.
 pub const INVOCATION_COMPLETES_AFTER: Duration = Duration::from_secs(3);
 
+/// How much of THIS HOST's own clock ONE send spends waiting for the runs it delivers, across
+/// every node it reaches.
+///
+/// CHOSEN, not an AWS duration: Run Command answers a send before the script has run — "Pending:
+/// The command hasn't been sent to the managed node" is the status a send answers with
+/// (`CommandInvocation$StatusDetails`) — and a client learns what the script came to by reading
+/// the invocation afterwards. The script is performed inside the send while that costs little,
+/// so what a short one came to is already there for the first read; but a script that WAITS —
+/// for a queue, for a peer node — would hold the send open for as long as it waits, which is a
+/// request the client's own read timeout never sees answered. Past this span the send answers
+/// and the agent's run goes on: the invocation reports the step as running
+/// ([`InvocationOutcome::running`]) and what the run came to is recorded on it when it ends
+/// ([`super::command_deliveries::record_finishing_deliveries`]).
+///
+/// Well inside the span a client gives one request, and well above what a script that only
+/// computes takes, so a send answers before any client gives up and an ordinary script is still
+/// reported by the send itself.
+pub const SEND_WAITS_FOR_DELIVERIES: Duration = Duration::from_secs(10);
+
 /// When the run of the invocation an agent took at `taken_at` has FINISHED, given how long
 /// the program it ran stated it took.
 ///
@@ -680,6 +755,26 @@ impl CommandInvocationRecord {
         let Some(outcome) = self.outcome.as_ref() else {
             return;
         };
+        // A run that has NOT ENDED yet has nothing finished for the clock to make due, so no
+        // instant turns it into a status the plugin's exit code gives: the invocation is the
+        // `Pending` the send answered until the span that move is owed after, and in progress
+        // from there ([`InvocationOutcome::running_until`]). Only where the end of the run never
+        // arrives at all does the invocation stop waiting for it, at that instant — the command's
+        // own timeout — reporting an execution that did not complete in time.
+        if let Some(running_until) = outcome.running_until {
+            if now >= running_until {
+                self.status = INVOCATION_STATUS_TIMED_OUT.to_string();
+                self.status_details = EXECUTION_TIMED_OUT_STATUS_DETAILS.to_string();
+            } else if outcome
+                .taken_at
+                .checked_add(INVOCATION_COMPLETES_AFTER)
+                .is_some_and(|moves_at| now >= moves_at)
+            {
+                self.status = INVOCATION_STATUS_IN_PROGRESS.to_string();
+                self.status_details = IN_PROGRESS_STATUS_DETAILS.to_string();
+            }
+            return;
+        }
         if now >= outcome.due_at {
             self.status = outcome.status().to_string();
             self.status_details = outcome.status_details().to_string();

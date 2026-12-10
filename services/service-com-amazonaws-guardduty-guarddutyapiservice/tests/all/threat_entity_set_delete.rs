@@ -16,14 +16,12 @@
 //! call:
 //!
 //! 1. `DeleteThreatEntitySet` takes the set off the detector the instant it
-//!    answers, and carries the removal to COMPLETION: `GetThreatEntitySet` reports
-//!    the set's delete statuses while the record is retained and then refuses the id
-//!    it named, whatever status the set was in when
+//!    answers, and the removal is COMPLETE at that point: `GetThreatEntitySet` refuses
+//!    the id it named from the next call, whatever status the set was in when
 //!    the delete arrived and whatever the create stored, so a client confirming the
 //!    removal by polling the read reaches that refusal. A SECOND delete has nothing
-//!    left to take, so it is refused straight away — the entity-set families' absence
-//!    refusal, HTTP 400 under the `InvalidInputException` class in the modelled
-//!    `BadRequestException` envelope.
+//!    left to take, so it is refused the same way — the entity-set families' absence
+//!    refusal, HTTP 404 under the modelled `ResourceNotFoundException`.
 //! 2. The delete is PERSISTED and is observable on the detector: its own `UpdatedAt`
 //!    moves on the first delete and not on a refused repeat.
 //! 3. A deleted set is no longer one GuardDuty keeps, so it occupies none of the
@@ -171,13 +169,12 @@ async fn read_until_status(
     }
 }
 
-/// Assert every one of a handful of consecutive reads of `id` is refused as absent,
-/// once the record the delete retained is gone: the set is no longer one the detector
-/// holds and nothing brings it back.
+/// Assert every one of a handful of consecutive reads of `id` is refused as absent:
+/// the set is no longer one the detector holds and nothing brings it back.
 ///
 /// The read is polled until it is refused — the wait ends on that CONDITION, never on
-/// a fixed pause — so an id the detector holds no record for at all is refused by the
-/// first call while one whose delete has just been accepted is waited out.
+/// a fixed pause — so a never-ending wait is reported as the defect it is; an id the
+/// detector holds no record for is refused by the first call.
 async fn assert_stays_absent(router: &Router, detector_id: &str, id: &str, case: &str) {
     read_entity_set_until_absent(router, detector_id, COLLECTION, id, case).await;
     for attempt in 1..=REPEATED_READS {

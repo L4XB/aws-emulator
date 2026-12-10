@@ -322,7 +322,7 @@ async fn a_list_names_every_live_trusted_entity_set_in_order() {
 }
 
 /// A set GuardDuty is no longer keeping drops out of the LIST at once and stops
-/// resolving on its own id once the record its delete retained is gone — asserted
+/// resolving on its own id — asserted
 /// over several create-delete cycles, each create differing from the last.
 #[tokio::test]
 async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
@@ -355,8 +355,8 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
     }
 
     // Leaving the LIST is leaving the reader too: every id a cycle deleted resolves
-    // to nothing once the record that delete retained has gone, so the read is
-    // refused as absent. Each wait ends on that refusal, never on a fixed pause.
+    // to nothing, so the read is refused as absent. Each wait ends on that refusal,
+    // never on a fixed pause.
     for id in &gone {
         read_entity_set_until_absent(&router, &detector, "trustedentityset", id, "deleted cycles")
             .await;

@@ -39,9 +39,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{
-    assert_entity_set_absent, read_entity_set_until_absent, ABSENT_SET_ID,
-};
+use crate::set_delete_terminality::{assert_entity_set_absent, ABSENT_SET_ID};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
@@ -282,10 +280,9 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
-        // A delete takes the record out of the store, so the FIRST read after it is
-        // already the refusal this loop ends on — as it is for an id the detector
-        // never held at all.
-        read_entity_set_until_absent(router, detector_id, self.segment, set_id, case).await;
+        // A delete takes the record out of the store, so the FIRST call after it is
+        // already the refusal — as it is for an id the detector never held at all.
+        // Nothing here waits: a read that still answered 200 would be the defect.
         for attempt in 1..=REPEATED_CALLS {
             let (status, body) = self.get(router, detector_id, set_id).await;
             assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, set_id);

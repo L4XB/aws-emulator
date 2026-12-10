@@ -8,17 +8,16 @@
 //! (the harness lives in the `detector_lifecycle` suite), so routing, restJson1
 //! (de)serialization and the handlers are exercised together.
 //!
-//! The rule under test, asserted over a TABLE rather than over one call: the removal of
-//! a deleted entity set is carried out by the clock and stays observable through the
-//! read for a while (`entity_set_delete_window.rs` owns that window), but the set stops
-//! being one the detector HOLDS the instant the delete answers. From that instant —
+//! The rule under test, asserted over a TABLE rather than over one call: the delete of
+//! an entity set is carried out when the call is served, so the set stops being one the
+//! detector HOLDS the instant the delete answers. From that instant —
 //! with no wait and no second call — the listing stops naming it, the slot it occupied
 //! among the detector's sets is free so a create of the same name is served, a replayed
 //! `ClientToken` mints a new set instead of handing the deleted one back, and every
-//! WRITE that carries its id (an update, a second delete) is refused exactly as an id
-//! no create ever minted is: the missing-resource refusal both families word an absence
-//! with ([`crate::set_delete_terminality::assert_entity_set_absent`]). Nothing a
-//! refused write does walks the set back into use.
+//! call that carries its id (the read, an update, a second delete) is refused exactly
+//! as an id no create ever minted is: the missing-resource refusal both families word
+//! an absence with ([`crate::set_delete_terminality::assert_entity_set_absent`]).
+//! Nothing a refused write does brings the set back.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -38,8 +37,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
-    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -407,10 +405,10 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                 );
             }
 
-            // Every WRITE that carries the id is the absence refusal from that same
+            // Every call that carries the id is the absence refusal from that same
             // instant, repeated so it is the state the store is in rather than a phase
-            // a caller can wait out — and the record it names still reports only the
-            // statuses its deletion moves through, so no refused write revived it.
+            // a caller can wait out — the read included, so no refused write brought
+            // the set back.
             for attempt in 1..=REPEATED_WRITES {
                 let (status, body) = family.update(&router, &detector_id, &set_id).await;
                 assert_entity_set_absent(
@@ -427,26 +425,12 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                     &set_id,
                 );
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                if status == 200 {
-                    let reported = body["status"].as_str().unwrap_or_default();
-                    assert!(
-                        [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED].contains(&reported),
-                        "case {case:?}: read {attempt} must report the deletion's own status, \
-                         got {body:?}"
-                    );
-                    assert_eq!(
-                        body["name"], row.create["name"],
-                        "case {case:?}: read {attempt} must still report the stored name, got \
-                         {body:?}"
-                    );
-                } else {
-                    assert_entity_set_absent(
-                        &format!("{case}: read {attempt} after the delete"),
-                        status,
-                        &body,
-                        &set_id,
-                    );
-                }
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
+                );
             }
 
             // The slot the deleted set held is free: a create carrying the very same
@@ -481,9 +465,9 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
 // ---------------------------------------------------------------------------
 
 /// `ClientToken` is `@idempotencyToken`, so a replayed create answers with the set the
-/// first call minted — while that set is one the detector holds. Once its delete has
-/// been accepted the token resolves to nothing, so the replay mints a NEW set instead
-/// of handing back one on its way out.
+/// first call minted — while that set is one the detector holds. Once it has been
+/// deleted the token resolves to nothing, so the replay mints a NEW set instead of
+/// handing back one the service no longer keeps.
 #[tokio::test]
 async fn a_replayed_client_token_does_not_hand_a_deleted_entity_set_back() {
     for family in &FAMILIES {

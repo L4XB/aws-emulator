@@ -12,16 +12,15 @@
 //! The rule under test: the service holds an entity set from the create that minted it
 //! until the delete that takes it away — and an id it holds no entity set for resolves
 //! to NOTHING — however the id came to name no set. So every one of those ways gets the
-//! one absence refusal both families share: HTTP 400 under the `InvalidInputException`
-//! class in the modelled `BadRequestException` envelope, with the fixed sentence
+//! one absence refusal both families share: HTTP 404 under the modelled
+//! `ResourceNotFoundException`, with the fixed sentence
 //! `scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`, which names neither the member nor the
 //! value:
 //!
 //! * an id no create ever minted;
 //! * an id a create minted under ANOTHER detector, in this Region or in another;
-//! * an id a delete has taken away, for the READ once the record that delete retained
-//!   is gone and for the DELETE straight away, and again once a replacement has been
-//!   created;
+//! * an id a delete has taken away, for the READ and the DELETE alike, and again once
+//!   a replacement has been created;
 //! * an id whose set was deleted and then REPLACED by a new create, where the
 //!   replacement answers on its own id and the deleted one stays out of the
 //!   collection.
@@ -202,12 +201,11 @@ impl Family {
     /// Assert both the read and the delete of `set_id` answer the shared absence
     /// refusal: the two operations resolve the same id against the same store, so
     /// neither may admit what the other turns away — and an id whose delete took the
-    /// set out of the detector's holdings leaves that same absence, the delete at
-    /// once and the read once the record that delete retained is gone.
+    /// set out of the detector's holdings leaves that same absence to both.
     ///
-    /// The read is polled until it is refused, so an id the detector holds no record
-    /// for at all is refused by the first call while one whose delete has just been
-    /// accepted is waited out; the wait ends on the refusal, never on a fixed pause.
+    /// The read is polled until it is refused, so a never-ending wait is reported as
+    /// the defect it is rather than read as a pass; an id the detector holds no record
+    /// for is refused by the first call, so the loop ends on it.
     async fn assert_absent_to_both(
         &self,
         router: &Router,
@@ -341,12 +339,11 @@ async fn an_id_the_detector_holds_no_set_for_is_refused_as_absent() {
 /// The delete-then-replace loop a client runs: delete the set, confirm the detector
 /// no longer holds it by asking the DELETE again, then create the replacement and read
 /// THAT back. The rows differ along the create body, so the rule holds for every form
-/// of set; the DELETE reaches its absence branch at once, while the READ does so once
-/// the record the delete retained has gone.
+/// of set; the DELETE and the READ both reach their absence branch at once.
 #[tokio::test]
 async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_its_own() {
-    // Every row's store and deleted id, kept so the wait for the retained record to
-    // go is taken ONCE for the whole table rather than per row.
+    // Every row's store and deleted id, kept so the deleted ids of the whole table are
+    // checked again at the end, after every row's replacement has been created.
     let mut awaiting_removal: Vec<(Router, String, &Family, String, String)> = Vec::new();
     for family in &FAMILIES {
         for (row, body) in create_bodies() {
@@ -424,9 +421,8 @@ async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_it
         }
     }
 
-    // Once the record the delete retained is gone, the read a client confirms the
-    // removal with is refused too, and so is a further delete — the replacement
-    // created above did not revive the id either.
+    // The read a client confirms the removal with is refused too, and so is a further
+    // delete — the replacement created above did not revive the id either.
     for (router, detector_id, family, set_id, case) in &awaiting_removal {
         family
             .assert_absent_to_both(router, detector_id, set_id, case)

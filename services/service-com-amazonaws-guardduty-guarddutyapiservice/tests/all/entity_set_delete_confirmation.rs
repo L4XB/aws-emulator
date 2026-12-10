@@ -21,11 +21,10 @@
 //! whether it carried an `ExpectedBucketOwner`, the number of tags and the size of the
 //! `Name`:
 //!
-//! 1. An accepted delete reaches a terminal, observable outcome: a loop that reads the
+//! 1. A delete reaches a terminal, observable outcome: a loop that reads the
 //!    deleted id until the read is refused ENDS, and it ends on the entity-set
-//!    families' absence refusal — HTTP 400 under the `InvalidInputException` class in
-//!    the modelled `BadRequestException` envelope, carrying the family's one fixed
-//!    sentence.
+//!    families' absence refusal — HTTP 404 under the modelled
+//!    `ResourceNotFoundException`, carrying the family's one fixed sentence.
 //! 2. Nothing the poll sees before that ending describes a live set: a 200 answered on
 //!    a deleted id may only report a status the set's own enum carries for a deletion
 //!    (`DELETE_PENDING` or `DELETED` — see [`DELETION_STATUSES`]), never one of the

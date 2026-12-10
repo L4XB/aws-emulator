@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WINDOW an accepted entity-set delete opens on the id it named, end to end over
+//! What an entity-set delete LEAVES on the id it named, end to end over
 //! the wire on both entity-set families: `DeleteThreatEntitySet` /
 //! `DeleteTrustedEntitySet` followed by `GetThreatEntitySet` / `GetTrustedEntitySet`.
 //!
@@ -9,16 +9,12 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete of a
-//! detector's entity set is ACCEPTED when the call is served and then carried out by
-//! the clock, and that progress is reported through the read — `Status` is a
-//! `@required` output member of both reads and its enum carries `DELETE_PENDING` and
-//! `DELETED` (`smithy_query(operation="GetThreatEntitySet")`). So the read of a
-//! deleted id answers 200 with `DELETE_PENDING` while the removal is in flight, then
-//! 200 with the terminal `DELETED`, and only once the record itself is gone does the
-//! id resolve to nothing — the missing-resource refusal both families word an absence
-//! with ([`crate::set_delete_terminality::assert_entity_set_absent`]). Nothing walks a
-//! deleted set back: through the whole window the read keeps reporting what the create
-//! stored and never a status outside that progression.
+//! detector's entity set is CARRIED OUT when the call is served, so it opens no window
+//! in which the deleted id still answers. The read of that id is refused from the very
+//! next call — the missing-resource refusal both families word an absence with
+//! ([`crate::set_delete_terminality::assert_entity_set_absent`]) — and every later read
+//! agrees; nothing of the deleted set is reported again, while a live sibling of the
+//! same family is untouched.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and both
@@ -28,21 +24,17 @@
 //! (both ends of the modelled `len 1..300`), and whether the detector still holds a
 //! live sibling of the same family.
 //!
-//! The deletes of every row are accepted BEFORE any of the waits below, so the spans
-//! the clock owes them run together: the suite waits once, not once per row.
-//!
-//! `entity_set_delete_is_immediate.rs` owns what the delete takes away at once (the
-//! detector's holdings, its slot and every write), `entity_set_delete_progression.rs`
+//! `entity_set_delete_is_immediate.rs` owns what the delete takes away at once from the
+//! detector's holdings, its slot and every write, `entity_set_delete_progression.rs`
 //! the sequence one id answers, and `set_delete_terminality.rs` how the four
 //! detector-scoped set families differ in what a delete leaves behind.
 
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
-    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -54,23 +46,27 @@ const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 /// ever ends on it.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// How many reads are taken inside one phase of the window, so what they report is
-/// shown to be the state the store is in and not one answer.
+/// How many reads are taken after the delete, so what they report is shown to be the
+/// state the store is in and not one answer.
 const REPEATED_READS: usize = 3;
 
 /// One entity-set family: the collection segment under `/detector/{DetectorId}` and the
 /// member its create reports the minted id in
 /// (`smithy_query(operation="CreateThreatEntitySet,CreateTrustedEntitySet")`).
-struct Family {
-    case: &'static str,
-    segment: &'static str,
-    id_member: &'static str,
+///
+/// `pub(crate)` because it is the entity-set families' one wire harness: a sibling
+/// suite drives the same two collections through it rather than keeping a copy
+/// (`entity_set_read_after_delete.rs`).
+pub(crate) struct Family {
+    pub(crate) case: &'static str,
+    pub(crate) segment: &'static str,
+    pub(crate) id_member: &'static str,
 }
 
 /// Both families, so neither can drift from the shared removal rule. A `static`, so
 /// one row's store can be carried between the phases below alongside the family it
 /// belongs to.
-static FAMILIES: [Family; 2] = [
+pub(crate) static FAMILIES: [Family; 2] = [
     Family {
         case: "threat entity set",
         segment: "threatentityset",
@@ -180,16 +176,22 @@ fn rows() -> Vec<Row> {
 const SIBLING_NAME: &str = "delete_window-sibling";
 
 impl Family {
-    fn collection(&self, detector_id: &str) -> String {
+    pub(crate) fn collection(&self, detector_id: &str) -> String {
         format!("/detector/{detector_id}/{}", self.segment)
     }
 
-    fn resource(&self, detector_id: &str, set_id: &str) -> String {
+    pub(crate) fn resource(&self, detector_id: &str, set_id: &str) -> String {
         format!("{}/{set_id}", self.collection(detector_id))
     }
 
     /// Create one set of this family, answering the id the create minted.
-    async fn create(&self, router: &Router, detector_id: &str, body: Value, case: &str) -> String {
+    pub(crate) async fn create(
+        &self,
+        router: &Router,
+        detector_id: &str,
+        body: Value,
+        case: &str,
+    ) -> String {
         let (status, got) = call(router, "POST", &self.collection(detector_id), Some(body)).await;
         assert_eq!(
             status, 200,
@@ -206,12 +208,23 @@ impl Family {
             .to_string()
     }
 
-    async fn get(&self, router: &Router, detector_id: &str, set_id: &str) -> (u16, Value) {
+    pub(crate) async fn get(
+        &self,
+        router: &Router,
+        detector_id: &str,
+        set_id: &str,
+    ) -> (u16, Value) {
         call(router, "GET", &self.resource(detector_id, set_id), None).await
     }
 
     /// Read a set back, failing the test if the read did not answer 200.
-    async fn read(&self, router: &Router, detector_id: &str, set_id: &str, case: &str) -> Value {
+    pub(crate) async fn read(
+        &self,
+        router: &Router,
+        detector_id: &str,
+        set_id: &str,
+        case: &str,
+    ) -> Value {
         let (status, body) = self.get(router, detector_id, set_id).await;
         assert_eq!(
             status, 200,
@@ -223,7 +236,7 @@ impl Family {
     /// Read `set_id` until it reports `want`, or until [`SETTLE_DEADLINE`] has passed —
     /// the CONDITION ends the wait, never a fixed pause. Answers the body of the read
     /// that saw it.
-    async fn read_until_status(
+    pub(crate) async fn read_until_status(
         &self,
         router: &Router,
         detector_id: &str,
@@ -283,26 +296,25 @@ fn status_at_delete(row: &Row) -> &'static str {
     }
 }
 
-/// One row under test: its own store, the id its delete names, what its create stored
-/// and the live sibling that must be untouched by the removal. The same value carries a
-/// row through every phase below.
+/// One row under test: its own store, the id its delete names and the live sibling
+/// that must be untouched by the removal. The same value carries a row through every
+/// phase below.
 struct Prepared {
     case: String,
     family: &'static Family,
     router: Router,
     detector_id: String,
     set_id: String,
-    create: Value,
     sibling: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
-// The rule: a delete reports DELETE_PENDING, then DELETED, and only then is the
-// id an absence.
+// The rule: the delete takes the id away when it is served, and nothing of the
+// deleted set is reported again.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_entity_set_delete_reports_delete_pending_then_deleted_then_nothing() {
+async fn an_entity_set_delete_leaves_its_id_resolving_to_nothing() {
     // Phase 1: bring every row to the status its delete is to arrive at. Nothing is
     // deleted yet, so the spans the clock owes the deletions have not started.
     let mut prepared: Vec<Prepared> = Vec::new();
@@ -383,15 +395,14 @@ async fn an_entity_set_delete_reports_delete_pending_then_deleted_then_nothing()
                 router,
                 detector_id,
                 set_id,
-                create: row.create,
                 sibling,
             });
         }
     }
 
-    // Phase 2: accept every row's delete, and read each id straight afterwards. The
-    // deletes run back to back, so every row's retained record is in the same phase of
-    // its own span while the waits below run.
+    // Phase 2: serve every row's delete, and read each id straight afterwards. The
+    // very next read is refused: the delete is carried out when it answers, so there
+    // is no span in which the deleted id still resolves.
     for row in &prepared {
         let Prepared {
             case,
@@ -399,7 +410,6 @@ async fn an_entity_set_delete_reports_delete_pending_then_deleted_then_nothing()
             router,
             detector_id,
             set_id,
-            create,
             ..
         } = row;
         let (status, body) = call(
@@ -414,93 +424,25 @@ async fn an_entity_set_delete_reports_delete_pending_then_deleted_then_nothing()
             "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
         );
 
-        // The very next read reports the set under the TRANSITIONAL deletion status:
-        // the span is never zero, so a caller reading straight after its delete still
-        // sees the removal in flight rather than an absence.
-        let body = family.read(router, detector_id, set_id, case).await;
-        assert_eq!(
-            body["status"].as_str().unwrap_or_default(),
-            ENTITY_SET_DELETE_PENDING,
-            "case {case:?}: the read straight after the delete must report \
-             {ENTITY_SET_DELETE_PENDING}, got {body:?}"
-        );
-        // It is the same record, reporting what the create stored: the delete moved the
-        // status and nothing else.
-        assert_eq!(
-            body["name"], create["name"],
-            "case {case:?}: a deleted record must still report the stored name, got {body:?}"
-        );
-        assert_eq!(
-            body["format"], create["format"],
-            "case {case:?}: a deleted record must still report the stored format, got {body:?}"
+        let (status, body) = family.get(router, detector_id, set_id).await;
+        assert_entity_set_absent(
+            &format!("{case}: the read straight after the delete"),
+            status,
+            &body,
+            set_id,
         );
     }
 
-    // Phase 3: the clock settles every deletion on the terminal member of the status
-    // enum — the status a deletion waiter polls for — and the record still reports what
-    // the create stored.
+    // Phase 3: and every later read agrees — the id reports no set at all, the listing
+    // names it no more, and a live sibling of the same family is untouched.
     for row in &prepared {
-        let body = row
-            .family
-            .read_until_status(
-                &row.router,
-                &row.detector_id,
-                &row.set_id,
-                ENTITY_SET_DELETED,
-                &row.case,
-            )
-            .await;
-        assert_eq!(
-            body["name"], row.create["name"],
-            "case {:?}: a settled deletion still reports the stored name, got {body:?}",
-            row.case
-        );
-        // Every read inside this phase agrees: nothing walks a deleted set out of the
-        // terminal status, and no read is refused while the record is held.
-        for attempt in 1..=REPEATED_READS {
-            let (status, body) = row
-                .family
-                .get(&row.router, &row.detector_id, &row.set_id)
-                .await;
-            if status != 200 {
-                // The clock may have taken the record away between two reads, which is
-                // the next phase's rule; what it must never be is another status.
-                assert_entity_set_absent(
-                    &format!("{}: read {attempt} in the terminal phase", row.case),
-                    status,
-                    &body,
-                    &row.set_id,
-                );
-                break;
-            }
-            assert_eq!(
-                body["status"].as_str().unwrap_or_default(),
-                ENTITY_SET_DELETED,
-                "case {:?}: read {attempt} must still report {ENTITY_SET_DELETED}, got {body:?}",
-                row.case
-            );
-        }
-    }
-
-    // Phase 4: and only then does the id resolve to nothing — the wait ends on that
-    // refusal, never on a fixed pause — after which the read reports no set at all and
-    // every later read agrees.
-    for row in &prepared {
-        read_entity_set_until_absent(
-            &row.router,
-            &row.detector_id,
-            row.family.segment,
-            &row.set_id,
-            &row.case,
-        )
-        .await;
         for attempt in 1..=REPEATED_READS {
             let (status, body) = row
                 .family
                 .get(&row.router, &row.detector_id, &row.set_id)
                 .await;
             assert_entity_set_absent(
-                &format!("{}: read {attempt} after the removal", row.case),
+                &format!("{}: read {attempt} after the delete", row.case),
                 status,
                 &body,
                 &row.set_id,
@@ -515,7 +457,7 @@ async fn an_entity_set_delete_reports_delete_pending_then_deleted_then_nothing()
             }
         }
 
-        // The listing agreed with the read from the instant the delete was accepted:
+        // The listing agreed with the read from the instant the delete was served:
         // the deleted id is named no more, while a live sibling still is and still
         // reads back with what its own create stored.
         let listing = row

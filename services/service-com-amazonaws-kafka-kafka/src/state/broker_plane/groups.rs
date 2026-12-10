@@ -1075,15 +1075,26 @@ impl ConsumerGroup {
     /// any other member that stops heartbeating is ([`Self::expire_members`]), and one that
     /// stands down takes itself out ([`Self::release_consumer`]).
     ///
-    /// What it does is one JOIN and the SYNC that follows it, for a consumer that is the
-    /// group's only member: the member is admitted as having rejoined, the generation is
-    /// FORMED through the same step every join forms one through ([`Self::form_generation`],
-    /// which advances it once and makes the member that rejoined first its leader), and the
-    /// assignment this consumer holds is in force at once — there is no other member's
-    /// `SyncGroup` to wait for, which is what [`Self::begin_sync`] waits on. A group another
-    /// member already holds is NOT joined this way: the partitions of such a group are
-    /// being handed out by a rebalance those members drive, so the consumer is refused
-    /// rather than assigned beside them without one.
+    /// What it does is one JOIN and the SYNC that follows it: the member is admitted as having
+    /// rejoined, and the assignment this consumer holds is in force at once — there is no other
+    /// member's `SyncGroup` to wait for, which is what [`Self::begin_sync`] waits on, because
+    /// the consumer states the partitions it holds itself. For the group's FIRST member the
+    /// generation is FORMED through the same step every join forms one through
+    /// ([`Self::form_generation`], which advances it once and makes the member that rejoined
+    /// first its leader).
+    ///
+    /// A group other members already hold admits this consumer BESIDE them, at the generation
+    /// in force: a consumer group holds many members — that is what a group is — so the
+    /// coordinator admits each consumer that joins one up to the ceiling every join is held to
+    /// ([`MAX_MEMBERS_PER_GROUP`], the one the wire's own `JoinGroup` honours,
+    /// [`Self::begin_join`]), and each of them commits its own position into the group. The
+    /// members already in it keep the assignments they hold, since what this consumer states
+    /// is the partitions IT reads and nothing it says is about theirs.
+    ///
+    /// `None` for a group this consumer may not be admitted to: one already holding that many
+    /// members, and one running another PROTOCOL TYPE — every member of a group runs the same
+    /// protocol, which is the refusal the wire's join answers `INCONSISTENT_GROUP_PROTOCOL`
+    /// for.
     ///
     /// Repeating the call for a consumer the group already holds renews its session and
     /// restates its assignment, which is what its next pass does; nothing else moves, so
@@ -1107,7 +1118,18 @@ impl ConsumerGroup {
             member.assignment = Some(super::consumer_protocol::assignment_bytes(assigned));
             return Some(member.id.clone());
         }
-        if !self.members.is_empty() {
+        let joining_others = !self.members.is_empty();
+        if joining_others && self.members.len() >= MAX_MEMBERS_PER_GROUP {
+            return None;
+        }
+        // Every member of a group runs the same protocol, so a group running another one is
+        // one this consumer cannot be assigned beside its members in.
+        if joining_others
+            && self
+                .protocol_type
+                .as_ref()
+                .is_some_and(|held| held != super::consumer_protocol::CONSUMER_PROTOCOL_TYPE)
+        {
             return None;
         }
         self.minted += 1;
@@ -1122,10 +1144,14 @@ impl ConsumerGroup {
             session_deadline: now + session_window,
             session_window,
         });
-        // The generation this join forms, elected and stamped exactly as every other join's
-        // is; what follows is the SYNC, which for the group's only member is the assignment it
-        // computed for itself going into force.
-        self.form_generation(now);
+        if !joining_others {
+            // The generation this join forms, elected and stamped exactly as every other
+            // join's is; what follows is the SYNC, which for the group's only member is the
+            // assignment it computed for itself going into force.
+            self.form_generation(now);
+            self.state = GroupState::Stable;
+            self.rebalance_deadline = None;
+        }
         if let Some(member) = self
             .members
             .iter_mut()
@@ -1135,8 +1161,6 @@ impl ConsumerGroup {
         }
         self.protocol_type = Some(super::consumer_protocol::CONSUMER_PROTOCOL_TYPE.to_string());
         self.protocol_name = Some(super::consumer_protocol::RANGE_ASSIGNOR.to_string());
-        self.state = GroupState::Stable;
-        self.rebalance_deadline = None;
         Some(member_id)
     }
 
@@ -1198,8 +1222,10 @@ mod tests {
 
     /// RULE: a consumer admitted into a group IS a member of it — the group reports it under
     /// the client it goes by, with the subscription it joined with and the assignment it
-    /// holds, at a generation the join advanced and running the consumer protocol — and the
-    /// same call repeated renews that one member rather than adding another.
+    /// holds, at a generation the join advanced and running the consumer protocol — the
+    /// same call repeated renews that one member rather than adding another, and a consumer of
+    /// another client is admitted BESIDE the members the group already holds, each of them
+    /// committing its own position into the group.
     #[test]
     fn an_admitted_consumer_is_a_member_of_the_group_it_reads_as() {
         let now = SystemTime::now();
@@ -1244,14 +1270,32 @@ mod tests {
             "case \"the same consumer again\": expected the one member renewed, got {:?}",
             group.described_members()
         );
-        // And a consumer of ANOTHER client is refused while this one holds the group: those
-        // partitions are being read by a member already.
-        let other = group.admit_consumer("another-consumer", &topics, &assigned(), now);
-        assert!(
-            other.is_none(),
-            "case \"a second consumer\": a group a member holds admits no in-process consumer, \
-             got {other:?}"
+        // And a consumer of ANOTHER client is admitted BESIDE this one: a consumer group holds
+        // many members, and each of them commits its own position into the group.
+        let other = group
+            .admit_consumer("another-consumer", &topics, &assigned(), now)
+            .expect("a group other members hold admits a consumer beside them");
+        let reported = group.described_members();
+        assert_eq!(
+            reported.len(),
+            2,
+            "case \"a second consumer\": expected both members, got {reported:?}"
         );
+        assert!(
+            reported
+                .iter()
+                .any(|held| held.client_id == "another-consumer" && !held.assignment.is_empty()),
+            "case \"a second consumer\": expected the second member with the assignment it \
+             states, got {reported:?}"
+        );
+        // Both of them commit into the one group: the position each member commits is the
+        // group's, whichever member it speaks for.
+        for (case, member) in [("the first member", &member), ("the second member", &other)] {
+            assert!(
+                group.commit_offset(member, TOPIC, 0, 11, now),
+                "case {case:?}: expected the group to take a commit from a member it holds"
+            );
+        }
     }
 
     /// RULE: the position a member commits is the group's — read back by every reader of that

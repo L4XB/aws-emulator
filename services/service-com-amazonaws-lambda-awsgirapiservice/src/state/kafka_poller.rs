@@ -604,9 +604,11 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
 ///
 /// The subscription it joins with is the topics the mapping names, and the assignment it holds
 /// is the partitions this pass reads: a mapping is the consumer of its own group, so every
-/// partition of its topics is its own. A group another member already holds admits it as no
-/// member ([`kafka::ComAmazonawsKafkaKafkaState::data_plane_join_group`]), and this poller then
-/// commits nothing into it: the position such a group holds is the one ITS members committed.
+/// partition of its topics is its own. A group other consumers already hold admits it BESIDE
+/// them ([`kafka::ComAmazonawsKafkaKafkaState::data_plane_join_group`]) — a consumer group holds
+/// many members — so a mapping sharing a group with another consumer of the cluster still
+/// commits the position it has handled into it, which is where every reader of that group sees
+/// how far this mapping has got.
 fn joined(
     session: &mut PollSession,
     clusters: &::engine::ServiceState<kafka::ComAmazonawsKafkaKafkaState>,

@@ -2139,7 +2139,10 @@ impl ComAmazonawsKafkaKafkaState {
     ///
     /// `None` — joining nothing — for a group id past [`groups::MAX_GROUP_ID_BYTES`], for a
     /// cluster already holding [`groups::MAX_GROUPS_PER_CLUSTER`] groups when the id names
-    /// none of them, and for a group another member already holds.
+    /// none of them, for a group already holding [`groups::MAX_MEMBERS_PER_GROUP`] members and
+    /// for one running another protocol type. A group other members already hold admits this
+    /// consumer beside them: a consumer group holds many members, each committing its own
+    /// position.
     pub fn data_plane_join_group(
         &mut self,
         cluster_arn: &str,

@@ -125,7 +125,7 @@ pub(crate) const CLUSTER_READS: [&str; 3] =
 
 /// The one write the handler makes on the sink table, which is what its execution role grants it
 /// and nothing more — the shape a client gives a sink function's role.
-const SINK_WRITES: [&str; 1] = ["PutItem"];
+pub(crate) const SINK_WRITES: [&str; 1] = ["PutItem"];
 
 /// How many records each partition of the topic holds by the time the mapping has read its
 /// first batch: as many as the mapping's `BatchSize`, so one full batch per partition.
@@ -252,7 +252,7 @@ async fn sink(router: &MultiServiceRouter, case: &str, table: &str) -> BTreeMap<
 }
 
 /// Wait until the sink holds an item for every coordinate of `wanted`, answering the whole sink.
-async fn sink_holding(
+pub(crate) async fn sink_holding(
     router: &MultiServiceRouter,
     case: &str,
     table: &str,
@@ -488,7 +488,7 @@ impl Client {
     /// The offset the consumer group `group` has COMMITTED for one partition, as the group
     /// coordinator answers an `OffsetFetch` — the reading every other consumer of that group
     /// resumes from, and `None` for a partition the group has committed nothing for.
-    async fn committed_offset(
+    pub(crate) async fn committed_offset(
         &mut self,
         case: &str,
         group: &str,
@@ -523,7 +523,7 @@ impl Client {
 
     /// Send one request and read its response, framed exactly as the protocol frames them: a
     /// length, the request header for this API and version, and the body.
-    async fn call<Request: Encodable, Response: Decodable>(
+    pub(crate) async fn call<Request: Encodable, Response: Decodable>(
         &mut self,
         case: &str,
         key: ApiKey,
@@ -669,7 +669,7 @@ struct Expected {
 /// The handler every delivery below runs: for each record of the batch it was handed it writes
 /// ONE item to the sink table through the SDK the runtime supplies, keyed by the record's own
 /// coordinate and carrying the record exactly as the event carried it.
-fn handler_source() -> String {
+pub(crate) fn handler_source() -> String {
     format!(
         r##"
 import json
@@ -953,7 +953,7 @@ fn assert_rendered(
 }
 
 /// The committed offsets the group holds for every partition of `topic`.
-async fn committed(
+pub(crate) async fn committed(
     client: &mut Client,
     case: &str,
     group: &str,
@@ -969,7 +969,7 @@ async fn committed(
 
 /// Wait until the group's committed offsets for `topic` are `wanted`, which is what a consumer
 /// that has handled every record of each partition leaves behind.
-async fn committed_reaching(
+pub(crate) async fn committed_reaching(
     client: &mut Client,
     case: &str,
     group: &str,

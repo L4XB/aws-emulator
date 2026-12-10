@@ -4287,6 +4287,13 @@ mod one_stroke_letterforms_of_a_pixel_face;
 #[path = "ocr/zzcedar3.rs"]
 mod one_stroke_letterforms_of_a_small_page;
 
+/// Reading a page whose own rendering ran two of a character's strokes together.
+///
+/// TODO: this file belongs at `src/state/ocr/merged_strokes.rs`; see the note in it.
+#[cfg(test)]
+#[path = "ocr/zzprobe9.rs"]
+mod merged_strokes;
+
 #[cfg(test)]
 mod tests {
     use super::*;

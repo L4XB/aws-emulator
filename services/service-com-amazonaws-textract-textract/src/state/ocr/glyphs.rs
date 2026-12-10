@@ -95,6 +95,21 @@ mod unused;
 #[path = "glyphs/alike_probe.rs"]
 mod alike;
 
+/// What a mark's ink is MADE OF: the strokes it falls into and the counters they enclose.
+///
+/// TODO: this file belongs at `src/state/ocr/glyphs/counted_ink.rs`; see the note in it.
+#[cfg(test)]
+#[path = "glyphs/zzdiag9.rs"]
+mod counted_ink;
+
+/// WHICH face of the bank a pair of characters is told apart in.
+///
+/// TODO: this file belongs at `src/state/ocr/glyphs/compared_in_one_face.rs`; see the note in
+/// it.
+#[cfg(test)]
+#[path = "zzsweepjoin.rs"]
+mod compared_in_one_face;
+
 /// Why a comparison measured only as far as it can still change the answer gives the answer
 /// an unbounded one gives.
 #[cfg(test)]
@@ -194,6 +209,16 @@ const STROKE_LOST: f32 = 0.5;
 /// mark's SIDE in that row ([`sides_of`]): half, which is the middle of a stroke rather than
 /// its anti-aliased edge or the halo a resampling left beside it.
 const SIDE_INK: f32 = 0.5;
+
+/// How much of the most ink any pixel of a mark carries the ink AROUND A COUNTER must carry for
+/// that counter to be one of the character's ([`shape_of`]): a quarter, which is well inside the
+/// anti-aliased edge of a stroke and clear of the halo a resampling leaves between two of them.
+///
+/// A counter is ground the character's own STROKES enclose. Ground closed only where the edges
+/// of two strokes the page's rendering ran together meet — the tail of a figure that reached its
+/// own bowl, a waist a resampling pinched shut — is not a counter of the character, and counting
+/// it reads the page's rendering of a character as another character.
+const HOLE_INK: f32 = 0.25;
 
 /// How far a SIDE is measured as straying at all ([`sides_of`]): half a capital height, which is
 /// as far from a stem as the side of a letter can turn. Ink that strays further than that across
@@ -604,6 +629,9 @@ impl Grid {
 struct Shape {
     strokes: usize,
     holes: usize,
+    /// How many of those counters the ink around them closes as a STROKE rather than as the
+    /// anti-aliased edges of two strokes the page's rendering ran together ([`HOLE_INK`]).
+    firm_holes: usize,
 }
 
 impl Shape {
@@ -626,9 +654,15 @@ impl Shape {
     /// Taken on its own where what is measured is the ink as each character is really drawn
     /// ([`carried_apart_of`]): ink a mark carries that a character is not drawn with is ink
     /// that character cannot account for, whatever the cells the two have in common agree on.
+    ///
+    /// Only the counters this shape closes as a STROKE count ([`Shape::firm_holes`]). Two
+    /// strokes a page's rendering ran together — the tail of a figure that reached its own
+    /// bowl, a waist a resampling pinched shut — CLOSE a counter without laying down any ink
+    /// the character's own strokes do not account for, and reading such a counter as a counter
+    /// of the character names the page's rendering of a character as another character.
     fn gained_over(&self, other: &Self) -> f32 {
-        ((self.strokes.saturating_sub(other.strokes) + self.holes.saturating_sub(other.holes))
-            as f32)
+        ((self.strokes.saturating_sub(other.strokes)
+            + self.firm_holes.saturating_sub(other.holes)) as f32)
             .min(MOST_SHAPE_APART)
     }
 
@@ -909,6 +943,13 @@ fn stroke(ink: f32) -> f32 {
 /// filled in, or a stroke that broke, costs its character a little ([`SHAPE_APART`]) instead
 /// of ruling it out.
 ///
+/// The counters are counted TWICE: once wherever ink tells from ground, which is every counter
+/// the ink encloses, and once over the ink that is a STROKE rather than the halo one leaves
+/// ([`HOLE_INK`]) — the counters that are the character's OWN ([`Shape::firm_holes`]). What the
+/// second count is for is the ground two strokes close as they merge, which a page's own
+/// rendering leaves wherever a character's strokes run close: that ground is enclosed, and it is
+/// no counter of the character the ink draws (see [`Shape::gained_over`]).
+///
 /// The scan is over at most [`MAX_MARK_SAMPLES`] pixels on a side ([`stride_over`]), as the
 /// mark's own ink is, so a mark the size of a page costs no more to count than a character
 /// does.
@@ -922,15 +963,50 @@ fn shape_of(
     );
     let columns: Vec<usize> = (x0..=x1).step_by(stride_x).collect();
     let rows: Vec<usize> = (y0..=y1).step_by(stride_y).collect();
-    let inked: Vec<bool> = rows
-        .iter()
-        .flat_map(|y| {
-            columns
-                .iter()
-                .map(move |x| coverage(*x as isize, *y as isize) >= super::INK_FLOOR)
-        })
-        .collect();
     let (wide, deep) = (columns.len(), rows.len());
+    let ink_at = |x: usize, y: usize| coverage(x as isize, y as isize);
+    // The most ink any pixel of this mark carries, which is what the ink around a counter is
+    // measured against: a page drawn at any ordinary size carries no solid stroke at all, so a
+    // stroke of ITS OWN ink is the measure rather than a share of a whole pixel.
+    let peak = rows
+        .iter()
+        .flat_map(|y| columns.iter().map(move |x| stroke(ink_at(*x, *y))))
+        .fold(0.0f32, f32::max);
+    let inked_at = |floor: &dyn Fn(usize, usize) -> bool| -> Vec<bool> {
+        rows.iter()
+            .flat_map(|y| columns.iter().map(move |x| floor(*x, *y)))
+            .collect()
+    };
+    // The STROKES and the COUNTERS are counted wherever ink tells from ground: a stroke is ink
+    // the page carries and a counter is ground its strokes enclose, however thin the rendering
+    // left either.
+    let (strokes, holes) = regions_of(
+        &inked_at(&|x, y| ink_at(x, y) >= super::INK_FLOOR),
+        (wide, deep),
+    );
+    // And the counters whose ink is a STROKE rather than the halo one leaves ([`HOLE_INK`]):
+    // ground closed only where the edges of two strokes the rendering ran together meet is no
+    // counter of the character this mark draws (see [`Shape::gained_over`]).
+    let firm = regions_of(
+        &inked_at(&|x, y| stroke(ink_at(x, y)) >= HOLE_INK * peak),
+        (wide, deep),
+    )
+    .1;
+    Shape {
+        strokes,
+        holes,
+        firm_holes: firm.min(holes),
+    }
+}
+
+/// How many separate regions of INK a `wide` by `deep` grid of inked cells falls into, and how
+/// many regions of GROUND those regions enclose.
+///
+/// Both counted over the eight neighbours of an inked cell so a stroke drawn at a diagonal
+/// counts once, and over the four of a blank one so two counters that touch at a corner stay
+/// two. A hole is ground the mark encloses, so ground that reaches the edge of the mark's own
+/// box is not one.
+fn regions_of(inked: &[bool], (wide, deep): (usize, usize)) -> (usize, usize) {
     let mut taken = vec![false; inked.len()];
     let mut strokes = 0usize;
     let mut holes = 0usize;
@@ -990,7 +1066,7 @@ fn shape_of(
             }
         }
     }
-    Shape { strokes, holes }
+    (strokes, holes)
 }
 
 /// How straight the two SIDES of one mark's ink run: how far the FIRST inked pixel of a row
@@ -1849,6 +1925,61 @@ fn told_apart(mark: &Mark, one: &Candidate, other: &Candidate) -> Option<Orderin
     }
 }
 
+/// The cut each of two characters is drawn as in ONE face of the bank: the face either of them
+/// was read from where that face draws the other too, and any face of the bank that draws both
+/// otherwise. `None` where no one face draws both.
+///
+/// Why one face: the ink of two cuts from two different faces differs by the faces' own
+/// letterforms as much as by the two characters, so a comparison of the two characters is a
+/// comparison inside one face or it is no comparison of characters at all.
+///
+/// WHICH face: the face whose cut of a character the mark's own ink agreed with BEST, then the
+/// other character's, and the first face of the bank that draws both where neither was read from
+/// one. The best-agreeing face is the one standing nearest the page's own rendering, which is
+/// what makes its two cuts a comparison of the two CHARACTERS: a face that draws them as nearly
+/// the same ink — a raster so small that an `8` and a `9` are one bitmap — reports that the two
+/// are hardly drawn apart at all, and taking whichever of the bank's faces happens to come first
+/// asks exactly such a face as readily as the page's own. The choice is made on the two
+/// agreements, so it does not depend on which of the two characters the comparison asks about
+/// first.
+fn cuts_of_one_face(
+    one: &Candidate,
+    other: &Candidate,
+) -> Option<(&'static Mark, &'static Mark)> {
+    let (held_one, held_other) = (&bank()[one.held], &bank()[other.held]);
+    let cut_in = |glyph: &'static Glyph, face: usize| -> Option<&'static Mark> {
+        glyph
+            .faces
+            .iter()
+            .find(|cut| cut.face == face)
+            .map(|cut| &cut.ink)
+    };
+    let draws_both =
+        |face: usize| cut_in(held_one, face).is_some() && cut_in(held_other, face).is_some();
+    // The two characters' own faces, the one whose ink agreed with the mark more closely first,
+    // and of two that agreed alike the lower-numbered of them.
+    let mut read_from = [(one.score, one.face), (other.score, other.face)];
+    read_from.sort_by(|held, found| {
+        found
+            .0
+            .total_cmp(&held.0)
+            .then_with(|| held.1.cmp(&found.1))
+    });
+    let face = match read_from
+        .into_iter()
+        .filter_map(|(_, face)| face)
+        .find(|face| draws_both(*face))
+    {
+        Some(face) => face,
+        None => held_one
+            .faces
+            .iter()
+            .map(|cut| cut.face)
+            .find(|face| draws_both(*face))?,
+    };
+    Some((cut_in(held_one, face)?, cut_in(held_other, face)?))
+}
+
 /// How much of the ink EACH of two characters lays down and the other does not the mark
 /// carries, as a share of that ink: `None` for a character the other's own ink accounts for
 /// entirely, where there is too little of that ink to measure anything by ([`DRAWN_APART`]),
@@ -1866,38 +1997,7 @@ fn carried_apart(
     one: &Candidate,
     other: &Candidate,
 ) -> Option<(Option<f32>, Option<f32>)> {
-    let (held_one, held_other) = (&bank()[one.held], &bank()[other.held]);
-    let cut_in = |glyph: &'static Glyph, face: usize| -> Option<&'static Mark> {
-        glyph
-            .faces
-            .iter()
-            .find(|cut| cut.face == face)
-            .map(|cut| &cut.ink)
-    };
-    // A face that draws BOTH characters: the face either of them was read from where that face
-    // draws the other too, and any face of the bank that draws both otherwise.
-    //
-    // Taken in the order the bank holds its faces rather than in the order the two characters
-    // were handed over, so that which of two characters a mark is does not depend on which of
-    // them the comparison asks about first: the two cuts of ONE face are what the ink they are
-    // drawn apart by is measured between, and a measurement taken in two different faces either
-    // way round can name both of them.
-    let draws_both =
-        |face: usize| cut_in(held_one, face).is_some() && cut_in(held_other, face).is_some();
-    let read_from = [one.face, other.face]
-        .into_iter()
-        .flatten()
-        .filter(|face| draws_both(*face))
-        .min();
-    let face = match read_from {
-        Some(face) => face,
-        None => held_one
-            .faces
-            .iter()
-            .map(|cut| cut.face)
-            .find(|face| draws_both(*face))?,
-    };
-    let (cut_one, cut_other) = (cut_in(held_one, face)?, cut_in(held_other, face)?);
+    let (cut_one, cut_other) = cuts_of_one_face(one, other)?;
     // The cell a cut lays over the mark's cell `row`, `column` when it is moved `across` cells
     // right and `down` cells down; nothing, where that takes it outside the frame.
     let laid = |cut: &Mark, row: usize, column: usize, (across, down): (isize, isize)| -> f32 {

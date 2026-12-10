@@ -25,8 +25,8 @@
 use serde_json::{json, Value};
 
 use crate::state_manager_associations::{
-    create, created, described, error_code, service, stored_associations, without_overview, AGENT,
-    NODE, OTHER_REGION, REGION,
+    create, created, described, error_code, hold_runs_before_their_end, service,
+    stored_associations, without_overview, AGENT, NODE, OTHER_REGION, REGION,
 };
 
 /// Another account, to span a dispatch that reaches beyond the account the request was
@@ -253,7 +253,11 @@ async fn the_dispatch_options_a_create_holds_are_the_ones_the_reader_reports() {
         );
 
         // The round trip: the reader reports the association the create persisted, by its
-        // id and at the one version the create minted.
+        // id and at the one version the create minted. The run the create dispatched is held
+        // BEFORE its end through the store
+        // (`crate::state_manager_associations::hold_runs_before_their_end`), so no execution
+        // finishes between the create's answer and the reads compared to it.
+        hold_runs_before_their_end(&engine);
         let association_id = created["AssociationId"]
             .as_str()
             .unwrap_or("<unset>")

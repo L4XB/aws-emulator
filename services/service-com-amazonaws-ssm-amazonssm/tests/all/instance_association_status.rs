@@ -28,6 +28,12 @@
 //! the node registered in, which members the create carried, how far the run has got, how
 //! big a page is and which shapes a resume token can take — rather than the single report the
 //! recorded unit happened to take.
+//!
+//! Nothing here waits for a span to pass, and no case rests on how fast the host runs: how far
+//! the run that reached a node has got is DRIVEN through the store, the one place the instant
+//! its completion is owed at is read from — held before that instant
+//! (`crate::state_manager_associations::hold_run_before_its_end`) for a case about a run that
+//! has not finished, and moved past it ([`finish_run`]) for one about a run that has.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -41,8 +47,8 @@ use service_com_amazonaws_ssm_amazonssm::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call_in_region, created, error_code, service, AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION,
-    SHELL,
+    call_in_region, created, error_code, hold_run_before_its_end, service, AGENT, NODE, OTHER_NODE,
+    OTHER_REGION, REGION, SHELL,
 };
 
 /// A hybrid node of [`REGION`] (`mi-` and 17 characters, as the modelled `InstanceId` pattern
@@ -431,13 +437,26 @@ async fn an_entry_reports_the_association_the_create_persisted() {
     }
 }
 
+/// How far a run that reached the node has got when the report is taken, DRIVEN through
+/// the store rather than waited for, so each reading below is settled rather than decided by
+/// how fast the host runs.
+enum RunClock {
+    /// Held BEFORE the instant the clock owes the run's completion at
+    /// ([`hold_run_before_its_end`]).
+    BeforeItsEnd,
+    /// Moved PAST that instant, so the clock owes the run's completion ([`finish_run`]).
+    PastItsEnd,
+    /// No run of the association reached the node, so there is no run to place.
+    NoRunReachedTheNode,
+}
+
 /// How far a run has got, and what the entry reports for it.
 struct Progress {
     case: &'static str,
     /// Whether the node is registered BEFORE the create, so the create's dispatch reaches it.
     registered_before_create: bool,
-    /// Whether the clock is moved past the span a run takes to finish.
-    run_finished: bool,
+    /// Where the run that reached the node stands when the report is taken.
+    clock: RunClock,
     status: Value,
     detailed_status: Value,
     /// Whether the entry reports the instant the run was dispatched.
@@ -450,7 +469,7 @@ fn progressions() -> Vec<Progress> {
         Progress {
             case: "a run the clock has not finished yet",
             registered_before_create: true,
-            run_finished: false,
+            clock: RunClock::BeforeItsEnd,
             status: json!("Pending"),
             detailed_status: json!("InProgress"),
             reports_execution_date: true,
@@ -458,7 +477,7 @@ fn progressions() -> Vec<Progress> {
         Progress {
             case: "a run the clock has finished",
             registered_before_create: true,
-            run_finished: true,
+            clock: RunClock::PastItsEnd,
             status: json!("Success"),
             detailed_status: json!("Success"),
             reports_execution_date: true,
@@ -466,7 +485,7 @@ fn progressions() -> Vec<Progress> {
         Progress {
             case: "an association no run has reached this node for",
             registered_before_create: false,
-            run_finished: false,
+            clock: RunClock::NoRunReachedTheNode,
             status: json!("Pending"),
             detailed_status: Value::Null,
             reports_execution_date: false,
@@ -503,8 +522,14 @@ async fn the_status_an_entry_reports_is_the_run_that_reached_the_node() {
             // association the node applies with no execution to report.
             seed_nodes(&engine);
         }
-        if row.run_finished {
-            finish_run(&engine, &id);
+        // Where the run stands when the report is taken is DRIVEN through the store, the one
+        // place the instant its completion is owed at is read from: a case about a run that
+        // has not finished holds it before that instant instead of racing the span, and one
+        // about a run that has moves the instant past.
+        match row.clock {
+            RunClock::BeforeItsEnd => hold_run_before_its_end(&engine, &id),
+            RunClock::PastItsEnd => finish_run(&engine, &id),
+            RunClock::NoRunReachedTheNode => {}
         }
 
         let reported = infos(&router, row.case, NODE).await;
@@ -920,6 +945,11 @@ async fn a_report_changes_nothing_a_later_caller_sees() {
     // the clock no longer moves and two reports are comparable whole.
     for id in held.iter().take(2) {
         finish_run(&engine, id);
+    }
+    // And the third is held BEFORE its end through the store, so the `Pending` below is the
+    // status the store settles on rather than one the host's speed decides.
+    for id in held.iter().skip(2) {
+        hold_run_before_its_end(&engine, id);
     }
 
     let before = stored_runs(&engine);

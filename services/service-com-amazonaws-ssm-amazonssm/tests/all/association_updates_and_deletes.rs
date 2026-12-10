@@ -23,8 +23,8 @@
 use serde_json::{json, Value};
 
 use crate::state_manager_associations::{
-    call, create, created, described, error_code, service, stored_associations, without_overview,
-    AGENT, NODE, OTHER_NODE, REGION, SHELL,
+    call, create, created, described, error_code, hold_runs_before_their_end, service,
+    stored_associations, without_overview, AGENT, NODE, OTHER_NODE, REGION, SHELL,
 };
 
 /// `UpdateAssociation` with `body`, signed for [`REGION`].
@@ -174,6 +174,11 @@ async fn an_update_applies_a_new_version_of_the_association_its_id_names() {
             json!("1"),
             "case {case:?}: expected a create to mint the first version, got {created:?}"
         );
+        // The run the create dispatched is held BEFORE its end through the store
+        // (`crate::state_manager_associations::hold_runs_before_their_end`), so no execution
+        // finishes between the answers this case compares — what they report is decided by the
+        // store rather than by how fast the host runs.
+        hold_runs_before_their_end(&engine);
 
         let mut update_body = json!({"AssociationId": association_id});
         merge(&mut update_body, &row.update_with);
@@ -276,7 +281,7 @@ async fn an_update_it_cannot_carry_out_is_refused_and_changes_nothing() {
         ),
     ];
     for (case, members, expected) in rows {
-        let (router, _) = service();
+        let (router, engine) = service();
         // The association every row updates: created at version 1 and then UPDATED once, so
         // the version in force is 2 and the row that names version 1 names a stale one.
         let created = created(
@@ -293,6 +298,9 @@ async fn an_update_it_cannot_carry_out_is_refused_and_changes_nothing() {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        // Held before its end for the same reason as above: the answers this case compares
+        // must report the same execution whatever the host's speed.
+        hold_runs_before_their_end(&engine);
         let before = updated(
             &router,
             case,

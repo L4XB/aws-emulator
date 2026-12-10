@@ -1649,4 +1649,113 @@ mod tests {
             "case \"the version limit\": expected {expected:?}, got {message:?}"
         );
     }
+
+    /// A node id of the form the modelled `InstanceId` pattern admits, to dispatch a run to.
+    const NODE: &str = "i-0123456789abcdef0";
+
+    /// An association whose one run was dispatched to [`NODE`] at `dispatched_at`.
+    fn dispatched_to_the_node(dispatched_at: SystemTime) -> AssociationRecord {
+        let mut held = record(FIRST_ASSOCIATION_VERSION);
+        held.start_run(vec![NODE.to_string()], dispatched_at);
+        held
+    }
+
+    /// RULE: what a report says about the run that reached a node is read from the instant the
+    /// store holds that run's dispatch at and the span a run takes to finish
+    /// ([`ASSOCIATION_EXECUTION_DELAY`]) — the dispatched reading until the instant the
+    /// completion is owed at, the finished one from that instant on, and the dispatch instant
+    /// itself as the date the association ran. It is a function of those two instants alone, so
+    /// how long a caller took to ask changes nothing about it.
+    #[test]
+    fn the_status_of_a_run_is_read_from_the_instant_the_store_holds_it_at() {
+        let dispatched_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let owed_at = dispatched_at + ASSOCIATION_EXECUTION_DELAY;
+        // (case, the instant the report is taken at, the status, its detail) — one row per
+        // place that instant can fall relative to the instant the completion is owed at: the
+        // dispatch itself, inside the span, the last instant before the bound, the bound
+        // itself, just past it and a long way past it.
+        let rows: &[(&str, SystemTime, &str, &str)] = &[
+            (
+                "a report taken at the dispatch",
+                dispatched_at,
+                ASSOCIATION_STATUS_PENDING,
+                ASSOCIATION_DETAILED_STATUS_IN_PROGRESS,
+            ),
+            (
+                "a report taken inside the span",
+                dispatched_at + ASSOCIATION_EXECUTION_DELAY / 2,
+                ASSOCIATION_STATUS_PENDING,
+                ASSOCIATION_DETAILED_STATUS_IN_PROGRESS,
+            ),
+            (
+                "a report taken a millisecond before the completion is owed",
+                owed_at - Duration::from_millis(1),
+                ASSOCIATION_STATUS_PENDING,
+                ASSOCIATION_DETAILED_STATUS_IN_PROGRESS,
+            ),
+            (
+                "a report taken at the instant the completion is owed",
+                owed_at,
+                ASSOCIATION_STATUS_SUCCESS,
+                ASSOCIATION_DETAILED_STATUS_SUCCESS,
+            ),
+            (
+                "a report taken a millisecond past it",
+                owed_at + Duration::from_millis(1),
+                ASSOCIATION_STATUS_SUCCESS,
+                ASSOCIATION_DETAILED_STATUS_SUCCESS,
+            ),
+            (
+                "a report taken a day past it",
+                owed_at + Duration::from_secs(24 * 60 * 60),
+                ASSOCIATION_STATUS_SUCCESS,
+                ASSOCIATION_DETAILED_STATUS_SUCCESS,
+            ),
+        ];
+        for (case, now, status, detailed) in rows {
+            let held = dispatched_to_the_node(dispatched_at);
+            let info = held.to_instance_association_status_info(NODE, *now);
+            assert_eq!(
+                info.status.as_deref(),
+                Some(*status),
+                "case {case:?}: expected the status {status}, got {:?}",
+                info.status
+            );
+            assert_eq!(
+                info.detailed_status.as_deref(),
+                Some(*detailed),
+                "case {case:?}: expected the detail {detailed}, got {:?}",
+                info.detailed_status
+            );
+            assert_eq!(
+                info.execution_date,
+                Some(crate::state::wire_instant(dispatched_at)),
+                "case {case:?}: expected the instant the store holds the dispatch at, got {:?}",
+                info.execution_date
+            );
+            assert_eq!(
+                info.instance_id.as_deref(),
+                Some(NODE),
+                "case {case:?}: expected the entry to name the node it reports on, got {:?}",
+                info.instance_id
+            );
+            // The same run, read for a node it never reached: the association applies with no
+            // execution to report, at every instant.
+            let elsewhere = held.to_instance_association_status_info("i-0abc1234", *now);
+            assert_eq!(
+                (
+                    elsewhere.status.as_deref(),
+                    elsewhere.detailed_status.as_deref()
+                ),
+                (Some(ASSOCIATION_STATUS_PENDING), None),
+                "case {case:?}: expected the status of an association nothing has run on that \
+                 node, got {elsewhere:?}"
+            );
+            assert!(
+                elsewhere.execution_date.is_none(),
+                "case {case:?}: expected no execution date for a node no run reached, got {:?}",
+                elsewhere.execution_date
+            );
+        }
+    }
 }

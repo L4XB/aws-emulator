@@ -27,8 +27,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_ssm_amazonssm::state::{association_create, associations, commands};
 
 use crate::state_manager_associations::{
-    call, call_in_region, created, described, error_code, service, stored_associations,
-    without_overview, AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
+    call, call_in_region, created, described, error_code, hold_runs_before_their_end, service,
+    stored_associations, without_overview, AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
 };
 
 /// A role of the form the modelled `AssociationDispatchAssumeRoleArn` pattern admits,
@@ -175,6 +175,10 @@ async fn a_batch_creates_one_association_per_entry() {
             names.len(),
             "case {case:?}: the store holds one association per entry, got {response:?}"
         );
+        // The run each entry's create dispatched is held BEFORE its end through the store
+        // (`crate::state_manager_associations::hold_runs_before_their_end`), so no execution
+        // finishes between the batch's own answer and the reads compared to it.
+        hold_runs_before_their_end(&engine);
 
         let mut ids: Vec<String> = Vec::new();
         for (position, (description, name)) in successful.iter().zip(&names).enumerate() {

@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call, call_in_region, created, described, error_code, service, without_overview, AGENT, NODE,
-    OTHER_NODE, OTHER_REGION, REGION, SHELL,
+    call, call_in_region, created, described, error_code, hold_runs_before_their_end, service,
+    without_overview, AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
 };
 
 /// `ListAssociations` with `body`, signed for `region`.
@@ -345,8 +345,13 @@ fn filter_rows() -> Vec<FilterRow> {
 /// A listing reports the Region's associations that every filter of the request admits.
 #[tokio::test]
 async fn a_listing_reports_the_associations_its_filters_admit() {
-    let (router, _engine) = service();
+    let (router, engine) = service();
     let (created_ids, _descriptions, elsewhere) = with_fixtures(&router).await;
+    // The run each create dispatched is held BEFORE its end through the store
+    // (`crate::state_manager_associations::hold_runs_before_their_end`), so the status the
+    // rows below filter on is the one the store settles on rather than one the host's speed
+    // decides.
+    hold_runs_before_their_end(&engine);
 
     for row in filter_rows() {
         let mut request = json!({});
@@ -416,8 +421,11 @@ async fn filtering_by_an_association_id_reports_that_one_association() {
 /// association reads it, so the two never disagree.
 #[tokio::test]
 async fn a_listed_association_agrees_with_its_describe() {
-    let (router, _engine) = service();
+    let (router, engine) = service();
     let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router).await;
+    // Held before its end for the same reason: the listing and the read compared below must
+    // report the one progress whatever the host's speed.
+    hold_runs_before_their_end(&engine);
 
     let response = listed(&router, "the whole listing", &json!({})).await;
     let associations = response["Associations"]
@@ -497,8 +505,11 @@ async fn a_listed_association_agrees_with_its_describe() {
 /// still reports every one of them.
 #[tokio::test]
 async fn a_listing_changes_nothing_a_later_caller_sees() {
-    let (router, _engine) = service();
+    let (router, engine) = service();
     let (created_ids, descriptions, _elsewhere) = with_fixtures(&router).await;
+    // Held before its end for the same reason: what the creates reported and what the reads
+    // below report must be the one answer whatever the host's speed.
+    hold_runs_before_their_end(&engine);
 
     let first = listed(&router, "the first listing", &json!({})).await;
     let second = listed(&router, "the second listing", &json!({})).await;

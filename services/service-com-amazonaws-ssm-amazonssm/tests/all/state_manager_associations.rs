@@ -253,6 +253,56 @@ pub(crate) fn dispatch_owed_runs(engine: &Arc<engine::InMemoryEngine>) -> usize 
     owed
 }
 
+/// How far out the holds below move the instant a run's completion is owed at: long enough
+/// that the run is still before it however slowly the host gets from the call that dispatched
+/// it to the read, so what a case reads is decided by the store rather than by how fast the
+/// host runs.
+const HELD_BEFORE_THE_END: Duration = Duration::from_secs(3_600);
+
+/// Hold the LATEST run of every association the store holds BEFORE the instant its completion
+/// is owed, by moving the dispatch instant that one is read from FORWARD through the store.
+///
+/// A run's completion is owed a span after the instant it was dispatched at
+/// ([`associations::ASSOCIATION_EXECUTION_DELAY`]), and that stored instant is the one place
+/// both the run's own status and the progress the association reports for it are read from.
+/// A case about what a caller reads while a run has NOT finished therefore MOVES that instant
+/// instead of racing the span: a host that takes longer than the span to get from the dispatch
+/// to the read would otherwise be told the run has finished, which is the answer to a
+/// different case. Every earlier run of an association is left where it stands, so a run a
+/// case already brought to its end stays finished.
+///
+/// THE one way these suites hold a run before its end — the mirror of the backdating they
+/// bring one to its end with — so no suite drives it its own way.
+pub(crate) fn hold_runs_before_their_end(engine: &Arc<engine::InMemoryEngine>) {
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    for association in store.associations.values_mut() {
+        if let Some(run) = association.last_run_mut() {
+            hold(run);
+        }
+    }
+}
+
+/// Where a held run's dispatch instant is written to, computed in ONE place for both holds.
+fn hold(run: &mut associations::AssociationRunRecord) {
+    run.started_at = SystemTime::now() + HELD_BEFORE_THE_END;
+}
+
+/// The same hold, for the latest run of ONE association of [`REGION`] — for a case that holds
+/// one run before its end while the runs beside it stand where they are.
+pub(crate) fn hold_run_before_its_end(
+    engine: &Arc<engine::InMemoryEngine>,
+    association_id: &str,
+) {
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    let run = store
+        .association_mut(REGION, association_id)
+        .and_then(associations::AssociationRecord::last_run_mut)
+        .expect("the call that dispatched the run persisted it");
+    hold(run);
+}
+
 /// Whether `id` is spelled the way the modelled `AssociationId` pattern requires:
 /// `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`.
 fn is_association_id(id: &str) -> bool {
@@ -489,6 +539,11 @@ async fn a_created_association_is_what_the_reader_reports_back() {
             row.case
         );
 
+        // The run the create dispatched is held BEFORE its end through the store
+        // ([`hold_runs_before_their_end`]), so the progress the reads below assert is the one
+        // the store settles on rather than one the host's speed decides.
+        hold_runs_before_their_end(&engine);
+
         // The round trip: the reader reports the association the create persisted, by its
         // id, and by every selector that names its one version. The overview is the one
         // member the clock moves, so it is asserted for what holds at every instant.
@@ -514,7 +569,7 @@ async fn a_created_association_is_what_the_reader_reports_back() {
 /// created in, and an id nothing was created under names none.
 #[tokio::test]
 async fn a_read_resolves_an_association_by_the_id_its_create_minted() {
-    let (router, _engine) = service();
+    let (router, engine) = service();
     let first = created(
         &router,
         "the first association",
@@ -533,6 +588,10 @@ async fn a_read_resolves_an_association_by_the_id_its_create_minted() {
         first_id, second_id,
         "each create mints its own association id, got {first_id} twice"
     );
+    // Both runs are held BEFORE their end ([`hold_runs_before_their_end`]), so the read at the
+    // end of this case reports what the create reported rather than what the clock finished in
+    // between.
+    hold_runs_before_their_end(&engine);
 
     // One row per way an id can fail to name an association reachable here: never minted,
     // the other association's Region, and the id of an association of another Region.
@@ -584,13 +643,17 @@ async fn a_read_resolves_an_association_by_the_id_its_create_minted() {
 /// and the node it pairs, and a version it does not hold is refused.
 #[tokio::test]
 async fn an_association_is_reached_by_the_document_and_node_it_pairs() {
-    let (router, _engine) = service();
+    let (router, engine) = service();
     let created = created(
         &router,
         "the node's association",
         &json!({"Name": AGENT, "InstanceId": NODE}),
     )
     .await;
+    // The run the create dispatched is held BEFORE its end ([`hold_runs_before_their_end`]),
+    // so the reads below report the execution the create's own answer reported rather than one
+    // the clock finished in between.
+    hold_runs_before_their_end(&engine);
 
     // One row per way of naming the pair: both members (which is what identifies the
     // association), each member alone — which identifies no pair, so it is refused as a
@@ -1086,6 +1149,10 @@ async fn an_association_reports_the_creation_progress_the_clock_owes() {
                 }
             }
         }
+        // The run the create dispatched is held before its end, so what the read below reports
+        // is the progress of an association no run of which has finished at every age — the
+        // creation span is the one span this case moves.
+        hold_runs_before_their_end(&engine);
         let read = described(&router, case, &json!({"AssociationId": association_id})).await;
         assert_eq!(
             read["Overview"]["Status"],

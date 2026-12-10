@@ -39,7 +39,7 @@ use service_com_amazonaws_ssm_amazonssm::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call, created, described, service, AGENT, NODE, OTHER_NODE, REGION,
+    call, created, described, hold_run_before_its_end, service, AGENT, NODE, OTHER_NODE, REGION,
 };
 
 /// A node id of the form the modelled `InstanceId` pattern admits that no node is registered
@@ -158,6 +158,10 @@ fn settle_the_applied_version(engine: &Arc<engine::InMemoryEngine>, association_
 /// Bring the association's LATEST run alone to its end, leaving every earlier run and the
 /// version in force where they are — for the call that dispatches a run of its own
 /// (`StartAssociationsOnce`: "runs an association immediately and only one time").
+///
+/// The instant is written ABSOLUTELY rather than moved back from where it stands, so a run a
+/// case first HELD before its end (`crate::state_manager_associations::hold_run_before_its_end`)
+/// is brought to its end by this just the same.
 fn finish_latest_run(engine: &Arc<engine::InMemoryEngine>, association_id: &str) {
     let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
     let mut store = state.lock();
@@ -165,7 +169,8 @@ fn finish_latest_run(engine: &Arc<engine::InMemoryEngine>, association_id: &str)
         .association_mut(REGION, association_id)
         .and_then(associations::AssociationRecord::last_run_mut)
         .expect("the call that dispatched the run persisted it");
-    run.started_at -= associations::ASSOCIATION_EXECUTION_DELAY + FINISHED_AGO;
+    run.started_at =
+        SystemTime::now() - (associations::ASSOCIATION_EXECUTION_DELAY + FINISHED_AGO);
 }
 
 /// `UpdateAssociation` with `body`: the description it answered, for an update that must have
@@ -503,6 +508,10 @@ async fn starting_an_association_again_keeps_the_execution_it_already_reported()
             "case {case:?}: expected HTTP 200 from StartAssociationsOnce, got {status} with \
              {body}"
         );
+        // The run that call dispatched is held BEFORE its end through the store, the one place
+        // the instant its completion is owed at is read from, so what the reads below report is
+        // settled rather than decided by how fast the host gets from the dispatch to them.
+        hold_run_before_its_end(&engine, &association_id);
 
         // The run just dispatched has reported nothing, and the execution that finished is
         // still the association's last.

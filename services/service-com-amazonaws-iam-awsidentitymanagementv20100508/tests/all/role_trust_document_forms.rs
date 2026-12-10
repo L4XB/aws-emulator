@@ -235,33 +235,30 @@ async fn the_stored_rendering_is_a_fixed_point_of_a_write_back() {
     }
 }
 
-/// The trust document IAM renders for a service-linked role whose service publishes no text of
-/// its own: the one statement that lets `service_principal` assume the role.
+/// The trust document IAM COMPOSES for a service-linked role, which the create restates.
 ///
 /// RECORDED behaviour (the wire corpus `simparity-wire-aws-v1`, the service-linked-role
 /// fixtures): the text carries a space after each `:` and `,`, its statement states the action it
 /// allows first and names no `Sid`, and both the action and the service principal are written as
-/// one-element ARRAYS — so a client reading those members as lists reads lists. A service whose
-/// own published text differs is driven by `tests/all/service_linked_role_trust_documents.rs`,
-/// which owns that rule.
+/// one-element ARRAYS — so a client reading those members as lists reads lists. The rendering of
+/// it the account HOLDS, which every read reports, is spelled beside it in
+/// `tests/all/service_linked_role_trust_documents.rs`, which owns that rule.
 fn service_linked_trust_document(service_principal: &str) -> String {
-    format!(
-        r#"{{"Version": "2012-10-17", "Statement": [{{"Action": ["sts:AssumeRole"], "Effect": "Allow", "Principal": {{"Service": ["{service_principal}"]}}}}]}}"#
-    )
+    crate::service_linked_role_trust_documents::composed_document(service_principal)
 }
 
-/// RULE: a service-linked role's trust document names the service the role is linked to, written
-/// as the service writes it — and the create and every later read report that one text.
+/// RULE: a service-linked role's trust document names the service the role is linked to — the
+/// create restating the document IAM composed for it, and every later read reporting the
+/// rendering the account holds.
 #[tokio::test]
 async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_policy_states_it()
 {
     let router = router();
     // Rows differ along the service a role is linked to: a plain service principal, a second
     // one, a principal carrying a namespace segment, and a role asked for under a custom
-    // suffix (source: the published names `tests/all/service_linked_roles.rs` pins). Every row
-    // names a service that publishes no document of its own, so the rendering is what each
-    // must report; the published-text rows live in
-    // `tests/all/service_linked_role_trust_documents.rs`.
+    // suffix (source: the published names `tests/all/service_linked_roles.rs` pins). The two
+    // forms of the document, and their readers, are owned by
+    // `tests/all/service_linked_role_trust_documents.rs`, whose helpers spell them.
     let rows: [(&str, &str, Option<&str>); 4] = [
         ("a plain service principal", "ecs.amazonaws.com", None),
         (
@@ -299,7 +296,9 @@ async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_
             "case {case:?}: expected the create to report {expected:?}, got {reported:?}"
         );
 
-        // And the read of the record that was written reports the same text.
+        // And the read of the record that was written reports the RENDERING of it the
+        // account holds.
+        let held = crate::service_linked_role_trust_documents::held_document(principal);
         let role_name = element(&created, "RoleName");
         let (status, read) = call(&router, "GetRole", &[("RoleName", &role_name)]).await;
         assert_eq!(
@@ -308,8 +307,8 @@ async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_
         );
         let reported = document_element(&read, "AssumeRolePolicyDocument");
         assert_eq!(
-            reported, expected,
-            "case {case:?}: expected GetRole to report {expected:?}, got {reported:?}"
+            reported, held,
+            "case {case:?}: expected GetRole to report {held:?}, got {reported:?}"
         );
     }
 }

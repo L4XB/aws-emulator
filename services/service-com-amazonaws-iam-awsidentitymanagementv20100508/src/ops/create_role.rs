@@ -265,6 +265,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A role's trust policy is a RESOURCE-based policy, so each of its statements names
+        // the parties the role trusts in an element whose own grammar is fixed: the
+        // wildcard, or a map keyed by the principal TYPE. An element written any other way
+        // describes no principal the policy parser can build, so the document is text IAM
+        // could not read as a policy — refused at the PARSE stage, with the position in the
+        // document where the parser stopped and nothing of the document's own names or
+        // values (`crate::state::unreadable_principal_element`,
+        // `crate::state::policy_syntax_error_at`). The clause is read before the ones that
+        // ask what a principal DENOTES, because those read principals this one says are not
+        // there, and nothing is created.
+        if let Some(position) =
+            crate::state::unreadable_principal_element(&input.assume_role_policy_document)
+        {
+            return Err(CreateRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(crate::state::policy_syntax_error_at(&position)),
+                },
+            )
+            .into());
+        }
+
         // A role's trust policy governs the role it is attached to, so the grammar gives its
         // statements no resource to name: a statement carrying the element describes a grant
         // over something else. The rule is the shared one both writers of this member apply

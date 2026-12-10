@@ -310,11 +310,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(CreateServiceLinkedRoleOutput {
             // The record that was stored, with its trust policy in the form every IAM
-            // response carries a policy document in (`crate::state::reported_role`). The
-            // document is the one the linked service's registration states, which IAM — not
-            // the caller — wrote, so there is no submitted text for this create to restate
-            // (`crate::state::created_role_report`, which `CreateRole` answers through).
-            role: Some(crate::state::reported_role(role)),
+            // response carries a policy document in (`crate::state::created_role_report`).
+            // A create answers the document it was HANDED rather than the rendering the
+            // account keeps for it — and for a service-linked role the party that handed it
+            // over is IAM, which composes it
+            // (`crate::state::composed_service_linked_role_trust_policy`): so this answer
+            // carries the composed text, while every later read of the role reports the
+            // rendering the record holds, exactly as it does for a trust policy a caller
+            // submitted.
+            role: Some(crate::state::created_role_report(
+                role,
+                &crate::state::composed_service_linked_role_trust_policy(
+                    &input.aws_service_name,
+                ),
+            )),
         })
     }
 }

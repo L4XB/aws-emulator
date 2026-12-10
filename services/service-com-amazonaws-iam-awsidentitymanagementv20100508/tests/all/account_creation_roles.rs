@@ -219,9 +219,12 @@ async fn the_account_holds_the_role_aws_creates_for_each_of_its_account_wide_ser
         let trust_policy = document_element(&body, "AssumeRolePolicyDocument");
         let document: serde_json::Value = serde_json::from_str(&trust_policy)
             .unwrap_or_else(|error| panic!("case {case:?}: {error} in {trust_policy:?}"));
+        // A read reports the document the account HOLDS, which is IAM's rendering of the one
+        // it composed for the role: a one-element string-or-array element is written as the
+        // string it names (`tests/all/service_linked_role_trust_documents.rs` owns the rule).
         assert_eq!(
             document["Statement"][0]["Principal"]["Service"],
-            serde_json::json!([*service_principal]),
+            serde_json::json!(*service_principal),
             "case {case:?}: expected the trust policy to name the service, got {:?}",
             document["Statement"][0]["Principal"]["Service"]
         );

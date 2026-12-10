@@ -12,7 +12,9 @@
 //! principal's label count and case, whether a `CustomSuffix` is supplied, whether a
 //! `Description` is, and the length of the name the request names.
 
-use crate::user_lifecycle::{account_id, call, element, elements, error_code, router};
+use crate::user_lifecycle::{
+    account_id, call, document_element, element, elements, error_code, router,
+};
 
 /// Assert that `statement` is the one statement that lets `service_principal` assume a
 /// service-linked role: an `Allow` that names that principal as the trusted service and
@@ -296,7 +298,6 @@ async fn create_service_linked_role_persists_the_role_and_get_role_returns_it() 
                 "Arn",
                 "CreateDate",
                 "MaxSessionDuration",
-                "AssumeRolePolicyDocument",
             ] {
                 assert_eq!(
                     element(&fetched, member),
@@ -306,6 +307,20 @@ async fn create_service_linked_role_persists_the_role_and_get_role_returns_it() 
                     element(&fetched, member)
                 );
             }
+            // The trust document is the ONE member a create and a read answer in two forms:
+            // the create restates the document it was handed — for this role the one IAM
+            // composed — while the account holds the rendering of it that every read reports
+            // (`tests/all/service_linked_role_trust_documents.rs` owns that rule and spells
+            // both forms).
+            let read_document = document_element(&fetched, "AssumeRolePolicyDocument");
+            let held = crate::service_linked_role_trust_documents::held_document(
+                case.service_principal,
+            );
+            assert_eq!(
+                read_document, held,
+                "case {label:?}/{spelling:?}: expected GetRole to report the held document \
+                 {held:?}, got {read_document:?}"
+            );
             assert_eq!(
                 elements(&fetched, "Description"),
                 elements(&created, "Description"),

@@ -74,6 +74,7 @@ pub mod trust_policy;
 pub mod trust_policy_actions;
 pub mod trust_policy_identity_principals;
 pub mod trust_policy_principal_forms;
+pub mod trust_policy_principal_types;
 pub mod trust_policy_principals;
 pub mod virtual_mfa_devices;
 mod managed_policy_catalog;
@@ -123,6 +124,7 @@ pub use trust_policy::*;
 pub use trust_policy_actions::*;
 pub use trust_policy_identity_principals::*;
 pub use trust_policy_principal_forms::*;
+pub use trust_policy_principal_types::*;
 pub use trust_policy_principals::*;
 pub use virtual_mfa_devices::*;
 

@@ -488,6 +488,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The rendered document's principal ELEMENTS are read first, the same way every
+        // writer of this member reads them (`crate::state::unreadable_principal_element`): a
+        // template whose principal comes from the request can key the element by a name the
+        // policy language does not define as a principal type, which is text the policy
+        // parser could not read as a policy at all — refused with the position in the
+        // document where it stopped (`crate::state::policy_syntax_error_at`).
+        if let Some(position) = assume_role_policy_document
+            .as_deref()
+            .and_then(crate::state::unreadable_principal_element)
+        {
+            return Err(AcquireRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(crate::state::policy_syntax_error_at(&position)),
+                },
+            )
+            .into());
+        }
         // The rendered document's principals are read against the FORMS their principal types
         // admit, the same way every writer of this member reads them
         // (`crate::state::unreadable_trust_policy_principal`): a template whose principal comes

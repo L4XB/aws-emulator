@@ -210,6 +210,18 @@ fn byte_range(value: &JsonValue<'_>) -> (usize, usize) {
     (range.start, range.end)
 }
 
+/// The row and column of ONE byte offset of `document`, counted as every position of a
+/// policy document's text is ([`positions_at`], whose readings are this one's).
+///
+/// The reading a refusal that names WHERE in a document the parser stopped is worded from
+/// ([`super::trust_policy_principal_types`]), so one offset is spelled the same way whether
+/// it is reported as a matched statement's span or inside a message.
+pub(crate) fn position_at(document: &str, offset: usize) -> Position {
+    positions_at(document, &[offset])
+        .pop()
+        .unwrap_or(Position { line: 1, column: 1 })
+}
+
 /// The row and column of each byte offset of `offsets`, which ASCEND — two offsets may be
 /// the same one, where a statement begins where the statement before it ended — in one walk
 /// of `document`.

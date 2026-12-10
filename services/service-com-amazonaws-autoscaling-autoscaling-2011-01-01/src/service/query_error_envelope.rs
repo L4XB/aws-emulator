@@ -148,9 +148,9 @@ pub fn with_request_id(resp: RtResponse) -> RtResponse {
 }
 
 /// The modelled operation this request is served by: the one this service serves behind
-/// the wrappers it owns when that table holds it ([`crate::service::quoted_values`]), else
-/// the one the service's routing table names — or `None` when the request names no modelled
-/// operation.
+/// the wrappers it owns when that table holds it ([`crate::service::constraint_clauses`]),
+/// else the one the service's routing table names — or `None` when the request names no
+/// modelled operation.
 fn modeled_operation<'s>(
     served: &'s OperationRoutingTable,
     svc: &'s dyn Service,
@@ -166,8 +166,8 @@ fn modeled_operation<'s>(
 /// then adds the envelope's `<RequestId>` to the response.
 ///
 /// It re-implements no operation: the one it delegates to is the one this service serves
-/// for the request — the row of its own [`crate::service::quoted_values`] table, which holds
-/// every modelled operation behind the wrappers this service owns, else the one the
+/// for the request — the row of its own [`crate::service::constraint_clauses`] table, which
+/// holds every modelled operation behind the wrappers this service owns, else the one the
 /// service's generated routing table names, resolved from the `svc` the framework passes
 /// into [`ErasedOperation::run`]. So the framework still owns the whole
 /// deserialize → validate → handle → serialize sequence (and every status, code and
@@ -182,9 +182,10 @@ fn modeled_operation<'s>(
 pub struct RequestIdEnvelopeOperation<Eng: Send + Sync + 'static> {
     engine: std::sync::Arc<Eng>,
     /// The operations this service serves behind the wrappers it owns, built once from the
-    /// shared engine ([`crate::service::quoted_values::table`]): every modelled operation,
-    /// each with the value half of a constraint clause restored, and the three whose
-    /// response carries a floating-point member behind the decimal renderer as well.
+    /// shared engine ([`crate::service::constraint_clauses::table`]): every modelled
+    /// operation, each with its constraint clauses stated the way AWS states one, and the
+    /// three whose response carries a floating-point member behind the decimal renderer as
+    /// well.
     served: OperationRoutingTable,
 }
 
@@ -192,7 +193,7 @@ impl<Eng: Send + Sync + 'static> RequestIdEnvelopeOperation<Eng> {
     /// Build the wrapper over the shared engine.
     pub fn new(engine: std::sync::Arc<Eng>) -> Self {
         Self {
-            served: crate::service::quoted_values::table(&engine),
+            served: crate::service::constraint_clauses::table(&engine),
             engine,
         }
     }

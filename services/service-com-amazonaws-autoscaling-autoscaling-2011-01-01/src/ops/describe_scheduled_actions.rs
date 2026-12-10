@@ -192,7 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(group_name) = input.auto_scaling_group_name.as_deref() {
             if !state.groups.contains_key(group_name) {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
-                    crate::state::absent_group_message(group_name),
+                    // ONE sentence about the group, naming it, and not built on the
+                    // absent-group prefix at all — the detail form THIS read serves
+                    // ([`crate::state::absent_group_message_as_group_not_found`]), which is
+                    // the form the metrics-collection writers serve too.
+                    crate::state::absent_group_message_as_group_not_found(group_name),
                 ));
             }
         }

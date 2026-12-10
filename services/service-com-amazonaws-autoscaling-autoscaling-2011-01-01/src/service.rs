@@ -57,9 +57,9 @@
 //! member are served behind the renderer that writes one as AWS does ([`decimal_floats`]):
 //! the rule is the XML protocol's, so it is applied once for every such operation rather
 //! than per handler. For the same reason it is where every operation is served behind the
-//! wrapper that restores the VALUE half of a constraint clause ([`quoted_values`]): what an
-//! AWS validation message quotes is the request's own bytes, which is a fact of that message
-//! rather than of any one operation.
+//! wrapper that states a constraint clause the way AWS states one ([`constraint_clauses`]):
+//! what such a message quotes, and where it states a constraint a collection's elements
+//! broke, are facts of that message rather than of any one operation.
 //!
 //! That same wrapper is where the AUTHORIZATION gate runs ([`authorization`]): whether the
 //! caller may perform the action at all is a fact of the CREDENTIAL the request presented
@@ -72,6 +72,7 @@
 //! own rather than the model's ([`enum_value_sets`]).
 
 pub mod authorization;
+pub mod constraint_clauses;
 pub mod decimal_floats;
 pub mod enum_value_sets;
 pub mod malformed_input;
@@ -181,20 +182,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // could not be READ at all does not reach this hook: that layer is answered in
         // [`malformed_input`], where the recorded code of each of its classes is stated.
         //
-        // The message stays the framework's own: its constraint envelope
-        // (`N validation error(s) detected: <clause>`) is the wording this service states
-        // such a refusal in, so it is rendered from the violations rather than reworded —
-        // with one exception, which is a fact of the SERVICE rather than of the model: the
-        // value set a refusal of an enumerated member states, and the order it lists it in
-        // ([`enum_value_sets`]). That set is restated on the VIOLATION, so the clause, the
-        // member path and the echoed value stay with the framework.
+        // The message stays this service's own constraint envelope
+        // (`N validation error(s) detected: <clause>`), rendered from the violations by the
+        // one layer that words every clause of this service ([`constraint_clauses`]) rather
+        // than reworded here — so a refusal raised by the walk behind the wrapper and one
+        // the wrapper itself states cannot differ in anything but the two halves only the
+        // request can answer (see [`constraint_clauses::refused`]).
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: VALIDATION_ERROR_CODE.to_string(),
-                message: aws_smithy_schema_server::envelope(&enum_value_sets::in_published_order(
-                    violations,
-                ))?,
-            }),
+            Refusal::Invalid(violations) => constraint_clauses::refused(violations),
             // An authentication refusal is not about the input at all, and the framework's
             // own code and wording for it are what AWS answers.
             _ => None,

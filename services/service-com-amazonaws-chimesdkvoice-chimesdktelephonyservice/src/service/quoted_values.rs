@@ -79,9 +79,9 @@ where
         O::NAME,
         Box::new(ResolvedReferenceOperation::new(
             Arc::clone(engine),
-            QuotedRefusals::over_restoring_elided_values_keeping_withheld::<O>(
+            QuotedRefusals::over_restoring_elided_values_keeping_withheld::<O>(Box::new(
                 RequestIdReportingOperation::reported(operation, super::report_request_id),
-            ),
+            )),
         )),
     );
 }

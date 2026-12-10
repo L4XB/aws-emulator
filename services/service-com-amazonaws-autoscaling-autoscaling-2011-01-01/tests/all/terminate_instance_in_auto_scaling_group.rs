@@ -1127,7 +1127,8 @@ async fn a_decrement_below_the_groups_minimum_size_is_refused() {
 /// is `@length(min: 1, max: 100)` and the member documents "You can specify up to 100
 /// instances", so a list AT the hundred is served and one past it is refused — by the
 /// validation of that modelled length, which runs before the handler and is what bounds
-/// the per-id work one call can ask for.
+/// the per-id work one call can ask for. The clause quotes the LIST the call carried, which
+/// is what a clause states at a collection member (`validation_clause_rendering.rs`).
 #[tokio::test]
 async fn a_list_at_the_modelled_maximum_is_served_and_one_past_it_is_refused() {
     let router = router_with(new_engine());
@@ -1159,9 +1160,9 @@ async fn a_list_at_the_modelled_maximum_is_served_and_one_past_it_is_refused() {
         answer.code, answer.message
     );
     let expected = format!(
-        "1 validation error detected: Value '{} items' at 'instanceIds' failed to satisfy \
+        "1 validation error detected: Value '[{}]' at 'instanceIds' failed to satisfy \
          constraint: Member must have length less than or equal to {MODELLED_MAX_INSTANCE_IDS}",
-        past_bound.len()
+        past_bound.join(", ")
     );
     assert_eq!(
         answer.message, expected,

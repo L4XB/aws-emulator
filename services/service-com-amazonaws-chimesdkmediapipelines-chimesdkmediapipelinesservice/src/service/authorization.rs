@@ -598,27 +598,29 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// The admitted request reaches it through [`super::quoted_values`], so a request this gate
 /// admits and a modelled constraint then refuses is worded with the value it carried; the
 /// decision below is still taken first, before the request is read for constraints at all.
-pub struct Gated<Op, Eng> {
+pub struct Gated<Eng> {
     engine: Arc<Eng>,
+    /// The action IAM's decision is taken about: the modelled name of the operation behind
+    /// this gate, read off its own [`Operation`] impl when the gate is built.
+    action: &'static str,
     /// The operation this gate hands an admitted request to, served behind the refusal whose
     /// clauses quote the value the request carried. Built once here, never per request.
-    admitted: super::quoted_values::Quoting<Op>,
+    admitted: super::quoted_values::Quoting,
 }
 
-impl<Op: Operation + ErasedOperation, Eng> Gated<Op, Eng> {
+impl<Eng> Gated<Eng> {
     /// Judge `operation` — constructed from the shared engine — against the policies held in
     /// `engine`, which is that same engine.
-    pub fn new(engine: Arc<Eng>, operation: Op) -> Self {
+    pub fn new<Op: Operation + ErasedOperation + 'static>(engine: Arc<Eng>, operation: Op) -> Self {
         Self {
             engine,
+            action: Op::NAME,
             admitted: super::quoted_values::quoting_submitted_values(operation),
         }
     }
 }
 
-impl<Op: Operation + ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation
-    for Gated<Op, Eng>
-{
+impl<Eng: Send + Sync + 'static> ErasedOperation for Gated<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -631,7 +633,7 @@ impl<Op: Operation + ErasedOperation, Eng: Send + Sync + 'static> ErasedOperatio
             // resource is the one the REQUEST names. A refused request never reaches the
             // delegate, so it mints nothing, moves no status and reports nothing.
             let resource = judged_resource(ctx, req);
-            if let Err(denial) = authorize(&*self.engine, ctx, Op::NAME, &resource) {
+            if let Err(denial) = authorize(&*self.engine, ctx, self.action, &resource) {
                 // The protocol is read, used and dropped inside this one statement:
                 // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
                 // await below would make this future non-`Send`.

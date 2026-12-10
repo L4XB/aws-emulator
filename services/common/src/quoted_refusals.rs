@@ -68,10 +68,17 @@ use smithy_server_runtime::{
 /// its body limits already bound. The second read is what a framework that handed the
 /// built input to an operation would remove — until it does, the collecting walk is the
 /// only place a clause's value half can be restored from.
-pub struct QuotedRefusals<O> {
-    operation: O,
+///
+/// The operation behind it is held ERASED, and the walk that reads its input as a function
+/// POINTER, so the wrapper is ONE type rather than one per operation: nothing in the body
+/// below is about which type carried the request, and a body compiled once for every
+/// operation of every service that wraps one is what the test binary linking every service
+/// cannot afford (the same reason `crate::validation`'s own walk splits its
+/// type-independent half out).
+pub struct QuotedRefusals {
+    operation: Box<dyn ErasedOperation>,
     /// Collects the violations of one request against the input schema of the operation
-    /// BEHIND this wrapper — `O`'s own, or (for an operation already wrapped in another
+    /// BEHIND this wrapper — its own, or (for an operation already wrapped in another
     /// layer, which is no longer an [`Operation`]) the one named to [`Self::over`].
     collect: Collect,
 }
@@ -80,11 +87,11 @@ pub struct QuotedRefusals<O> {
 /// walk, bound to one operation's input schema.
 type Collect = fn(&dyn smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
 
-impl<O: Operation> QuotedRefusals<O> {
+impl QuotedRefusals {
     /// Wrap one operation, already constructed from the shared engine.
-    pub fn new(operation: O) -> Self {
+    pub fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
         Self {
-            operation,
+            operation: Box::new(operation),
             collect: crate::validation::refusing_violations::<O>,
         }
     }
@@ -100,19 +107,25 @@ impl<O: Operation> QuotedRefusals<O> {
     /// summary — so which of the two a service serves is the service's own choice, and this is
     /// the narrower one. Everything else is [`Self::new`]'s: the same collecting walk, the same
     /// violations, the same bounds, the same wording through the service's own refusal channel.
-    pub fn restoring_elided_values(operation: O) -> Self {
+    pub fn restoring_elided_values<O: Operation + ErasedOperation + 'static>(
+        operation: O,
+    ) -> Self {
         Self {
-            operation,
+            operation: Box::new(operation),
             collect: restoring_elided_values::<O>,
         }
     }
 }
 
-impl<O> QuotedRefusals<O> {
+impl QuotedRefusals {
     /// Wrap an operation that is already wrapped in another layer — so it is an
     /// [`ErasedOperation`] but no longer an [`Operation`] — naming the operation `S` whose
     /// input schema its violations are collected against.
-    pub fn over<S: Operation>(operation: O) -> Self {
+    ///
+    /// The layer is handed over ALREADY BOXED: `S` is named explicitly here, and a second
+    /// type parameter for the layer's own type would have to be named with it, so erasing it
+    /// at the call site is what keeps `S` the only thing a caller spells.
+    pub fn over<S: Operation>(operation: Box<dyn ErasedOperation>) -> Self {
         Self {
             operation,
             collect: crate::validation::refusing_violations::<S>,
@@ -121,7 +134,9 @@ impl<O> QuotedRefusals<O> {
 
     /// [`Self::over`] for a service that restores only the clause the framework elided
     /// ([`Self::restoring_elided_values`]).
-    pub fn over_restoring_elided_values<S: Operation>(operation: O) -> Self {
+    pub fn over_restoring_elided_values<S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+    ) -> Self {
         Self {
             operation,
             collect: restoring_elided_values::<S>,
@@ -140,7 +155,9 @@ impl<O> QuotedRefusals<O> {
     /// [`Self::over_restoring_elided_values`]'s: the same collecting walk, the same
     /// violations, the same bounds, the same wording through the service's own refusal
     /// channel.
-    pub fn over_restoring_elided_values_keeping_withheld<S: Operation>(operation: O) -> Self {
+    pub fn over_restoring_elided_values_keeping_withheld<S: Operation>(
+        operation: Box<dyn ErasedOperation>,
+    ) -> Self {
         Self {
             operation,
             collect: restoring_elided_values_keeping_withheld::<S>,
@@ -207,10 +224,7 @@ fn restoring_elided_values_keeping_withheld<O: Operation>(
         .collect()
 }
 
-impl<O> ErasedOperation for QuotedRefusals<O>
-where
-    O: ErasedOperation,
-{
+impl ErasedOperation for QuotedRefusals {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,

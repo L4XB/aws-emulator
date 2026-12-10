@@ -135,9 +135,9 @@ macro_rules! serve_no_content_answers {
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(QuotedRefusals::over::<
                     crate::ops::$module::$operation<Eng>,
-                >(NoContentAnswer::new(
+                >(::std::boxed::Box::new(NoContentAnswer::new(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                ))) as ::std::boxed::Box<dyn ErasedOperation>,
+                )))) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
     };

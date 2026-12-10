@@ -53,7 +53,7 @@ use ::smithy_server_runtime::{ErasedOperation, Operation};
 
 /// One modelled operation, served with the value half of every constraint clause restored to
 /// what the request carried.
-pub type Quoting<Op> = QuotedRefusals<Op>;
+pub type Quoting = QuotedRefusals;
 
 /// Serve `operation` behind a refusal whose clauses quote the submitted value.
 ///
@@ -62,7 +62,9 @@ pub type Quoting<Op> = QuotedRefusals<Op>;
 /// which leaves every clause the framework wrote from something that is not a value of the
 /// request — a collection's element count — as that walk wrote it.
 #[must_use]
-pub fn quoting_submitted_values<Op: Operation + ErasedOperation>(operation: Op) -> Quoting<Op> {
+pub fn quoting_submitted_values<Op: Operation + ErasedOperation + 'static>(
+    operation: Op,
+) -> Quoting {
     QuotedRefusals::restoring_elided_values(operation)
 }
 
@@ -93,7 +95,7 @@ mod tests {
              {quoting:?}"
         );
         let gated =
-            super::super::authorization::Gated::<Op, ()>::new(Arc::new(()), build()).auth_schemes();
+            super::super::authorization::Gated::<()>::new(Arc::new(()), build()).auth_schemes();
         assert_eq!(
             gated, modelled,
             "case {case:?}: expected the gate to report the modelled schemes, got {gated:?}"

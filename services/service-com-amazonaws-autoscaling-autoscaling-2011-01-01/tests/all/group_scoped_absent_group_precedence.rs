@@ -5,15 +5,15 @@
 //!
 //! Two rules, each driven end to end:
 //!
-//! 1. **An absent-group refusal is the fixed `AutoScalingGroup name not found - ` text
-//!    followed by the detail THAT operation reports, with the name taken from the request
-//!    wherever the detail carries one.** The detail is each operation's own — the
-//!    attachment reads say the group could not be found under the name they were given,
-//!    quoted; the warm-pool read says no such group exists; the notification-configuration
-//!    writers state the name on its own; the refresh, policy, scheduled-action and
-//!    activity reads label the resource and the name — so no single sentence is right for
-//!    all of them, and none of them may drop the name the request supplied and leave the
-//!    detail field travelling as the literal `null`.
+//! 1. **An absent-group refusal names the group the request asked for, in the sentence THAT
+//!    operation states.** Most of them open with the fixed `AutoScalingGroup name not found
+//!    - ` text and follow it with a detail of their own — the attachment reads say the group
+//!    could not be found under the name they were given, quoted; the warm-pool read says no
+//!    such group exists; the notification-configuration writers state the name on its own;
+//!    the refresh, policy and activity reads label the resource and the name — while the
+//!    scheduled-action read states one sentence built on no prefix at all. So no single
+//!    sentence is right for all of them, and none of them may drop the name the request
+//!    supplied and leave a detail field travelling as the literal `null`.
 //!
 //! 2. **A group-scoped paginated read resolves the group it reports from BEFORE it
 //!    validates the pagination members of the request.** A `NextToken` names a page of the
@@ -54,7 +54,8 @@ const UNFILLED_DETAIL: &str = "null";
 /// own log, which the account-wide read sweeps.
 const ACTIVITY_READ: &str = "DescribeScalingActivities";
 
-/// The detail form one operation reports after [`ABSENT_GROUP_PREFIX`].
+/// The detail form one operation reports after [`ABSENT_GROUP_PREFIX`], or the whole
+/// sentence an operation that opens with no prefix states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Detail {
     /// The group could not be found under the name asked for, QUOTED — the form the
@@ -65,9 +66,12 @@ enum Detail {
     NoSuchGroup,
     /// The name asked for ALONE — the form the notification-configuration writers serve.
     BareName,
-    /// The resource labelled, then the name asked for — the form the refresh, policy,
-    /// scheduled-action and activity reads serve.
+    /// The resource labelled, then the name asked for — the form the refresh, policy and
+    /// activity reads serve.
     LabelledName,
+    /// The group named, in one sentence built on NO prefix at all — the form the
+    /// scheduled-action read serves.
+    GroupNotFound,
 }
 
 impl Detail {
@@ -85,6 +89,7 @@ impl Detail {
             Self::LabelledName => {
                 format!("{ABSENT_GROUP_PREFIX}AutoScalingGroup {name} not found")
             }
+            Self::GroupNotFound => format!("Group {name} not found"),
         }
     }
 }
@@ -149,7 +154,7 @@ fn group_scoped_calls() -> Vec<GroupScopedCall> {
         GroupScopedCall {
             action: "DescribeScheduledActions",
             extra: Vec::new(),
-            detail: Detail::LabelledName,
+            detail: Detail::GroupNotFound,
         },
         GroupScopedCall {
             action: ACTIVITY_READ,
@@ -412,8 +417,9 @@ async fn a_paginated_read_resolves_the_group_before_its_pagination_members() {
             "case {case:?}: the refusal must name the cursor it rejected, got {message:?} with \
              the code {code:?}"
         );
-        assert!(
-            !message.starts_with(ABSENT_GROUP_PREFIX),
+        assert_ne!(
+            message,
+            read.detail.message(held),
             "case {case:?}: a stored group must not be reported as absent, got {message:?}"
         );
 

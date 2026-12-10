@@ -23,8 +23,8 @@
 //! # Which operations are served through it
 //!
 //! Every operation whose MODELLED OUTPUT can reach a floating-point member — named where
-//! the service's operations are served ([`crate::service::quoted_values`]), which wraps each
-//! of them in [`rendering_decimals`]. This model declares two floating-point shapes —
+//! the service's operations are served ([`crate::service::constraint_clauses`]), which wraps
+//! each of them in [`rendering_decimals`]. This model declares two floating-point shapes —
 //! `smithy_query(query="shape",shape="MetricScale,NullablePositiveDouble")`, both
 //! `double` — and three operations' outputs reach them:
 //!
@@ -53,8 +53,9 @@ const QUERY_ENVELOPE: PreDispatchProtocol<'static> = PreDispatchProtocol::Query 
 /// response rendered as decimal text.
 ///
 /// The wrapper is still an operation of the same name, input schema and modelled errors
-/// ([`DecimalFloatsOperation`]), so it composes inside the wrapper that quotes a refused
-/// value ([`crate::service::quoted_values`]) without either rule knowing about the other.
+/// ([`DecimalFloatsOperation`]), so it composes inside the wrapper that states a refused
+/// request's clauses ([`crate::service::constraint_clauses`]) without either rule knowing
+/// about the other.
 pub fn rendering_decimals<O>(operation: O) -> DecimalFloatsOperation<O> {
     DecimalFloatsOperation::new(operation, QUERY_ENVELOPE)
 }

@@ -261,7 +261,9 @@ macro_rules! quoting_refused_values {
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                 CallKind::$kind,
                 |audited, _| {
-                    QuotedRefusals::over::<crate::ops::$module::$operation<Eng>>(audited)
+                    QuotedRefusals::over::<crate::ops::$module::$operation<Eng>>(
+                        ::std::boxed::Box::new(audited),
+                    )
                 },
             );
         )*

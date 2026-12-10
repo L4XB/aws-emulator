@@ -247,17 +247,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Checked for EVERY named instance before anything is terminated: an instance
         // that is not part of the group is refused, and the instances of the group the
-        // same request named stay exactly as they were. The group the refusal reports is
-        // the one the REQUEST named — the only way to reach here, since a request that
-        // named none was resolved against the group holding its instance above.
-        if let Some(foreign) = requested.iter().find(|instance_id| {
-            !group
-                .instances
-                .iter()
-                .any(|instance| instance.instance_id == **instance_id)
-        }) {
+        // same request named stay exactly as they were. The refusal is for the request as a
+        // WHOLE, so it names every id the group does not hold rather than the first one
+        // found. The group it reports is the one the REQUEST named — the only way to reach
+        // here, since a request that named none was resolved against the group holding its
+        // instance above.
+        let foreign: Vec<String> = requested
+            .iter()
+            .filter(|instance_id| {
+                !group
+                    .instances
+                    .iter()
+                    .any(|instance| instance.instance_id == **instance_id)
+            })
+            .cloned()
+            .collect();
+        if !foreign.is_empty() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::instance_not_in_group_message(foreign, &group_name),
+                crate::state::instance_not_in_group_message(&foreign, &group_name),
             ));
         }
 

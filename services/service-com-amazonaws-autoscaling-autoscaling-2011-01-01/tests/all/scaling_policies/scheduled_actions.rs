@@ -94,10 +94,10 @@ fn desired_capacity_message(desired_capacity: i32, min_size: i32, max_size: i32)
 }
 
 /// The whole message `DescribeScheduledActions` refuses a group the account does not hold
-/// with: the absent-group prefix this service opens every such refusal with, and the detail
-/// form that read serves — the group named, unquoted.
+/// with: ONE sentence naming the group it was asked for, built on no prefix at all — the
+/// form that read serves (`validation_clause_rendering.rs`).
 fn absent_group_message(name: &str) -> String {
-    format!("AutoScalingGroup name not found - AutoScalingGroup {name} not found")
+    format!("Group {name} not found")
 }
 
 /// The whole message `PutScheduledUpdateGroupAction` refuses such a group with: the same

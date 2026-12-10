@@ -106,10 +106,7 @@ fn gated_table<Eng: Send + Sync + 'static>(
             $(
                 wrappers.insert(
                     <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                    Box::new(authorization::Gated::<
-                        crate::ops::$module::$operation<Eng>,
-                        Eng,
-                    >::new(
+                    Box::new(authorization::Gated::<Eng>::new(
                         Arc::clone(engine),
                         crate::ops::$module::$operation::new(Arc::clone(engine)),
                     )) as Box<dyn ErasedOperation>,

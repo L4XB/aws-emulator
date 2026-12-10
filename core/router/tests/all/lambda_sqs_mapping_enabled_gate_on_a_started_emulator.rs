@@ -34,14 +34,12 @@
 //! was going to be made has every chance to show up.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use crate::query_wire::{elements, form_encode, opt_element, outputs_of};
+use crate::started_emulator::{Started, LOOK_INTERVAL};
 
 /// The Region every call below is signed for, and so the Region the bucket, the queue, the
 /// role and the function live in.
@@ -50,20 +48,16 @@ const REGION: &str = "us-east-1";
 /// The `StackStatus` the consumer's deployment must reach.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
-/// How long a start may take to publish its files, how long a leg's condition is waited for,
-/// and how often this suite looks while waiting. Every wait is on a CONDITION; the spans are
-/// generous, so a loaded host spends none of them.
-const STARTUP_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a leg's condition is waited for. Every wait is on a CONDITION; the span is
+/// generous, so a loaded host spends none of it. How long a start may take to publish its
+/// files, and how often it is looked for, are the shared harness's
+/// ([`crate::started_emulator`]).
 const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
-const LOOK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// How long the absence leg keeps LOOKING once the mapping reports `Disabled` and the message
 /// is waiting on the queue: well past the span the delivered leg took to leave its report, so a
 /// delivery the rule forbids has every chance to appear.
 const QUIET_WINDOW: Duration = Duration::from_secs(5);
-
-/// Ends an emulator a crashed test left behind, as `tests/emulator_core` does.
-const ORPHAN_IDLE_TIMEOUT_SECS: &str = "180";
 
 /// The stack the execution role and the consuming function are deployed by, and the names the
 /// bucket and the queue are created under.
@@ -112,92 +106,21 @@ def handler(event, context):
     return {"batchItemFailures": []}
 "#;
 
-/// A running emulator, killed and its home folder removed once dropped, however a test ends.
-struct Started {
-    child: Child,
-    home: PathBuf,
-    folder: PathBuf,
-    port: u16,
-    client: reqwest::blocking::Client,
-    key: String,
-    secret: String,
-}
+/// This suite's own calls on the emulator the shared harness started
+/// ([`crate::started_emulator::Started`], which spawns the binary, reads back the files it
+/// publishes and signs each request). It reaches the harness's own reads through `Deref`, so
+/// a call site reads as it did when this file carried the harness itself.
+struct Suite(Started);
 
-impl Drop for Started {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
+impl ::std::ops::Deref for Suite {
+    type Target = Started;
+
+    fn deref(&self) -> &Started {
+        &self.0
     }
 }
 
-impl Started {
-    /// Start the built binary on a free port in a home folder of its own, and wait until it has
-    /// published the files a client reads its port, its certificate and its credentials from.
-    fn start() -> Self {
-        let home = new_home();
-        let log = std::fs::File::create(home.join("emulator.log")).expect("create the log file");
-        let mut command = Command::new(emulator_binary());
-        command.env_clear().env("HOME", &home);
-        command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
-        command.env("EMULATOR_TELEMETRY", "off");
-        command.args(["-p", "0", "--idle-timeout", ORPHAN_IDLE_TIMEOUT_SECS]);
-        command.stdin(Stdio::null());
-        command.stderr(log.try_clone().expect("duplicate the log file"));
-        let child = command.stdout(log).spawn().expect("start the emulator binary");
-        let mut started = Self {
-            child,
-            home,
-            folder: PathBuf::new(),
-            port: 0,
-            client: reqwest::blocking::Client::new(),
-            key: String::new(),
-            secret: String::new(),
-        };
-        let giving_up_at = Instant::now() + STARTUP_DEADLINE;
-        let folder = loop {
-            if let Some(status) = started.child.try_wait().expect("read the emulator's state") {
-                panic!(
-                    "the emulator exited with {status}; its log:\n{}",
-                    started.log()
-                );
-            }
-            if let Some(folder) = folder_publishing_config(&started.home, 4) {
-                break folder;
-            }
-            assert!(
-                Instant::now() < giving_up_at,
-                "the emulator published no files inside {STARTUP_DEADLINE:?}; its log:\n{}",
-                started.log()
-            );
-            std::thread::sleep(LOOK_INTERVAL);
-        };
-        started.port = folder
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse().ok())
-            .unwrap_or_else(|| panic!("{folder:?} names no port"));
-        started.folder = folder;
-        let credentials = std::fs::read_to_string(started.file("emulator_credentials"))
-            .expect("read the published credentials");
-        started.key = profile_value(&credentials, "aws_access_key_id")
-            .expect("the published access key id");
-        started.secret = profile_value(&credentials, "aws_secret_access_key")
-            .expect("the published secret");
-        started.client = trusting_client(&started.file("ca.pem"));
-        started
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.folder.join(name)
-    }
-
-    /// Everything the emulator has written to its own log, which is where a delivery that could
-    /// not be made, a throttled run or a refused call says so.
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join("emulator.log")).unwrap_or_default()
-    }
-
+impl Suite {
     /// One signed call, answered with its status and body text.
     fn call(
         &self,
@@ -207,7 +130,7 @@ impl Started {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> (u16, String) {
-        let uri = format!("https://127.0.0.1:{}{path}", self.port);
+        let uri = format!("https://127.0.0.1:{}{path}", self.port());
         let mut request = http::Request::builder().method(method).uri(uri);
         request = request.header("host", format!("{signing_name}.{REGION}.amazonaws.com"));
         for (name, value) in headers {
@@ -216,67 +139,14 @@ impl Started {
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&body));
         request = request.header("x-amz-content-sha256", digest);
         let request = request.body(body).expect("a well-formed request");
-        let signed = self.signed(request, signing_name);
+        let signed = self.signed(request, signing_name, REGION);
         let response = self
-            .client
+            .client()
             .execute(signed.try_into().expect("a request reqwest can send"))
             .expect("the emulator answers");
         let status = response.status().as_u16();
         let body = response.text().unwrap_or_default();
         (status, body)
-    }
-
-    /// `request` signed with the published key pair for `signing_name`, as an SDK signs it.
-    fn signed(
-        &self,
-        mut request: http::Request<Vec<u8>>,
-        signing_name: &str,
-    ) -> http::Request<Vec<u8>> {
-        use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-        use aws_sigv4::sign::v4::SigningParams;
-
-        let identity = aws_credential_types::Credentials::new(
-            &self.key,
-            &self.secret,
-            None,
-            None,
-            "the published key pair",
-        )
-        .into();
-        let params = SigningParams::builder()
-            .identity(&identity)
-            .region(REGION)
-            .name(signing_name)
-            .time(std::time::SystemTime::now())
-            .settings(SigningSettings::default())
-            .build()
-            .expect("signing parameters")
-            .into();
-        let (method, uri) = (request.method().to_string(), request.uri().to_string());
-        let headers: Vec<(String, String)> = request
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        let declared = headers
-            .iter()
-            .find(|(name, _)| name == "x-amz-content-sha256")
-            .map(|(_, value)| value.clone());
-        let borrowed = headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        let bytes = SignableBody::Bytes(request.body());
-        let body = declared.map_or(bytes, SignableBody::Precomputed);
-        let signable =
-            SignableRequest::new(&method, &uri, borrowed, body).expect("a signable request");
-        let (instructions, _) = sign(signable, &params).expect("a signature").into_parts();
-        instructions.apply_to_request_http1x(&mut request);
-        request
     }
 
     /// One CloudFormation call over its awsQuery wire.
@@ -351,70 +221,6 @@ fn parsed(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
-/// The binary Cargo built for this package, named at COMPILE time rather than looked up among
-/// the variables of the running process, as the sibling suites that start the same binary name
-/// it.
-fn emulator_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_aws-emulator"))
-}
-
-/// A new folder to serve as an emulator's home: never one another user created first.
-fn new_home() -> PathBuf {
-    static STARTS: AtomicU32 = AtomicU32::new(0);
-    let name = format!("emulator-queue-mapping-{}", std::process::id());
-    let home = std::env::temp_dir().join(format!(
-        "{name}-{}",
-        STARTS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut owner_only = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut owner_only, 0o700);
-    owner_only
-        .create(&home)
-        .map(|()| home)
-        .expect("create the emulator's home folder")
-}
-
-/// The value of `name` in an AWS shared credentials file.
-fn profile_value(text: &str, name: &str) -> Option<String> {
-    let mut pairs = text.lines().filter_map(|line| line.split_once('='));
-    let (_, value) = pairs.find(|(key, _)| key.trim() == name)?;
-    Some(value.trim().to_string())
-}
-
-/// A blocking HTTPS client trusting only the certificate this start published.
-fn trusting_client(ca_pem: &Path) -> reqwest::blocking::Client {
-    use rustls::pki_types::pem::PemObject;
-
-    let mut roots = rustls::RootCertStore::empty();
-    let certificate =
-        rustls::pki_types::CertificateDer::from_pem_file(ca_pem).expect("read the certificate");
-    roots.add(certificate).expect("trust the certificate");
-    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .expect("a TLS configuration");
-    let tls = builder.with_root_certificates(roots).with_no_client_auth();
-    reqwest::blocking::Client::builder()
-        .use_preconfigured_tls(tls)
-        .timeout(SETTLE_DEADLINE)
-        .build()
-        .expect("build the client")
-}
-
-/// The folder under `folder` holding a fully written `config`, published last, and not a link.
-fn folder_publishing_config(folder: &Path, depth_left: usize) -> Option<PathBuf> {
-    let config = folder.join("config");
-    let is_file = std::fs::symlink_metadata(&config).is_ok_and(|file| file.is_file());
-    if is_file && std::fs::read_to_string(config).is_ok_and(|text| text.ends_with('\n')) {
-        return Some(folder.to_path_buf());
-    }
-    let entries = std::fs::read_dir(folder).ok().filter(|_| depth_left > 0)?;
-    let is_folder = |entry: &std::fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
-    let mut folders = entries.flatten().filter(is_folder);
-    folders.find_map(|entry| folder_publishing_config(&entry.path(), depth_left - 1))
-}
-
 /// The stack this suite deploys: the execution role Lambda reads the queue as and the handler
 /// writes its reports as, and the recording function running as it. The inline source is
 /// archived into the deployment package by CloudFormation, which is how a function whose
@@ -484,7 +290,7 @@ fn wiring(bucket: &str) -> Value {
 
 /// Create `STACK` from `template`, wait for a terminal status and answer its outputs. A stack
 /// that did not complete is quoted with the emulator's own log.
-fn deployed(emulator: &Started, case: &str, template: &str) -> BTreeMap<String, String> {
+fn deployed(emulator: &Suite, case: &str, template: &str) -> BTreeMap<String, String> {
     let (status, body) = emulator.cloudformation(
         "CreateStack",
         &[
@@ -528,7 +334,7 @@ fn deployed(emulator: &Started, case: &str, template: &str) -> BTreeMap<String, 
 
 /// Every report the handler has written into `bucket`, keyed by the object key it wrote it
 /// under, read as the document the handler put there.
-fn reports(emulator: &Started, case: &str, bucket: &str) -> BTreeMap<String, Value> {
+fn reports(emulator: &Suite, case: &str, bucket: &str) -> BTreeMap<String, Value> {
     let (status, listed) = emulator.s3(
         "GET",
         &format!("/{bucket}?list-type=2&prefix={REPORT_PREFIX}"),
@@ -561,7 +367,7 @@ fn reported_bodies(found: &BTreeMap<String, Value>) -> Vec<String> {
 }
 
 /// Look at `bucket` until the handler has reported `body`, and answer every body it reported.
-fn awaited_report(emulator: &Started, case: &str, bucket: &str, body: &str) -> Vec<String> {
+fn awaited_report(emulator: &Suite, case: &str, bucket: &str, body: &str) -> Vec<String> {
     let giving_up_at = Instant::now() + SETTLE_DEADLINE;
     loop {
         let seen = reported_bodies(&reports(emulator, case, bucket));
@@ -579,7 +385,7 @@ fn awaited_report(emulator: &Started, case: &str, bucket: &str, body: &str) -> V
 }
 
 /// One attribute of the queue `url` addresses, as `GetQueueAttributes` reports it.
-fn queue_attribute(emulator: &Started, case: &str, url: &str, name: &str) -> String {
+fn queue_attribute(emulator: &Suite, case: &str, url: &str, name: &str) -> String {
     let read = emulator.sqs(
         case,
         "GetQueueAttributes",
@@ -593,7 +399,7 @@ fn queue_attribute(emulator: &Started, case: &str, url: &str, name: &str) -> Str
 
 /// How many of the queue's messages a consumer may be handed right now, and how many are in
 /// flight with one.
-fn queue_counts(emulator: &Started, case: &str, url: &str) -> (String, String) {
+fn queue_counts(emulator: &Suite, case: &str, url: &str) -> (String, String) {
     (
         queue_attribute(emulator, case, url, VISIBLE_MESSAGES),
         queue_attribute(emulator, case, url, IN_FLIGHT_MESSAGES),
@@ -602,7 +408,7 @@ fn queue_counts(emulator: &Started, case: &str, url: &str) -> (String, String) {
 
 /// Wait until the mapping `uuid` names reports `state`, which is what the `Enabled` setting it
 /// was given asks for and the CLOCK owes.
-fn await_state(emulator: &Started, case: &str, uuid: &str, state: &str) {
+fn await_state(emulator: &Suite, case: &str, uuid: &str, state: &str) {
     let giving_up_at = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, read) = emulator.lambda(
@@ -624,7 +430,7 @@ fn await_state(emulator: &Started, case: &str, uuid: &str, state: &str) {
 }
 
 /// `UpdateEventSourceMapping` setting `Enabled`, waited out to the state that setting asks for.
-fn set_enabled(emulator: &Started, case: &str, uuid: &str, enabled: bool) {
+fn set_enabled(emulator: &Suite, case: &str, uuid: &str, enabled: bool) {
     let (status, updated) = emulator.lambda(
         "PUT",
         &format!("/2015-03-31/event-source-mappings/{uuid}"),
@@ -647,7 +453,7 @@ fn set_enabled(emulator: &Started, case: &str, uuid: &str, enabled: bool) {
 #[test]
 fn a_queue_mappings_enabled_setting_gates_delivery_on_the_emulator_a_client_starts() {
     let case = "a queue mapping paused by an update and enabled again";
-    let emulator = Started::start();
+    let emulator = Suite(Started::start("emulator-queue-mapping"));
     let bucket = format!("{STACK}-reports");
 
     let (status, body) = emulator.s3("PUT", &format!("/{bucket}"), "");

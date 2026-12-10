@@ -1631,10 +1631,11 @@ impl DeclaredVectorIndex<'_> {
             dimensions: self.dimensions,
             distance_function: self.distance_function.to_string(),
             transient_status: crate::state::IndexStatus::Creating,
-            // An index is built when it has read what it was given to read
-            // ([`crate::state::IndexBackfill::complete_at`]): one declared with the table
-            // settles with the table, and one added to a table that already holds items
-            // keeps building after the table's own update has settled.
+            // When the clock owes this index its BUILD
+            // ([`crate::state::IndexBackfill::settled_at`]): one declared with the table
+            // settles with the table, and one ADDED to a table that already exists keeps
+            // building after the table's own update has settled, whatever it was given to
+            // read.
             active_at: backfill.settled_at(now + crate::state::STATUS_TRANSITION),
             // Nobody has asked for this index to be removed, so the clock owes it no
             // removal ([`crate::state::VectorIndex::begin_deletion`]).

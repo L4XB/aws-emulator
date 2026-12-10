@@ -373,17 +373,24 @@ async fn deleting_a_vector_index_that_is_still_being_built_cancels_the_build() {
 async fn a_settled_vector_index_is_deletable() {
     let router = emulator();
     let table = "VectorDeleteSettled";
-    // No items, so the build is over once the table's own update has settled: the same delete
-    // is served there too, which is what makes the cancellation above about the build and not
-    // about the index.
+    // No items, so the index describes no backfill — and its build is still a span of its own
+    // after the table's update ([`crate::state::INDEX_BACKFILL_SPAN`]), so the CONDITION the
+    // test waits for is the index's own status: the same delete is served once it has settled
+    // too, which is what makes the cancellation above about the build and not about the index.
     on_demand_table(&router, table, 0).await;
     ok(&router, "UpdateTable", add_vector_index(table, "vidx-a")).await;
-    describe_when_active(&router, table, table).await;
-    let described = ok(&router, "DescribeTable", json!({"TableName": table})).await;
+    let described = crate::emulator::table_when(
+        &router,
+        "a settled vector index",
+        crate::emulator::REGION,
+        table,
+        |described| vector_index_status(described, "vidx-a").as_deref() == Some("ACTIVE"),
+    )
+    .await;
     assert_eq!(
-        vector_index_status(&described["Table"], "vidx-a").as_deref(),
+        vector_index_status(&described, "vidx-a").as_deref(),
         Some("ACTIVE"),
-        "an index with nothing to read settles with the table's own update, got {described}"
+        "an index whose build the clock has settled is ACTIVE, got {described}"
     );
     let answered = ok(&router, "UpdateTable", remove_vector_index(table, "vidx-a")).await;
     assert_eq!(

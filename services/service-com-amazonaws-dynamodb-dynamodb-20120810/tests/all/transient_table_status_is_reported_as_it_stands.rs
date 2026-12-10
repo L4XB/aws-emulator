@@ -153,14 +153,15 @@ async fn the_call_that_starts_a_transition_reports_the_status_it_opens() {
 }
 
 #[tokio::test]
-async fn an_index_added_to_an_empty_table_settles_with_the_update_that_added_it() {
+async fn an_index_added_to_an_empty_table_keeps_building_past_the_update_that_added_it() {
     // The same rule over a transition a LATER call asks for: an `UpdateTable` reports the
-    // table `UPDATING` with the index it was given `CREATING`, and the clock settles both
-    // together — because this table holds NO items, so the index has nothing to read and its
-    // build ends with the table's own update. An index added over items the table already
-    // held keeps backfilling past that update instead, which
+    // table `UPDATING` with the index it was given `CREATING`, and the clock settles each of
+    // them on its own span — the table's update first, and the index's own build after it,
+    // because building an index is work on the index rather than on the table and this table
+    // held no items, which decides only whether the index reports a `Backfilling` of its own.
+    // What the settled index then reports is pinned by
     // `tests/all/secondary_index_settles_with_its_table.rs` and
-    // `tests/all/vector_index_backfill.rs` pin.
+    // `tests/all/vector_index_backfill.rs`.
     let case = "an index added to a settled, empty table";
     let router = emulator();
     let table = "LifecycleAdded";
@@ -211,8 +212,20 @@ async fn an_index_added_to_an_empty_table_settles_with_the_update_that_added_it(
     .await;
     assert_eq!(
         settled["GlobalSecondaryIndexes"][0]["IndexStatus"],
+        json!("CREATING"),
+        "case {case}: the table's own update settles while the index it was given is still \
+         being built, got {settled}"
+    );
+
+    // ...and the index's own build is settled by the clock too, one span of its own later: a
+    // client polling the INDEX is answered `ACTIVE` within the bounded wait.
+    let built = table_when(&router, case, REGION, table, |described| {
+        described["GlobalSecondaryIndexes"][0]["IndexStatus"] == json!("ACTIVE")
+    })
+    .await;
+    assert_eq!(
+        built["TableStatus"],
         json!("ACTIVE"),
-        "case {case}: the clock settles the table and the index it was given together, got \
-         {settled}"
+        "case {case}: the table the built index belongs to is settled too, got {built}"
     );
 }

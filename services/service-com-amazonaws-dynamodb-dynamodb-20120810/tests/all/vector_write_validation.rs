@@ -32,7 +32,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
+use crate::emulator::{call, emulator, error_code, message, ok};
 
 /// The dimensions the table's own vector index is created with, so every row below states
 /// its vector against one configured count.
@@ -511,8 +511,23 @@ async fn a_created_vector_index_becomes_a_searchable_index_of_the_table() {
          got {described}"
     );
 
-    // Once the table settles, the index reports the configuration the request named.
-    let settled = describe_when_active(&router, "the created index", table).await;
+    // Once the index's own build settles — one span of its own after the table's update, so
+    // the CONDITION polled for is the index's status — it reports the configuration the
+    // request named.
+    let settled = crate::emulator::table_when(
+        &router,
+        "the created index",
+        crate::emulator::REGION,
+        table,
+        |described| {
+            reported_indexes(described)
+                == vec![
+                    ("idx-added".to_string(), "ACTIVE".to_string()),
+                    ("idx-emb".to_string(), "ACTIVE".to_string()),
+                ]
+        },
+    )
+    .await;
     assert_eq!(
         reported_indexes(&settled),
         vec![

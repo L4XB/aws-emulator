@@ -557,8 +557,20 @@ async fn an_update_that_creates_an_index_is_refused_by_what_it_declared() {
         }
 
         // A refused update leaves no index behind, and an accepted one has its index on
-        // the stored table, keyed exactly as the request declared it.
-        let described = describe_when_active(&router, case, row.name).await;
+        // the stored table, keyed exactly as the request declared it. An index ADDED to a
+        // table keeps building after the table's own update has settled, so the accepted row
+        // polls for the INDEX's own status.
+        let described = match row.expected {
+            Expected::Accepted => crate::emulator::table_when(
+                &router,
+                case,
+                crate::emulator::REGION,
+                row.name,
+                |described| index_named(described, row.index)["IndexStatus"] == json!("ACTIVE"),
+            )
+            .await,
+            _ => describe_when_active(&router, case, row.name).await,
+        };
         let stored = index_named(&described, row.index);
         match row.expected {
             Expected::Accepted => assert_eq!(

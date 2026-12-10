@@ -1377,7 +1377,16 @@ async fn a_secondary_index_carries_the_warm_throughput_it_was_created_with() {
                    "WarmThroughput": {"ReadUnitsPerSecond": 25, "WriteUnitsPerSecond": 15}}}]}),
     )
     .await;
-    let settled = crate::emulator::describe_when_active(&router, "added index", table).await;
+    // An index ADDED to a table keeps building after the table's own update has settled, so
+    // the CONDITION polled for is that index's own status.
+    let settled = crate::emulator::table_when(
+        &router,
+        "added index",
+        crate::emulator::REGION,
+        table,
+        |described| crate::emulator::index_named(described, "Added")["IndexStatus"] == json!("ACTIVE"),
+    )
+    .await;
     let added = crate::emulator::index_named(&settled, "Added");
     assert_eq!(
         (

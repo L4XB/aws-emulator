@@ -61,7 +61,10 @@
 //! cancelling a build is how a caller undoes an index it mis-specified, so that entry stops
 //! the build rather than asking for a second one, while any OTHER index change asked of a
 //! table that is still building one is past the one-online-index limit
-//! ([`index_build_refusal`]). An `Update` moves one index's provisioned throughput, and
+//! ([`index_build_refusal`]) — a limit that outlasts the table's own update, because an
+//! index ADDED to a table that already exists keeps building after that update has settled
+//! ([`crate::state::INDEX_BACKFILL_SPAN`]), whatever it was given to read. An `Update`
+//! moves one index's provisioned throughput, and
 //! its on-demand ceilings where the table's capacity mode is the on-demand one
 //! ([`crate::state::OnDemandCeilings`], which is what a `Create` stores for the index it
 //! adds).
@@ -1461,9 +1464,9 @@ fn index_lifecycle_actions_over_limit(updates: &[GlobalSecondaryIndexUpdate]) ->
 }
 
 /// The build an index ADDED to `table` at `now` has ahead of it, whichever kind of index
-/// it is: the storage its entries need is laid down first, and then the items the table
-/// already holds are read ([`crate::state::IndexBackfill::added`] states the phases over
-/// the span the table's own update takes).
+/// it is: the storage its entries need is laid down while the table's own update settles,
+/// and the index is built one backfill span later ([`crate::state::IndexBackfill::added`]
+/// states the phases and what the items the table already holds decide).
 fn added_index_backfill(
     table: &crate::state::Table,
     now: ::std::time::SystemTime,
@@ -2097,9 +2100,9 @@ fn resolve_indexes(
                 provisioned_throughput: throughput,
                 on_demand_throughput,
                 transient_status: crate::state::IndexStatus::Creating,
-                // An index is built when it has read what it was given to read and the
-                // table's own update has settled, so one added to a table that already
-                // holds items keeps building after that update
+                // When the clock owes this index its BUILD: an index ADDED to a table
+                // that already exists keeps building after the table's own update has
+                // settled, whatever it was given to read
                 // ([`crate::state::IndexBackfill::settled_at`]).
                 active_at: backfill.settled_at(now + crate::state::STATUS_TRANSITION),
                 throughput_history: crate::state::ThroughputHistory::default(),
@@ -2333,12 +2336,11 @@ fn resolve_vector_indexes(
                 &table.name,
                 // What this index has to read is what the table ALREADY holds: an index
                 // added to a populated table backfills those items, and one added to an
-                // empty table has nothing to read
-                // ([`crate::state::IndexBackfill`]). Its resources are allocated first,
-                // which takes the span the table's own update takes, and reading the items
-                // takes one more — so the table settles while the index is still being
-                // built, which is what a client that waits for the table and then looks at
-                // the index sees.
+                // empty table has nothing to read, so only the former describes a backfill
+                // ([`crate::state::IndexBackfill`]). Either way its resources are allocated
+                // while the table's own update settles and it is built from there, so the
+                // table settles while the index is still being built — which is what a
+                // client that waits for the table and then looks at the index sees.
                 added_index_backfill(table, now),
                 now,
             )?,

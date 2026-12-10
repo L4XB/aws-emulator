@@ -225,7 +225,27 @@ async fn an_added_vector_index_is_held_to_the_same_per_table_limit() {
         json!({"TableName": table, "VectorIndexUpdates": [{"Create": added}]}),
     )
     .await;
-    let described = describe_when_active(&router, "the index added at the limit", table).await;
+    // A vector index ADDED to a table keeps building after the table's own update has
+    // settled, and a table still building one answers the per-table limit on simultaneous
+    // index builds rather than the count rule under test, so the CONDITION polled for is the
+    // added index's own status.
+    let described = crate::emulator::table_when(
+        &router,
+        "the index added at the limit",
+        crate::emulator::REGION,
+        table,
+        |described| {
+            described["VectorIndexes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|index| {
+                    index["IndexName"] == json!("idx-added")
+                        && index["IndexStatus"] == json!("ACTIVE")
+                })
+        },
+    )
+    .await;
     assert_eq!(
         described["VectorIndexes"]
             .as_array()

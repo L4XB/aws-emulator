@@ -7,12 +7,13 @@
 //!
 //! > an index declared WITH its table is `ACTIVE` in the same answer that reports that table
 //! > `ACTIVE`: there was no table data to read, so its build is the table's own creation. An
-//! > index ADDED to a table that already holds items reads them AFTER that table's update has
+//! > index ADDED to a table that already exists is built AFTER that table's update has
 //! > settled — "After the index begins backfilling, you can use `UpdateTable` to perform
 //! > other operations" (the `UpdateTable` doc), which is a phase that exists only because the
-//! > table is `ACTIVE` again while the index it was given is still `CREATING` with
-//! > `Backfilling` true — and it REACHES `ACTIVE` one span later, with no `Backfilling`
-//! > member from then on. Either way the index reports the warm throughput in force for it
+//! > table is `ACTIVE` again while the index it was given is still `CREATING` — and it
+//! > REACHES `ACTIVE` one backfill span later, whatever it was given to read. How many items
+//! > the table already held decides only whether that phase reports `Backfilling` true.
+//! > Either way the index reports the warm throughput in force for it
 //! > (`GlobalSecondaryIndexDescription$WarmThroughput`): the pair the request named, or the
 //! > capacity the index is provisioned for, or the documented default pair for an index with
 //! > no provisioned capacity at all.
@@ -270,15 +271,17 @@ async fn every_index_reaches_active_and_reports_the_warm_throughput_in_force() {
         }
 
         // The answer a client's waiter for the TABLE stops on. An index declared WITH the
-        // table is settled in it — there was no table data to read. An index ADDED over
-        // items is still building in it, which is the phase the operation documents: "After
-        // the index begins backfilling, you can use UpdateTable to perform other
-        // operations".
+        // table is settled in it — there was no table data to read and the index was built as
+        // the table was created. An index ADDED to a table that already exists is still
+        // building in it, which is the phase the operation documents: "After the index begins
+        // backfilling, you can use UpdateTable to perform other operations" — and it carries
+        // `Backfilling` true only where the table held items for it to read.
         let table_settled = described_when_the_table_settles(&router, case, &table).await;
         let while_the_table_is_active = index_of(&table_settled);
         let expected_phase = match row.given {
+            Given::WithTheTable => (json!("ACTIVE"), Value::Null),
+            Given::AddedToAnEmptyTable => (json!("CREATING"), Value::Null),
             Given::AddedOverItems => (json!("CREATING"), json!(true)),
-            _ => (json!("ACTIVE"), Value::Null),
         };
         assert_eq!(
             (

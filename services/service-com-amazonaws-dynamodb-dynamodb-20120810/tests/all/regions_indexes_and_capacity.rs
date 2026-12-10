@@ -102,6 +102,36 @@ fn indexes(description: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Poll `DescribeTable` until the index `index` of `name` reports `ACTIVE`, and report the
+/// description that said so.
+///
+/// An index ADDED to a table that already exists keeps BUILDING after the table's own update
+/// has settled, so a client that asks for its next index change before this condition holds
+/// is answered the per-table limit on simultaneous index builds. The wait is bounded and
+/// polls the condition rather than a span, so nothing here depends on how fast the host runs.
+async fn wait_until_index_active(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+    index: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < crate::emulator::ACTIVE_DEADLINE {
+        let described = ok(router, region, "DescribeTable", json!({"TableName": name})).await;
+        if index_named(&described["Table"], index)["IndexStatus"] == json!("ACTIVE") {
+            return described;
+        }
+        last = described;
+        tokio::time::sleep(crate::emulator::POLL_INTERVAL).await;
+    }
+    panic!(
+        "case wait {region}/{name}/{index}: the index never reached ACTIVE within \
+         {:?}, last {last}",
+        crate::emulator::ACTIVE_DEADLINE
+    )
+}
+
 #[tokio::test]
 async fn a_table_name_is_unique_only_within_one_region() {
     let router = emulator();
@@ -720,7 +750,7 @@ async fn update_table_moves_the_capacity_it_is_given() {
         }),
     )
     .await;
-    let described = wait_until_active(&router, region, "Capacity").await;
+    let described = wait_until_index_active(&router, region, "Capacity", "ByKind").await;
     let names: Vec<Value> = indexes(&described["Table"])
         .into_iter()
         .map(|index| index["IndexName"].clone())

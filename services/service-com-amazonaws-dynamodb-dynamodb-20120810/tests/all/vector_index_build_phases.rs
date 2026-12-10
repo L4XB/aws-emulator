@@ -176,15 +176,18 @@ async fn a_delete_in_the_later_phases_of_the_build_is_served_too() {
          reported on its way out, got {answered}"
     );
 
-    // And an index with nothing to read, deleted once it has settled: a settled index reports
-    // no `Backfilling` at all, "after all items have been processed".
+    // And an index with nothing to read, deleted once it has settled: such an index is built
+    // one span of its own after the table's update settles, and a settled index reports no
+    // `Backfilling` at all, "after all items have been processed". The CONDITION is polled.
     let table = "VecPhaseSettled";
     let index = "settled-idx";
     on_demand_table(&router, table, 0).await;
     ok(&router, "UpdateTable", add(table, index, "EUCLIDEAN")).await;
-    describe_when_active(&router, table, table).await;
-    let described = ok(&router, "DescribeTable", json!({"TableName": table})).await;
-    let entry = vector_index_entry(&described["Table"], index);
+    let described = table_when(&router, "an index with nothing to read", REGION, table, |d| {
+        vector_index_entry(d, index)["IndexStatus"] == json!("ACTIVE")
+    })
+    .await;
+    let entry = vector_index_entry(&described, index);
     assert_eq!(
         entry["IndexStatus"],
         json!("ACTIVE"),

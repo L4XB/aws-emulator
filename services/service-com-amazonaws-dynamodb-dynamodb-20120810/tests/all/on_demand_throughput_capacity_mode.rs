@@ -199,7 +199,7 @@ async fn the_provisioned_mode_the_refusal_names_is_the_one_in_force_for_the_upda
 async fn an_index_ceiling_follows_the_same_rule_as_the_table_s_own() {
     let router = emulator();
     create_table(&router, "CeilingIndexed", "PROVISIONED").await;
-    settle().await;
+    crate::emulator::describe_when_active(&router, "an index ceiling", "CeilingIndexed").await;
 
     // An index's capacity mode is the table's, so a ceiling named per index is refused by
     // the same rule. Rows differ in the operation and in which index update carries it:
@@ -221,7 +221,21 @@ async fn an_index_ceiling_follows_the_same_rule_as_the_table_s_own() {
         }),
     )
     .await;
-    settle().await;
+    // The rows below are about a STORED, settled index, and an index added to a table keeps
+    // building after the table's own update has settled, so the CONDITION polled for here is
+    // that index's own status: a table still building one of its indexes answers the
+    // per-table index limit rather than the parameter rule under test.
+    crate::emulator::table_when(
+        &router,
+        "an index ceiling",
+        crate::emulator::REGION,
+        "CeilingIndexed",
+        |described| {
+            crate::emulator::index_named(described, "Ceiling.Index")["IndexStatus"]
+                == json!("ACTIVE")
+        },
+    )
+    .await;
 
     let cases: [(&str, &str, Value, &str); 3] = [
         (

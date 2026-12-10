@@ -185,6 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key = (input.app_id.clone(), input.environment_name.clone());
         let mut store = state.lock();
+        // The clock is read with the store HELD: the instants this create stamps
+        // into the record are the ones it observed while it owned the store, so
+        // two concurrent creates stamp in the order they are inserted and the
+        // creation order the list and the export page over is also non-decreasing
+        // in `createdAt`.
+        let now = ::std::time::SystemTime::now();
 
         // `clientToken` is an `@idempotencyToken`: the same token names the same
         // form, so a retried create reports the first one rather than minting a
@@ -257,6 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: data.tags.unwrap_or_default(),
             cta: data.cta,
             label_decorator: data.label_decorator,
+            created_at: now,
+            // `modifiedAt` reports when the form last changed, and creating it is
+            // the change that first set it: the service reports the two at the
+            // same instant for a form nothing has updated yet.
+            modified_at: now,
             cursor,
         };
 

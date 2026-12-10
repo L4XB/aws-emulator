@@ -193,6 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The clock is read with the store HELD, never before taking it: the
+        // instant this call stamps into the record is then the instant it
+        // observed while it owned the store, so two concurrent updates stamp in
+        // the order they commit and the `modifiedAt` the record keeps is the one
+        // the update that committed LAST observed.
+        let now = ::std::time::SystemTime::now();
 
         // The target is resolved before anything is merged, and the two ways it
         // can fail to resolve are the two `GetForm` and `DeleteForm` tell apart
@@ -206,8 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and, like a read, the reading not-found payload.
         //
         // `clientToken` is an `@idempotencyToken`, but a merge of the same patch
-        // into the same form leaves the same form behind however often it is
-        // applied, so no token bookkeeping is needed to make a retry idempotent.
+        // into the same form leaves the same members behind however often it is
+        // applied — only the instant the record was last changed moves with each
+        // applied merge — so no token bookkeeping is needed to make a retry
+        // idempotent.
         let addressed = store
             .form(&input.app_id, &input.environment_name, &input.id)
             .is_some();
@@ -280,6 +288,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if patch.label_decorator.is_some() {
             form.label_decorator = patch.label_decorator;
         }
+        // The merge IS the change this call applied, so it dates the record at the
+        // instant it was applied — the rule `UpdateComponent` and `UpdateTheme`
+        // apply to their own records, applied here to the form's. A patch that
+        // carries no member is still an applied update, and is dated like one.
+        // `createdAt` names when the form was created and no update moves it.
+        form.modified_at = now;
 
         Ok(UpdateFormOutput {
             entity: Some(form.to_form()),

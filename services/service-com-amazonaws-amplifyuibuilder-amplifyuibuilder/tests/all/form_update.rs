@@ -346,6 +346,10 @@ fn patch_cases() -> Vec<(&'static str, Value)> {
 
 /// The `Form` an update of `stored` with `patch` must leave behind: every member the patch
 /// carries takes the patch's value, every other member keeps the stored one.
+///
+/// The instant the form last changed is not among them: the update IS a change, so it dates
+/// the record at the instant it applied. [`without_stamps`] is what leaves it out of a
+/// comparison, and `form_stamps.rs` is where the stamps' own rule is checked.
 fn merged(stored: &Value, patch: &Value) -> Value {
     let mut expected = stored.clone();
     let target = expected
@@ -354,7 +358,17 @@ fn merged(stored: &Value, patch: &Value) -> Value {
     for (member, value) in patch.as_object().expect("a patch is a JSON object") {
         target.insert(member.clone(), value.clone());
     }
-    expected
+    without_stamps(&expected)
+}
+
+/// One reported form without the instant it last changed, for a case about the members a
+/// merge leaves behind rather than about when it was applied.
+fn without_stamps(form: &Value) -> Value {
+    let mut stripped = form.clone();
+    if let Some(object) = stripped.as_object_mut() {
+        object.remove("modifiedAt");
+    }
+    stripped
 }
 
 /// `UpdateForm` replaces the members its patch carries, keeps the rest, never moves the
@@ -395,9 +409,9 @@ async fn update_form_replaces_the_patched_members_and_keeps_the_others() {
             );
         }
 
-        // The identifying members, and the tags no `UpdateFormData` member can reach,
-        // never move.
-        for member in ["appId", "environmentName", "id", "tags"] {
+        // The identifying members, the instant the form was created, and the tags no
+        // `UpdateFormData` member can reach, never move.
+        for member in ["appId", "environmentName", "id", "tags", "createdAt"] {
             assert_eq!(
                 at(&updated.body, &format!("/{member}")),
                 at(&created.body, &format!("/{member}")),
@@ -405,6 +419,19 @@ async fn update_form_replaces_the_patched_members_and_keeps_the_others() {
                 at(&updated.body, &format!("/{member}"))
             );
         }
+
+        // The one member a merge does move, and so the one the comparison above leaves
+        // out: the instant the form last changed. The applied merge IS that change, so it
+        // dates the record after the create did. (`form_stamps.rs` is where the stamps'
+        // own rule — read off the store at full precision, over every reader of a form —
+        // is pinned.)
+        assert_ne!(
+            at(&updated.body, "/modifiedAt"),
+            at(&created.body, "/modifiedAt"),
+            "case {case:?}: the merge applied, so modifiedAt must name the instant it was \
+             applied rather than the one the create stamped ({:?})",
+            at(&created.body, "/modifiedAt")
+        );
 
         // What the update answered is what the store holds.
         let read = get(&router, &id).await;
@@ -539,8 +566,24 @@ async fn repeating_an_update_is_idempotent_and_touches_only_the_form_addressed()
             bodies.push(answer.body);
         }
         assert!(
-            bodies.windows(2).all(|pair| pair[0] == pair[1]),
+            bodies
+                .windows(2)
+                .all(|pair| without_stamps(&pair[0]) == without_stamps(&pair[1])),
             "case {case:?}: re-applying one patch must leave the same form, got {bodies:?}"
+        );
+        // Every attempt applied a merge, so every attempt dated the record: the member the
+        // comparison above leaves out is reported by each of them, and never twice at the
+        // same instant.
+        assert!(
+            bodies
+                .windows(2)
+                .all(|pair| pair[0]["modifiedAt"] != pair[1]["modifiedAt"]),
+            "case {case:?}: each applied merge must report the instant it was applied, got \
+             {:?}",
+            bodies
+                .iter()
+                .map(|body| body["modifiedAt"].clone())
+                .collect::<Vec<Value>>()
         );
 
         let read_bystander = get(&router, &bystander_id).await;

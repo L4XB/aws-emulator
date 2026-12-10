@@ -29,8 +29,9 @@
 //! clock has made due — reads the clock AFTER taking the store lock, never
 //! before it. The instant a record keeps is then the instant observed while its
 //! writer owned the store, so two concurrent writers stamp in the order they
-//! commit and a record's [`StoredComponent::modified_at`] (or a theme's, or a
-//! job's) cannot end up older than the value an already-committed write left.
+//! commit and a record's [`StoredComponent::modified_at`] (or a form's, a
+//! theme's, or a job's) cannot end up older than the value an already-committed
+//! write left.
 //!
 //! The form and the theme are the control plane's other app-environment
 //! resources, held the same way: `CreateForm` mints a form, `UpdateForm` merges
@@ -644,12 +645,8 @@ impl StoredCodegenJob {
 
 /// One Amplify UI Builder form, as this emulator persists it.
 ///
-/// `Form` models no timestamps (`smithy_query(query="shape", shape="Form")`
-/// lists appId, environmentName, id, name, formActionType, style, dataType,
-/// fields, sectionalElements, schemaVersion, tags, cta and labelDecorator), so
-/// none is held: every member of that list is a field below, and
-/// [`StoredForm::to_form`] reports those members and nothing else. Beside them
-/// the record carries the store's own page bookkeeping,
+/// Every member a reader of a form reports is read from here. Beside the members
+/// `Form` carries the record holds the store's own page bookkeeping,
 /// [`StoredForm::cursor`] — no member of the shape, and reported by no reader —
 /// as every record of this store does.
 #[derive(Debug, Clone)]
@@ -673,6 +670,15 @@ pub struct StoredForm {
     pub tags: HashMap<String, String>,
     pub cta: Option<FormCTA>,
     pub label_decorator: Option<String>,
+    /// When this form was created. The model declares no timestamp member on any
+    /// form shape, and this service reports the pair anyway, because the service
+    /// it emulates does: see the doc of [`Form`].
+    pub created_at: SystemTime,
+    /// When this form last changed. Creating it is the change that first set it,
+    /// so it starts at [`StoredForm::created_at`] and is moved by every
+    /// `UpdateForm` that merges into the record — exactly as a component's and a
+    /// theme's are.
+    pub modified_at: SystemTime,
     /// The position this form holds in its environment's creation order.
     ///
     /// It is what a `ListForms` or an `ExportForms` page token indexes into:
@@ -684,7 +690,7 @@ pub struct StoredForm {
 }
 
 impl StoredForm {
-    /// The `Form` the create, update and get operations return.
+    /// The `Form` the create, update, get and export operations return.
     pub fn to_form(&self) -> Form {
         Form {
             app_id: self.app_id.clone(),
@@ -700,6 +706,8 @@ impl StoredForm {
             tags: Some(self.tags.clone()),
             cta: self.cta.clone(),
             label_decorator: self.label_decorator.clone(),
+            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            modified_at: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
         }
     }
 

@@ -11,10 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplifyuibuilder.json");
 
-// `Component`, `Theme`, `CodegenJob` and `CodegenJobSummary` are the FOUR shapes in this
-// module whose schemas are written out below rather than produced by
-// `#[smithy_macros::smithy(shape = ...)]`, and the reason is a single trait the vendored
-// codegen does not read: `@timestampFormat`.
+// `Component`, `Theme`, `CodegenJob`, `CodegenJobSummary` and `Form` are the FIVE shapes in
+// this module whose schemas are written out below rather than produced by
+// `#[smithy_macros::smithy(shape = ...)]`. For the first four the reason is a single trait
+// the vendored codegen does not read: `@timestampFormat`. `Form` is here for a second
+// reason, stated at its own declaration: this service reports two date-time members on a
+// form that its model declares on no form shape, and a macro-built schema can only carry
+// the members the model declares.
 //
 // Every `Timestamp` member of those four shapes carries `@timestampFormat("date-time")`
 // — `smithy_query(query="shape",shape="Component,Theme,CodegenJob,CodegenJobSummary")`
@@ -36,20 +39,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-amplifyuibuilder-amplif
 // what carries the format, and they are local to this module.
 //
 // Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` member
-// schema per member (index = that member's position in the model's member list), a
+// schema per member (index = that member's position in the model's member list, and a
+// slot past the last of them for a member the model does not declare at all), a
 // `SCHEMA` naming them in that order, the `<SHAPE>_SCHEMA` alias, and the
 // serialize/deserialize pair (a `@required` member is read into a slot and refused when
 // absent, exactly as the codegen does). Constraint traits are deliberately absent: the
-// validating walk runs on operation INPUTS only and all four shapes are output-only, so
+// validating walk runs on operation INPUTS only and all five shapes are output-only, so
 // the macro's captured constraints would be inert here too.
 //
-// REMOVE THIS BLOCK when the vendored codegen learns `smithy.api#timestampFormat`: the
-// fix belongs there, not here, because every `@timestampFormat` member of every service
-// has the same defect and `vendor/` is outside what a fix may change. Once
-// `vendor/smithy-macros` emits `with_timestamp_format`, delete the five macros and the
-// four `schema_and_codec_for!` blocks and put `#[smithy_macros::smithy(shape = ...)]`
-// back on the four structs — `tests/all/component_wire_fidelity.rs` pins the wire form,
-// so it fails if the attribute does not carry it.
+// The `@timestampFormat` half of this block can go when the vendored codegen learns
+// `smithy.api#timestampFormat`: that fix belongs there, not here, because every
+// `@timestampFormat` member of every service has the same defect and `vendor/` is outside
+// what a fix may change. Once `vendor/smithy-macros` emits `with_timestamp_format`, the
+// four shapes whose members the model DOES declare can go back to
+// `#[smithy_macros::smithy(shape = ...)]` — `tests/all/component_wire_fidelity.rs` pins
+// the wire form, so it fails if the attribute does not carry it. `Form` stays written out
+// either way: no attribute can emit a member the model does not declare.
 
 /// The `ShapeType` one member kind names. Mirrors the vendored codegen's
 /// `shape_type_ident`.
@@ -1042,8 +1047,14 @@ pub struct FormButton {
     pub position: Option<FieldPosition>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#Form")]
-#[derive(Debug, Clone, Default)]
+/// A form of an Amplify app. The member set and order of the first thirteen members are
+/// from `smithy_query(query="shape", shape="Form")`; its schema is hand-written because
+/// the two members AFTER them — `createdAt` and `modifiedAt` — are reported by this
+/// service on every form it serves while the model declares no timestamp member on `Form`
+/// at all, and `#[smithy_macros::smithy(shape = ...)]` can only emit the members the model
+/// declares. They are rendered the way this service's other stamps are, as
+/// `date-time` instants (the format `Component$createdAt`/`$modifiedAt` are modelled with).
+#[derive(Debug, Clone)]
 pub struct Form {
     pub app_id: String,
     pub environment_name: String,
@@ -1058,7 +1069,76 @@ pub struct Form {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub cta: Option<FormCTA>,
     pub label_decorator: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub modified_at: Option<::aws_smithy_types::DateTime>,
 }
+
+schema_and_codec_for!(
+    Form,
+    FORM_SCHEMA,
+    "com.amazonaws.amplifyuibuilder#Form",
+    "com.amazonaws.amplifyuibuilder",
+    "Form",
+    (M_APP_ID, app_id, "appId", 0, req, string),
+    (
+        M_ENVIRONMENT_NAME,
+        environment_name,
+        "environmentName",
+        1,
+        req,
+        string
+    ),
+    (M_ID, id, "id", 2, req, string),
+    (M_NAME, name, "name", 3, req, string),
+    (
+        M_FORM_ACTION_TYPE,
+        form_action_type,
+        "formActionType",
+        4,
+        req,
+        string
+    ),
+    (M_STYLE, style, "style", 5, req, struct_of(FormStyle)),
+    (
+        M_DATA_TYPE,
+        data_type,
+        "dataType",
+        6,
+        req,
+        struct_of(FormDataTypeConfig)
+    ),
+    (M_FIELDS, fields, "fields", 7, req, map_of(FieldConfig)),
+    (
+        M_SECTIONAL_ELEMENTS,
+        sectional_elements,
+        "sectionalElements",
+        8,
+        req,
+        map_of(SectionalElement)
+    ),
+    (
+        M_SCHEMA_VERSION,
+        schema_version,
+        "schemaVersion",
+        9,
+        req,
+        string
+    ),
+    (M_TAGS, tags, "tags", 10, opt, map_of_string),
+    (M_CTA, cta, "cta", 11, opt, struct_of(FormCTA)),
+    (
+        M_LABEL_DECORATOR,
+        label_decorator,
+        "labelDecorator",
+        12,
+        opt,
+        string
+    ),
+    // The two members the model declares on no form shape and the service reports on every
+    // form: the slots after the last modelled member.
+    (M_CREATED_AT, created_at, "createdAt", 13, req, date_time),
+    (M_MODIFIED_AT, modified_at, "modifiedAt", 14, opt, date_time),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.amplifyuibuilder#ThemeValues")]
 #[derive(Debug, Clone, Default)]

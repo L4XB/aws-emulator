@@ -1,0 +1,43 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: apigateway__verifiedpermissions.group-policy-naming-the-bare-group-name-is-denied-at-the-stage
+Issue-Key: apigateway__verifiedpermissions.group-policy-naming-the-bare-group-name-is-denied-at-the-stage|_until#40|Timeout|status, text = _call(ctx, method, url, token)
+Issue-Finder-Service: com.amazonaws.apigateway#BackplaneControlService
+Issue-Trace-Services: com.amazonaws.apigateway#BackplaneControlService com.amazonaws.verifiedpermissions#VerifiedPermissions
+Issue-Commit: 96042de12ad5fde2c96731b5a036649e714839ca
+
+# apigateway__verifiedpermissions: the bare-group-name permit check is killed at the 60 s budget — a REQUEST authorizer that calls Verified Permissions never lets the stage serve 200 (1 cause)
+
+> _Note: this issue was identified against the code base at commit `96042de12ad5fde2c96731b5a036649e714839ca`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+Invoke (execute-api deployed stage; CUSTOM-authorized method behind a REQUEST Lambda authorizer calling IsAuthorizedWithToken)
+
+## Description
+Cause 1 of 1: a deployed REST stage whose method is authorizationType=CUSTOM behind a REQUEST Lambda authorizer that calls Verified Permissions IsAuthorizedWithToken never answers HTTP 200 for the route a Cedar permit covers, so the check sits in its poll-until-200 loop until the harness kills it at the 60 s budget and no authorization verdict is produced. Failing check: apigateway__verifiedpermissions.group-policy-naming-the-bare-group-name-is-denied-at-the-stage.
+
+AWS: recorded behavior only for the data plane — the execute-api invoke path is not in the Smithy model (the apigateway model covers only com.amazonaws.apigateway#BackplaneControlService); the modeled calls the recording uses are CreateAuthorizer (type=REQUEST, identitySource=method.request.header.Authorization, authorizerResultTtlInSeconds=0), CreateIdentitySource with cognitoUserPoolConfiguration.groupConfiguration.groupEntityType, CreatePolicy and IsAuthorizedWithToken. The recording shows: the route whose Cedar permit names the principal as the group entity Cognito actually materialises — "<poolId>|<group>" — is served HTTP 200 with the MOCK integration's rendered response template when fetched with a valid ID token for a member of that group; the route whose permit names the BARE group name matches nothing, the authorizer returns Deny, and the stage answers HTTP 403 with body {"Message": "User is not authorized to access this resource with an explicit deny in an identity-based policy"} — fixed text, no variable parts.
+
+Emulator: the permitted route never returns 200. The check polls the stage with a 2 s interval and an internal budget longer than the harness's, so the recorded outcome is "Check timed out after 60.0s" with no status surfaced. The sibling checks under apigateway__cognito-idp__verifiedpermissions, which have the identical setup but report the status they saw, show the gated route answering HTTP 500 with body {"message": null} on every attempt, so the request stops in the stage's authorizer stage; all control-plane setup in the check (Cognito pool/client/group/user, policy store, identity source, policies, role, function, REST API, authorizer, resources, methods, integrations, deployment, AdminInitiateAuth) succeeds.
+
+Why: a client relying on Verified Permissions at the edge gets neither its integration's response nor a 403 it can act on, and a request that hangs until the caller's own timeout cannot be distinguished from a slow backend. Because the permitted leg is the check's first assertion, the rule under test is unobservable: that Cedar sees a Cognito group as "<poolId>|<group>", so a permit naming the bare group name denies at the stage while the pool-qualified one permits.
+
+Fix: the deployed-stage invoke path of the apigateway crate — resolve the function named by authorizerUri, invoke it with a REQUEST authorizer event (type=REQUEST, methodArn, httpMethod, resource template, headers including Authorization, requestContext), evaluate the returned policyDocument against the invoked method ARN, honour authorizerResultTtlInSeconds=0, pass the authorizer context to the integration's response template, and on Allow execute the MOCK integration; a Deny must answer 403 with the identity-based-policy body quoted above instead of a 500 or no answer. The open issue 20261209T101412Z-apigateway-verifiedpermissions-all-three-request-authorizer-verified-permissions.md describes the same stage path for its two sibling checks but does not carry this check's replay key (its key for this check names a different helper/line, and the replay no longer matches it), so this check is filed here with that issue named rather than assumed covered; 20261209T101412Z-apigateway-cognito-idp-verifiedpermissio-... covers the same symptom in the cognito-idp triple.
+
+Traces: apigateway__verifiedpermissions.group-policy-naming-the-bare-group-name-is-denied-at-the-stage.
+
+## Evidence
+Expected (real AWS): with an AVP policy store holding a Cognito identity source (groupConfiguration.groupEntityType = "Bookshop::UserGroup"), a static permit naming principal in Bookshop::UserGroup::"<poolId>|stockers" for action "<verb> <resource-template>", and a REQUEST authorizer whose Lambda derives the action id from event["httpMethod"].lower() + " " + event["resource"] and calls IsAuthorizedWithToken with the bearer ID token:
+  GET <stage-url>/<permitted-path> with Authorization: Bearer <idToken> -> HTTP 200 with the MOCK integration's rendered body;
+  GET <stage-url>/<path permitted only by a permit naming the bare group name> -> HTTP 403 {"Message": "User is not authorized to access this resource with an explicit deny in an identity-based policy"} (fixed text, no variable parts).
+Actual (emulator): the 200 never arrives — "Check timed out after 60.0s"; the poll loop (2 s interval) is still running when the 60 s harness budget expires, so no status is reported for the permitted leg and the bare-group-name leg is never exercised. Sibling checks with the same setup that surface the status report: "GET items never settled at 200: 500 {'message': None}".
+
+## Steps to Reproduce
+1. cognito-idp: CreateUserPool; CreateUserPoolClient (GenerateSecret=false, ExplicitAuthFlows=[ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]); CreateGroup "stockers"; AdminCreateUser + AdminSetUserPassword(Permanent=true) + AdminAddUserToGroup.
+2. verifiedpermissions: CreatePolicyStore(validationSettings={mode: OFF}); CreateIdentitySource with cognitoUserPoolConfiguration={userPoolArn, clientIds:[clientId], groupConfiguration:{groupEntityType:"Bookshop::UserGroup"}}; CreatePolicy static permit naming principal in Bookshop::UserGroup::"<poolId>|stockers" for the permitted route's action, and a second static permit naming the BARE group name (Bookshop::UserGroup::"stockers") for the other route.
+3. iam + lambda: CreateRole trusting lambda.amazonaws.com with PutRolePolicy allowing verifiedpermissions:IsAuthorizedWithToken on the store ARN; CreateFunction whose handler builds the action id as httpMethod.lower() + " " + event["resource"], calls IsAuthorizedWithToken with the bearer ID token and returns a policyDocument Allow/Deny; wait for State=Active.
+4. apigateway: CreateRestApi(endpointConfiguration={types:[REGIONAL]}); CreateAuthorizer(type=REQUEST, identitySource=method.request.header.Authorization, authorizerResultTtlInSeconds=0, authorizerUri=arn:aws:apigateway:<region>:lambda:path/2015-03-31/functions/<fnArn>/invocations); lambda AddPermission for apigateway.amazonaws.com on <api-arn>/authorizers/<authorizerId>; create the two resources, PutMethod GET authorizationType=CUSTOM authorizerId=<id>, PutIntegration type=MOCK requestTemplates={"application/json": '{"statusCode": 200}'}, PutMethodResponse 200, PutIntegrationResponse 200 with a response template; CreateDeployment stageName=v1.
+5. cognito-idp: AdminInitiateAuth (ADMIN_USER_PASSWORD_AUTH) for the ID token.
+6. GET <stage-url>/<permitted-path> with header Authorization: Bearer <idToken>, retrying. AWS: HTTP 200 with the rendered body. Emulator: never 200 — the route does not answer the 200 and the check is killed at the 60 s budget (siblings show 500 {"message": null}).
+7. GET <stage-url>/<bare-group-name path> with the same token. AWS: HTTP 403 {"Message": "User is not authorized to access this resource with an explicit deny in an identity-based policy"}. Emulator: never reached, because step 6 never settles.

@@ -159,11 +159,21 @@ impl StoredDocument {
     }
 }
 
+/// Build the index ARN in the region of the incoming service request.
+pub(crate) fn index_arn(ctx: &smithy_server_runtime::OperationContext<'_>, id: &str) -> String {
+    let scope = emulator_server::sigv4_credential_scope(&ctx.parts().headers);
+    let region = scope
+        .as_ref()
+        .map_or("us-east-1", |scope| scope.region.as_str());
+    emulator_server::emulator_arn("kendra", region, &format!("index/{id}"))
+}
+
 /// One Kendra index, as `CreateIndex` minted it.
 #[derive(Debug, Clone)]
 pub struct Index {
     /// `IndexId`: 36 characters, `^[a-zA-Z0-9][a-zA-Z0-9-]*$`.
     pub id: String,
+    pub arn: String,
     pub name: String,
     pub edition: String,
     pub role_arn: String,

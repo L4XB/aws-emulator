@@ -1568,3 +1568,50 @@ async fn invalid_metadata_batches_leave_the_index_entirely_unchanged() {
         "rename-conflict"
     );
 }
+
+/// Creation tags, empty tag sets and resource identity are independently visible on the wire.
+#[tokio::test]
+async fn read_tags_only_for_the_exact_created_index() {
+    let router = kendra();
+    let tags = json!([{"Key": "project", "Value": "one"}, {"Key": "run", "Value": "two"}]);
+    let (status, created) = call(
+        &router,
+        "CreateIndex",
+        json!({
+            "Name": "tagged-index", "RoleArn": ROLE_ARN, "Tags": tags
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{created:?}");
+    let id = created["Id"].as_str().expect("index id");
+    let empty = create_index(&router, "untagged-index").await;
+    let arn = |region, id| emulator_server::emulator_arn("kendra", region, &format!("index/{id}"));
+    for (resource, expected) in [
+        (arn("us-west-2", id), tags),
+        (arn("us-west-2", &empty), json!([])),
+    ] {
+        let (status, body) = call(
+            &router,
+            "ListTagsForResource",
+            json!({"ResourceARN": resource}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body:?}");
+        assert_eq!(body["Tags"], expected);
+    }
+    for resource in [
+        arn("us-east-1", id),
+        arn("us-west-2", ABSENT_INDEX_ID),
+        format!("arn:aws:kendra:us-west-2:123456789012:index/{id}"),
+        emulator_server::emulator_arn("kendra", "us-west-2", &format!("index/{empty}/faq/{id}")),
+    ] {
+        let (status, body) = call(
+            &router,
+            "ListTagsForResource",
+            json!({"ResourceARN": resource}),
+        )
+        .await;
+        assert!(status >= 400, "{body:?}");
+        assert_eq!(error_code(&body), "ResourceUnavailableException");
+    }
+}

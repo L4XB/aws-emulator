@@ -292,9 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The resource carries no caller-supplied name, so the service mints its
-        // identifier: from the store's monotonic sequence, so no two attachments collide.
-        let sequence = state.next_sequence();
-        let id = format!("attachment-{sequence:032x}");
+        // identifier: the short type prefix and a body drawn from fresh entropy, so no
+        // two attachments collide and neither is predictable from the other.
+        let id = crate::state::unused_minted_id(
+            crate::state::REGISTRATION_ATTACHMENT_ID_PREFIX,
+            |candidate| state.registration_attachments.contains_key(candidate),
+        );
         let created_at = ::std::time::SystemTime::now();
         let record = crate::state::RegistrationAttachment {
             arn: ::emulator_server::emulator_arn(

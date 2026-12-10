@@ -27,6 +27,9 @@ service-common = { path = "../common" }
 # The published ISO 3166-1 country table: which two-letter codes are country codes, and
 # the whole set of them a protect configuration's country rule set covers.
 rust_iso3166 = "0.2"
+# Draws the body of every identifier this service mints, so an id is an opaque token
+# rather than a predictable counter.
+rand = "0.9"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

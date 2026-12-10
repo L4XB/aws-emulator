@@ -291,9 +291,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The resource carries no caller-supplied name, so the service mints its
-        // identifier: from the store's monotonic sequence, so no two agents collide.
-        let sequence = state.next_sequence();
-        let id = format!("rcsagent-{sequence:032x}");
+        // identifier: the type prefix and a body drawn from fresh entropy, so no two
+        // agents collide and neither is predictable from the other.
+        let id = crate::state::unused_minted_id(crate::state::RCS_AGENT_ID_PREFIX, |candidate| {
+            state.rcs_agents.contains_key(candidate)
+        });
         let record = crate::state::RcsAgent {
             arn: ::emulator_server::emulator_arn(
                 crate::state::SIGNING_NAME,

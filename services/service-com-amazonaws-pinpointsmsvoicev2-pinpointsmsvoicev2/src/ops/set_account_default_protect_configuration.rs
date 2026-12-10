@@ -195,5 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The `ResourceType` this operation's refusals name, as the model's enum spells it.
-const PROTECT_CONFIGURATION_RESOURCE_TYPE: &str = "protect-configuration";
+/// The `ResourceType` this operation's refusals name, as the model's enum spells it: the one
+/// definition in [`crate::state::PROTECT_CONFIGURATION_RESOURCE`], which is also the ARN
+/// segment this resource is named under.
+const PROTECT_CONFIGURATION_RESOURCE_TYPE: &str = crate::state::PROTECT_CONFIGURATION_RESOURCE;

@@ -3430,11 +3430,12 @@ pub(super) const SMSVOICE_REGISTRATION_PATH: &str = "registration";
 pub(super) const SMSVOICE_REGISTRATION_ATTACHMENT_PATH: &str = "registration-attachment";
 
 /// How wide the identifier each of the four service-identified types carries is, and the
-/// prefix it carries before it: that service mints an identifier as its resource kind
-/// followed by hexadecimal digits, so the STAND-IN computed before the create has that form
-/// too.
+/// prefix it carries before it: that service mints an identifier as the resource kind's
+/// SHORT word followed by hexadecimal digits, so the STAND-IN computed before the create
+/// has that form too — which for a protect configuration is the short `protect-`, not the
+/// longer resource path [`SMSVOICE_PROTECT_CONFIGURATION_PATH`] its ARN carries.
 pub(super) const SMSVOICE_ID_HEX_DIGITS: usize = 32;
-pub(super) const SMSVOICE_PROTECT_CONFIGURATION_ID_PREFIX: &str = "protect-configuration-";
+pub(super) const SMSVOICE_PROTECT_CONFIGURATION_ID_PREFIX: &str = "protect-";
 pub(super) const SMSVOICE_RCS_AGENT_ID_PREFIX: &str = "rcsagent-";
 pub(super) const SMSVOICE_REGISTRATION_ID_PREFIX: &str = "registration-";
 pub(super) const SMSVOICE_REGISTRATION_ATTACHMENT_ID_PREFIX: &str = "attachment-";

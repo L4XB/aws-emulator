@@ -142,6 +142,9 @@ impl Emulator {
         let store = sms_voice::state::service_state(&*self.engine)
             .expect("the shared engine holds the SMS and voice store");
         let mut guard = store.lock();
+        // Which lease this is, from that store's own counter, exactly as its
+        // `RequestPhoneNumber` stamps a lease it mints.
+        let lease_sequence = guard.next_sequence();
         guard.phone_numbers.insert(
             id.to_string(),
             sms_voice::state::PhoneNumberRecord {
@@ -165,6 +168,7 @@ impl Emulator {
                 registration_id: None,
                 tags: Vec::new(),
                 created_timestamp: SystemTime::now(),
+                lease_sequence,
             },
         );
     }

@@ -320,8 +320,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 |record| record.phone_number.clone(),
             );
 
-            let sequence = state.next_sequence();
-            let message_id = format!("{sequence:032x}");
+            // `MessageId` is minted the way every identifier this service hands back is:
+            // a body drawn from fresh entropy, so one accepted send's id says nothing
+            // about the next one's. It carries no type prefix, because a message is
+            // addressed by the bare id the send answers with.
+            let message_id = crate::state::minted_id_body();
             let message = crate::state::SentMessage {
                 message_id: message_id.clone(),
                 destination_phone_number: input.destination_phone_number,

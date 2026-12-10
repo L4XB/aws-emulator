@@ -441,6 +441,96 @@ pub fn canonical_message_type(message_type: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------------
+// Minted identifiers. A resource that carries no caller-supplied name is addressed by
+// an identifier the SERVICE mints, and every one of them is minted here, so one rule
+// covers them all.
+// ---------------------------------------------------------------------------------
+
+/// How many characters the body of a minted identifier holds.
+pub const MINTED_ID_BODY_LENGTH: usize = 32;
+
+/// The alphabet a minted identifier's body is drawn from: lowercase hexadecimal, the
+/// form every identifier this service hands back is written in.
+const MINTED_ID_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// The type prefix of a minted `ProtectConfigurationId`.
+///
+/// The SHORT word, deliberately: the ARN of the same resource carries the long
+/// `protect-configuration` segment ([`PROTECT_CONFIGURATION_RESOURCE`]), so an id and
+/// the ARN's resource type stay distinct and reassembling one from the other cannot
+/// double the prefix.
+pub const PROTECT_CONFIGURATION_ID_PREFIX: &str = "protect";
+
+/// The ARN resource type of a protect configuration, the long word that an id's
+/// [`PROTECT_CONFIGURATION_ID_PREFIX`] shortens.
+pub const PROTECT_CONFIGURATION_RESOURCE: &str = "protect-configuration";
+
+/// The type prefix of a minted `PhoneNumberId`.
+pub const PHONE_NUMBER_ID_PREFIX: &str = "phone";
+
+/// The type prefix of a minted `RegistrationId`.
+pub const REGISTRATION_ID_PREFIX: &str = "registration";
+
+/// The type prefix of a minted `RegistrationAttachmentId`: the attachment's own short
+/// word, which the long `registration-attachment` ARN segment shortens the same way
+/// [`PROTECT_CONFIGURATION_ID_PREFIX`] does.
+pub const REGISTRATION_ATTACHMENT_ID_PREFIX: &str = "attachment";
+
+/// The type prefix of a minted `RcsAgentId`.
+pub const RCS_AGENT_ID_PREFIX: &str = "rcsagent";
+
+/// The body of a minted identifier: [`MINTED_ID_BODY_LENGTH`] characters of
+/// [`MINTED_ID_DIGITS`], each drawn from fresh entropy.
+///
+/// Drawn, never counted: a service-minted identifier is an OPAQUE token, so it cannot
+/// be predicted from another identifier the caller has already seen or from the order
+/// the account's resources were created in, and two separately-started emulator states
+/// do not mint the same identifier for different resources.
+pub fn minted_id_body() -> String {
+    use ::rand::Rng as _;
+
+    let mut generator = ::rand::rng();
+    (0..MINTED_ID_BODY_LENGTH)
+        .map(|_| char::from(MINTED_ID_DIGITS[generator.random_range(0..MINTED_ID_DIGITS.len())]))
+        .collect()
+}
+
+/// A freshly minted identifier for a resource addressed with `prefix`: that prefix, a
+/// hyphen and a [`minted_id_body`].
+///
+/// Within every modelled identifier this service mints — `ProtectConfigurationId`,
+/// `PhoneNumberId`, `RegistrationId`, `RegistrationAttachmentId` and `RcsAgentId` are
+/// each `len 1..64, ^[A-Za-z0-9_-]+$` — because a prefix and 32 hexadecimal characters
+/// are 64 characters at most and use only letters, digits and the hyphen.
+pub fn minted_id(prefix: &str) -> String {
+    format!("{prefix}-{}", minted_id_body())
+}
+
+/// How many draws a mint makes before it hands back the last candidate: a body is 128 bits
+/// of entropy, so a single redraw already makes a repeat unreachable in practice, and a
+/// bounded count keeps the mint a finite amount of work whatever `taken` answers.
+const MINTED_ID_DRAWS: usize = 8;
+
+/// A [`minted_id`] for `prefix` that the store does not already hold, which `taken`
+/// answers for the map the identifier is about to be inserted into.
+///
+/// Drawn identifiers are unique only with overwhelming probability, so the one place
+/// that mints them is also the one place that checks: a draw that collides with a live
+/// resource is discarded rather than overwriting it. Past [`MINTED_ID_DRAWS`] draws the
+/// last candidate is answered — the documented last resort, which an account would have
+/// to hold a 128-bit-wide share of the identifier space to reach.
+pub fn unused_minted_id(prefix: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut candidate = minted_id(prefix);
+    for _ in 1..MINTED_ID_DRAWS {
+        if !taken(&candidate) {
+            break;
+        }
+        candidate = minted_id(prefix);
+    }
+    candidate
+}
+
 /// A stored configuration set.
 #[derive(Debug, Clone)]
 pub struct ConfigurationSet {
@@ -548,6 +638,11 @@ pub struct PhoneNumberRecord {
     pub registration_id: Option<String>,
     pub tags: Vec<Tag>,
     pub created_timestamp: SystemTime,
+    /// Which lease this is, from the store's monotonic counter: the order the account
+    /// leased its numbers in, which the minted `PhoneNumberId` deliberately says
+    /// nothing about. Read by [`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default_origination_identity`],
+    /// the one answer that depends on which number came first.
+    pub lease_sequence: u64,
 }
 
 impl PhoneNumberRecord {
@@ -935,8 +1030,9 @@ pub struct ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// The keys of [`Self::client_tokens`] in insertion order, so the oldest entry is the
     /// one evicted when the cap is reached.
     client_token_order: VecDeque<String>,
-    /// Monotonic, and the only source of minted ids: phone number ids, synthetic E.164
-    /// numbers and message ids all draw from it, so no two of them collide.
+    /// Monotonic, and the source of the synthetic E.164 number a phone-number lease
+    /// carries, so no two leases are handed the same number. Resource IDENTIFIERS do
+    /// not come from it: each is drawn through [`minted_id`].
     pub sequence: u64,
 }
 
@@ -949,11 +1045,12 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
 
     /// Lease one phone number into the store and answer its `PhoneNumberId`.
     ///
-    /// The ONE place a lease is minted: the id, the ARN and the synthetic E.164 number all
-    /// come from the monotonic [`Self::sequence`], so no two leases collide, and every
-    /// member a fresh lease does not get from its request starts at the value the model
-    /// declares as that member's default. A caller-driven lease overwrites the optional
-    /// members on the stored record afterwards.
+    /// The ONE place a lease is minted: the `PhoneNumberId` is drawn through
+    /// [`unused_minted_id`] and the ARN is built from it, while the synthetic E.164
+    /// number comes from the monotonic [`Self::sequence`], so no two leases collide on
+    /// either; and every member a fresh lease does not get from its request starts at
+    /// the value the model declares as that member's default. A caller-driven lease
+    /// overwrites the optional members on the stored record afterwards.
     pub fn lease_phone_number(
         &mut self,
         region: &str,
@@ -963,7 +1060,9 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         number_type: String,
     ) -> String {
         let sequence = self.next_sequence();
-        let id = format!("phone-{sequence:032x}");
+        let id = unused_minted_id(PHONE_NUMBER_ID_PREFIX, |candidate| {
+            self.phone_numbers.contains_key(candidate)
+        });
         let record = PhoneNumberRecord {
             arn: ::emulator_server::emulator_arn(
                 SIGNING_NAME,
@@ -997,25 +1096,30 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             registration_id: None,
             tags: Vec::new(),
             created_timestamp: SystemTime::now(),
+            lease_sequence: sequence,
         };
         self.phone_numbers.insert(id.clone(), record);
         id
     }
 
     /// The origination identity a send uses when the request names none: the
-    /// `PhoneNumberId` of the first number this account leases, in the store's stable
-    /// order, and the shared sender id ([`SHARED_SENDER_ID`]) when the account holds no
-    /// origination identity at all.
+    /// `PhoneNumberId` of the FIRST number this account leased, and the shared sender id
+    /// ([`SHARED_SENDER_ID`]) when the account holds no origination identity at all.
+    ///
+    /// "First" is the lease order the records carry
+    /// ([`PhoneNumberRecord::lease_sequence`]), not the order the store's map walks: a
+    /// minted identifier is an opaque token, so the map's order says nothing about which
+    /// number the account leased first.
     ///
     /// The identity is the service's to resolve, not the caller's to supply, so there is
     /// always one — and resolving it CREATES nothing: a send is not a request for a phone
     /// number, so an account that holds none still holds none afterwards and the message
     /// goes out from the shared sender id instead.
     pub fn default_origination_identity(&self) -> String {
-        self.phone_numbers.values().next().map_or_else(
-            || SHARED_SENDER_ID.to_string(),
-            |record| record.id.clone(),
-        )
+        self.phone_numbers
+            .values()
+            .min_by_key(|record| record.lease_sequence)
+            .map_or_else(|| SHARED_SENDER_ID.to_string(), |record| record.id.clone())
     }
 
     /// The protect configuration this account currently holds as its default one, or

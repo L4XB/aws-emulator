@@ -240,15 +240,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The resource carries no caller-supplied name, so the service mints its
-        // identifier: from the store's monotonic sequence, so no two configurations
-        // collide, and within `ProtectConfigurationId` (len 1..64, `^[A-Za-z0-9_-]+$`).
-        let sequence = state.next_sequence();
-        let id = format!("protect-configuration-{sequence:032x}");
+        // identifier: the short type prefix and a body drawn from fresh entropy, within
+        // `ProtectConfigurationId` (len 1..64, `^[A-Za-z0-9_-]+$`). The ARN keeps the
+        // LONG resource-type segment, so the id and the ARN's resource type stay
+        // distinct.
+        let id = crate::state::unused_minted_id(
+            crate::state::PROTECT_CONFIGURATION_ID_PREFIX,
+            |candidate| state.protect_configurations.contains_key(candidate),
+        );
         let record = crate::state::ProtectConfiguration {
             arn: ::emulator_server::emulator_arn(
                 crate::state::SIGNING_NAME,
                 &region,
-                &format!("protect-configuration/{id}"),
+                &format!("{}/{id}", crate::state::PROTECT_CONFIGURATION_RESOURCE),
             ),
             id: id.clone(),
             created_timestamp: ::std::time::SystemTime::now(),

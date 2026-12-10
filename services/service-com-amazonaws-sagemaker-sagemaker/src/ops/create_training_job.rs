@@ -11,7 +11,11 @@
 //! `ResourceLimitExceeded` — and stores it as `InProgress` together with the instant the
 //! clock owes its terminal status. A `ResourceConfig` that names no ML compute to launch
 //! (see [`crate::state::resource_config_refusal`]) is refused with the same
-//! `ValidationException` class, and one asking for capacity past an account quota — the ML
+//! `ValidationException` class — a list of CANDIDATE instance types
+//! (`ResourceConfig$InstancePreferences`) is such compute, and the candidate the job is
+//! LAUNCHED on is selected once here (see
+//! [`crate::state::select_preferred_instance`]) so every reader replays one selection — and
+//! one asking for capacity past an account quota — the ML
 //! storage volume per instance, or the instances of one type — with the modelled
 //! `ResourceLimitExceeded`. The accepted request is kept as sent, but for the
 //! hyperparameters the service itself does not keep (see
@@ -454,13 +458,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         // The ML compute the job would RUN on is settled first, before the store is
         // locked: a `ResourceConfig` that names no instance type with a count greater than
-        // zero (and no heterogeneous cluster of groups that do) names no compute to launch
-        // at all, so the create is refused for it and nothing is persisted. The quotas its
-        // capacity draws on are weighed below, where the account's own utilisation is.
+        // zero (and no heterogeneous cluster of groups that do, and no list of candidate
+        // types to choose one from) names no compute to launch at all, so the create is
+        // refused for it and nothing is persisted. The quotas its capacity draws on are
+        // weighed below, where the account's own utilisation is.
         if let Some(config) = input.resource_config.as_ref() {
-            if let Some(refusal) = crate::state::resource_config_refusal(config) {
+            if let Some(refusal) = crate::state::resource_config_refusal(
+                config,
+                input.enable_managed_spot_training,
+            ) {
                 return Err(refuse(refusal));
             }
+        }
+        // Which of the candidates the job is LAUNCHED on, settled once here so the stored
+        // configuration is the one every reader replays and the quota below counts the type
+        // the job actually holds instances of
+        // ([`crate::state::select_preferred_instance`]). A configuration that offers no
+        // candidates is left exactly as it arrived.
+        if let Some(config) = input.resource_config.as_mut() {
+            crate::state::select_preferred_instance(config);
         }
         // The job RUNS AS the role the request names, so the role is settled BEFORE
         // anything else about the request is judged and before the store is locked: a role

@@ -4,25 +4,36 @@
 //! asks for, what SageMaker will launch of it, and the sentences it refuses the rest with.
 //!
 //! A training job RUNS on the instances and the storage its `ResourceConfig` names, so the
-//! two questions this module answers are asked before anything is stored:
+//! questions this module answers are asked before anything is stored:
 //!
 //! 1. **Does the configuration NAME ML compute to launch?** A job runs on an instance type
 //!    with a count greater than zero ("The number of ML compute instances to use. For
 //!    distributed training, provide a value greater than 1." —
 //!    `ResourceConfig$InstanceCount`), or on the instance groups of a heterogeneous
 //!    cluster (`ResourceConfig$InstanceGroups`), each of which names its own type and
-//!    count. The modelled `@range` is wider — `InstanceCount` targets
-//!    `TrainingInstanceCount` (`@range min 0`), a shape it shares with the read-only
-//!    `SelectedInstanceCount` — and both members are modelled optional, so the boundary
-//!    validator passes a configuration nothing can be launched on and this is where it is
-//!    refused, as a 400 `ValidationException`.
-//! 2. **Is the storage one SageMaker provisions?** The ML storage volume a job's instance
+//!    count, or on ONE type chosen from the candidates it offers in priority order
+//!    (`ResourceConfig$InstancePreferences`). The modelled `@range` is wider —
+//!    `InstanceCount` targets `TrainingInstanceCount` (`@range min 0`), a shape it shares
+//!    with the read-only `SelectedInstanceCount` — and both members are modelled optional,
+//!    so the boundary validator passes a configuration nothing can be launched on and this
+//!    is where it is refused, as a 400 `ValidationException`.
+//! 2. **Which of the candidates does it run on?** A configuration that offers candidates
+//!    states its compute as a list rather than as a single type, so the members a
+//!    single-type configuration uses are not its ("`InstancePreferences` is mutually
+//!    exclusive with `InstanceType`, `InstanceGroups`, `InstancePlacementConfig`, and
+//!    `EnableManagedSpotTraining`" — `ResourceConfig$InstancePreferences`), each candidate
+//!    appears once, and the instance count is stated EITHER on every candidate or once for
+//!    the job (`InstancePreference$InstanceCount`). SageMaker then "launches the training
+//!    job on the first instance type in the list that has available capacity" and reports
+//!    the one it took in the read-only pair `SelectedInstanceType`/`SelectedInstanceCount`
+//!    ([`select_preferred_instance`]), which no request may carry.
+//! 3. **Is the storage one SageMaker provisions?** The ML storage volume a job's instance
 //!    is given is an Amazon EBS General Purpose SSD (gp2) volume
 //!    (`ResourceConfig$VolumeSizeInGB`'s own doc names that volume type), and Service
 //!    Quotas bounds the size of it per training job instance
 //!    ([`TRAINING_VOLUME_QUOTA_NAME`]) where `OptionalVolumeSizeInGB` declares no maximum
 //!    at all — so a size past that is the modelled `ResourceLimitExceeded`.
-//! 3. **Will the account's quota provision the instances?** Service Quotas bounds how many
+//! 4. **Will the account's quota provision the instances?** Service Quotas bounds how many
 //!    instances of one ML instance type an account may run for training jobs
 //!    ([`training_usage_quota_name`]), the same way it bounds the hosting ones
 //!    ([`crate::state::endpoint_usage_quota_name`]) and the HyperPod ones
@@ -37,12 +48,12 @@
 //! across resources states its utilisation and this request's delta beside the limit
 //! ([`crate::state::account_quota_exceeded`]).
 //!
-//! All three readings are stated here once, over the `ResourceConfig` SHAPE, so every
+//! All four readings are stated here once, over the `ResourceConfig` SHAPE, so every
 //! operation that carries one judges the same configuration the same way rather than each
 //! wording its own idea of a launchable cluster.
 
 use super::*;
-use crate::ops::types::ResourceConfig;
+use crate::ops::types::{InstancePreference, ResourceConfig};
 
 /// The fewest ML compute instances a training job can run on: a job that asks for none
 /// launches nothing at all.
@@ -109,10 +120,99 @@ pub fn training_usage_quota_name(instance_type: &str) -> String {
 /// stated as instance groups, which carry their own types.
 pub const UNNAMED_INSTANCE_TYPE: &str = "ml.unspecified";
 
-/// Why the ML compute `config` names is not compute SageMaker launches, or `None` when it
-/// is — the 400 `ValidationException` half of this module's reading.
+/// How SageMaker states a request that carries the pair only a READ reports: a fixed
+/// sentence naming both members, whichever of them the request wrote.
+///
+/// `SelectedInstanceType`/`SelectedInstanceCount` are "Returned by `DescribeTrainingJob`
+/// after an instance type is selected. This field is read-only and isn't accepted in
+/// `CreateTrainingJob` requests" (each member's own doc), and the model marks neither, so
+/// the boundary validator passes a request that carries them and this is where it is
+/// refused.
+pub const SELECTED_INSTANCE_IS_READ_ONLY: &str =
+    "ResourceConfig.SelectedInstanceType and SelectedInstanceCount are read-only and are \
+     not accepted in a request that creates a training job.";
+
+/// How SageMaker states a configuration that offers candidate instance types AND the
+/// members a single-type configuration states its compute in.
+///
+/// One sentence for the whole class — the member that cannot sit beside the list is named
+/// in the list of them, because what the caller has to drop is the same in each case:
+/// "`InstancePreferences` is mutually exclusive with `InstanceType`, `InstanceGroups`,
+/// `InstancePlacementConfig`, and `EnableManagedSpotTraining`"
+/// (`ResourceConfig$InstancePreferences`).
+pub const INSTANCE_PREFERENCES_ARE_EXCLUSIVE: &str =
+    "ResourceConfig.InstancePreferences is mutually exclusive with InstanceType, \
+     InstanceGroups, InstancePlacementConfig and EnableManagedSpotTraining.";
+
+/// How SageMaker states a candidate list that names one instance type twice: "An instance
+/// type can appear only once in an `InstancePreferences` list"
+/// (`InstancePreference$InstanceType`), with the type that appears again.
 #[must_use]
-pub fn resource_config_refusal(config: &ResourceConfig) -> Option<String> {
+pub fn instance_preference_is_repeated(instance_type: &str) -> String {
+    format!(
+        "ResourceConfig.InstancePreferences must name each instance type only once, but \
+         \"{instance_type}\" appears more than once."
+    )
+}
+
+/// How SageMaker states a candidate list that sets `InstanceCount` on SOME of its
+/// candidates: "in a list of five preferences, either all five specify `InstanceCount` or
+/// none of them do. SageMaker rejects requests that set `InstanceCount` on only some
+/// preferences" (`InstancePreference$InstanceCount`), with how many of them did.
+#[must_use]
+pub fn instance_preference_counts_are_partial(stated: usize, of: usize) -> String {
+    format!(
+        "ResourceConfig.InstancePreferences must set InstanceCount on every preference or \
+         on none of them, but {stated} of {of} set it."
+    )
+}
+
+/// How SageMaker states a request that sets `InstanceCount` both per candidate and for the
+/// job: SageMaker "rejects requests that … set it both per preference and in
+/// `ResourceConfig`" (`InstancePreference$InstanceCount`).
+pub const INSTANCE_PREFERENCE_COUNTS_ARE_DOUBLED: &str =
+    "ResourceConfig.InstanceCount must not be set both per InstancePreferences entry and \
+     on the resource configuration.";
+
+/// How SageMaker states a request that sets `InstanceCount` in neither place: SageMaker
+/// "rejects requests that … omit it in both places" (`InstancePreference$InstanceCount`).
+pub const INSTANCE_PREFERENCE_COUNTS_ARE_ABSENT: &str =
+    "ResourceConfig requires InstanceCount either on every InstancePreferences entry or on \
+     the resource configuration, but it was omitted in both places.";
+
+/// How SageMaker states a candidate that names its own training plan beside the job's:
+/// "Per-preference `TrainingPlanArns` is mutually exclusive with the job-level
+/// `TrainingPlanArn` in `ResourceConfig`" (`InstancePreference$TrainingPlanArns`).
+pub const PREFERENCE_TRAINING_PLAN_IS_EXCLUSIVE: &str =
+    "ResourceConfig.InstancePreferences entries that name TrainingPlanArns are mutually \
+     exclusive with ResourceConfig.TrainingPlanArn.";
+
+/// Why the ML compute `config` names is not compute SageMaker launches for a request that
+/// asked for `enable_managed_spot_training`, or `None` when it is — the 400
+/// `ValidationException` half of this module's reading.
+///
+/// The spot switch is a SIBLING of the configuration (`CreateTrainingJobInput` and
+/// `HyperParameterTrainingJobDefinition` each carry one) rather than a member of it, and it
+/// is one of the members a candidate list cannot sit beside, so it is handed in here rather
+/// than read off `config`: a request that stated none asked for no spot training.
+#[must_use]
+pub fn resource_config_refusal(
+    config: &ResourceConfig,
+    enable_managed_spot_training: Option<bool>,
+) -> Option<String> {
+    // The pair only a READ reports, before anything about the compute itself: a request
+    // carrying it is refused whatever compute it asks for, because the member it wrote is
+    // not a member any request may write.
+    if config.selected_instance_type.is_some() || config.selected_instance_count.is_some() {
+        return Some(SELECTED_INSTANCE_IS_READ_ONLY.to_string());
+    }
+    // A configuration that offers CANDIDATES states its compute as a priority list, so it
+    // is judged on that list rather than on the members a single-type configuration uses.
+    let preferences: Vec<&InstancePreference> =
+        config.instance_preferences.iter().flatten().collect();
+    if !preferences.is_empty() {
+        return instance_preferences_refusal(config, &preferences, enable_managed_spot_training);
+    }
     // A heterogeneous cluster states its compute in its groups, so a configuration
     // carrying groups is judged on THEM rather than on the members a single-type
     // configuration uses. Either way every count has to be greater than zero: a group
@@ -133,6 +233,145 @@ pub fn resource_config_refusal(config: &ResourceConfig) -> Option<String> {
         .instance_count
         .is_some_and(|count| count >= TRAINING_INSTANCE_COUNT_MIN);
     (!named || !counted).then(|| INSTANCE_TYPE_AND_COUNT_REQUIRED.to_string())
+}
+
+/// Why the candidate list `preferences` is not a list SageMaker launches one of, or `None`
+/// when it is: the reading of a configuration that states its compute as candidates in
+/// priority order.
+///
+/// Every clause is a rule the model states in PROSE on `ResourceConfig$InstancePreferences`
+/// or on `InstancePreference`'s own members, so none of them is a constraint the boundary
+/// validator could have refused already. The exclusions come first — a configuration that
+/// mixes the two ways of stating compute does not say what to launch at all — then the
+/// identity of the candidates, then the count, which is what a launch needs a number for.
+fn instance_preferences_refusal(
+    config: &ResourceConfig,
+    preferences: &[&InstancePreference],
+    enable_managed_spot_training: Option<bool>,
+) -> Option<String> {
+    if config.instance_type.is_some()
+        || config.instance_groups.is_some()
+        || config.instance_placement_config.is_some()
+        || enable_managed_spot_training == Some(true)
+    {
+        return Some(INSTANCE_PREFERENCES_ARE_EXCLUSIVE.to_string());
+    }
+    // "A preference with a training plan uses that plan's reserved capacity"
+    // (`InstancePreference$TrainingPlanArns`), which is what the job-level member reserves
+    // for the whole configuration: a request that names both does not say which reservation
+    // the selected candidate runs on.
+    if config.training_plan_arn.is_some()
+        && preferences
+            .iter()
+            .any(|preference| preference.training_plan_arns.is_some())
+    {
+        return Some(PREFERENCE_TRAINING_PLAN_IS_EXCLUSIVE.to_string());
+    }
+    // Each candidate is a type SageMaker could launch, so one named twice is no second
+    // candidate — and a candidate naming no type at all is none (the member is `@required`,
+    // which admits the empty string).
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for preference in preferences {
+        if preference.instance_type.is_empty() {
+            return Some(INSTANCE_TYPE_AND_COUNT_REQUIRED.to_string());
+        }
+        if !seen.insert(preference.instance_type.as_str()) {
+            return Some(instance_preference_is_repeated(&preference.instance_type));
+        }
+    }
+    // The count is stated EITHER on every candidate or once for the job, never on some of
+    // them, never in both places and never in neither.
+    let stated = preferences
+        .iter()
+        .filter(|preference| preference.instance_count.is_some())
+        .count();
+    if stated != 0 && stated != preferences.len() {
+        return Some(instance_preference_counts_are_partial(
+            stated,
+            preferences.len(),
+        ));
+    }
+    match (stated, config.instance_count) {
+        (0, None) => return Some(INSTANCE_PREFERENCE_COUNTS_ARE_ABSENT.to_string()),
+        (stated, Some(_)) if stated != 0 => {
+            return Some(INSTANCE_PREFERENCE_COUNTS_ARE_DOUBLED.to_string())
+        }
+        _ => {}
+    }
+    // Whichever place states it, the count has to launch something: a candidate the service
+    // would run no instances of is no candidate, exactly as a bare count of zero is no
+    // single-type cluster.
+    let launchable = preferences.iter().all(|preference| {
+        preference
+            .instance_count
+            .or(config.instance_count)
+            .is_some_and(|count| count >= TRAINING_INSTANCE_COUNT_MIN)
+    });
+    (!launchable).then(|| INSTANCE_TYPE_AND_COUNT_REQUIRED.to_string())
+}
+
+/// Materialise the candidate SageMaker launches the job on, for a configuration that offers
+/// candidates: the read-only pair `SelectedInstanceType`/`SelectedInstanceCount` every later
+/// read replays.
+///
+/// "SageMaker launches the training job on the first instance type in the list that has
+/// available capacity. If capacity is insufficient, SageMaker evaluates the next instance
+/// type in the preferred list. Exactly one instance type is selected for the job."
+/// (`ResourceConfig$InstancePreferences`.) This emulator constrains no capacity, so the
+/// first candidate is the one every launch takes. The count is the candidate's own when the
+/// list states one per candidate, and the configuration's when it states one for the job
+/// ([`instance_preferences_refusal`] has already refused a list that states it in both
+/// places or in neither).
+///
+/// Applied by the create that LAUNCHES the job, once, so the stored configuration is the one
+/// every reader replays — never on a read, which would make the selection the observer's
+/// rather than the launch's. A configuration that offers no candidates is left alone: there
+/// is nothing to select from, and the pair stays absent.
+pub fn select_preferred_instance(config: &mut ResourceConfig) {
+    let Some(selected) = config.instance_preferences.iter().flatten().next().cloned() else {
+        return;
+    };
+    config.selected_instance_count = selected.instance_count.or(config.instance_count);
+    config.selected_instance_type = Some(selected.instance_type);
+}
+
+/// The training plan the compute `config` asks for is RESERVED under, or `None` for compute
+/// the job takes on-demand.
+///
+/// A training plan IS that reservation ("the training plan to use for this resource
+/// configuration" — `ResourceConfig$TrainingPlanArn`), and a configuration that offers
+/// candidates names one per candidate instead ("A preference with a training plan uses that
+/// plan's reserved capacity; a preference without one uses on-demand capacity" —
+/// `InstancePreference$TrainingPlanArns`, `@length 1..1`), so what reserves such a
+/// configuration's compute is the plan of the candidate the job was LAUNCHED on and not of
+/// the ones it was not. The two are never both named ([`instance_preferences_refusal`]).
+#[must_use]
+pub fn reserved_training_plan_arn(config: &ResourceConfig) -> Option<String> {
+    if let Some(arn) = config.training_plan_arn.clone() {
+        return Some(arn);
+    }
+    let selected = config.selected_instance_type.as_deref();
+    config
+        .instance_preferences
+        .iter()
+        .flatten()
+        .filter(|preference| Some(preference.instance_type.as_str()) == selected)
+        .find_map(|preference| {
+            preference
+                .training_plan_arns
+                .iter()
+                .flatten()
+                .next()
+                .cloned()
+        })
+}
+
+/// Whether the compute `config` asks for runs on capacity RESERVED ahead of the job rather
+/// than on-demand: whether it is reserved under a training plan at all
+/// ([`reserved_training_plan_arn`]).
+#[must_use]
+pub fn runs_on_reserved_capacity(config: &ResourceConfig) -> bool {
+    reserved_training_plan_arn(config).is_some()
 }
 
 /// Why the capacity `config` asks for is past an account quota, or `None` when every quota
@@ -184,10 +423,20 @@ pub fn resource_config_quota_refusal(
 /// counts of the configuration itself and of its instance groups added up.
 ///
 /// A heterogeneous cluster's groups each name their own type, so a request naming one type
-/// twice demands the sum rather than the larger of the two.
+/// twice demands the sum rather than the larger of the two. A configuration that offers
+/// CANDIDATES holds instances of exactly the one that was selected from them
+/// ("Exactly one instance type is selected for the job" —
+/// `ResourceConfig$InstancePreferences`), so its demand is that candidate's and the ones it
+/// was not launched on count for nothing.
 #[must_use]
 pub fn training_instance_demand(config: &ResourceConfig) -> BTreeMap<String, i64> {
     let mut demand: BTreeMap<String, i64> = BTreeMap::new();
+    if let Some(instance_type) = config.selected_instance_type.clone() {
+        if let Some(count) = config.selected_instance_count {
+            *demand.entry(instance_type).or_default() += i64::from(count);
+        }
+        return demand;
+    }
     if let Some(count) = config.instance_count {
         let instance_type = config
             .instance_type
@@ -231,12 +480,21 @@ impl ComAmazonawsSagemakerSagemakerState {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::{
-        resource_config_quota_refusal, resource_config_refusal, training_instance_demand,
-        training_usage_quota_name, DEFAULT_TRAINING_USAGE_QUOTA, TRAINING_VOLUME_QUOTA_NAME,
-        TRAINING_VOLUME_SIZE_MAX_GB, UNNAMED_INSTANCE_TYPE, VOLUME_SIZE_UNIT,
+        instance_preference_counts_are_partial, instance_preference_is_repeated,
+        resource_config_quota_refusal, resource_config_refusal, runs_on_reserved_capacity,
+        select_preferred_instance, training_instance_demand, training_usage_quota_name,
+        DEFAULT_TRAINING_USAGE_QUOTA, INSTANCE_PREFERENCES_ARE_EXCLUSIVE,
+        INSTANCE_PREFERENCE_COUNTS_ARE_ABSENT, INSTANCE_PREFERENCE_COUNTS_ARE_DOUBLED,
+        INSTANCE_TYPE_AND_COUNT_REQUIRED, PREFERENCE_TRAINING_PLAN_IS_EXCLUSIVE,
+        SELECTED_INSTANCE_IS_READ_ONLY, TRAINING_VOLUME_QUOTA_NAME, TRAINING_VOLUME_SIZE_MAX_GB,
+        UNNAMED_INSTANCE_TYPE, VOLUME_SIZE_UNIT,
     };
-    use crate::ops::types::{InstanceGroup, ResourceConfig};
+    use crate::ops::types::{
+        InstanceGroup, InstancePlacementConfig, InstancePreference, ResourceConfig,
+    };
     use crate::state::{
         account_quota_exceeded, account_quota_total_requested_exceeded, INSTANCES_UNIT,
     };
@@ -329,10 +587,326 @@ mod tests {
         ];
 
         for (case, held, launchable) in rows {
-            let refusal = resource_config_refusal(&held);
+            let refusal = resource_config_refusal(&held, None);
             assert!(
                 refusal.is_none() == launchable,
                 "case {case:?}: expected launchable={launchable}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// One candidate instance type: `count` instances of `instance_type` when it states a
+    /// count of its own, reserved under `plan` when it names a training plan.
+    fn preference(
+        instance_type: &str,
+        count: Option<i32>,
+        plan: Option<&str>,
+    ) -> InstancePreference {
+        InstancePreference {
+            instance_type: instance_type.to_string(),
+            instance_count: count,
+            training_plan_arns: plan.map(|arn| vec![arn.to_string()]),
+        }
+    }
+
+    /// A configuration offering `preferences`, with the job-level `count` when it states one.
+    fn preferring(preferences: Vec<InstancePreference>, count: Option<i32>) -> ResourceConfig {
+        ResourceConfig {
+            instance_preferences: Some(preferences),
+            instance_count: count,
+            volume_size_in_gb: Some(30),
+            ..ResourceConfig::default()
+        }
+    }
+
+    /// A training plan ARN, as `TrainingPlanArn`'s pattern spells one.
+    const PLAN: &str = "arn:aws:sagemaker:us-east-1:123456789012:training-plan/reserved";
+
+    /// RULE: a configuration that offers candidate instance types names launchable compute
+    /// exactly when the candidates are each a distinct type, the instance count is stated
+    /// either on every candidate or once for the job, and no member a single-type
+    /// configuration states its compute in sits beside the list.
+    #[test]
+    fn a_candidate_list_is_launchable_when_it_names_one_count_for_distinct_types() {
+        // (case, configuration, the spot switch the request carried, the refusal expected)
+        let rows: Vec<(&str, ResourceConfig, Option<bool>, Option<String>)> = vec![
+            (
+                "one candidate with its own count",
+                preferring(vec![preference("ml.m5.large", Some(2), None)], None),
+                None,
+                None,
+            ),
+            (
+                "five candidates, each with its own count",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", Some(1), None),
+                        preference("ml.m5.xlarge", Some(2), None),
+                        preference("ml.c5.xlarge", Some(3), None),
+                        preference("ml.c5.2xlarge", Some(4), None),
+                        preference("ml.m4.xlarge", Some(5), None),
+                    ],
+                    None,
+                ),
+                None,
+                None,
+            ),
+            (
+                "two candidates under one count for the job",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", None, None),
+                        preference("ml.m5.xlarge", None, None),
+                    ],
+                    Some(4),
+                ),
+                Some(false),
+                None,
+            ),
+            (
+                "a candidate reserved under its own training plan",
+                preferring(vec![preference("ml.m5.large", Some(1), Some(PLAN))], None),
+                None,
+                None,
+            ),
+            (
+                "a count on only one of two candidates",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", Some(1), None),
+                        preference("ml.m5.xlarge", None, None),
+                    ],
+                    None,
+                ),
+                None,
+                Some(instance_preference_counts_are_partial(1, 2)),
+            ),
+            (
+                "a count per candidate and for the job",
+                preferring(vec![preference("ml.m5.large", Some(1), None)], Some(1)),
+                None,
+                Some(INSTANCE_PREFERENCE_COUNTS_ARE_DOUBLED.to_string()),
+            ),
+            (
+                "a count in neither place",
+                preferring(vec![preference("ml.m5.large", None, None)], None),
+                None,
+                Some(INSTANCE_PREFERENCE_COUNTS_ARE_ABSENT.to_string()),
+            ),
+            (
+                "a candidate count of zero",
+                preferring(vec![preference("ml.m5.large", Some(0), None)], None),
+                None,
+                Some(INSTANCE_TYPE_AND_COUNT_REQUIRED.to_string()),
+            ),
+            (
+                "a job-level count of zero over two candidates",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", None, None),
+                        preference("ml.m5.xlarge", None, None),
+                    ],
+                    Some(0),
+                ),
+                None,
+                Some(INSTANCE_TYPE_AND_COUNT_REQUIRED.to_string()),
+            ),
+            (
+                "a candidate naming no instance type",
+                preferring(vec![preference("", Some(1), None)], None),
+                None,
+                Some(INSTANCE_TYPE_AND_COUNT_REQUIRED.to_string()),
+            ),
+            (
+                "one type offered twice",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", Some(1), None),
+                        preference("ml.m5.large", Some(2), None),
+                    ],
+                    None,
+                ),
+                None,
+                Some(instance_preference_is_repeated("ml.m5.large")),
+            ),
+            (
+                "candidates beside a single instance type",
+                ResourceConfig {
+                    instance_type: Some("ml.m5.large".to_string()),
+                    ..preferring(vec![preference("ml.m5.xlarge", Some(1), None)], None)
+                },
+                None,
+                Some(INSTANCE_PREFERENCES_ARE_EXCLUSIVE.to_string()),
+            ),
+            (
+                "candidates beside a heterogeneous cluster",
+                ResourceConfig {
+                    instance_groups: Some(vec![group("ml.m5.large", 2)]),
+                    ..preferring(vec![preference("ml.m5.xlarge", Some(1), None)], None)
+                },
+                None,
+                Some(INSTANCE_PREFERENCES_ARE_EXCLUSIVE.to_string()),
+            ),
+            (
+                "candidates beside a placement configuration",
+                ResourceConfig {
+                    instance_placement_config: Some(InstancePlacementConfig::default()),
+                    ..preferring(vec![preference("ml.m5.xlarge", Some(1), None)], None)
+                },
+                None,
+                Some(INSTANCE_PREFERENCES_ARE_EXCLUSIVE.to_string()),
+            ),
+            (
+                "candidates for a job asking for managed spot training",
+                preferring(vec![preference("ml.m5.large", Some(1), None)], None),
+                Some(true),
+                Some(INSTANCE_PREFERENCES_ARE_EXCLUSIVE.to_string()),
+            ),
+            (
+                "a candidate's training plan beside the job's",
+                ResourceConfig {
+                    training_plan_arn: Some(PLAN.to_string()),
+                    ..preferring(vec![preference("ml.m5.large", Some(1), Some(PLAN))], None)
+                },
+                None,
+                Some(PREFERENCE_TRAINING_PLAN_IS_EXCLUSIVE.to_string()),
+            ),
+            (
+                "the read-only selected type",
+                ResourceConfig {
+                    selected_instance_type: Some("ml.m5.large".to_string()),
+                    ..preferring(vec![preference("ml.m5.large", Some(1), None)], None)
+                },
+                None,
+                Some(SELECTED_INSTANCE_IS_READ_ONLY.to_string()),
+            ),
+            (
+                "the read-only selected count on a single-type configuration",
+                ResourceConfig {
+                    selected_instance_count: Some(1),
+                    ..config(Some("ml.m5.large"), Some(1), Some(30))
+                },
+                None,
+                Some(SELECTED_INSTANCE_IS_READ_ONLY.to_string()),
+            ),
+        ];
+
+        for (case, held, spot, expected) in rows {
+            let refusal = resource_config_refusal(&held, spot);
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: the refusal of this configuration, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: the candidate a job is launched on is the first of them, reported in the
+    /// read-only pair with the count that candidate runs, and it is the only type the
+    /// demand — and so the account's quota — counts.
+    #[test]
+    fn the_first_candidate_is_the_one_selected_and_the_only_one_counted() {
+        /// One row: the case, the configuration, the type and count the launch selects
+        /// from it, and whether that selection reserves capacity.
+        type Row = (
+            &'static str,
+            ResourceConfig,
+            Option<&'static str>,
+            Option<i32>,
+            bool,
+        );
+
+        let rows: Vec<Row> = vec![
+            (
+                "one candidate with its own count",
+                preferring(vec![preference("ml.m5.large", Some(2), None)], None),
+                Some("ml.m5.large"),
+                Some(2),
+                false,
+            ),
+            (
+                "the first of three, each with its own count",
+                preferring(
+                    vec![
+                        preference("ml.c5.xlarge", Some(3), None),
+                        preference("ml.m5.large", Some(1), None),
+                        preference("ml.m5.xlarge", Some(2), None),
+                    ],
+                    None,
+                ),
+                Some("ml.c5.xlarge"),
+                Some(3),
+                false,
+            ),
+            (
+                "two candidates under one count for the job",
+                preferring(
+                    vec![
+                        preference("ml.m5.xlarge", None, None),
+                        preference("ml.m5.large", None, None),
+                    ],
+                    Some(4),
+                ),
+                Some("ml.m5.xlarge"),
+                Some(4),
+                false,
+            ),
+            (
+                "the first candidate reserved under its own training plan",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", Some(1), Some(PLAN)),
+                        preference("ml.m5.xlarge", Some(1), None),
+                    ],
+                    None,
+                ),
+                Some("ml.m5.large"),
+                Some(1),
+                true,
+            ),
+            (
+                "a plan named only by a candidate the job was not launched on",
+                preferring(
+                    vec![
+                        preference("ml.m5.large", Some(1), None),
+                        preference("ml.m5.xlarge", Some(1), Some(PLAN)),
+                    ],
+                    None,
+                ),
+                Some("ml.m5.large"),
+                Some(1),
+                false,
+            ),
+            (
+                "no candidates at all, which selects nothing",
+                config(Some("ml.m5.large"), Some(2), Some(30)),
+                None,
+                None,
+                false,
+            ),
+        ];
+
+        for (case, mut held, instance_type, count, reserved) in rows {
+            select_preferred_instance(&mut held);
+            assert_eq!(
+                (held.selected_instance_type.as_deref(), held.selected_instance_count),
+                (instance_type, count),
+                "case {case:?}: the candidate the job launched on, got {held:?}"
+            );
+            assert_eq!(
+                runs_on_reserved_capacity(&held),
+                reserved,
+                "case {case:?}: expected reserved={reserved}, got {held:?}"
+            );
+            let demand = training_instance_demand(&held);
+            let expected: BTreeMap<String, i64> = instance_type
+                .zip(count)
+                .map(|(instance_type, count)| {
+                    [(instance_type.to_string(), i64::from(count))].into()
+                })
+                .unwrap_or_else(|| [("ml.m5.large".to_string(), 2)].into());
+            assert_eq!(
+                demand, expected,
+                "case {case:?}: only the selected candidate holds instances, got {demand:?}"
             );
         }
     }

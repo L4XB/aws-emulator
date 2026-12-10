@@ -1659,6 +1659,7 @@ pub struct StudioWebPortalSettings {
     pub hidden_instance_types: Option<Vec<String>>,
     pub hidden_sage_maker_image_version_aliases: Option<Vec<HiddenSageMakerImage>>,
     pub execution_role_session_name_mode: Option<String>,
+    pub hidden_space_features: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#HiddenSageMakerImage")]
@@ -6030,6 +6031,10 @@ pub const SORT_TRIAL_COMPONENTS_BY_VALUES: &[&str] = &["CreationTime", "Name"];
 
 /// The values `SortTrialsBy` accepts on the wire.
 pub const SORT_TRIALS_BY_VALUES: &[&str] = &["CreationTime", "Name"];
+
+
+/// The values `SpaceFeature` accepts on the wire.
+pub const SPACE_FEATURE_VALUES: &[&str] = &["QuickStartTemplates", "RemoteAccess", "SharedSpaceCreation"];
 
 
 /// The values `SpaceSortKey` accepts on the wire.

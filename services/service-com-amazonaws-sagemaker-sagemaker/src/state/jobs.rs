@@ -462,10 +462,13 @@ impl TrainingJob {
             // (`ResourceConfig$KeepAlivePeriodInSeconds`); no cluster is provisioned for this
             // job, so there is none to retain and no retained billable time to report.
             warm_pool_status: None,
+            // The plan the job's compute is RESERVED under: the configuration's own
+            // ([`crate::state::reserved_training_plan_arn`]), which for compute stated as
+            // candidate instance types is the plan of the candidate the job was launched on.
             training_plan_arn: request
                 .resource_config
                 .as_ref()
-                .and_then(|config| config.training_plan_arn.clone()),
+                .and_then(crate::state::reserved_training_plan_arn),
             failure_reason: None,
             // Filled in by the job's run, once it has reported.
             run: None,

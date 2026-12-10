@@ -515,8 +515,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "UseReservedCapacity": whether the job runs on capacity reserved ahead of it
             // rather than on-demand. A training plan IS that reservation
             // (`ResourceConfig$TrainingPlanArn`: "the training plan to use for this resource
-            // configuration"), so the job reserves capacity exactly when it names one.
-            config.use_reserved_capacity = Some(config.modelled.training_plan_arn.is_some());
+            // configuration"), and a configuration that offered CANDIDATE instance types
+            // names one per candidate instead, so the reading is the configuration's own
+            // ([`crate::state::runs_on_reserved_capacity`]): the plan of the candidate the
+            // job was LAUNCHED on, and not of the ones it was not.
+            config.use_reserved_capacity =
+                Some(crate::state::runs_on_reserved_capacity(&config.modelled));
         }
 
         if settled {

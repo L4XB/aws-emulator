@@ -527,17 +527,22 @@ fn validation_refusal(input: &CreateHyperParameterTuningJobInput) -> Option<Stri
     }
 
     // The ML compute each training job definition would RUN on: a definition whose
-    // `ResourceConfig` names no instance type with a count greater than zero names no
-    // compute to launch at all. The reading is the `ResourceConfig` SHAPE's own
+    // `ResourceConfig` names no instance type with a count greater than zero — and no list
+    // of candidate types to choose one from — names no compute to launch at all. The
+    // reading is the `ResourceConfig` SHAPE's own
     // ([`crate::state::resource_config_refusal`]), so this operation and
-    // `CreateTrainingJob` hold one configuration to the same rule.
+    // `CreateTrainingJob` hold one configuration to the same rule — the definition's own
+    // spot switch included, which is one of the members a candidate list cannot sit beside.
     for definition in input
         .training_job_definition
         .iter()
         .chain(input.training_job_definitions.iter().flatten())
     {
         if let Some(config) = definition.resource_config.as_ref() {
-            if let Some(refusal) = crate::state::resource_config_refusal(config) {
+            if let Some(refusal) = crate::state::resource_config_refusal(
+                config,
+                definition.enable_managed_spot_training,
+            ) {
                 return Some(refusal);
             }
         }
@@ -765,6 +770,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 (child, child_arn)
             })
             .collect();
+
+        // Which candidate each child is LAUNCHED on, for a definition that states its
+        // compute as candidate instance types rather than as one type: resolved once here,
+        // the way `CreateTrainingJob` resolves it for a caller's own job
+        // ([`crate::state::select_preferred_instance`]), so a stored child reports the
+        // selection every read replays, the capacity that selection reserves, and the
+        // instances of the one type it really holds.
+        for (child, _) in children.iter_mut() {
+            if let Some(config) = child.request.resource_config.as_mut() {
+                crate::state::select_preferred_instance(config);
+            }
+        }
 
         // A definition may name a REGISTERED algorithm instead of a training image of its
         // own. Then the child RUNS that algorithm: it is reported with the metric set that

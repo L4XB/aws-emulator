@@ -10,9 +10,14 @@
 //! would silently stop the emulator from requiring a signature on it.
 //!
 //! So this suite pins the set: the service's declared scheme, and the operations that
-//! waive it (none of the 453 bound operations does). It reads the shipped model rather
-//! than restating it, so a later refresh that changes the set fails here and is reviewed
-//! deliberately instead of landing unnoticed.
+//! waive it (none of the operations the service binds does, whatever a refresh makes that
+//! set). It reads the shipped model rather than restating it, so a later refresh that
+//! changes the set fails here and is reviewed deliberately instead of landing unnoticed.
+//!
+//! It is also the only READABLE record of this model's authentication: the shipped JSON is
+//! one line of several megabytes, which a reader pages through rather than greps, so a
+//! review of a refresh reads the scheme off the assertions below and off their outcome
+//! rather than off the file.
 
 use serde_json::Value;
 

@@ -271,17 +271,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
-            // The flow states more modules than one link holds, in the same words
-            // the sibling flow-configuration write refuses it with.
-            Err(crate::state::ModuleFlowRefused::Quota(bound)) => {
+            // The flow states more modules than one link holds, in the words the
+            // store's one application of that bound states — the same words the
+            // sibling flow-configuration write refuses it with, since both are
+            // held to that one application.
+            Err(crate::state::ModuleFlowRefused::Quota(message)) => {
                 return Err(
                     UpdateLinkModuleFlowErrorModeled::ServiceQuotaExceededException(
-                        ServiceQuotaExceededException {
-                            message: format!(
-                                "this emulator holds a limit of {bound} modules in a link's \
-                                 module flow"
-                            ),
-                        },
+                        ServiceQuotaExceededException { message },
                     )
                     .into(),
                 )

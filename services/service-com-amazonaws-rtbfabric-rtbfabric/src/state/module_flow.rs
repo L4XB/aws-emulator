@@ -19,7 +19,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::ModuleConfiguration;
 
-use super::{ComAmazonawsRtbfabricRtbfabricState, FLOW_MODULES_PER_LINK_QUOTA};
+use super::{flow_modules_within_quota, ComAmazonawsRtbfabricRtbfabricState};
 
 /// The module flow in service on one link, and the flow awaiting it.
 #[derive(Debug, Clone, Default)]
@@ -87,10 +87,10 @@ pub enum ModuleFlowRefused {
     /// The link's current status admits no change: carries the words the refusal
     /// states.
     Status(String),
-    /// The flow states more modules than one link may hold: carries that bound,
-    /// which is what the refusal states
-    /// ([`FLOW_MODULES_PER_LINK_QUOTA`](super::FLOW_MODULES_PER_LINK_QUOTA)).
-    Quota(usize),
+    /// The flow states more modules than one link may hold: carries the words the
+    /// refusal states, as this store's one application of that bound words them
+    /// ([`flow_modules_within_quota`](super::flow_modules_within_quota)).
+    Quota(String),
 }
 
 impl ComAmazonawsRtbfabricRtbfabricState {
@@ -117,12 +117,12 @@ impl ComAmazonawsRtbfabricRtbfabricState {
             .map_err(ModuleFlowRefused::Status)?;
         // This store's own bound on one link's flow, measured on the flow the call
         // states and BEFORE it is stored, so the store never holds more than this
-        // many modules for a link. It is the bound the sibling flow-configuration
-        // write holds a link to as well: what one link may hold is a property of
-        // the link, not of the operation that fills it.
-        if modules.len() > FLOW_MODULES_PER_LINK_QUOTA {
-            return Err(ModuleFlowRefused::Quota(FLOW_MODULES_PER_LINK_QUOTA));
-        }
+        // many modules for a link. It is applied through the store's ONE statement
+        // of that bound, which the sibling flow-configuration write is held to as
+        // well: what one link may hold is a property of the link, not of the
+        // operation that fills it, so neither the comparison nor the words can
+        // drift between them.
+        flow_modules_within_quota(modules.len()).map_err(ModuleFlowRefused::Quota)?;
 
         // `modules` is required and states the WHOLE flow, so what it carries
         // replaces whatever flow the link had taken — the empty list included,

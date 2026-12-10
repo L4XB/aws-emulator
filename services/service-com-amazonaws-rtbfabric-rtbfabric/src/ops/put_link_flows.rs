@@ -250,32 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than only by the model's own limits on the request (`FlowList` holds at
         // most 1 flow, a pipeline at most 8 modules in at most 8 phases, and one
         // module's `ConfigurationValues` at most 10240 characters, each refused
-        // before this handler runs). It is the same bound, with the same wording,
-        // that `UpdateLinkModuleFlow` holds a link's module flow to: what one link
-        // may hold is a property of the link, not of the operation that fills it.
-        // The configuration REPLACES the one the link had taken, so a repeated
-        // call cannot accumulate either.
-        let stated_modules: usize = input
-            .flows
-            .iter()
-            .map(|flow| match &flow.pipeline {
-                FlowPipeline::Sequential(pipeline) => pipeline.modules.len(),
-                FlowPipeline::Phased(pipeline) => {
-                    pipeline.phases.iter().map(|phase| phase.modules.len()).sum()
-                }
-            })
-            .sum();
-        if stated_modules > crate::state::FLOW_MODULES_PER_LINK_QUOTA {
-            return Err(PutLinkFlowsErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: format!(
-                        "this emulator holds a limit of {} modules in a link's module flow",
-                        crate::state::FLOW_MODULES_PER_LINK_QUOTA
-                    ),
-                },
-            )
-            .into());
-        }
+        // before this handler runs). Both the count and the comparison are the
+        // store's own: it is the SAME bound, applied through the same function,
+        // that `UpdateLinkModuleFlow` holds a link's module flow to — what one
+        // link may hold is a property of the link, not of the operation that
+        // fills it. The configuration REPLACES the one the link had taken, so a
+        // repeated call cannot accumulate either.
+        crate::state::flow_modules_within_quota(crate::state::modules_in_flows(&input.flows))
+            .map_err(|message| {
+                PutLinkFlowsErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException { message },
+                )
+            })?;
 
         // The change, applied to whichever kind of link the addressed gateway
         // holds under this id. Nothing is written unless it is accepted.

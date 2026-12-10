@@ -24,6 +24,9 @@ mod certificates;
 /// The two external-link surfaces' records: the outbound links a requester gateway
 /// opens and the inbound links a responder gateway takes.
 mod external_links;
+/// The bound on the modules one link's flow holds, and the one application of it
+/// both writes that fill a link's flow are held to.
+mod flow_modules;
 /// The flow configuration a link runs, shared by every kind of link this store
 /// holds.
 mod flows;
@@ -66,6 +69,7 @@ pub use external_links::{
     CONNECTIVITY_TYPE_EXTERNAL_INBOUND, CONNECTIVITY_TYPE_PUBLIC_EGRESS,
     INBOUND_EXTERNAL_LINK_EXTERNAL_ONLY_MESSAGE,
 };
+pub use flow_modules::{flow_modules_within_quota, modules_in_flows, FLOW_MODULES_PER_LINK_QUOTA};
 pub use flows::Flows;
 pub use idempotent_creates::{
     canonical_tags, client_token_quota_refusal, idempotency_key, parameter_fingerprint,
@@ -145,17 +149,6 @@ pub const GATEWAY_QUOTA: usize = 1_000;
 /// `DeleteLink` releases a link, so this bounds what is live rather than what was
 /// ever created.
 pub const LINK_QUOTA: usize = 5_000;
-
-/// How many modules one link's module flow holds before `UpdateLinkModuleFlow`
-/// refuses with the modelled `ServiceQuotaExceededException` (HTTP 402).
-///
-/// AWS publishes no per-flow module count, so this bound is the emulator's own,
-/// for the same reason as [`GATEWAY_QUOTA`]: it is what stops one link's stored
-/// flow growing without end, while sitting far above any flow an emulator
-/// serves. It is checked against the flow the call states, BEFORE that flow is
-/// stored, so the store never holds more than this many modules for a link.
-pub const FLOW_MODULES_PER_LINK_QUOTA: usize = 100;
-
 
 /// How many `@idempotencyToken` records the store keeps before a create refuses
 /// with the modelled `ServiceQuotaExceededException` (HTTP 402).

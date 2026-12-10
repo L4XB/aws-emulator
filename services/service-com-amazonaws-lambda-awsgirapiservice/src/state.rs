@@ -2511,6 +2511,12 @@ pub use execution_slot::{
 pub mod function_record;
 pub use function_record::{FunctionRecord, ServingDeployment};
 
+/// The REGION a function belongs to: which functions a request can reach and how a
+/// `FunctionName` is resolved against them; see the module's own header. It states the
+/// readings of [`ComAmazonawsLambdaAwsgirapiserviceState::functions`] themselves, so there
+/// is nothing to re-export here.
+pub mod function_store;
+
 /// `CapacityProviderState` values this slice moves a capacity provider through, from
 /// the model's `CapacityProviderState` enum (`Pending | Active | Failed | Deleting`).
 pub const CAPACITY_PROVIDER_STATE_PENDING: &str = "Pending";
@@ -2820,7 +2826,10 @@ pub use snap_start::*;
 #[derive(Debug, Default)]
 pub struct ComAmazonawsLambdaAwsgirapiserviceState {
     /// Every function this emulator holds, keyed by function name so `ListFunctions`
-    /// pages through them in a stable order.
+    /// pages through them in a stable order. A function is a REGIONAL resource, so reach
+    /// one through [`Self::function`] / [`Self::function_mut`] rather than by keying this
+    /// map: those scope the lookup to the Region the request addressed (see
+    /// [`function_store`]).
     pub functions: BTreeMap<String, FunctionRecord>,
     /// Every code-signing configuration, keyed by its ARN — the identifier every
     /// operation on one takes (`GetCodeSigningConfig`, `DeleteCodeSigningConfig`,
@@ -3232,7 +3241,12 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
             .collect()
     }
 
-    /// Every entry `ListFunctions` can report, in pagination order.
+    /// Every entry `ListFunctions` can report FOR A REQUEST MADE IN `region`, in
+    /// pagination order.
+    ///
+    /// A function is a regional resource, so the listing reports the functions of the
+    /// Region the request addressed and no others ([`function_store`]) — the same scope
+    /// [`resolve_function`] resolves one function in.
     ///
     /// With `include_all_versions` each function's published versions are listed
     /// beside its `$LATEST` entry, which is what `FunctionVersion=ALL` asks for ("Set
@@ -3245,9 +3259,13 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
     /// directly after its function's own key when another function's name extends that
     /// name (`fn-1`, `fn-1:1`, `fn-10`), because `:` sorts after a digit.
     #[must_use]
-    pub fn listed_functions(&self, include_all_versions: bool) -> Vec<ListedFunction> {
+    pub fn listed_functions(
+        &self,
+        region: &str,
+        include_all_versions: bool,
+    ) -> Vec<ListedFunction> {
         let mut entries = Vec::new();
-        for function in self.functions.values() {
+        for function in self.functions_in(region) {
             entries.push(ListedFunction {
                 key: function.config.name.clone(),
                 configuration: listed_configuration(
@@ -4371,7 +4389,12 @@ pub fn resolve_function<'a>(
     // unpublished version wherever it reports one ([`qualified_arn`]). A request naming a
     // version of a function this store does not hold is therefore refused with the same
     // resource a request naming a version the function does not hold is.
-    let Some(record) = store.functions.get_mut(&reference.name) else {
+    //
+    // The lookup is SCOPED TO THE REGION the request was sent to ([`function_store`]): a
+    // function of another Region is not reachable through this endpoint, so a name only that
+    // Region holds a function under names nothing here — and the ARN the refusal reports is
+    // the one that name resolves to in THIS Region.
+    let Some(record) = store.function_mut(region, &reference.name) else {
         return Err(ResolveFailure::NotFound(format!(
             "Function not found: {}",
             qualified_arn(&function_arn(region, &reference.name), &version)

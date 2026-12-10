@@ -318,13 +318,14 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
             "UnexpectedLambdaException",
         ),
         (
-            // The ARN's Region chooses which Lambda endpoint is asked. This emulator's
-            // Lambda holds one store rather than one per Region, so the same name is
-            // found through either endpoint.
+            // The ARN's Region chooses which Lambda endpoint is asked, and a Lambda
+            // function is reachable only through the Region it was created in: the same
+            // name in another Region names no function, so the trigger is refused exactly
+            // as one naming a function nothing created is.
             "a trigger naming that same function through another Region's endpoint",
             json!({ "LambdaConfig": { "PostConfirmation": function_arn("eu-west-1", "post-confirm") } }),
-            200,
-            "",
+            400,
+            "UnexpectedLambdaException",
         ),
         (
             "a trigger whose function name differs by one character",

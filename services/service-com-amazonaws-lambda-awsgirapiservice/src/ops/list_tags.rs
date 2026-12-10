@@ -10,7 +10,11 @@
 //! carries none answers an empty tag set, an ARN that qualifies a function with a
 //! version or an alias names no tag set at all (`Resource`'s own documentation: "Lambda
 //! does not support adding tags to function aliases or versions"), and an ARN naming a
-//! resource the account does not have is refused as not found. It is a `@readonly`
+//! resource the account does not have is refused as not found. A function is a REGIONAL
+//! resource, so the ARN names one of the Region this request was sent to: an ARN of
+//! another Region is refused for that disagreement and a name this Region holds no
+//! function under is reported absent, exactly as every other operation resolving a
+//! function does ([`crate::state::function_store`]). It is a `@readonly`
 //! report, so the only write it performs is through
 //! [`crate::state::resolve_resource_tags`], which materialises the lifecycle transition
 //! the clock already owed.

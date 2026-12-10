@@ -195,14 +195,19 @@ async fn call_in(
     .await
 }
 
-/// Create the Lambda function `name` through Lambda's OWN `CreateFunction`, so the function
-/// a connector endpoint resolves is one a client really created.
+/// Create the Lambda function `name` in `region` through Lambda's OWN `CreateFunction`, so
+/// the function a connector endpoint resolves is one a client really created.
+///
+/// The Region is the caller's because a Lambda function is a regional resource: it is
+/// resolvable only through the Region it was created in, so a connector of another Region
+/// names a function created in THAT Region.
 ///
 /// Lambda resolves the function's execution role against the same IAM records, so the role
 /// is seeded first — a function has to be creatable before a connector can name it.
 async fn lambda_function(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
     name: &str,
 ) {
     let execution_role = seed_role(
@@ -218,7 +223,7 @@ async fn lambda_function(
     let created = call_signed(
         router,
         "lambda",
-        REGION,
+        region,
         "POST",
         LAMBDA_FUNCTIONS,
         Some(json!({
@@ -232,7 +237,8 @@ async fn lambda_function(
     .await;
     assert_eq!(
         created.status, 201,
-        "seeding the Lambda function {name:?}: expected HTTP 201, got {} with body {:?}",
+        "seeding the Lambda function {name:?} in {region:?}: expected HTTP 201, got {} with \
+         body {:?}",
         created.status, created.body
     );
 }
@@ -386,10 +392,13 @@ fn assert_refused(case: &str, reply: &Reply, status: u16, code: &str, message: &
 #[tokio::test]
 async fn an_account_association_resolves_its_connector_destination() {
     let (router, engine) = emulator();
-    lambda_function(&router, &engine, "connector-handler").await;
+    lambda_function(&router, &engine, REGION, "connector-handler").await;
+    // A connector of ANOTHER Region names a function of that Region: a Lambda function is
+    // reachable only through the Region it was created in.
+    lambda_function(&router, &engine, OTHER_REGION, "handler-elsewhere").await;
 
     let live = connector_destination(&router, REGION, "connector-handler").await;
-    let elsewhere = connector_destination(&router, OTHER_REGION, "connector-handler").await;
+    let elsewhere = connector_destination(&router, OTHER_REGION, "handler-elsewhere").await;
     let removed = connector_destination(&router, REGION, "connector-handler").await;
     let deleted = call_in(
         &router,
@@ -520,8 +529,8 @@ async fn an_account_association_resolves_its_connector_destination() {
 #[tokio::test]
 async fn a_cloud_connector_endpoint_resolves_its_lambda_function() {
     let (router, engine) = emulator();
-    lambda_function(&router, &engine, "connector-handler").await;
-    lambda_function(&router, &engine, "second-handler").await;
+    lambda_function(&router, &engine, REGION, "connector-handler").await;
+    lambda_function(&router, &engine, REGION, "second-handler").await;
 
     // The accepted rows differ along the FORM the function is named by — the two the
     // `LambdaArn` pattern admits, a bare name and a full function ARN — and along which of

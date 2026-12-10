@@ -61,13 +61,12 @@ pub enum TaggableResourceRef {
 /// [`parse_function_reference`] so that every tag operation resolves a function exactly
 /// the way every other operation on this service does.
 ///
-/// The ARN's region and account fields are read by that parse and deliberately NOT
-/// reported: this store keys a function by its name alone, exactly as
-/// [`resolve_function`] resolves every other `FunctionName`, so reporting them here
-/// would invite a caller to refuse a cross-region or cross-account ARN that every
-/// other operation on this service accepts. A tag operation that needs to refuse one
-/// has to make that rule hold for the whole service, and should call
-/// `service_common::arn::parse_of` for the fields when it does.
+/// What this reports is WHICH resource the ARN names and nothing about where it lives: the
+/// REGION the ARN carries is part of resolving the resource, not of classifying the value,
+/// so it is read where the record is resolved — the function branch of
+/// [`resolve_resource_tags`] hands the whole ARN to [`resolve_function`], which refuses an
+/// ARN of another Region exactly as every other operation taking a `FunctionName` in ARN
+/// form does ([`crate::state::function_store`]).
 ///
 /// [`TaggableResourceRef::Other`] is only a resource TYPE because this store holds no
 /// records of those types yet — whoever implements the network-connector operations has
@@ -282,9 +281,11 @@ pub enum TagResolveFailure {
 ///
 /// The borrow is mutable because that is what a tag write needs; a reporting caller takes
 /// it too and simply does not write. The function branch goes through
-/// [`resolve_function`], so a function is resolved exactly as every other operation on
-/// this service resolves one, and the lifecycle transition the clock already owed is
-/// materialised on the way.
+/// [`resolve_function`] WITH THE ARN THE REQUEST SENT, so a function is resolved exactly as
+/// every other operation on this service resolves one — scoped to the Region the request
+/// addressed, and refused when the ARN names another Region
+/// ([`crate::state::function_store`]) — and the lifecycle transition the clock already owed
+/// is materialised on the way.
 pub fn resolve_resource_tags<'a>(
     store: &'a mut ComAmazonawsLambdaAwsgirapiserviceState,
     resource: &str,
@@ -301,8 +302,11 @@ pub fn resolve_resource_tags<'a>(
     })?;
 
     match named {
-        TaggableResourceRef::Function(name) => {
-            let (record, _version) = resolve_function(store, &name, None, region, now).map_err(
+        TaggableResourceRef::Function(_) => {
+            // The identifier handed on is the ARN THE REQUEST SENT, not the bare name read
+            // out of it: the Region that ARN carries is part of what it names, and
+            // `resolve_function` is where this service reads it.
+            let (record, _version) = resolve_function(store, resource, None, region, now).map_err(
                 |failure| match failure {
                     ResolveFailure::Malformed(message) => TagResolveFailure::Invalid(message),
                     ResolveFailure::NotFound(message) => TagResolveFailure::NotFound(message),

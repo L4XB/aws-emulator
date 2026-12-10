@@ -336,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let Some(record) = store.functions.get_mut(&reference.name) else {
+        let Some(record) = store.function_mut(&region, &reference.name) else {
             return Err(service_error(
                 "Lambda lost the function record between resolving it and provisioning \
                  concurrency for it",

@@ -481,7 +481,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(role) = input.role.as_deref() {
             let held = {
                 let store = state.lock();
-                store.functions.contains_key(&reference.name)
+                store.function(&region, &reference.name).is_some()
             };
             if !held {
                 return Err(not_found(&region, &reference.name));
@@ -505,8 +505,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let stored = {
                 let store = state.lock();
                 store
-                    .functions
-                    .get(&reference.name)
+                    .function(&region, &reference.name)
                     .map(|record| record.config.environment.clone().unwrap_or_default())
             };
             let Some(stored_variables) = stored else {
@@ -584,7 +583,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if durable_key.is_some() {
             let held = {
                 let store = state.lock();
-                store.functions.contains_key(&reference.name)
+                store.function(&region, &reference.name).is_some()
             };
             if !held {
                 return Err(not_found(&region, &reference.name));
@@ -618,7 +617,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // members is judged, so an update of an absent function is the 404 whatever else
         // it carries. The record itself is taken mutably further down, because resolving
         // `Layers` below reads the layer slice of this same store.
-        if !store.functions.contains_key(&reference.name) {
+        if store.function(&region, &reference.name).is_none() {
             return Err(not_found(&region, &reference.name));
         }
 
@@ -664,8 +663,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anything is applied.
         if let Some(layers) = layers.as_deref() {
             let held = store
-                .functions
-                .get(&reference.name)
+                .function(&region, &reference.name)
                 .and_then(|record| record.code.zip_bytes.clone());
             if let Some(message) =
                 crate::state::combined_unzipped_refusal(held.as_deref(), layers)
@@ -691,8 +689,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::unsupported_package_member_message`]).
         if input.image_config.is_some() {
             let packaging = store
-                .functions
-                .get(&reference.name)
+                .function(&region, &reference.name)
                 .map(|record| record.config.package_type.clone())
                 .filter(|package_type| package_type != crate::state::PACKAGE_TYPE_IMAGE);
             if let Some(package_type) = packaging {
@@ -720,8 +717,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let record = store
-            .functions
-            .get_mut(&reference.name)
+            .function_mut(&region, &reference.name)
             .ok_or_else(|| not_found(&region, &reference.name))?;
         record.materialize(now);
 

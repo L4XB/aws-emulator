@@ -358,7 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let used_code_size = store.account_usage().total_code_size;
         let code_size_limit = store.account_limit().total_code_size;
 
-        let Some(record) = store.functions.get_mut(&reference.name) else {
+        let Some(record) = store.function_mut(&region, &reference.name) else {
             return Err(PublishVersionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
@@ -568,8 +568,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let settled = ::std::time::SystemTime::now();
             let mut store = state.lock();
             if let Some(published) = store
-                .functions
-                .get_mut(&reference.name)
+                .function_mut(&region, &reference.name)
                 .and_then(|record| record.versions.get_mut(&version_number))
             {
                 match taken {

@@ -475,7 +475,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let used_code_size = store.account_usage().total_code_size;
         let code_size_limit = store.account_limit().total_code_size;
 
-        let Some(record) = store.functions.get_mut(&reference.name) else {
+        let Some(record) = store.function_mut(&region, &reference.name) else {
             return Err(UpdateFunctionCodeErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     r#type: None,
@@ -728,6 +728,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let runtime = record.config.runtime.clone();
         let reported = record.unqualified_configuration(&reported_version, &config);
+        // Everything this call answers is now held in values of its own, so the store's
+        // guard is RELEASED before the environment is stood up: provisioning re-enters this
+        // service's state, and a guard held across such a call would park the task holding
+        // it (the same reason the S3 read, the key resolution, the registry digest and the
+        // signature verification above are all performed before the guard is taken).
+        drop(store);
         // A code change is a new revision of the function, so no environment built before it
         // serves an invocation made after it: Lambda provisions a new instance of the
         // function in the window this update opened, which is an EXECUTION ENVIRONMENT stood

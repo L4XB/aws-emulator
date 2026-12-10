@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than a function without that version does: the refusal names the function's ARN at
         // exactly that version, which is the one spelling this service gives a version it
         // could not resolve (`crate::state::function_version_not_found_message`).
-        let Some(record) = store.functions.get_mut(&reference.name) else {
+        let Some(record) = store.function_mut(&region, &reference.name) else {
             return Err(not_found(crate::state::function_version_not_found_message(
                 &region,
                 &reference.name,

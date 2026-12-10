@@ -409,6 +409,14 @@ pub struct FunctionUrlTarget {
     pub cors: Option<Cors>,
     /// The path within the URL, which is the `rawPath` of the request the handler is given.
     pub request_path: String,
+    /// The REGION the function this URL is attached to lives in, read off the record that
+    /// HOLDS the URL.
+    ///
+    /// A function URL is an ADDRESS rather than a regional endpoint — a client reaching the
+    /// emulator's own endpoint names no Region at all — while the function it reaches is a
+    /// regional resource ([`crate::state::function_store`]), so the Region the function is
+    /// resolved in is carried here rather than taken from the address.
+    pub function_region: String,
     /// The region the ADDRESS named, for the addressings that carry one.
     pub addressed_region: Option<String>,
     /// The HOST of the address this URL was PUBLISHED at ([`announced_function_url`], as
@@ -540,6 +548,7 @@ fn target_of_record(
         invoke_mode: config.served_invoke_mode(),
         cors: config.cors.clone(),
         request_path: normalized_path(request_path),
+        function_region: function.region.clone(),
         addressed_region: region.map(str::to_string),
         announced_host: announced_host(&config.url, &function.region, &config.url_id),
         announced_authority: announced_authority(&config.url, &function.region, &config.url_id),

@@ -277,29 +277,37 @@ impl StoredExport {
         (self.export_status == STATUS_SUCCEEDED).then_some(REPORTED_ITEMS_COUNT)
     }
 
+    /// `rendering` placed under the `s3KeyPrefix` this export was started with — the ONE
+    /// place this service applies a stored prefix to a key, so every key it renders joins
+    /// the caller's prefix the same way and no two of them can drift apart.
+    ///
+    /// The caller's prefix is reproduced VERBATIM — never trimmed, never normalised —
+    /// and `rendering` is joined to it with one separator, so a prefix that already ends
+    /// in a separator keeps it and the two separators both appear, exactly as the caller
+    /// wrote the prefix. A start that named no prefix at all has nothing to join to, so
+    /// the value is `rendering` alone rather than a rendering under an empty element.
+    fn under_key_prefix(&self, rendering: String) -> String {
+        match self.s3_key_prefix.as_deref() {
+            Some(prefix) => format!("{prefix}/{rendering}"),
+            None => rendering,
+        }
+    }
+
     /// The S3 key space this one export WRITES its objects under: the stored
     /// `s3KeyPrefix` (absent when the start named none), then the service-fixed
     /// [`EXPORT_KEY_SERVICE_SEGMENT`], then this export's own id, then the exported
     /// domain's name — so one export's objects never collide with another's and a client
     /// reading a key back recovers the export and the domain it belongs to.
     ///
-    /// The caller's prefix is reproduced VERBATIM — never trimmed, never normalised —
-    /// and the fixed segment is joined to it with one separator, so a prefix that already
-    /// ends in a separator keeps it and the two separators both appear, exactly as the
-    /// caller wrote the prefix. A start that named no prefix at all has nothing to join
-    /// to, so its key space begins at the fixed segment rather than at an empty one. The
-    /// returned value ends with a separator, so a file name appended to it is an object
-    /// inside this export's space.
+    /// The caller's prefix is applied by [`Self::under_key_prefix`], the single join this
+    /// service's keys are rendered through. The returned value ends with a separator, so
+    /// a file name appended to it is an object inside this export's space.
     pub fn export_key_prefix(&self) -> String {
-        let space = format!(
+        self.under_key_prefix(format!(
             "{EXPORT_KEY_SERVICE_SEGMENT}/{id}/{domain}/",
             id = self.export_id,
             domain = self.domain_name,
-        );
-        match self.s3_key_prefix.as_deref() {
-            Some(prefix) => format!("{prefix}/{space}"),
-            None => space,
-        }
+        ))
     }
 
     /// The S3 key space the export's own run writes this export's DATA objects inside:
@@ -342,16 +350,16 @@ impl StoredExport {
     /// no object of the bucket and a fetch of it is answered as the absent key it is. A
     /// client finds an export's artifacts by listing the prefix it asked the export to
     /// write under, which is where the run really put them.
+    ///
+    /// What the published value DOES share with that key is the caller's prefix: it is
+    /// applied by [`Self::under_key_prefix`], the same join [`Self::export_key_prefix`]
+    /// is rendered through.
     pub fn reported_manifest_key(&self) -> String {
-        let rendering = format!(
+        self.under_key_prefix(format!(
             "{REPORTED_MANIFEST_SERVICE_SEGMENT}/{domain}/{arn}/{MANIFEST_SUMMARY_FILE}",
             domain = self.domain_name,
             arn = self.export_arn,
-        );
-        match self.s3_key_prefix.as_deref() {
-            Some(prefix) => format!("{prefix}/{rendering}"),
-            None => rendering,
-        }
+        ))
     }
 
     /// Whether this export was started with exactly the parameters now being asked

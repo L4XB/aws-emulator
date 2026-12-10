@@ -188,8 +188,10 @@ pub const GATEWAY_STATUS_DELETED: &str = "DELETED";
 /// resource this store holds — a gateway of either kind, a link between two
 /// gateways, a link with one end outside the fabric (the outbound external links
 /// a requester gateway opens and the inbound external links a responder gateway
-/// takes), a routing rule, a certificate association — and whichever call
-/// addressed it: a read, a create resolving the gateway it is addressed to, an
+/// takes), a routing rule, a certificate association — and for the addresses this
+/// service reads rather than stores (an entry of the module catalog, one of its
+/// versions, the ledger of changes a gateway accepted), whichever call addressed
+/// it: a read, a create resolving the gateway it is addressed to, an
 /// update or a delete. So the refusal says the same thing whichever resource was
 /// addressed, and no path echoes an id the caller supplied back at them. The rule
 /// is the wording, not the list: a handler added for a resource this store does

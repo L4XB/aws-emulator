@@ -10,10 +10,10 @@
 //! measures nothing and reports no measurement.
 //!
 //! The operation is a READ (`@readonly` in the model), so nothing it does changes what a
-//! later caller sees: an explain of a query that WRITES is evaluated against a copy of the
-//! graph that is dropped when the report is written, and the query is not recorded in the
-//! openCypher query registry the status family reports from, which holds the queries the
-//! engine was asked to ANSWER.
+//! later caller sees: a query that WRITES is refused — HTTP 400
+//! `UnsupportedOperationException`, "EXPLAIN is not supported for update queries" — rather
+//! than planned, and the query is not recorded in the openCypher query registry the status
+//! family reports from, which holds the queries the engine was asked to ANSWER.
 //!
 //! What the modelled contract below says about IAM (the `neptune-db:ReadDataViaQuery`
 //! action a cluster with IAM authentication enabled requires, and the
@@ -292,18 +292,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
 
         match explained {
-            Ok(report) => {
+            Ok(Some(report)) => {
                 record_access(ctx, &input, "explained");
                 Ok(ExecuteOpenCypherExplainQueryOutput {
                     // `results` is the text blob the explain results are carried in.
                     results: report.into_bytes(),
                 })
             }
+            // The one request this endpoint does not explain: a query that would CHANGE the
+            // graph. It was read and checked like any other, and then not planned, so the
+            // graph is as it was and what is left is to word the refusal.
+            Ok(None) => {
+                record_access(ctx, &input, "explain-of-an-update");
+                Err(
+                    ExecuteOpenCypherExplainQueryErrorModeled::UnsupportedOperationException(
+                        explain_of_an_update(),
+                    )
+                    .into(),
+                )
+            }
             Err(failure) => {
                 record_access(ctx, &input, crate::state::query_outcome(&failure));
                 Err(refusal(failure))
             }
         }
+    }
+}
+
+/// What this endpoint answers an explain of a query that would CHANGE the graph.
+///
+/// RECORDED BEHAVIOUR: the message is wholly fixed text with no variable part — it names
+/// neither the query nor the clause that updates it, so it is a constant rather than a
+/// `format!` over the request, and every update query is refused the same sentence.
+const EXPLAIN_OF_AN_UPDATE_MESSAGE: &str = "EXPLAIN is not supported for update queries";
+
+/// The `UnsupportedOperationException` payload that refusal carries: an explain of an
+/// update query is an operation this endpoint does not perform, which is what that modelled
+/// error states ("a request attempts to initiate an operation that is not supported").
+fn explain_of_an_update() -> UnsupportedOperationException {
+    UnsupportedOperationException {
+        detailed_message: EXPLAIN_OF_AN_UPDATE_MESSAGE.to_string(),
+        request_id: crate::state::new_request_id(),
     }
 }
 

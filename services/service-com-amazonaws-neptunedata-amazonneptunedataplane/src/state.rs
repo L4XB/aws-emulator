@@ -67,9 +67,9 @@
 //!
 //! `ExecuteOpenCypherExplainQuery` reports the PLAN for a query (see
 //! [`open_cypher::explain_query`]) and changes nothing: it is a read, so the query it
-//! explains is not recorded in the openCypher registry, and the modes that report what an
-//! evaluation measured evaluate a query that writes against a copy of the graph which is
-//! dropped when the report is written.
+//! explains is not recorded in the openCypher registry, and a query that would CHANGE the
+//! graph is refused rather than planned, so the run a measuring mode performs is always a
+//! read of the stored graph.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;

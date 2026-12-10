@@ -67,3 +67,43 @@ Per-run values that are NOT requirements: the generated cluster/instance identif
 6. Read DBCluster.Endpoint and DBCluster.Port from DescribeDBClusters(DBClusterIdentifier=c1) and point a neptunedata client at https://<Endpoint>:<Port>.
 7. Confirm the gated assertions are then reachable: GetGremlinQueryStatus(queryId=00000000-0000-4000-8000-000000000001) answers HTTP 400 InvalidParameterException "Supplied queryId 00000000-0000-4000-8000-000000000001 is invalid"; ListMLModelTransformJobs(maxItems=1024) answers 200 with an empty ids list while maxItems=1025 answers HTTP 400 InvalidParameterException "Max allowed value of maxItems is 1024"; ExecuteOpenCypherExplainQuery on an update query answers HTTP 400 UnsupportedOperationException "EXPLAIN is not supported for update queries" and leaves the graph unchanged.
 8. Re-replay the four check ids in trace_ids to confirm the fix.
+
+## Resolution: the gated data-plane behaviours of step 7 are now served; the step-5 wait (cause 1) is DECLINED as a per-run wall clock
+
+Two of the four behaviours step 7 lists were NOT served, and both are fixed here:
+
+* `ListMLModelTransformJobs` answered HTTP 501 for every request. It now reports the ids of the
+  model-transform jobs the engine's ML registry holds (`MlRegistry::model_transform_job_ids`),
+  at most `maxItems` of them, newest first, and refuses a `maxItems` past the published ceiling
+  with HTTP 400 `InvalidParameterException` "Max allowed value of maxItems is 1024" — the rule
+  its two sibling job lists already implement over their own registries. Pinned by
+  `tests/all/ml_model_transform_jobs.rs`.
+* `ExecuteOpenCypherExplainQuery` ANSWERED an explain of a query that updates the graph (it was
+  evaluated against a copy of the graph in the measuring modes). An explain reports the plan of
+  a query the endpoint would answer, and it answers no query that changes the graph, so a query
+  carrying an updating clause is now refused HTTP 400 `UnsupportedOperationException` "EXPLAIN is
+  not supported for update queries", with the graph and the query registry left as they were.
+  Pinned by `tests/all/open_cypher_explain.rs`.
+
+The other two — `GetGremlinQueryStatus` for a well-formed queryId naming no query (HTTP 400
+`InvalidParameterException`, "Supplied queryId <queryId> is invalid") and
+`CancelMLModelTransformJob` for an unknown id (HTTP 404 `MLResourceNotFoundException`) — were
+already correct and are unchanged.
+
+Cause 1 (the writer never observed `available`) is DECLINED: the lifecycle is correct and the
+only remaining difference is wall-clock timing, which this report itself lists as a per-run
+value. An accepted `CreateDBInstance` is answered in the transient `creating` status and
+converges to `available` on the service's own clock, materialised by the next report with no
+other call of the caller's — `services/service-com-amazonaws-rds-amazonrdsv19`
+(`src/ops/create_db_instance.rs`'s `provisioning_to`, `src/ops/describe_db_instances.rs`'s
+`settle_due_transitions`), which is the front door an AWS SDK Neptune client reaches because the
+Neptune model signs `rds`. It is pinned end to end over the recorded provisioning sequence by
+`core/router/tests/all/neptune_writer_instance_reaches_available.rs` and
+`core/router/tests/all/db_instance_status_is_reported_in_every_state.rs`, so step 5's waiter
+observes `available` within a fraction of any waiter window. The four replay checks compute
+their own poll window as `min(1500, ctx.time_left() - 400)` (and `- 120` for the fourth): under
+this environment's per-check budget that is non-positive, so three of them never call
+`DescribeDBInstances` at all (`state` stays `None`) and the fourth calls it once, within the
+span a provisioning instance is owed — a span that is deliberately non-zero, because a new DB
+instance is never reported available to the first read.
+

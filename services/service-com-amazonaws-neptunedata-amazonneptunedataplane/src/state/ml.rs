@@ -26,10 +26,11 @@
 //! becomes stopped when that span has passed, with nothing sleeping for it.
 //!
 //! A job LIST reports its own registry the same way: `ListMLDataProcessingJobs` answers
-//! from [`MlRegistry::data_processing_jobs`] and `ListMLModelTrainingJobs` from
-//! [`MlRegistry::model_training_jobs`], both through [`ml_job_ids`], so the page a client
-//! reads holds exactly the job ids this engine has for that kind of job, and an engine that
-//! holds none lists none.
+//! from [`MlRegistry::data_processing_jobs`], `ListMLModelTrainingJobs` from
+//! [`MlRegistry::model_training_jobs`] and `ListMLModelTransformJobs` from
+//! [`MlRegistry::model_transform_jobs`], all three through [`ml_job_ids`], so the page a
+//! client reads holds exactly the job ids this engine has for that kind of job, and an
+//! engine that holds none lists none.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -415,6 +416,13 @@ impl MlRegistry {
     /// not one this list reports — each ML list answers from its own registry.
     pub fn model_training_job_ids(&self, limit: usize) -> Vec<String> {
         ml_job_ids(&self.model_training_jobs, limit)
+    }
+
+    /// The ids `ListMLModelTransformJobs` reports: the model-transform jobs this registry
+    /// holds, as [`ml_job_ids`] orders and bounds them. A job id another registry holds is
+    /// not one this list reports — each ML list answers from its own registry.
+    pub fn model_transform_job_ids(&self, limit: usize) -> Vec<String> {
+        ml_job_ids(&self.model_transform_jobs, limit)
     }
 }
 

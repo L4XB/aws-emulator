@@ -9,12 +9,14 @@
 //! with the arguments read off that query. `static` reports the pipeline alone; `dynamic`
 //! and `details` evaluate the query and report what each operator DID; `details` also
 //! reports the query as submitted and the cardinalities the store holds. And the operation
-//! is a read: an explain leaves the stored graph and the query registry as they were.
+//! is a read: it explains only a query that READS — one that would UPDATE the graph is
+//! refused instead of planned — so an explain leaves the stored graph and the query
+//! registry as they were.
 //!
 //! Each suite drives the rule over a SET of inputs: the recorded shape (explain one read
 //! query) is one row of the table, and the rows differ along what the rule generalises
 //! over — which clauses a query is made of, how many of them there are, their order,
-//! whether it writes, whether it unions, and which mode was asked for.
+//! which clause does the updating, whether it unions, and which mode was asked for.
 //!
 //! Every case goes through the router, so it exercises routing, deserialization, the
 //! handler, the persisted graph and serialization — the same path a client takes.
@@ -351,37 +353,6 @@ const PLANS: &[Planned] = &[
         ],
         argument: "all=true",
     },
-    Planned {
-        case: "a query that creates",
-        query: "CREATE (n:Robot {name: 'Bender'}) RETURN n",
-        operators: &[SOLUTION_INJECTION, "Create", "Projection", SOLUTION_OUTPUT],
-        argument: "patterns=[(n:Robot {name})]",
-    },
-    Planned {
-        case: "a query that merges with both actions",
-        query: "MERGE (p:Person {name: 'Alice'}) ON CREATE SET p.made = 1 \
-                ON MATCH SET p.seen = 1 RETURN p",
-        operators: &[SOLUTION_INJECTION, "Merge", "Projection", SOLUTION_OUTPUT],
-        argument: "onCreate=1",
-    },
-    Planned {
-        case: "a query that sets and then removes a property",
-        query: "MATCH (p:Person) SET p.flag = 1 REMOVE p.flag",
-        operators: &[
-            SOLUTION_INJECTION,
-            "PatternMatch",
-            "SetProperties",
-            "RemoveProperties",
-            SOLUTION_OUTPUT,
-        ],
-        argument: "items=1",
-    },
-    Planned {
-        case: "a query that detaches and deletes",
-        query: "MATCH (g:Ghost) DETACH DELETE g",
-        operators: &[SOLUTION_INJECTION, "PatternMatch", "Delete", SOLUTION_OUTPUT],
-        argument: "detach=true",
-    },
 ];
 
 /// The graph every suite that needs data to measure against is taken on: three people,
@@ -693,24 +664,127 @@ async fn the_cardinality_section_reports_at_most_the_names_one_report_carries() 
     }
 }
 
-/// An explain is a READ: whatever the query it explains would write, the stored graph and
-/// the openCypher query registry are what they were — and the evaluation a measuring mode
-/// performs is what reports the solutions the write would have produced.
+/// The update queries an explain is REFUSED for, each with the clause that updates: the
+/// rows differ along which clause does the updating (create, set, remove, delete, detach
+/// delete, merge, a relationship delete), and where in the query it sits (first clause, or
+/// after a match and a `WITH`), because the rule is about the query CHANGING the graph and
+/// not about any one clause or position.
+const UPDATES: &[(&str, &str)] = &[
+    ("a create", "CREATE (:Person {name: 'Zoe'})"),
+    (
+        "a set after a match",
+        "MATCH (p:Person {name: 'Alice'}) SET p.age = 99",
+    ),
+    (
+        "a remove after a match",
+        "MATCH (p:Person {name: 'Bob'}) REMOVE p.age",
+    ),
+    (
+        "a detach delete",
+        "MATCH (p:Person {name: 'Cleo'}) DETACH DELETE p",
+    ),
+    ("a merge", "MERGE (:Person {name: 'Eve'})"),
+    (
+        "a relationship delete",
+        "MATCH (a:Person {name: 'Alice'})-[r:KNOWS]->(b) DELETE r",
+    ),
+    (
+        "an update past a WITH",
+        "MATCH (p:Person) WITH p LIMIT 1 SET p.flag = 1",
+    ),
+    (
+        "a create that returns what it wrote",
+        "CREATE (n:Robot {name: 'Bender'}) RETURN n",
+    ),
+];
+
+/// What Neptune answers an explain of a query that would update the graph: wholly fixed
+/// text, so neither the query nor the clause that updates is echoed back.
+const EXPLAIN_OF_AN_UPDATE_MESSAGE: &str = "EXPLAIN is not supported for update queries";
+
+/// An explain is for a query this endpoint ANSWERS, and it answers none that changes the
+/// graph: a query carrying an updating clause is refused — HTTP 400
+/// `UnsupportedOperationException` with the one fixed sentence — in every mode, and the
+/// stored graph and the openCypher query registry are left as they were.
+#[tokio::test]
+async fn an_explain_of_an_update_query_is_refused_and_changes_nothing() {
+    let Emulator { router, engine } = emulator();
+    seeded(&router).await;
+
+    let store = engine.state::<ComAmazonawsNeptunedataAmazonneptunedataplaneState>();
+    let recorded = || -> Vec<String> {
+        let held = store.lock();
+        held.open_cypher_queries
+            .values()
+            .map(|record| record.query_string.clone())
+            .collect()
+    };
+
+    let before = answered(&router, "the graph before", "MATCH (n) RETURN n").await;
+    for (case, text) in UPDATES {
+        for mode in OPEN_CYPHER_EXPLAIN_MODES {
+            let answer = explain(&router, text, mode).await;
+            assert_eq!(
+                answer.status,
+                400,
+                "case {case:?} in {mode:?}: an explain of {text:?} must be refused, got {} \
+                 with {:?}",
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                answer.error_code(),
+                "UnsupportedOperationException",
+                "case {case:?} in {mode:?}: expected UnsupportedOperationException, got {:?}",
+                answer.text()
+            );
+            assert_eq!(
+                answer.detailed_message(),
+                EXPLAIN_OF_AN_UPDATE_MESSAGE,
+                "case {case:?} in {mode:?}: expected {EXPLAIN_OF_AN_UPDATE_MESSAGE:?}, got {:?}",
+                answer.text()
+            );
+            let after = answered(&router, "the graph after", "MATCH (n) RETURN n").await;
+            assert_eq!(
+                after, before,
+                "case {case:?} in {mode:?}: a refused explain must leave the graph as it was, \
+                 it now holds {after:?}"
+            );
+        }
+    }
+
+    // A refused explain is not a query the engine was asked to answer either, so no update
+    // the explains carried reached the registry the status family reports from — which does
+    // hold the queries this test ANSWERED through the query endpoint.
+    let registered = recorded();
+    assert!(
+        !registered.is_empty(),
+        "the queries this test ANSWERED must be in the registry, got {registered:?}"
+    );
+    for (case, text) in UPDATES {
+        assert!(
+            !registered.iter().any(|held| held == text),
+            "case {case:?}: a refused explain must not record {text:?}, the registry holds \
+             {registered:?}"
+        );
+    }
+}
+
+/// An explain of a READ is a read as well: whichever mode evaluates the query, the stored
+/// graph and the openCypher query registry are what they were.
 #[tokio::test]
 async fn an_explain_changes_neither_the_graph_nor_the_registry() {
     let Emulator { router, engine } = emulator();
     seeded(&router).await;
 
-    let writes = [
-        "CREATE (:Person {name: 'Zoe'})",
-        "MATCH (p:Person {name: 'Alice'}) SET p.age = 99",
-        "MATCH (p:Person {name: 'Bob'}) REMOVE p.age",
-        "MATCH (p:Person {name: 'Cleo'}) DETACH DELETE p",
-        "MERGE (:Person {name: 'Eve'})",
-        "MATCH (a:Person {name: 'Alice'})-[r:KNOWS]->(b) DELETE r",
+    let reads = [
+        "MATCH (n) RETURN n",
+        "MATCH (p:Person) WHERE p.age > 20 RETURN p.name AS name ORDER BY name",
+        "MATCH (a:Person)-[:KNOWS]->(b) RETURN a.name, b.name",
+        "MATCH (p:Person) RETURN count(p) AS people",
     ];
     let before = answered(&router, "the graph before", "MATCH (n) RETURN n").await;
-    for text in writes {
+    for text in reads {
         for mode in OPEN_CYPHER_EXPLAIN_MODES {
             let report = report(&router, text, text, mode).await;
             assert!(
@@ -742,7 +816,7 @@ async fn an_explain_changes_neither_the_graph_nor_the_registry() {
         strings
     };
     let before_explains = registered("before the explains");
-    for text in writes {
+    for text in reads {
         for mode in OPEN_CYPHER_EXPLAIN_MODES {
             report(&router, text, text, mode).await;
         }

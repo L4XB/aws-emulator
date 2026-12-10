@@ -21,9 +21,11 @@
 //! Nothing here is synthesised: a mode that reports no measurement does not evaluate the
 //! query, and a mode that reports one evaluates it and reports what it counted.
 //!
-//! The operation is a READ (`@readonly` in the model), so an explain of a query that
-//! WRITES is evaluated against a copy of the graph that is dropped when the report is
-//! written: the stored graph a later caller reads is never replaced by an explain.
+//! The operation is a READ (`@readonly` in the model), and this endpoint explains only a
+//! query that READS: a query carrying an updating clause is not planned at all —
+//! [`explain_query`] answers `Ok(None)` for it and the operation refuses the request — so
+//! the stored graph a later caller reads is never changed by an explain and no plan is
+//! reported for a query the endpoint would not answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -169,10 +171,16 @@ impl RunTrace {
     }
 }
 
-/// The explain report for `source` in `mode`.
+/// The explain report for `source` in `mode`, or `None` for the one request this endpoint
+/// does not explain: a query that would CHANGE the graph.
 ///
-/// `graph` is the stored graph: a measuring mode evaluates the query against it (against
-/// a COPY of it when the query writes, so the stored one is left as it was), and
+/// An explain states how this endpoint ANSWERS the submitted query, and it answers no query
+/// that changes the graph, so one carrying an updating clause is not planned. The SENTENCE
+/// that refusal carries is the operation's (`crate::ops::execute_open_cypher_explain_query`),
+/// which is why this answers `Ok(None)` rather than one of the engine's own failures: no run
+/// of either query language raises it.
+///
+/// `graph` is the stored graph: a measuring mode evaluates the query against it, and
 /// `details` reports the cardinalities it holds. `deadline` is the instant a measured run
 /// must stop at.
 ///
@@ -185,7 +193,7 @@ pub fn explain_query(
     parameters: BTreeMap<String, Value>,
     mode: ExplainMode,
     deadline: Instant,
-) -> Result<String, QueryFailure> {
+) -> Result<Option<String>, QueryFailure> {
     let characters = source.chars().count();
     if characters > MAX_QUERY_CHARS {
         return Err(QueryFailure::TooLong {
@@ -201,10 +209,6 @@ pub fn explain_query(
         });
     }
 
-    // The copy a measured run of a WRITING query is evaluated against. It is this
-    // function's, never the store's: it is dropped when the report is written, which is
-    // what makes an explain a read.
-    let mut scratch = PropertyGraph::default();
     // Parsing and evaluation both descend through the query, so they run on a thread with a
     // stack sized for the text this engine admits — the same thread, with the same
     // containment of a run that ends without an answer, the query endpoint gives a run.
@@ -217,41 +221,36 @@ pub fn explain_query(
             ),
         })?;
         validated(&parsed, &parameters)?;
+        // A query that would change the graph is read and checked like any other — so a
+        // malformed one is still refused as malformed — and then not planned, wherever in
+        // the query the updating clause sits. Nothing has touched the graph at this point,
+        // so it is left exactly as it was.
+        if writes_the_graph(&parsed) {
+            return Ok(None);
+        }
         let measured = if mode.measured() {
-            Some(evaluated(
-                graph,
-                &mut scratch,
-                source,
-                &parsed,
-                &parameters,
-                deadline,
-            )?)
+            Some(evaluated(graph, source, &parsed, &parameters, deadline)?)
         } else {
             None
         };
-        report(source, &parsed, graph, &parameters, mode, measured.as_ref())
+        report(source, &parsed, graph, &parameters, mode, measured.as_ref()).map(Some)
     })
 }
 
 /// Evaluate `parsed` and report what every operator of the pipeline did.
 ///
-/// A query that WRITES is evaluated against `scratch`, a copy of the graph, so what it
-/// writes is never stored: this operation reports a plan, it does not change the graph.
+/// The query only ever READS: one that would change the graph is refused before this runs
+/// ([`explain_query`]), so the stored graph is evaluated against directly and an explain
+/// reports a plan without changing anything.
 fn evaluated(
     graph: &mut PropertyGraph,
-    scratch: &mut PropertyGraph,
     source: &str,
     parsed: &Query,
     parameters: &BTreeMap<String, Value>,
     deadline: Instant,
 ) -> Result<RunTrace, QueryFailure> {
-    let writes = writes_the_graph(parsed);
-    if writes {
-        *scratch = graph.clone();
-    }
-    let target: &mut PropertyGraph = if writes { scratch } else { graph };
     let mut run = QueryRun {
-        graph: target,
+        graph,
         source,
         parameters: parameters.clone(),
         budget: Budget::of(MAX_QUERY_WORK_UNITS, deadline),

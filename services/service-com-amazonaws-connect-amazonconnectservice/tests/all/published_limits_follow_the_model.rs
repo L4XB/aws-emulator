@@ -8,8 +8,9 @@
 //! integer — so the answer at the bound and the answer one past it move with the snapshot
 //! rather than with a number kept beside it.
 //!
-//! The rule is worth a suite of its own because those bounds are the only model facts this
-//! crate restates in Rust. Everything else a snapshot says reaches the wire through the
+//! The rule is worth a suite of its own because those bounds are one of the two kinds of model
+//! fact this crate restates in Rust (the other is the enum values its handlers answer, which
+//! `answered_enum_values` pins). Everything else a snapshot says reaches the wire through the
 //! generated schemas: a member renamed, retargeted or dropped fails the compile, and a
 //! constraint the request boundary applies follows the snapshot with no edit. A bound this
 //! service applies ITSELF does not: the page size a listing cuts at, the limit a published

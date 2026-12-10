@@ -973,7 +973,7 @@ contents — read that shape in the model above when you need its own members.
 ## DescribeInstanceAttribute
 
 - **Route:** `GET /instance/{InstanceId}/attribute/{AttributeType} -> 200`
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `AttributeType` (InstanceAttributeType, one of: AUTO_MUTE_AGENT_ON_HOLD | AUTO_RESOLVE_BEST_VOICES | CONTACTFLOW_LOGS | CONTACT_LENS | EARLY_MEDIA | ENHANCED_CHAT_MONITORING | ENHANCED_CONTACT_MONITORING | HIGH_VOLUME_OUTBOUND | INBOUND_CALLS | MESSAGE_STREAMING | …, @httpLabel, required)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `AttributeType` (InstanceAttributeType, one of: AUTO_MUTE_AGENT_ON_HOLD | AUTO_RESOLVE_BEST_VOICES | CONTACTFLOW_LOGS | CONTACT_LENS | EARLY_MEDIA | ENHANCED_CHAT_MONITORING | ENHANCED_CONTACT_MONITORING | HIGH_VOLUME_OUTBOUND | INBOUND_CALLS | LIVE_SCREEN_MONITORING | MESSAGE_STREAMING …, @httpLabel, required)
 - **Output:** `Attribute` (Attribute)
 - **Errors:** `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -2648,7 +2648,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateInstanceAttribute
 
 - **Route:** `POST /instance/{InstanceId}/attribute/{AttributeType} -> 200`
-- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `AttributeType` (InstanceAttributeType, one of: AUTO_MUTE_AGENT_ON_HOLD | AUTO_RESOLVE_BEST_VOICES | CONTACTFLOW_LOGS | CONTACT_LENS | EARLY_MEDIA | ENHANCED_CHAT_MONITORING | ENHANCED_CONTACT_MONITORING | HIGH_VOLUME_OUTBOUND | INBOUND_CALLS | MESSAGE_STREAMING | …, @httpLabel, required), `Value` (string, len 1..100, required), `ClientToken` (string, len 0..500, @idempotencyToken)
+- **Input:** `InstanceId` (string, len 1..100, @httpLabel, required), `AttributeType` (InstanceAttributeType, one of: AUTO_MUTE_AGENT_ON_HOLD | AUTO_RESOLVE_BEST_VOICES | CONTACTFLOW_LOGS | CONTACT_LENS | EARLY_MEDIA | ENHANCED_CHAT_MONITORING | ENHANCED_CONTACT_MONITORING | HIGH_VOLUME_OUTBOUND | INBOUND_CALLS | LIVE_SCREEN_MONITORING | MESSAGE_STREAMING …, @httpLabel, required), `Value` (string, len 1..100, required), `ClientToken` (string, len 0..500, @idempotencyToken)
 - **Output:** (no members)
 - **Errors:** `InternalServiceException (HTTP 500)`, `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 

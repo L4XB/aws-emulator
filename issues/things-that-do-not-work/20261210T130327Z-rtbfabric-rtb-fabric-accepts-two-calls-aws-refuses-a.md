@@ -1,0 +1,54 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: rtbfabric.delete-requester-gateway-with-active-link-rejected rtbfabric.link-reject-terminal-state-blocks-accept-rejected
+Issue-Shape-Id: com.amazonaws.rtbfabric#RTBFabric
+Issue-Key: rtbfabric.delete-requester-gateway-with-active-link-rejected|_error_code#8|AssertionError|raise AssertionError(f"expected the call to be rejected, but it succeeded: {result!r}")
+Issue-Key: rtbfabric.link-reject-terminal-state-blocks-accept-rejected|run#16|AssertionError|assert code == "ValidationException", f"expected ValidationException, got {code}"
+Issue-Finder-Service: com.amazonaws.rtbfabric#RTBFabric
+Issue-Trace-Services: com.amazonaws.rtbfabric#RTBFabric
+Issue-Commit: 9e47c0554abb2cc41292b174d910eb4dfd26121b
+
+# RTB Fabric accepts two calls AWS refuses: a gateway delete with a live link, and an accept on a terminally REJECTED link
+
+> _Note: this issue was identified against the code base at commit `9e47c0554abb2cc41292b174d910eb4dfd26121b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DeleteRequesterGateway
+
+## Description
+Two independent root causes on the rtbfabric link/gateway lifecycle, both found by behavioral replay. BOTH must be closed before this issue is submitted.
+
+Cause 1 of 2: DeleteRequesterGateway deletes a requester gateway that still has an ACTIVE link, instead of refusing the delete while the dependency exists (check: rtbfabric.delete-requester-gateway-with-active-link-rejected).
+AWS: Smithy: DeleteRequesterGateway (DELETE /requester-gateway/{gatewayId}) models ValidationException (HTTP 400, "The request could not be completed because it fails satisfy the constraints specified by the service") and ConflictException (409); output members are gatewayId + status (RequesterGatewayStatus). Recorded behavior: with a link in ACTIVE between the requester gateway and a responder gateway, the delete is REFUSED with error code ValidationException whose message names the dependency — the recording's retry predicate keys on the fixed substring "at least one link" in that message (fixed text about the gateway still having at least one link; the variable part is the gateway id from the request path and the link count/ids from state). Only after DeleteLink has removed the link, and the gateway stops reporting the link, does the delete succeed and the gateway move to PENDING_DELETION/DELETED. So AWS enforces link-before-gateway ordering on the delete.
+Emulator: the call is ACCEPTED: HTTP 200 with body {"gatewayId": "<gatewayId>", "status": "DELETED"} while the gateway's link is still ACTIVE. The handler does no dependency check at all — it calls crate::state::ComAmazonawsRtbfabricRtbfabricState::release_requester_gateway, which removes the gateway record and then release_dependents, silently destroying every link the gateway was an end of and every routing rule on them.
+Why: a client that relies on AWS's ordering gets the opposite outcome. The guard rail that stops a live fabric link from being torn down by a single gateway delete is absent, so cleanup scripts, IaC teardown and any "try delete, expect ValidationException, delete the link first" flow take the destructive path instead of the refusal; code that handles the refusal is never exercised, and the peer gateway's side of the link disappears without any delete having been issued for it. It also makes the operation non-idempotent in the AWS sense: the only possible answer is success.
+Fix: the DeleteRequesterGateway handler's validation, before it releases anything — it must scan the gateway's links in state and return the modelled ValidationException (400), wording the message as AWS does for a gateway that still has at least one link, leaving the gateway and its links untouched; release_dependents should only run for a gateway with no remaining links. The same ordering rule belongs on DeleteResponderGateway, which shares release_dependents.
+Traces: check rtbfabric.delete-requester-gateway-with-active-link-rejected. Code: src/ops/delete_requester_gateway.rs:161-179 (settle_all then release_requester_gateway, no dependency check; status hard-coded to GATEWAY_STATUS_DELETED), src/state.rs:1034-1038 and 1050-1055 (release_requester_gateway -> release_dependents drops the gateway's links and their routing rules).
+Note: the open issue 20261209T183933Z-rtbfabric-requester-gateway-lifecycle-answers-diverge-announced-host-timestamp covers the delete's RESPONSE value (status DELETED where AWS answers PENDING_DELETION) for a gateway with no dependents. It does NOT cover this cause, which is that the delete is accepted at all while a link is live.
+
+Cause 2 of 2: AcceptLink on a link in the terminal REJECTED status is refused with the wrong error class — ConflictException (409) where AWS answers ValidationException (400) (check: rtbfabric.link-reject-terminal-state-blocks-accept-rejected).
+AWS: Smithy: AcceptLink (POST /gateway/{gatewayId}/link/{linkId}/accept) models both ConflictException (HTTP 409, "a conflict in the current state of the resource") and ValidationException (HTTP 400, request "fails satisfy the constraints specified by the service"). Recorded behavior: after RejectLink puts the link in REJECTED and the gateways settle, AcceptLink on that link is refused with error code ValidationException — REJECTED is terminal, so the request is invalid rather than transiently conflicting. AWS reserves ConflictException for the retryable busy state, which the recording identifies by code ConflictException with message "The resource is currently being modified by another operation. Please try again."; the refusal of a terminal link is a different, non-retryable class.
+Emulator: HTTP 409 ConflictException with message "link <linkId> on gateway <gatewayId> is REJECTED and cannot be accepted" (fixed text "link ", " on gateway ", " is ", " and cannot be "; the link id and gateway id come from the request and the status from the record) — produced by the terminal/not-outstanding branch of the handler via Link::status_conflict_message / crate::state::link_status_conflict_message.
+Why: ConflictException is the service's retryable "resource is being modified" class. A client (or an SDK waiter, or the retry loop this very check models) that retries ConflictException will spin on a permanently terminal link until its own deadline instead of failing fast on a 400, and error handling that branches on ValidationException for an invalid state transition never fires. The HTTP status is wrong too (409 vs 400), so status-based classification mis-files the refusal as retryable.
+Fix: the AcceptLink handler's state-transition validation — a link whose status is terminal (crate::state::link_status_terminal: REJECTED / FAILED / DELETED) must be refused with the modelled ValidationException (400), wording the message for an invalid transition on a terminal link; ConflictException stays for the genuinely conflicting/busy cases (e.g. a settling gateway, or the opener trying to answer its own request). RejectLink on an already-terminal link shares the same branch and should be classified the same way.
+Traces: check rtbfabric.link-reject-terminal-state-blocks-accept-rejected. Code: src/ops/accept_link.rs:235-257 (terminal/not-outstanding branch returns ConflictException), src/state.rs:239-256 (link_status_terminal, link_status_conflict_message), src/state.rs:618-620 (Link::status_conflict_message).
+
+## Evidence
+Replay of suite simparity-behavioral-aws-v1 against this checkout; service rtbfabric, 11/13 checks passed, these 2 failed.
+
+Cause 1 — check rtbfabric.delete-requester-gateway-with-active-link-rejected [mismatch]:
+  AssertionError: expected the call to be rejected, but it succeeded: {'ResponseMetadata': {'HTTPStatusCode': 200, ...}, 'gatewayId': 'rtb-gw-0000000000000001', 'status': 'DELETED'}
+  The check creates a VPC/subnet/SG, a requester gateway and a responder gateway, waits both ACTIVE, creates a link and waits it ACTIVE, then calls DeleteRequesterGateway on the requester gateway (retrying only the retryable ConflictException "The resource is currently being modified by another operation. Please try again."). AWS answers error code ValidationException with a message containing "at least one link" (the check's _while_linked predicate: Code == "ValidationException" and "at least one link" in Message) and the gateway stays ACTIVE; the emulator answers HTTP 200 with status "DELETED". The gateway id above is a per-run generated value, not part of the requirement.
+
+Cause 2 — check rtbfabric.link-reject-terminal-state-blocks-accept-rejected [mismatch]:
+  AssertionError: expected ValidationException, got ConflictException
+  The check creates a link, waits REQUESTED on both ends, calls RejectLink on the responder gateway, polls the link to REJECTED, then calls AcceptLink on the responder gateway for that link (again retrying only the busy ConflictException). Expected error code ValidationException (HTTP 400); actual ConflictException (HTTP 409) with message "link <linkId> on gateway <gatewayId> is REJECTED and cannot be accepted". The check's positive control — a fresh REQUESTED link accepted to ACTIVE — is unaffected, so this is specifically the terminal-state refusal's classification.
+
+Supporting code: src/ops/delete_requester_gateway.rs:161-179; src/state.rs:1034-1038, 1050-1055; src/ops/accept_link.rs:235-257; src/state.rs:239-256, 618-620.
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay suite simparity-behavioral-aws-v1 (service rtbfabric).
+2. Cause 1: create a VPC, subnet and security group; CreateRequesterGateway and CreateResponderGateway in them; wait for both to read ACTIVE; CreateLink from the requester to the responder and AcceptLink on the responder until GetLink reads ACTIVE. Now call DeleteRequesterGateway(gatewayId=<requester>). The emulator answers HTTP 200 {"gatewayId": ..., "status": "DELETED"} and GetRequesterGateway/GetLink no longer find either resource; AWS refuses with ValidationException (HTTP 400) naming the gateway's remaining link, and only lets the delete through after DeleteLink.
+3. Cause 2: with both gateways ACTIVE, CreateLink from the requester, wait until GetLink on the requester reads REQUESTED and the responder's side of the link appears as REQUESTED, then RejectLink(gatewayId=<responder>, linkId=<link>) and poll until GetLink on the responder reads REJECTED. Now call AcceptLink(gatewayId=<responder>, linkId=<link>, logSettings=...). The emulator answers HTTP 409 ConflictException "link <linkId> on gateway <gatewayId> is REJECTED and cannot be accepted"; AWS answers HTTP 400 ValidationException.
+4. Re-run the two checks named in trace_ids to confirm both causes are closed.

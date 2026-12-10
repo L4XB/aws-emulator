@@ -87,12 +87,11 @@ async fn stored_everywhere(
         json!({"TransactItems": [{"Get": {"TableName": table, "Key": key}}]}),
     )
     .await;
-    // A transactional read carries its `Item` member only where the get retrieved a pair, so a
-    // key that retrieved none is the slot with no member — the absence this helper reports as
-    // `Null` beside the other two readers.
+    // A transactional read carries its `Item` member wherever the get retrieved the item it
+    // addressed, so a key that held none is the slot with no member — the absence this helper
+    // reports as `Null` beside the other two readers.
     let from_transaction = transactional["Responses"][0]
         .get("Item")
-        .filter(|item| item.as_object().is_some_and(|pairs| !pairs.is_empty()))
         .cloned()
         .unwrap_or(Value::Null);
     vec![

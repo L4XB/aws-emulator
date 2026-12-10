@@ -18,15 +18,16 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and WHEN it is there is each reader's own rule. On
-//! `TransactGetItems` the member is on the slots whose get came to a PAIR, so a key that held no
-//! item and a found item whose projection named nothing of it alike are the slot with no member at
-//! all. The PartiQL read transaction instead carries the member wherever its statement MATCHED a
-//! row — the map with nothing in it included — and omits it where it matched none.
+//! the MAP that slot's read projected to, and WHEN it is there is one rule for both readers. On
+//! `TransactGetItems` the member is on the slots whose get RETRIEVED its item, so a found item
+//! whose projection named nothing of it carries the map with nothing in it and only a key that held
+//! no item is the slot with no member at all. The PartiQL read transaction carries the member on
+//! that same fact, wherever its statement MATCHED a row — the map with nothing in it included — and
+//! omits it where it matched none.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
-//! `GetItem`, which states the absence in its own `Item` member instead.
+//! `GetItem`, which states the same two conditions in its own `Item` member.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -248,20 +249,12 @@ struct Slot {
 }
 
 impl Slot {
-    /// The `Item` member the PartiQL read transaction reports for this slot: the map the read
-    /// projected to wherever the statement MATCHED a row — the map with nothing in it included —
-    /// and no member at all where it matched none, the slot of such a read being the
-    /// `ItemResponse` with nothing in it.
+    /// The `Item` member either transactional reader reports for this slot: the map the read
+    /// projected to wherever it RETRIEVED its item — the map with nothing in it included — and no
+    /// member at all where the key held none, the slot of such a read being the `ItemResponse`
+    /// with nothing in it.
     fn in_envelope(&self) -> Option<Value> {
         self.reported.clone()
-    }
-
-    /// The same member as `TransactGetItems` reports it, under that reader's own rule: only where
-    /// the get came to a PAIR, and no member at all wherever it came to none — a found item whose
-    /// projection named nothing of it and a key that held no item alike.
-    fn in_get_envelope(&self) -> Option<Value> {
-        self.in_envelope()
-            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 }
 
@@ -324,7 +317,7 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 #[tokio::test]
-async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
+async fn a_transactional_slot_reports_the_item_member_its_read_decides() {
     let router = seeded().await;
 
     for slot in slots() {
@@ -364,7 +357,7 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
         )
         .await;
         for (reader, answered, envelope) in [
-            ("TransactGetItems", &transacted, slot.in_get_envelope()),
+            ("TransactGetItems", &transacted, slot.in_envelope()),
             ("ExecuteTransaction", &partiql, slot.in_envelope()),
         ] {
             assert_eq!(
@@ -374,7 +367,7 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
                 slot.case
             );
             // An `ItemResponse` carries that one member and nothing else, and carries it
-            // only where that reader's own rule calls for it.
+            // only where the rule calls for it.
             assert_eq!(
                 answered["Responses"][0]
                     .as_object()
@@ -428,9 +421,9 @@ async fn each_slot_of_a_transactional_read_reports_its_own_member() {
             );
             assert_eq!(
                 answered["Responses"][at].get("Item"),
-                slot.in_get_envelope().as_ref(),
+                slot.in_envelope().as_ref(),
                 "case {case:?}: expected Item {:?} at {at}, got {answered}",
-                slot.in_get_envelope()
+                slot.in_envelope()
             );
             assert_eq!(
                 answered["Responses"][other]["Item"],

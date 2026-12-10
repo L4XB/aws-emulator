@@ -6,7 +6,7 @@
 //! RULE under test: `TransactGetItems` answers one `ItemResponse` per `TransactItems` entry, in
 //! request order, and that envelope's single optional `Item` member
 //! (`smithy_query(query="shape", shape="ItemResponse")`) is carried exactly where that get
-//! retrieved at least one name-value pair: a get that retrieved none is the `ItemResponse` with
+//! RETRIEVED the item it addressed: a get whose key held no item is the `ItemResponse` with
 //! nothing in it, "If a requested item could not be retrieved, the corresponding ItemResponse
 //! object is Null, or if the requested item has no projected attributes, the corresponding
 //! ItemResponse object is an empty Map" (`TransactGetItems$Responses`). The member's presence is
@@ -14,8 +14,8 @@
 //! per ELEMENT rather than for the list.
 //!
 //! The suites beside this one drive the reasons a single get comes to no pair
-//! (`transact_get_unproductive_slot_is_empty`) and the contrast with the PartiQL read
-//! transaction's own slot rule (`transactional_item_response_object`). What this one adds are the
+//! (`transact_get_unproductive_slot_is_empty`) and the same envelope as the PartiQL read
+//! transaction answers it (`transactional_item_response_object`). What this one adds are the
 //! axes a positional client meets: how many TABLES one transaction reads (one, and two at once,
 //! where each slot must resolve against the table its own element named), and how many ELEMENTS
 //! it carries — one, a few, and the documented ceiling of 100 — with the retrieved and

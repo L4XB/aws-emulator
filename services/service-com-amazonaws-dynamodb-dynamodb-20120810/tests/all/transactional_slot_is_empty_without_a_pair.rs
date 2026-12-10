@@ -5,12 +5,11 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
-//! projected to; which reads leave it out is each reader's own rule. On `TransactGetItems` the
-//! member is left out wherever the read came to no pair, so a key that held no item and an item
-//! whose projection named no location of it are alike the `ItemResponse` with nothing in it, and
-//! that absence alone reports the read that retrieved nothing. The PartiQL read transaction
-//! instead carries the member, holding the map with nothing in it, wherever its statement MATCHED
-//! a row.
+//! projected to, and which reads leave it out is one rule for both readers of that envelope: the
+//! member is left out only wherever the read RETRIEVED no item, so an item whose projection named
+//! no location of it is the member holding the map with nothing in it while a key that held no item
+//! is the `ItemResponse` with nothing in it. That is what `TransactGetItems` and the PartiQL read
+//! transaction alike report a read that came to no pair by.
 //!
 //! The rows differ along what the rule generalises over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -64,28 +63,22 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
-    /// Whether the key this row addresses HOLDS an item: that is what decides whether the PartiQL
-    /// read transaction's slot carries the member holding the empty map or no member at all.
+    /// Whether the key this row addresses HOLDS an item: that is what decides whether the slot
+    /// carries the member holding the empty map or no member at all.
     retrieved: bool,
 }
 
 impl Row {
-    /// The whole `ItemResponse` the same read earns from the PartiQL read transaction: the member
-    /// holding the map with nothing in it wherever the statement matched a row, and no member at
-    /// all where it matched none.
-    fn in_statement_envelope(&self) -> Value {
+    /// The whole `ItemResponse` this row's read earns from either reader of the envelope: the
+    /// member holding the map with nothing in it wherever the read retrieved its item, and no
+    /// member at all where the key held none.
+    fn envelope(&self) -> Value {
         if self.retrieved {
             json!({"Item": {}})
         } else {
             json!({})
         }
     }
-}
-
-/// The whole `ItemResponse` every row's read earns from `TransactGetItems`: the read came to no
-/// pair, so there is no member at all, whatever the key held.
-fn in_get_envelope() -> Value {
-    json!({})
 }
 
 /// The rows, over every reason a read of this envelope comes to no pair.
@@ -189,24 +182,25 @@ async fn transacted(router: &MultiServiceRouter, elements: Vec<Value>) -> Value 
 }
 
 #[tokio::test]
-async fn a_read_that_came_to_no_pair_reports_the_empty_item_response() {
+async fn a_read_that_came_to_no_pair_reports_the_slot_its_outcome_calls_for() {
     let router = seeded().await;
 
     for row in rows() {
         let responses = transacted(&router, vec![element(&row)]).await;
         assert_eq!(
             responses,
-            json!([in_get_envelope()]),
+            json!([row.envelope()]),
             "case {:?}: expected the slot {}, got {responses}",
             row.case,
-            in_get_envelope()
+            row.envelope()
         );
-        // Absence is this reader's whole report that the get retrieved nothing, so a read that
-        // came to no pair carries no member — whether or not the key held an item.
+        // Whether the member is there is this reader's whole report of what the get retrieved, so
+        // the key that held no item is the only read that carries none.
         assert_eq!(
-            responses[0].get("Item"),
-            None,
-            "case {:?}: a read that came to no pair carries no Item member, got {responses}",
+            responses[0].get("Item").is_some(),
+            row.retrieved,
+            "case {:?}: the Item member is there exactly where the get retrieved its item, got \
+             {responses}",
             row.case
         );
     }
@@ -223,12 +217,12 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
             (
                 format!("{} first", row.case),
                 vec![element(&row), neighbour_element()],
-                json!([in_get_envelope(), neighbour_slot()]),
+                json!([row.envelope(), neighbour_slot()]),
             ),
             (
                 format!("{} last", row.case),
                 vec![neighbour_element(), element(&row)],
-                json!([neighbour_slot(), in_get_envelope()]),
+                json!([neighbour_slot(), row.envelope()]),
             ),
         ] {
             let responses = transacted(&router, elements).await;
@@ -241,10 +235,10 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_reports_its_own_empty_slot() {
+async fn the_partiql_read_transaction_reports_the_same_slot() {
     let router = seeded().await;
 
-    // The other reader of this envelope keeps its own rule for the same reads: the member, holding
+    // The other reader of this envelope answers the same reads the same way: the member, holding
     // the map with nothing in it, wherever the statement matched a row.
     for row in rows() {
         // The aliases a `Get` states are spelled into the statement, which names attributes
@@ -264,10 +258,10 @@ async fn the_partiql_read_transaction_reports_its_own_empty_slot() {
         .await;
         assert_eq!(
             answered["Responses"],
-            json!([row.in_statement_envelope()]),
+            json!([row.envelope()]),
             "case {:?} (ExecuteTransaction): expected the slot {}, got {answered}",
             row.case,
-            row.in_statement_envelope()
+            row.envelope()
         );
     }
 }
@@ -318,7 +312,7 @@ async fn a_read_that_came_to_a_pair_still_carries_its_item() {
 }
 
 #[tokio::test]
-async fn the_empty_slots_leave_the_store_as_it_was() {
+async fn the_pairless_slots_leave_the_store_as_it_was() {
     let router = seeded().await;
 
     for row in rows() {

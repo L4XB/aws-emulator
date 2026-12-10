@@ -1,25 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the TWO readers which answer in the `ItemResponse` envelope each answer on the slot rule
-//! they state, driven end to end over the wire.
+//! That the TWO readers which answer in the `ItemResponse` envelope both answer on the one slot
+//! rule that envelope keeps, driven end to end over the wire.
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
-//! member and nothing else, and which reads answer with that member is each reader's own rule.
-//! `TransactGetItems` answers with it only where its get came to a PAIR, so a key that held no
-//! item and an item whose projection named no location of it are alike the object with no member
-//! in it. `ExecuteTransaction` instead carries the member wherever its `SELECT` MATCHED a row,
-//! holding the map with nothing in it where it selected none, so a key that holds nothing is the
-//! object with no member there. The two readers therefore agree on the pairs and on the key that
-//! holds nothing, and answer the found-but-unprojected read differently, by rule.
-//!
-//! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
-//! pair and the position of such a get among its neighbours by
-//! `transactional_item_response_presence`, the PartiQL rows by `item_response_projected_pairs`
-//! — and what a reader whose answer IS the projected map does instead (`GetItem`,
-//! `BatchGetItem` and the list elements of `Query` and `Scan`) by
-//! `projected_item_member_absence`. What is pinned HERE is only which object each envelope
-//! reader answers with, over rows that differ in how many of the named attributes the item
-//! holds (none, one of two, all) and in whether the key addressed holds an item at all.
+//! member and nothing else, and which reads answer with that member is the same rule on both
+//! readers. `TransactGetItems` answers with it wherever its get RETRIEVED the item it addressed, so
+//! an item whose projection named no location of it is the member holding the map with nothing in
+//! it and a key that held no item is the object with no member in it. `ExecuteTransaction` carries
+//! the member on that same fact, wherever its `SELECT` MATCHED a row. The two readers therefore
+//! agree on the pairs, on the found-but-unprojected read, and on the key that holds nothing.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -59,14 +49,13 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// One row: the case, the attributes both readers are asked for, the partition they address,
-/// and the whole `ItemResponse` object each must report — one per reader, because the two slot
-/// rules part company on a key that holds no item at all.
+/// and the whole `ItemResponse` object each must report — one object, because both slot rules are
+/// the same one.
 struct Row {
     case: &'static str,
     attributes: &'static str,
     partition: &'static str,
-    in_get: Value,
-    in_statement: Value,
+    envelope: Value,
 }
 
 /// The rows, over how many of the named attributes the addressed item holds.
@@ -76,42 +65,37 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            in_get: json!({}),
-            in_statement: json!({"Item": {}}),
+            envelope: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            in_get: json!({}),
-            in_statement: json!({"Item": {}}),
+            envelope: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
             attributes: "note",
             partition: "nothing",
-            in_get: json!({}),
-            in_statement: json!({}),
+            envelope: json!({}),
         },
         Row {
             case: "one of two named attributes",
             attributes: "note, absent",
             partition: "seed",
-            in_get: json!({"Item": {"note": {"S": "hello"}}}),
-            in_statement: json!({"Item": {"note": {"S": "hello"}}}),
+            envelope: json!({"Item": {"note": {"S": "hello"}}}),
         },
         Row {
             case: "both named attributes",
             attributes: "note, tally",
             partition: "seed",
-            in_get: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
-            in_statement: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
+            envelope: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
         },
     ]
 }
 
 #[tokio::test]
-async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
+async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
     let router = seeded().await;
 
     for row in rows() {
@@ -135,8 +119,8 @@ async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
         )
         .await;
         for (reader, answered, expected) in [
-            ("TransactGetItems", &got, row.in_get.clone()),
-            ("ExecuteTransaction", &selected, row.in_statement.clone()),
+            ("TransactGetItems", &got, row.envelope.clone()),
+            ("ExecuteTransaction", &selected, row.envelope.clone()),
         ] {
             assert_eq!(
                 answered["Responses"],

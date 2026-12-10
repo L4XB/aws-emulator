@@ -6,11 +6,12 @@
 //! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
 //! `AttributeMap` and nothing else) holds what that read projected, and a `TransactGetItems`
-//! slot carries it exactly where its read came to a PAIR — so a get that came to pairs reports
-//! exactly those pairs, while a get whose projection named no location of the item it FOUND and a
-//! get whose key held no item at all alike are the `ItemResponse` with no member in it. The
-//! PartiQL read transaction answers the same envelope under its own slot rule, where a statement
-//! that MATCHED a row carries the member even when it selected no pair of it.
+//! slot carries it exactly where its read RETRIEVED the item it addressed — so a get that came to
+//! pairs reports exactly those pairs, a get whose projection named no location of the item it FOUND
+//! carries the member holding the map with nothing in it, and only a get whose key held no item at
+//! all is the `ItemResponse` with no member in it. The PartiQL read transaction answers the same
+//! envelope under that same slot rule, where a statement that MATCHED a row carries the member even
+//! when it selected no pair of it.
 //!
 //! What is pinned here is the INVARIANT, over rows that differ along what the rule
 //! generalises over: why the read came to no pair (an attribute the item does not hold, a
@@ -87,12 +88,12 @@ fn item_at(responses: &Value, at: usize) -> Option<Value> {
 enum Slot {
     /// The pairs the read projected to.
     Pairs,
-    /// The member, holding the map with nothing in it — what the PartiQL read transaction reports
-    /// for a statement that matched a row and selected nothing of it.
+    /// The member, holding the map with nothing in it — what either transactional reader reports
+    /// for a read that retrieved its item and selected nothing of it.
     EmptyMap,
-    /// No member at all: the `ItemResponse` object with nothing in it, which is what
-    /// `TransactGetItems` reports wherever a get came to no pair, and the PartiQL read transaction
-    /// for a statement that matched no row.
+    /// No member at all: the `ItemResponse` object with nothing in it, which is what either reader
+    /// reports wherever the read retrieved no item — a key that holds none, and a statement that
+    /// matched no row.
     NoMember,
 }
 
@@ -129,11 +130,11 @@ fn assert_pair_backed(case: &str, responses: &Value, shapes: &[Slot]) {
 }
 
 #[tokio::test]
-async fn a_get_that_projected_no_pair_reports_the_empty_item_response() {
+async fn a_get_that_projected_no_pair_reports_the_empty_item_map() {
     let router = seeded().await;
 
     // Why the get's projection came to nothing OF THE ITEM IT FOUND, each form on its own: the
-    // get came to no pair, so its slot is the `ItemResponse` with no member in it.
+    // item WAS retrieved, so its slot carries the member holding the map with nothing in it.
     for (case, element) in [
         ("an attribute the item does not hold", get("seed", "absent")),
         (
@@ -156,10 +157,10 @@ async fn a_get_that_projected_no_pair_reports_the_empty_item_response() {
         let responses = transacted(&router, vec![element]).await;
         assert_eq!(
             responses,
-            json!([{}]),
-            "case {case:?}: expected one ItemResponse with no member in it, got {responses}"
+            json!([{"Item": {}}]),
+            "case {case:?}: expected one ItemResponse holding the empty Item map, got {responses}"
         );
-        assert_pair_backed(case, &responses, &[Slot::NoMember]);
+        assert_pair_backed(case, &responses, &[Slot::EmptyMap]);
     }
 }
 
@@ -234,20 +235,20 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
         (
             "two gets that both projected no pair",
             vec![get("seed", "absent"), get("other", "vanished")],
-            json!([{}, {}]),
-            &[Slot::NoMember, Slot::NoMember][..],
+            json!([{"Item": {}}, {"Item": {}}]),
+            &[Slot::EmptyMap, Slot::EmptyMap][..],
         ),
         (
             "a get without pairs before one with them",
             vec![get("seed", "absent"), get("other", "note")],
-            json!([{}, {"Item": matching.clone()}]),
-            &[Slot::NoMember, Slot::Pairs][..],
+            json!([{"Item": {}}, {"Item": matching.clone()}]),
+            &[Slot::EmptyMap, Slot::Pairs][..],
         ),
         (
             "a get without pairs after one with them",
             vec![get("other", "note"), get("seed", "parts[9]")],
-            json!([{"Item": matching.clone()}, {}]),
-            &[Slot::Pairs, Slot::NoMember][..],
+            json!([{"Item": matching.clone()}, {"Item": {}}]),
+            &[Slot::Pairs, Slot::EmptyMap][..],
         ),
         (
             "a missing key, a missed projection and a get with pairs",
@@ -256,8 +257,8 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
                 get("seed", "doc.gap"),
                 get("other", "note"),
             ],
-            json!([{}, {}, {"Item": matching.clone()}]),
-            &[Slot::NoMember, Slot::NoMember, Slot::Pairs][..],
+            json!([{}, {"Item": {}}, {"Item": matching.clone()}]),
+            &[Slot::NoMember, Slot::EmptyMap, Slot::Pairs][..],
         ),
     ] {
         let responses = transacted(&router, elements.clone()).await;
@@ -275,10 +276,10 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_decides_the_member_its_own_way() {
+async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
     let router = seeded().await;
 
-    // The other reader of this envelope keeps its own slot rule: a statement whose projection
+    // The other reader of this envelope answers on the same slot rule: a statement whose projection
     // named nothing of the row it MATCHED carries the member holding the map with nothing in it,
     // and one whose key held no item carries no member at all.
     for (case, projection, partition, expected, shapes) in [

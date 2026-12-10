@@ -4,12 +4,12 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and each reader of that envelope states for itself when there is no member
-//! at all. `TransactGetItems` carries it only where the get came to a PAIR, so a slot whose key
-//! held no item and a slot whose projection named no location of the item it FOUND alike are the
-//! object with no member there. The PartiQL read transaction instead carries the member wherever
-//! its statement MATCHED a row, even for a row it selected no pair of, and one transaction answers
-//! both slot shapes at once with each reader read on its own rule.
+//! read projected to, and both readers of that envelope state when there is no member at all the
+//! same way. `TransactGetItems` carries it wherever the get RETRIEVED the item it addressed — so a
+//! slot whose projection named no location of the item it FOUND is the member holding the map with
+//! nothing in it, while a slot whose key held no item is the object with no member there. The
+//! PartiQL read transaction carries the member wherever its statement MATCHED a row, even for a row
+//! it selected no pair of, and one transaction answers both slot shapes at once.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -88,15 +88,13 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
     // The slot each reader reports for an item that was FOUND and projected to no pair, and for a
-    // key that holds no item: `TransactGetItems` is the object with no member for both, while the
-    // PartiQL read transaction carries the member, holding the map with nothing in it, for the row
-    // it matched.
+    // key that holds no item: both carry the member, holding the map with nothing in it, for the
+    // item they retrieved, and neither carries a member for the key that held none.
     let empty_map = json!({"Item": {}});
     let no_member = json!({});
-    // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
-    // the PartiQL read transaction must answer with — one rule per reader, read over one set of
-    // reads.
-    let rows: Vec<(&str, Vec<Read>, Value, Value)> = vec![
+    // Each row: the reads and the whole body each reader must answer with — one rule, read over one
+    // set of reads through both readers.
+    let rows: Vec<(&str, Vec<Read>, Value)> = vec![
         (
             "pairs, an empty projection and a key that holds nothing",
             vec![
@@ -104,7 +102,6 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), no_member.clone(), no_member.clone()]),
             json!([pairs.clone(), empty_map.clone(), no_member.clone()]),
         ),
         (
@@ -114,7 +111,6 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([no_member.clone(), no_member.clone(), pairs.clone()]),
             json!([no_member.clone(), empty_map.clone(), pairs.clone()]),
         ),
         (
@@ -124,25 +120,19 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([no_member.clone(), no_member.clone(), no_member.clone()]),
             json!([no_member.clone(), empty_map, no_member]),
         ),
         (
             "one read alone, which came to its pair",
             vec![Read { partition: "seed", projection: "note" }],
-            json!([pairs.clone()]),
             json!([pairs]),
         ),
     ];
 
-    for (case, reads, in_get, in_statement) in &rows {
-        for (reader, answered, expected) in [
-            ("TransactGetItems", transacted(&router, reads).await, in_get),
-            (
-                "ExecuteTransaction",
-                selected(&router, reads).await,
-                in_statement,
-            ),
+    for (case, reads, expected) in &rows {
+        for (reader, answered) in [
+            ("TransactGetItems", transacted(&router, reads).await),
+            ("ExecuteTransaction", selected(&router, reads).await),
         ] {
             assert_eq!(
                 answered, *expected,

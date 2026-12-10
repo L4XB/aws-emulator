@@ -5,14 +5,14 @@
 //!
 //! RULE under test: an `ItemResponse` of a served `TransactGetItems` carries its one optional
 //! `Item` member (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing
-//! else) exactly where that slot's get RETRIEVED at least one name-value pair, and is the object
-//! with no member at all wherever it retrieved none — a key that holds no item and a projection
-//! that named no location of the item it found alike ("If a requested item could not be retrieved,
-//! the corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`). The member's ABSENCE, never an empty map, is how a transactional
-//! read reports a get that came to nothing, so a client pairing `Responses` with its
-//! `TransactItems` reads that member as the signal it is.
+//! else) exactly where that slot's get RETRIEVED the item it addressed, holding the map that item
+//! projected to — the map with nothing in it included — and is the object with no member at all
+//! wherever the key held no item ("If a requested item could not be retrieved, the corresponding
+//! ItemResponse object is Null, or if the requested item has no projected attributes, the
+//! corresponding ItemResponse object is an empty Map", `TransactGetItems$Responses`). The member's
+//! absence is how a transactional read reports a key that holds nothing, and the EMPTY MAP is how
+//! it reports an item it did retrieve and projected no attribute of, so a client pairing
+//! `Responses` with its `TransactItems` reads those two conditions apart.
 //!
 //! The rows span what the rule generalises over: what the addressed key holds (an item, an item
 //! written and then deleted, a key never written), the key SCHEMA it is addressed by (a partition
@@ -84,13 +84,14 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// One row: the table and key a get addresses, the projection it states (`None` for a get that
-/// states none), and the map its slot's `Item` member must hold.
+/// states none), and the map its slot's `Item` member must hold — `None` where the slot must carry
+/// no member at all.
 struct Row {
     case: &'static str,
     table: &'static str,
     key: Value,
     projection: Option<&'static str>,
-    reported: Value,
+    reported: Option<Value>,
 }
 
 /// The rows, over what the key holds, the key schema it is addressed by and the projection.
@@ -101,70 +102,70 @@ fn rows() -> Vec<Row> {
             table: SOLO,
             key: solo_key("present"),
             projection: None,
-            reported: stored_item(&solo_key("present")),
+            reported: Some(stored_item(&solo_key("present"))),
         },
         Row {
             case: "a key holding an item, projected on an attribute it holds",
             table: SOLO,
             key: solo_key("present"),
             projection: Some("note"),
-            reported: json!({"note": {"S": "hello"}}),
+            reported: Some(json!({"note": {"S": "hello"}})),
         },
         Row {
             case: "a key holding an item, projected on an attribute it does not hold",
             table: SOLO,
             key: solo_key("present"),
             projection: Some("absent"),
-            reported: json!({}),
+            reported: Some(json!({})),
         },
         Row {
             case: "a key holding an item, projected on a path into a map that holds nothing there",
             table: SOLO,
             key: solo_key("present"),
             projection: Some("doc.gap"),
-            reported: json!({}),
+            reported: Some(json!({})),
         },
         Row {
             case: "a key that was never written",
             table: SOLO,
             key: solo_key("nothing"),
             projection: None,
-            reported: json!({}),
+            reported: None,
         },
         Row {
             case: "a key that was never written, read under a projection",
             table: SOLO,
             key: solo_key("nothing"),
             projection: Some("note"),
-            reported: json!({}),
+            reported: None,
         },
         Row {
             case: "a key whose item was deleted",
             table: SOLO,
             key: solo_key("deleted"),
             projection: None,
-            reported: json!({}),
+            reported: None,
         },
         Row {
             case: "a composite key holding an item",
             table: PAIRED,
             key: paired_key("present", 1),
             projection: Some("note"),
-            reported: json!({"note": {"S": "hello"}}),
+            reported: Some(json!({"note": {"S": "hello"}})),
         },
         Row {
             case: "a composite key whose sort value matches no item",
             table: PAIRED,
             key: paired_key("present", 9),
             projection: None,
-            reported: json!({}),
+            reported: None,
         },
         Row {
             case: "a composite key whose partition matches no item",
             table: PAIRED,
             key: paired_key("nothing", 1),
             projection: Some("note"),
-            reported: json!({}),
+            reported: None,
         },
     ]
 }
@@ -189,23 +190,22 @@ async fn transacted(router: &MultiServiceRouter, elements: Vec<Value>) -> Value 
         .clone()
 }
 
-/// Assert the slot at `at` is the `ItemResponse` its own get's pairs call for: the `Item` member
-/// holding `expected` wherever the get came to a pair, and the object with NO member at all
-/// wherever `expected` holds none.
-fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Value) {
+/// Assert the slot at `at` is the `ItemResponse` its own get calls for: the `Item` member holding
+/// `expected` wherever the get retrieved its item — the map with nothing in it included — and the
+/// object with NO member at all wherever `expected` is `None`.
+fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Option<Value>) {
     let slot = &responses[at];
     let members = slot
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: slot {at} must be an ItemResponse, got {slot}"));
-    let retrieved = expected.as_object().is_some_and(|pairs| !pairs.is_empty());
-    if !retrieved {
+    let Some(expected) = expected else {
         assert!(
             members.is_empty(),
-            "case {case:?}: slot {at} retrieved no pair, so its ItemResponse carries no member, \
-             got {slot}"
+            "case {case:?}: slot {at} addressed a key that holds no item, so its ItemResponse \
+             carries no member, got {slot}"
         );
         return;
-    }
+    };
     assert_eq!(
         members.keys().collect::<Vec<_>>(),
         vec!["Item"],
@@ -245,7 +245,7 @@ async fn every_position_and_count_reports_its_own_slot() {
         table: SOLO,
         key: solo_key("beside"),
         projection: Some("note"),
-        reported: json!({"note": {"S": "hello"}}),
+        reported: Some(json!({"note": {"S": "hello"}})),
     };
     // A second neighbour under its own key, so the three-element arrangement addresses three
     // distinct items.
@@ -254,7 +254,7 @@ async fn every_position_and_count_reports_its_own_slot() {
         table: SOLO,
         key: solo_key("beyond"),
         projection: Some("note"),
-        reported: json!({"note": {"S": "hello"}}),
+        reported: Some(json!({"note": {"S": "hello"}})),
     };
     for row in rows() {
         for (position, elements, expected) in [

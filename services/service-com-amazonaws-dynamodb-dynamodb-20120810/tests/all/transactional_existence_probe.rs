@@ -11,8 +11,8 @@
 //! it reports the member holding the map with nothing in it, and a key that held no item reports
 //! the slot with nothing in it. A client asking "does this key hold an item" therefore cannot
 //! read the ATTRIBUTES off a PROJECTING slot: it asks a read that projects the whole item.
-//! (`TransactGetItems` answers the same envelope under its own slot rule, where the member is
-//! carried only wherever the get came to a pair, whatever its key held.)
+//! (`TransactGetItems` answers the same envelope under that same slot rule, where the member is
+//! carried wherever the get retrieved the item it addressed.)
 //!
 //! The rows span the three reads the shape answers — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:

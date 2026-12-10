@@ -1452,6 +1452,50 @@ const T3_NETWORK_PERFORMANCE: &str = "Up to 5 Gigabit";
 /// the one ceiling behind the `Up to` of the column above.
 const T3_ADAPTER_PEAK_GBPS: f64 = 5.0;
 
+/// The Gigabit the network adapter of a pre-Nitro Xen host carries, which is the figure the
+/// sizes carved out of one that are not held to a narrower published ceiling can reach
+/// (`NetworkCardInfo$PeakBandwidthInGbps`).
+///
+/// The sustained figure beside it (`$BaselineBandwidthInGbps`) is the type's OWN published
+/// one, held to [`XEN_SUSTAINED_CEILING_GBPS`] on the widest sizes, which is as much of the
+/// adapter as one instance of such a host sustains. That is why the published words of the
+/// "Network performance" column (`Moderate`, `High`, `10 Gigabit`) and both figures are stated
+/// per row: no reading of the size multiplier yields any of them.
+const XEN_ADAPTER_PEAK_GBPS: f64 = 10.0;
+
+/// The most of that adapter one instance sustains, whatever its size: the figure the widest
+/// sizes of these families publish, which their ladders stop at.
+const XEN_SUSTAINED_CEILING_GBPS: f64 = 5.0;
+
+/// The NARROWEST ceiling a published row of one of those families names
+/// (`NetworkCardInfo$PeakBandwidthInGbps`): the Gigabit the network device of a size that holds
+/// a small share of its Xen host reaches, well under the adapter's own figure.
+const XEN_NARROW_PEAK_GBPS: f64 = 1.2;
+
+/// And the ceiling the step above it names, on the same terms: a published ceiling is a figure
+/// of the size's own row rather than one its family shares, which is why these rows carry three
+/// of them.
+const XEN_MID_PEAK_GBPS: f64 = 2.8;
+
+/// The ENA queues one interface of the previous generation memory optimized family is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): a figure of the network device
+/// its Xen host carries, which every size of its ladder publishes whatever its own vCPUs are.
+const R3_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The ENA queues one interface of a High Memory instance is given by default: the queue count
+/// of the network device its eight-socket server carries, far above the per-vCPU default an
+/// ordinary adapter hands an interface.
+const HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// The step the published core counts of a size whose cores sit on EIGHT processor sockets go up
+/// in (`VCpuInfo$ValidCores`): such a size takes its cores one per socket, so its published
+/// counts are the multiples of the sockets rather than every count up to its default.
+const EIGHT_SOCKET_CORE_STEP: i32 = 8;
+
+/// And the smallest count such a size publishes: its published list starts at two cores per
+/// socket rather than at one, the way [`TWO_SOCKET_MINIMUM_CORES`] does on two sockets.
+const EIGHT_SOCKET_MINIMUM_CORES: i32 = 16;
+
 /// The published hardware facts of the instance types recorded so far, one row per type.
 ///
 /// Read through [`published_instance_type_facts`]. The rows are grouped by family, and each
@@ -3134,7 +3178,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // they burst above, up to 10,000 Mbps and 40,000 IOPS, and the bandwidth is dedicated from
     // that size up, reaching 20,000 Mbps and 80,000 IOPS on the size that holds the whole host —
     // and its network figures are the family's published ones: up to 10, 12 and 25 Gigabit below
-    // the `8xlarge`, then the size's share of the host's 37.5. The EBS volumes share the Nitro
+    // the `8xlarge`, then the size's share of the host's 37.5, each size's published row naming
+    // the figure it SUSTAINS beside that ceiling — the same pair the I4i family's rows carry at
+    // each step of the same ladder: the `2xlarge` and the `4xlarge` sustain their own step of the
+    // host's 37.5 Gigabit, counted off their vCPUs and written to three decimals (4.687 and
+    // 9.375), while the two sizes under them publish figures of their own (0.781 and 1.875) that
+    // sit below the step their vCPUs would give, and from the `8xlarge` up the published figure is
+    // sustained and reached alike. The EBS volumes share the Nitro
     // attachment pool with the local devices and the interfaces, so the limit each size reports
     // is what that pool leaves once its devices are counted, which the derivation above already
     // does. Hibernation IS offered on the family, up to the memory the hibernation prerequisites
@@ -3153,6 +3203,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(625, 2_500, 10_000, 40_000)
         .instance_store(1, 468)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(0.781, 10.0)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .hibernation(true)
         .nitro_enclaves(true)
@@ -3163,6 +3214,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(1_250, 5_000, 10_000, 40_000)
         .instance_store(1, 937)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.875, 10.0)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .hibernation(true)
         .nitro_tpm(false)
@@ -3172,6 +3224,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 10_000, 10_000, 40_000)
         .instance_store(1, 1_875)
         .network("Up to 12 Gigabit")
+        .network_bandwidth(4.687, 12.0)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .hibernation(true)
         .nitro_tpm(false)
@@ -3181,6 +3234,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 3_750)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(9.375, 25.0)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(true)
         .hibernation(true)
@@ -3191,6 +3245,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(10_000, 40_000, 10_000, 40_000)
         .instance_store(2, 3_750)
         .network("18.75 Gigabit")
+        .network_bandwidth(18.75, 18.75)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(true)
         .nitro_tpm(false)
@@ -3200,6 +3255,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(20_000, 80_000, 20_000, 80_000)
         .instance_store(4, 3_750)
         .network("37.5 Gigabit")
+        .network_bandwidth(37.5, 37.5)
         .efa(1)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(true)
@@ -3752,7 +3808,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // whole host, which has the host's own 10 Gigabit network instead; those two therefore have
     // no EBS-optimized performance to report. The EBS volumes share their 39 attachments with the
     // interfaces and the local devices. The network figures are the published words of the "Network
-    // performance" column rather than a figure in Gigabit. Dedicated Hosts and CloudWatch action
+    // performance" column with the type's OWN two Gigabit figures beside them — a ladder of 0.5,
+    // 0.7, 1.0, 2.0 and the adapter's sustained ceiling, each size reaching the ceiling its own
+    // row names rather than one the family shares — and each of its interfaces is given the eight
+    // queues its network device hands out, whatever the size's vCPUs.
+    // Dedicated Hosts and CloudWatch action
     // based recovery are offered on the family, and so is every placement group strategy,
     // including the cluster groups the generation introduced; its AMIs may be backed by either an
     // EBS volume or the local instance store. Copying the packets of a session is done by the
@@ -3768,6 +3828,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .shared_ebs_attachments(39)
         .instance_store(1, 32)
         .network("Moderate")
+        .network_bandwidth(0.5, XEN_NARROW_PEAK_GBPS)
+        .ena_queues(R3_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
@@ -3780,6 +3842,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .shared_ebs_attachments(39)
         .instance_store(1, 80)
         .network("Moderate")
+        .network_bandwidth(0.7, XEN_MID_PEAK_GBPS)
+        .ena_queues(R3_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
@@ -3792,6 +3856,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .shared_ebs_attachments(39)
         .instance_store(1, 160)
         .network("High")
+        .network_bandwidth(1.0, XEN_ADAPTER_PEAK_GBPS)
+        .ena_queues(R3_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
@@ -3804,6 +3870,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .shared_ebs_attachments(39)
         .instance_store(1, 320)
         .network("High")
+        .network_bandwidth(2.0, XEN_ADAPTER_PEAK_GBPS)
+        .ena_queues(R3_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
@@ -3817,6 +3885,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .shared_ebs_attachments(39)
         .instance_store(2, 320)
         .network("10 Gigabit")
+        .network_bandwidth(XEN_SUSTAINED_CEILING_GBPS, XEN_ADAPTER_PEAK_GBPS)
+        .ena_queues(R3_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
@@ -4506,7 +4576,12 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // smallest size, one of 410 GB at the next and then 420 GB devices two and four at a time,
     // and its hardware runs ONE thread per core, so a size's vCPUs are that many cores. Its
     // smallest two sizes take two network interfaces rather than the three their step of the
-    // published "IP addresses per network interface per instance type" table gives. Amazon EBS
+    // published "IP addresses per network interface per instance type" table gives. Its network
+    // figures are the published words of the "Network performance" column with the type's OWN two
+    // Gigabit figures beside them — 0.3 Gigabit sustained under a 1.2 ceiling at the two smallest
+    // sizes, 0.7 under 2.8 at the `large` and the host's own 1.0 under the adapter's figure at the
+    // `xlarge` — and each interface is given the queues its size publishes, one per vCPU. Amazon
+    // EBS
     // encryption IS supported on the family, while Traffic Mirroring — which copies a session's
     // packets under the guest, on the Nitro System this generation predates — is not, and its
     // EBS volumes share one attachment total of 39 with its other devices. Only its two largest
@@ -4517,6 +4592,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(1, 160)
         .network("Low")
+        .network_bandwidth(0.3, XEN_NARROW_PEAK_GBPS)
         .interfaces(2)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
@@ -4526,6 +4602,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(1, 410)
         .network("Moderate")
+        .network_bandwidth(0.3, XEN_NARROW_PEAK_GBPS)
         .interfaces(2)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
@@ -4535,6 +4612,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(2, 420)
         .network("Moderate")
+        .network_bandwidth(0.7, XEN_MID_PEAK_GBPS)
+        .ena_queues(2)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
         .ebs_optimized("supported")
@@ -4545,6 +4624,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(4, 420)
         .network("High")
+        .network_bandwidth(1.0, XEN_ADAPTER_PEAK_GBPS)
+        .ena_queues(4)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
         .ebs_optimized("supported")
@@ -4558,7 +4639,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // two of 840 GB. Its
     // `2xlarge` takes 30 private addresses per interface rather than the 15 its step of the
     // published table gives, and the two larger sizes have an EBS-optimized mode at 500 and
-    // 1,000 Mbps while the smallest has none. Its published memory is 17.1, 34.2 and 68.4 GiB —
+    // 1,000 Mbps while the smallest has none. Its network figures are the published words of the
+    // "Network performance" column with the type's OWN two Gigabit figures beside them, the same
+    // ladder of 0.3 under 1.2, 0.7 under 2.8 and 1.0 under the adapter's figure that M1 publishes,
+    // while each of its interfaces is given the ONE queue its pre-adapter network device presents
+    // whatever the size's vCPUs. Its published memory is 17.1, 34.2 and 68.4 GiB —
     // a ratio no family letter carries.
     PublishedInstanceTypeFacts::of("m2.xlarge")
         .memory_mib(17_510)
@@ -4566,6 +4651,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(1, 420)
         .network("Moderate")
+        .network_bandwidth(0.3, XEN_NARROW_PEAK_GBPS)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
         .traffic_mirroring(false),
@@ -4575,6 +4661,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(1, 850)
         .network("Moderate")
+        .network_bandwidth(0.7, XEN_MID_PEAK_GBPS)
         .ipv4_per_interface(30)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
@@ -4587,6 +4674,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .threads_per_core(1)
         .instance_store(2, 840)
         .network("High")
+        .network_bandwidth(1.0, XEN_ADAPTER_PEAK_GBPS)
         .shared_ebs_attachments(39)
         .ebs_encryption(true)
         .ebs_optimized("supported")
@@ -4597,27 +4685,33 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // memory rather than a generation, and its two sizes are the SAME server with its second
     // thread per core shipped on and off: 448 vCPUs on 224 cores, and 224 vCPUs on those same
     // 224 cores. So both publish the server's own figures — a dedicated 38,000 Mbps and 160,000
-    // IOPS of EBS, 27 volumes attached out of the pool it shares with its interfaces, and 100
-    // Gigabit of network — and both take their cores all at once, so the one count each
-    // publishes is its default. The family is offered On-Demand capacity only, boots in the
+    // IOPS of EBS, 27 volumes attached out of the pool it shares with its interfaces, 100
+    // Gigabit of network sustained and reached alike, and the 32 queues that server's network
+    // device hands each interface — and both take their cores one per SOCKET, so the counts each
+    // publishes are the multiples of its eight sockets from two cores per socket up. The family is
+    // offered On-Demand capacity only, boots in the
     // legacy BIOS mode alone, and is offered neither Nitro Enclaves nor a trusted platform
     // module.
     PublishedInstanceTypeFacts::of("u-6tb1.56xlarge")
         .threads_per_core(1)
-        .cores_in_steps_of(224)
+        .cores_in_steps_of(EIGHT_SOCKET_CORE_STEP)
+        .cores_from(EIGHT_SOCKET_MINIMUM_CORES)
         .ebs(38_000, 160_000, 38_000, 160_000)
         .ebs_attachments(27)
         .network("100 Gigabit")
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.1)
         .usage_classes(ON_DEMAND_USAGE_CLASS)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .nitro_enclaves(false)
         .nitro_tpm(false),
     PublishedInstanceTypeFacts::of("u-6tb1.112xlarge")
-        .cores_in_steps_of(224)
+        .cores_in_steps_of(EIGHT_SOCKET_CORE_STEP)
+        .cores_from(EIGHT_SOCKET_MINIMUM_CORES)
         .ebs(38_000, 160_000, 38_000, 160_000)
         .ebs_attachments(27)
         .network("100 Gigabit")
+        .ena_queues(HIGH_MEMORY_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.1)
         .usage_classes(ON_DEMAND_USAGE_CLASS)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)

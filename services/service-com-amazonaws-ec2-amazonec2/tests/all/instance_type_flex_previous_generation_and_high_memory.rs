@@ -510,7 +510,8 @@ async fn published_lists_are_the_types_own() {
     // Rows: the flex family beside the family it shares its hardware with, so the pair
     // differs in the placement group strategies and the usage classes rather than in the
     // size; the previous generation families, whose AMIs may be either virtualization type;
-    // and the High Memory family, offered one usage class, one boot mode and one core count.
+    // and the High Memory family, offered one usage class, one boot mode and the core counts of
+    // its eight sockets.
     let rows: [(&str, Vec<&str>, Vec<&str>); 12] = [
         (
             "c7i-flex.2xlarge",
@@ -565,7 +566,13 @@ async fn published_lists_are_the_types_own() {
         (
             "u-6tb1.112xlarge",
             vec!["vCpuInfo", "validCores"],
-            vec!["224"],
+            // The eight-socket server takes its cores one per socket, from two per socket up, so
+            // the counts it publishes are the multiples of eight up to its 224.
+            vec![
+                "16", "24", "32", "40", "48", "56", "64", "72", "80", "88", "96", "104", "112",
+                "120", "128", "136", "144", "152", "160", "168", "176", "184", "192", "200",
+                "208", "216", "224",
+            ],
         ),
         (
             "u-6tb1.56xlarge",

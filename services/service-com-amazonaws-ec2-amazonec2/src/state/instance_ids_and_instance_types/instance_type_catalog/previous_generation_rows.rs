@@ -37,10 +37,16 @@ pub(super) static PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS: &[PublishedInstanceTy
     // is not offered at all on the `medium` and the `large`, which therefore have no
     // EBS-optimized performance to report. The EBS volumes share their 39 attachments with the
     // interfaces and the local devices. The network figures are the published words of the
-    // "Network performance" column rather than a figure in Gigabit, and the smallest size
-    // takes two interfaces where its step of the size ladder publishes three. Dedicated Hosts
-    // and CloudWatch action based recovery are offered on the family, and an instance is
-    // migrated on a user-initiated reboot. IPv6 reaches the C3, R3 and I2 previous generation
+    // "Network performance" column with the type's OWN two Gigabit figures beside them — 0.3
+    // Gigabit sustained under a 1.2 ceiling at the `medium`, 0.7 under 2.8 at the `large` and 1.0
+    // under the adapter's own figure at the two widest sizes — and the smallest size
+    // takes two interfaces where its step of the size ladder publishes three; each interface is
+    // given the queues its size publishes, one per vCPU. Dedicated Hosts
+    // and CloudWatch action based recovery are offered on the family, while moving a running
+    // instance to another host on a user-initiated reboot and copying the packets of a session
+    // are both done by the Nitro System this generation predates, so neither reboot migration nor
+    // Traffic Mirroring is offered on any size of it.
+    // IPv6 reaches the C3, R3 and I2 previous generation
     // families alone (`IPV6_XEN_FAMILIES` holds that list), so no size of this
     // one is offered an IPv6 address, while Amazon EBS
     // encryption — which that same page offers M3 beside those three — is supported on every
@@ -51,46 +57,53 @@ pub(super) static PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS: &[PublishedInstanceTy
         .shared_ebs_attachments(39)
         .instance_store(1, 4)
         .network("Moderate")
-        .network_bandwidth(0.5, XEN_ADAPTER_PEAK_GBPS)
+        .network_bandwidth(0.3, XEN_NARROW_PEAK_GBPS)
         .interfaces(2)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
-        .host_features(true, false),
+        .traffic_mirroring(false)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m3.large")
         .memory_mib(7_680)
         .ebs_optimized(EBS_OPTIMIZED_UNSUPPORTED)
         .shared_ebs_attachments(39)
         .instance_store(1, 32)
         .network("Moderate")
-        .network_bandwidth(0.75, XEN_ADAPTER_PEAK_GBPS)
+        .network_bandwidth(0.7, XEN_MID_PEAK_GBPS)
+        .ena_queues(2)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
-        .host_features(true, false),
+        .traffic_mirroring(false)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m3.xlarge")
         .memory_mib(15_360)
         .ebs(500, 4_000, 500, 4_000)
         .shared_ebs_attachments(39)
         .instance_store(2, 40)
         .network("High")
-        .network_bandwidth(1.25, XEN_ADAPTER_PEAK_GBPS)
+        .network_bandwidth(1.0, XEN_ADAPTER_PEAK_GBPS)
+        .ena_queues(4)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
-        .host_features(true, false),
+        .traffic_mirroring(false)
+        .host_features(false, false),
     PublishedInstanceTypeFacts::of("m3.2xlarge")
         .memory_mib(30_720)
         .ebs(1_000, 8_000, 1_000, 8_000)
         .shared_ebs_attachments(39)
         .instance_store(2, 80)
         .network("High")
-        .network_bandwidth(2.5, XEN_ADAPTER_PEAK_GBPS)
+        .network_bandwidth(1.0, XEN_ADAPTER_PEAK_GBPS)
+        .ena_queues(8)
         .ipv4_per_interface(30)
         .processor("Intel", 2.5)
         .dedicated_hosts(true)
         .auto_recovery(true)
-        .host_features(true, false),
+        .traffic_mirroring(false)
+        .host_features(false, false),
     // C3 — compute optimized of a PREVIOUS generation, Intel Xeon E5-2680 v2 (Ivy Bridge) at a
     // sustained 2.8 GHz on the Xen hypervisor, with local SATA SSD devices: TWO of them at every
     // size, each of a size of its own, so the store of a size is twice its device rather than one
@@ -117,7 +130,7 @@ pub(super) static PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS: &[PublishedInstanceTy
         .shared_ebs_attachments(39)
         .instance_store(2, 16)
         .network("Moderate")
-        .network_bandwidth(0.5, 1.2)
+        .network_bandwidth(0.5, XEN_NARROW_PEAK_GBPS)
         .ena_queues(C3_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 2.8)
         .dedicated_hosts(true)
@@ -208,7 +221,7 @@ pub(super) static PREVIOUS_GENERATION_INSTANCE_TYPE_FACTS: &[PublishedInstanceTy
         .shared_ebs_attachments(39)
         .instance_store(1, 350)
         .network("Moderate")
-        .network_bandwidth(0.3, C1_ADAPTER_PEAK_GBPS)
+        .network_bandwidth(0.3, XEN_NARROW_PEAK_GBPS)
         .interfaces(2)
         .ipv4_per_interface(6)
         .traffic_mirroring(false),
@@ -239,25 +252,6 @@ const C3_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 /// rather than the single one a size sharing the host is given.
 const C1_XLARGE_ENA_QUEUES_PER_INTERFACE: i32 = 4;
 
-/// The Gigabit the network device of that family's smaller size can reach: the published
-/// ceiling of a size that holds a quarter of its host.
-const C1_ADAPTER_PEAK_GBPS: f64 = 1.2;
-
 /// The Gigabit the size that IS that host sustains: the published figure of its one Gigabit
 /// class device, which the quarter-host size sustains less than a third of.
 const C1_XLARGE_BASELINE_GBPS: f64 = 1.0;
-
-/// The Gigabit the network adapter of a pre-Nitro Xen host carries, which is the figure the
-/// sizes carved out of one that are not held to a narrower published ceiling can reach
-/// (`NetworkCardInfo$PeakBandwidthInGbps`).
-///
-/// The sustained figure beside it (`$BaselineBandwidthInGbps`) is the type's OWN published
-/// one, held to [`XEN_SUSTAINED_CEILING_GBPS`] on the widest sizes, which is as much of the
-/// adapter as one instance of such a host sustains. That is why the published words of the
-/// "Network performance" column (`Moderate`, `High`, `10 Gigabit`) and both figures are stated
-/// per row: no reading of the size multiplier yields any of them.
-const XEN_ADAPTER_PEAK_GBPS: f64 = 10.0;
-
-/// The most of that adapter one instance sustains, whatever its size: the figure the widest
-/// sizes of these families publish, which their ladders stop at.
-const XEN_SUSTAINED_CEILING_GBPS: f64 = 5.0;

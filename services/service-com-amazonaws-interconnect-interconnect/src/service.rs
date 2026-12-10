@@ -50,6 +50,13 @@ use std::sync::Arc;
 /// through `override_refusal` below, not by a caller.
 mod validation;
 
+/// This service's hand-written modelled types: the error shapes the model binds to the
+/// SERVICE shape, which the scaffold's type generator renders none of. Declared from
+/// HERE because `ops/types/mod.rs` carries `@generated` and a model update rewrites it
+/// without any hand-written module's `mod` line. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The `com-amazonaws-interconnect-interconnect` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

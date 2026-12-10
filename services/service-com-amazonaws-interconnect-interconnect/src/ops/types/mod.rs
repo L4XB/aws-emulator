@@ -20,11 +20,14 @@ pub mod delete_connection_types;
 pub mod describe_connection_proposal_types;
 pub mod get_connection_types;
 pub mod get_environment_types;
+pub mod get_partner_availability_search_types;
 pub mod list_attach_points_types;
 pub mod list_connections_types;
 pub mod list_environments_types;
+pub mod list_partner_availability_searches_types;
 pub mod list_tags_for_resource_types;
 pub mod shared_types;
+pub mod start_partner_availability_search_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_connection_types;
@@ -42,15 +45,21 @@ pub use get_connection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_partner_availability_search_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_attach_points_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_connections_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_environments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_partner_availability_searches_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_partner_availability_search_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

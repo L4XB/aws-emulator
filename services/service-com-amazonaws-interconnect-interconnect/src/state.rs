@@ -2,7 +2,7 @@
 
 //! Engine state for the com-amazonaws-interconnect-interconnect service.
 //!
-//! Two resources live here:
+//! Three resources live here:
 //!
 //! * **Environments** — AWS-managed and per-Region. The model binds no
 //!   `CreateEnvironment` operation, so nothing stores them: the catalog a regional
@@ -16,6 +16,11 @@
 //!   other connection operation reads or mutates that stored record. This service's
 //!   endpoints are regional, so each record belongs to the Region its create was
 //!   signed for and is resolved only for requests signed for that Region.
+//! * **Partner availability searches** — caller-created, and the clock's to carry
+//!   along: `StartPartnerAvailabilitySearch` allocates one and the two reporting
+//!   operations compute their answers from it and from the published Last Mile
+//!   partner catalog ([`partner_availability`]). Regional and retained for the 24
+//!   hours the model documents, like the records above.
 //!
 //! Attach points are no catalog of this service's own: `AttachPoint` models two forms of
 //! one, and each is resolved where its resource LIVES. A `directConnectGateway` is a
@@ -33,6 +38,7 @@
 //! the handler, never copied from the request.
 
 pub mod direct_connect;
+pub mod partner_availability;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -370,6 +376,21 @@ pub struct ComAmazonawsInterconnectInterconnectState {
     /// a listing tell a `nextToken` it issued from one a caller built
     /// ([`decode_cursor`]). Held only in memory, never reported and never logged.
     pub page_token_key: PageTokenKey,
+    /// The partner availability searches, keyed by `SearchIdentifier`, each record
+    /// carrying the Region it belongs to: an operation reaches them through
+    /// [`Self::search_in`] / [`Self::searches_in`], so one Region's endpoint never
+    /// answers for another's searches. A search leaves the store once the 24 hours its
+    /// documentation gives it have elapsed ([`partner_availability::SEARCH_RETENTION`]),
+    /// so at most [`partner_availability::MAX_SEARCHES`] are held at once.
+    pub searches: BTreeMap<String, partner_availability::StoredSearch>,
+    /// `(Region, clientToken)` -> the search that token started, so a retried
+    /// `StartPartnerAvailabilitySearch` replays the first outcome instead of starting a
+    /// second search. Keyed by the Region too ([`idempotency_key`]), like the create's
+    /// own token index, and resolved through [`Self::search_for_token`]; every entry
+    /// names a search in `searches` and a dangling one is dropped on the next
+    /// operation, so this map is bounded by that cap however many tokens a caller
+    /// invents.
+    pub search_tokens: BTreeMap<(String, String), String>,
 }
 
 impl Default for ComAmazonawsInterconnectInterconnectState {
@@ -380,6 +401,8 @@ impl Default for ComAmazonawsInterconnectInterconnectState {
             activation_keys: BTreeMap::new(),
             // One key per store, from the system's randomness: see `PageTokenKey`.
             page_token_key: PageTokenKey::new(),
+            searches: BTreeMap::new(),
+            search_tokens: BTreeMap::new(),
         }
     }
 }
@@ -430,6 +453,10 @@ impl ComAmazonawsInterconnectInterconnectState {
             self.remove_connection(&id);
         }
         self.drop_dangling_index_entries();
+        // The other clock-driven expiry this store owes: a partner availability search
+        // whose documented 24 hours have run out. Owed at the same instant whether or
+        // not anybody asked, like every transition above.
+        self.expire_due_searches(now);
     }
 
     /// Remove one connection and every index entry that names it, so the three maps

@@ -132,11 +132,25 @@ async fn a_placement_is_refused_unless_amazon_vpc_holds_every_subnet_it_names() 
     // beside one that is not.
     let second_held = "subnet-0123456789abcdef1";
 
+    // Two lists AT the maximum the member documents (`AwsVpcConfiguration$subnets`: "There's
+    // a limit of 16 subnets that can be specified"), built from ids outside the family the
+    // harness holds ([`crate::ecs_wire::seed_awsvpc_subnets`]): sixteen the account holds NONE
+    // of, and sixteen whose last one alone is unheld.
+    let none_held = (0..16)
+        .map(|index| format!("subnet-0fedcba98765432{index:02x}"))
+        .collect::<Vec<String>>();
+    let none_held: Vec<&str> = none_held.iter().map(String::as_str).collect();
+    let last_unheld = (1..=15)
+        .map(|index| format!("subnet-{index:017x}"))
+        .chain(std::iter::once("subnet-0fedcba987654321e".to_string()))
+        .collect::<Vec<String>>();
+    let last_unheld: Vec<&str> = last_unheld.iter().map(String::as_str).collect();
+
     // The rows differ along how many subnets the placement names, which of them the account
     // holds, the POSITION of the one it does not, and the form of the id that resolves to
     // nothing (the 17-digit and the 8-digit forms a subnet id takes, and a value of neither
     // length).
-    let rows: [(&str, Vec<&str>, Option<&str>); 8] = [
+    let rows: [(&str, Vec<&str>, Option<&str>); 10] = [
         ("one subnet the account holds", vec![AWSVPC_SUBNET], None),
         (
             "two subnets the account holds",
@@ -187,6 +201,23 @@ async fn a_placement_is_refused_unless_amazon_vpc_holds_every_subnet_it_names() 
                 "subnet-0fedcba987654321d",
             ],
             Some("subnet-0fedcba987654321c"),
+        ),
+        (
+            // A list at the member's bound with the account holding NONE of its ids: every
+            // one of them is an id the lookup failed on, and the sentence names ONE — the
+            // first in request order, so a list where nothing resolved still earns one
+            // answer rather than an arbitrary pick among them.
+            "sixteen ids the account holds none of",
+            none_held.clone(),
+            none_held.first().copied(),
+        ),
+        (
+            // The same bound with the one unresolvable id LAST: the fifteen before it are
+            // held, so the sentence names the id whose lookup failed wherever in the list it
+            // sits, including at the final position the member allows.
+            "fifteen held subnets, then one the account holds none of",
+            last_unheld.clone(),
+            last_unheld.last().copied(),
         ),
     ];
 

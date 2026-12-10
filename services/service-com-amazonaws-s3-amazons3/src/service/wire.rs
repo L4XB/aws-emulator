@@ -2285,10 +2285,12 @@ fn as_bound_timestamp(value: &str, format: ::aws_smithy_types::date_time::Format
 /// outside the published set is refused by S3 with its own envelope — the `<ArgumentName>` /
 /// `<ArgumentValue>` pair naming the header and the value as sent, beside a sentence that is
 /// empty for the first ([`crate::scaffolded::Scaffolded::invalid_canned_acl`]) and names the
-/// header for the second and the fourth ([`crate::state::invalid_header_message`]), and the
+/// header for the second ([`crate::state::invalid_header_message`]), the
 /// `InvalidStorageClass` document naming the class asked for for the third
-/// ([`crate::service::object_write::invalid_storage_class`]) — and an envelope with members of
-/// its own is something only a handler can answer: the boundary's refusal carries the
+/// ([`crate::service::object_write::invalid_storage_class`]), and the
+/// `InvalidNamespaceHeader` document listing the namespaces a create may ask for for the
+/// fourth ([`crate::state::invalid_namespace_header_message`]) — and an envelope with members
+/// of its own is something only a handler can answer: the boundary's refusal carries the
 /// constraint clause the validating walk wrote, which names the Smithy member path and the
 /// model's value list instead.
 ///
@@ -2496,9 +2498,9 @@ pub(crate) fn rejected_storage_class<'p>(
 /// The judgement the boundary would have made, made where the refusal can carry S3's own
 /// envelope — see [`HEADERS_JUDGED_BY_THE_HANDLER`], which is what withholds the value from
 /// the codec, and [`rejected_canned_acl`], the same reading for another header judged that
-/// way. The envelope is the one the sibling header of that same create is refused with: the
-/// `<ArgumentName>` / `<ArgumentValue>` pair and the sentence naming the header
-/// (`crate::ops::create_bucket`).
+/// way. The envelope is the one S3 publishes for THIS header: the `InvalidNamespaceHeader`
+/// refusal, whose sentence names the header, echoes the value as sent and lists the
+/// namespaces a create may ask for (`crate::ops::create_bucket`).
 pub(crate) fn rejected_bucket_namespace<'p>(
     parts: &'p ::http::request::Parts,
     input_schema: &Schema,

@@ -12,8 +12,10 @@
 //!
 //! 1. A value outside the set a modelled ENUM publishes, carried in a request HEADER, is
 //!    refused with the refusal S3 publishes for THAT HEADER: the checksum family naming the
-//!    header alone (400 `InvalidRequest`, "Value for <header> header is invalid."), every
-//!    other header naming it with the value as sent (400 `InvalidArgument`,
+//!    header alone (400 `InvalidRequest`, "Value for <header> header is invalid."), the
+//!    bucket namespace carrying its own code and listing the namespaces a create may ask for
+//!    (400 `InvalidNamespaceHeader`), every other header naming it with the value as sent
+//!    (400 `InvalidArgument`,
 //!    "Invalid <header> header: <value>"), and a member S3 publishes its own sentence for
 //!    keeping that sentence (`x-amz-server-side-encryption`). The rows differ along the
 //!    header, the operation that binds it, and the way the value misses the published set.
@@ -33,10 +35,11 @@ use aws_smithy_types::date_time::Format;
 use service_com_amazonaws_s3_amazons3::service::wire::REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS;
 use service_com_amazonaws_s3_amazons3::state::{
     illegal_location_constraint_message, integer_argument_bounds_message, invalid_header_message,
-    invalid_header_value_message, not_an_integer_argument_message, MALFORMED_XML_CODE,
+    invalid_header_value_message, invalid_namespace_header_message,
+    not_an_integer_argument_message, INVALID_NAMESPACE_HEADER_CODE, MALFORMED_XML_CODE,
     MALFORMED_XML_MESSAGE, MAX_PARTS_ARGUMENT, MAX_UPLOADS_ARGUMENT,
     NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS, PART_NUMBER_MARKER_ARGUMENT,
-    PRECONDITION_FAILED_MESSAGE, UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE,
+    PRECONDITION_FAILED_CODE, PRECONDITION_FAILED_MESSAGE, UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -130,15 +133,28 @@ fn header_rows(bucket_name: &str, key: &str) -> Vec<HeaderRow> {
         code: "InvalidArgument",
         message: UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE.to_string(),
     });
-    // The NAMESPACE a create declares, which is named with the value the request sent.
+    // The NAMESPACE a create declares, which carries its own code and names the value the
+    // request sent beside the namespaces a create may ask for.
     for value in ["regional", "GLOBAL", "account_regional"] {
         rows.push(HeaderRow {
             case: "a namespace outside BucketNamespace on CreateBucket",
             method: "PUT",
             uri: "/boundary-refusal-namespace".to_string(),
             headers: vec![(namespace, value.to_string())],
+            code: INVALID_NAMESPACE_HEADER_CODE,
+            message: invalid_namespace_header_message(value),
+        });
+    }
+    // The OBJECT OWNERSHIP setting a create asks for, which is the family named with the
+    // header and the value the request sent.
+    for value in ["bucketownerenforced", "ObjectReader", ""] {
+        rows.push(HeaderRow {
+            case: "an object ownership outside ObjectOwnership on CreateBucket",
+            method: "PUT",
+            uri: "/boundary-refusal-ownership".to_string(),
+            headers: vec![("x-amz-object-ownership", value.to_string())],
             code: "InvalidArgument",
-            message: invalid_header_message(namespace, value),
+            message: invalid_header_message("x-amz-object-ownership", value),
         });
     }
     rows
@@ -216,6 +232,12 @@ async fn an_enum_header_outside_its_published_set_is_refused_in_s3_words() {
         );
     }
     let head = send(&router, "HEAD", "/boundary-refusal-namespace", &[], "").await;
+    assert_eq!(
+        head.status, 404,
+        "a refused create must leave the name free, got {}",
+        head.status
+    );
+    let head = send(&router, "HEAD", "/boundary-refusal-ownership", &[], "").await;
     assert_eq!(
         head.status, 404,
         "a refused create must leave the name free, got {}",
@@ -410,7 +432,7 @@ async fn a_batch_delete_judges_a_per_entry_condition_in_the_form_the_member_decl
             entry_errors(&answer),
             vec![(
                 guarded.to_string(),
-                "412 Precondition Failed".to_string(),
+                PRECONDITION_FAILED_CODE.to_string(),
                 PRECONDITION_FAILED_MESSAGE.to_string(),
             )],
             "case {case:?}: expected one precondition entry for the guarded key, got {:?}",

@@ -832,13 +832,14 @@ pub const BUCKET_NAMESPACE_ARGUMENT: &str = "x-amz-bucket-namespace";
 /// sent it, which is the one variable part of it.
 ///
 /// ONE sentence for every such header, so the refusal names the field a caller has to change
-/// rather than the modelled member the value was bound to. Recorded behaviour for the headers
+/// rather than the modelled member the value was bound to. Recorded behaviour for the header
 /// this service publishes it for — `CreateBucket`'s `x-amz-object-ownership`
-/// ([`invalid_object_ownership_message`]) and the `x-amz-bucket-namespace` beside it — and what
+/// ([`invalid_object_ownership_message`]) — and what
 /// every other enum-valued header of this service is refused with
-/// (`crate::service::published_refusal`), the CHECKSUM family excepted: a value one of those
+/// (`crate::service::published_refusal`), two families excepted: a value a CHECKSUM header
 /// cannot be used with is a parameter S3 cannot carry out, worded by
-/// [`invalid_header_value_message`].
+/// [`invalid_header_value_message`], and the bucket NAMESPACE header carries a refusal of its
+/// own ([`INVALID_NAMESPACE_HEADER_CODE`]).
 pub fn invalid_header_message(header: &str, value: &str) -> String {
     format!("Invalid {header} header: {value}")
 }
@@ -847,6 +848,30 @@ pub fn invalid_header_message(header: &str, value: &str) -> String {
 /// outside the published set — [`invalid_header_message`] for that header.
 pub fn invalid_object_ownership_message(value: &str) -> String {
     invalid_header_message(OBJECT_OWNERSHIP_ARGUMENT, value)
+}
+
+/// The code S3 refuses a create whose [`BUCKET_NAMESPACE_ARGUMENT`] header states a value
+/// outside the set `BucketNamespace` publishes with, at HTTP
+/// [`INVALID_ARGUMENT_STATUS`]: `InvalidNamespaceHeader`, which this model declares no shape
+/// for and so goes out through the unmodelled channel.
+///
+/// Its OWN code rather than the generic bad-argument one every other enum-valued header gets
+/// ([`invalid_header_message`]), because the refusal is about a namespace S3 does not serve
+/// and a client branching on the code has to be able to tell that from any other bad
+/// argument.
+pub const INVALID_NAMESPACE_HEADER_CODE: &str = "InvalidNamespaceHeader";
+
+/// The `<Message>` S3 sends with [`INVALID_NAMESPACE_HEADER_CODE`]: the header's own name,
+/// the value as the request sent it — the ONE variable part of it — and then the namespaces
+/// a create may ask for, which are the values the member's own enum publishes
+/// (`crate::ops::types::BUCKET_NAMESPACE_VALUES`, read from
+/// `smithy_query(query="shape",shape="BucketNamespace")`) in the order the model lists them.
+pub fn invalid_namespace_header_message(value: &str) -> String {
+    format!(
+        "The {BUCKET_NAMESPACE_ARGUMENT} header value {value} is not valid. Only {} is \
+         supported.",
+        crate::ops::types::BUCKET_NAMESPACE_VALUES.join(" or ")
+    )
 }
 
 /// The request field a refused canned ACL is reported against — the header every operation
@@ -976,17 +1001,6 @@ pub const PRECONDITION_FAILED_MESSAGE: &str =
 /// The HTTP status [`PRECONDITION_FAILED_CODE`] is rendered with: 412, from the same
 /// list ("412 Precondition Failed").
 pub const PRECONDITION_FAILED_STATUS: u16 = 412;
-
-/// The `<Code>` a BATCH delete reports a precondition that did not hold under, in the entry
-/// for the one identifier it was about.
-///
-/// A batch reports the outcome of each identifier in an `<Error>` entry of its own rather than
-/// refusing the request, and the code such an entry carries for an unmet condition is the
-/// STATUS LINE of the refusal a one-object delete answers with — the status
-/// ([`PRECONDITION_FAILED_STATUS`]) and the reason phrase HTTP gives it — rather than the
-/// error code that refusal carries ([`PRECONDITION_FAILED_CODE`]). Recorded behaviour, and the
-/// message beside it is the one that code publishes ([`PRECONDITION_FAILED_MESSAGE`]).
-pub const BATCH_PRECONDITION_FAILED_CODE: &str = "412 Precondition Failed";
 
 /// The `<Condition>` S3's `PreconditionFailed` document names the conditional header that
 /// did not hold by, for each conditional member this service judges.

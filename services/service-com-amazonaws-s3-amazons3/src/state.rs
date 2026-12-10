@@ -1003,6 +1003,13 @@ pub use crate::ops::types::OBJECT_CANNED_A_C_L_VALUES;
 /// published *Canned ACL* table lists for a bucket and the enum omits.
 pub use crate::ops::types::BUCKET_CANNED_A_C_L_VALUES;
 
+/// Every value the `BucketNamespace` enum publishes: the namespaces a `CreateBucket` may ask
+/// for. Re-exported from the model-generated value list, like
+/// [`BUCKET_CANNED_A_C_L_VALUES`] — the set the `x-amz-bucket-namespace` header is judged
+/// against, and the list [`invalid_namespace_header_message`] names in the refusal of a value
+/// outside it.
+pub use crate::ops::types::BUCKET_NAMESPACE_VALUES;
+
 /// The canned ACL the published *Canned ACL* table lists for a BUCKET and only a bucket:
 /// "log-delivery-write — Applies to: Bucket — The LogDelivery group gets WRITE and
 /// READ_ACP permissions on the bucket" (Amazon S3 User Guide, *Canned ACL*).

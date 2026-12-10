@@ -354,23 +354,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // And the NAMESPACE it declares, judged with its two siblings and for the same
         // reason: the value names the namespace S3 is to create the bucket in
         // (`CreateBucketRequest$BucketNamespace` publishes the two there are), so a value
-        // outside them names none — the bad ARGUMENT S3 reports against the header, echoing
-        // the value as sent, in the sentence this same create's sibling header is refused with
-        // ([`crate::state::invalid_header_message`]). Judged BEFORE the namespace the NAME
-        // asks for (below), because what the caller has to fix is the header rather than the
-        // name. The value is withheld from the codec, so it is read from the request's own
-        // headers ([`crate::service::wire::rejected_bucket_namespace`]).
+        // outside them names none — refused under the code S3 publishes for that header
+        // ([`crate::state::INVALID_NAMESPACE_HEADER_CODE`]), in the sentence it publishes
+        // beside it, which names the header, echoes the value as sent and then lists the
+        // namespaces a create may ask for
+        // ([`crate::state::invalid_namespace_header_message`]). Judged BEFORE the namespace
+        // the NAME asks for (below), because what the caller has to fix is the header rather
+        // than the name. The value is withheld from the codec, so it is read from the
+        // request's own headers ([`crate::service::wire::rejected_bucket_namespace`]).
         if let Some(value) = crate::service::wire::rejected_bucket_namespace(
             ctx.parts(),
             super::types::CREATE_BUCKET_INPUT_SCHEMA,
         ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                crate::state::BUCKET_NAMESPACE_ARGUMENT,
-                Some(value),
-                crate::state::invalid_header_message(
-                    crate::state::BUCKET_NAMESPACE_ARGUMENT,
-                    value,
-                ),
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_NAMESPACE_HEADER_CODE,
+                crate::state::INVALID_ARGUMENT_STATUS,
+                crate::state::invalid_namespace_header_message(value),
             ));
         }
 

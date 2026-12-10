@@ -458,9 +458,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                 // An entity tag named for an address holding no live object is the tag of
                 // nothing at all, so that identifier's failure is the key not being there,
                 // the same code a single-object conditional delete answers for it. A condition
-                // that was JUDGED and did not hold is reported under the code a batch entry
-                // carries for one ([`crate::state::BATCH_PRECONDITION_FAILED_CODE`]), beside
-                // the sentence that refusal publishes.
+                // that was JUDGED and did not hold is reported under that same single-object
+                // refusal's own S3 error code ([`crate::state::PRECONDITION_FAILED_CODE`]) —
+                // `Error$Code` is "a string that uniquely identifies an error condition …
+                // meant to be read and understood by programs that detect and handle errors
+                // by type", so what an entry carries is an error code and never the HTTP
+                // status line of the refusal — beside the sentence that refusal publishes.
                 if let Some(unmet) = unmet {
                     let (code, message) = match unmet {
                         crate::state::UnmetWriteCondition::NoSuchKey => (
@@ -468,7 +471,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                             crate::state::NO_SUCH_KEY_MESSAGE,
                         ),
                         crate::state::UnmetWriteCondition::Condition(_) => (
-                            crate::state::BATCH_PRECONDITION_FAILED_CODE,
+                            crate::state::PRECONDITION_FAILED_CODE,
                             crate::state::PRECONDITION_FAILED_MESSAGE,
                         ),
                     };

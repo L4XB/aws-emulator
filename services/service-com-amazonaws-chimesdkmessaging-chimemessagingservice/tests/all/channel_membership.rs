@@ -228,7 +228,13 @@ impl Emulator {
             .to_string()
     }
 
-    async fn add_member(&self, bearer: &str, channel: &str, member: &str, kind: &str) -> Reply {
+    pub(crate) async fn add_member(
+        &self,
+        bearer: &str,
+        channel: &str,
+        member: &str,
+        kind: &str,
+    ) -> Reply {
         self.call(
             bearer,
             "POST",
@@ -325,7 +331,7 @@ impl Emulator {
         .await
     }
 
-    async fn ban(&self, bearer: &str, channel: &str, member: &str) -> Reply {
+    pub(crate) async fn ban(&self, bearer: &str, channel: &str, member: &str) -> Reply {
         self.call(
             bearer,
             "POST",

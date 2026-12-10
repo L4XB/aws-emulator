@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeChannelModeratedByAppInstanceUser
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeChannelModeratedByAppInstanceUser`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeChannelModeratedByAppInstanceUser::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE channel the named app instance identity MODERATES: the channel as
+//! `ListChannels` summarises it, which is every member the modelled
+//! `ChannelModeratedByAppInstanceUserSummary` carries — the same row
+//! `ListChannelsModeratedByAppInstanceUser` reports for that channel, projected by the one
+//! shared reader ([`crate::state::ChannelRecord::to_summary`]). A PRIVATE channel is
+//! readable only by its members and moderators, the rule the model states on
+//! `CreateChannelMembership`, and an identity this service holds no moderator record of on
+//! the resolved channel is refused rather than reported.
 //!
 //! ## Shape of an operation
 //!
@@ -155,20 +155,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeChannelModeratedByAppInstanceUser` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeChannelModeratedByAppInstanceUserErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeChannelModeratedByAppInstanceUser"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeChannelModeratedByAppInstanceUserErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the channel store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so an ARN that names no channel, and one that names no app
+        // instance identity — the identity the moderation is read for, or the
+        // `x-amz-chime-bearer` the call is made as — are refused on the INPUT rather than
+        // decided as access to a resource they never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Identity(&input.app_instance_user_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
+        let store = state.lock();
+        // One gate: a channel ARN this service cannot resolve, a PRIVATE channel the
+        // caller is not in and a caller BANNED from it are all the modelled
+        // `ForbiddenException`. The read is scoped to the CHANNEL the request addresses,
+        // and the model documents no administrator-only rule for it — unlike the listing
+        // of every channel an identity moderates, which states one — so a caller that may
+        // read the channel may read the moderation any identity holds on it.
+        let channel = store
+            .readable_channel(&input.channel_arn, &input.chime_bearer)
+            .map_err(forbidden)?;
+        // The MODERATION is what this read resolves, so a channel the named identity does
+        // not moderate is refused as forbidden rather than reported as absent: the
+        // operation models no `NotFoundException`, and moderation that is not the caller's
+        // to see is not disclosed either way. Moderation is held independently of
+        // membership, so the answer follows exactly the moderator record this service
+        // holds — the one `CreateChannelModerator` wrote and `DeleteChannelModerator`
+        // removes, and the one a channel's creator holds as its first moderator.
+        if !channel.is_moderator(&input.app_instance_user_arn) {
+            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        }
+
+        Ok(DescribeChannelModeratedByAppInstanceUserOutput {
+            channel: Some(ChannelModeratedByAppInstanceUserSummary {
+                channel_summary: Some(channel.to_summary()),
+            }),
+        })
     }
+}
+
+/// Refuse the read with the modelled 403 and the sentence the refusal owes.
+fn forbidden(message: &str) -> DescribeChannelModeratedByAppInstanceUserError {
+    DescribeChannelModeratedByAppInstanceUserErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(
+    refusal: crate::state::InputArnRefusal,
+) -> DescribeChannelModeratedByAppInstanceUserError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => {
+            DescribeChannelModeratedByAppInstanceUserErrorModeled::BadRequestException(
+                BadRequestException {
+                    code: Some("BadRequest".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            DescribeChannelModeratedByAppInstanceUserErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+        }
+    }
+    .into()
 }

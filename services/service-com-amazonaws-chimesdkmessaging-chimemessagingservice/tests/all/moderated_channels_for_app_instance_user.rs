@@ -53,7 +53,11 @@ const INVALID_APP_INSTANCE_USER_ARN: &str =
 /// /channels?scope=app-instance-user-moderated-channels` with every other member in the
 /// query string (`smithy_query(query="operation",
 /// operation="ListChannelsModeratedByAppInstanceUser")`).
-async fn list(
+///
+/// `pub(crate)` for the reason the harness in `channel_membership.rs` is: the sibling suite
+/// that reads ONE moderated channel asserts its row against this listing, so both drive the
+/// listing through this one reader rather than keeping a second copy of it.
+pub(crate) async fn list(
     emulator: &Emulator,
     bearer: &str,
     user: Option<&str>,
@@ -77,8 +81,9 @@ async fn list(
 }
 
 /// Promote `moderator` on `channel` as the channel's creator, which is its first moderator —
-/// the one role that may promote another.
-async fn promote(emulator: &Emulator, case: &str, channel: &str, moderator: &str) {
+/// the one role that may promote another. `pub(crate)` beside [`list`], and for the same
+/// reason.
+pub(crate) async fn promote(emulator: &Emulator, case: &str, channel: &str, moderator: &str) {
     let reply = emulator
         .call(
             CREATOR,
@@ -94,8 +99,9 @@ async fn promote(emulator: &Emulator, case: &str, channel: &str, moderator: &str
     );
 }
 
-/// Withdraw `moderator`'s moderation of `channel`, as the channel's creator.
-async fn demote(emulator: &Emulator, case: &str, channel: &str, moderator: &str) {
+/// Withdraw `moderator`'s moderation of `channel`, as the channel's creator. `pub(crate)`
+/// beside [`list`], and for the same reason.
+pub(crate) async fn demote(emulator: &Emulator, case: &str, channel: &str, moderator: &str) {
     let reply = emulator
         .call(
             CREATOR,

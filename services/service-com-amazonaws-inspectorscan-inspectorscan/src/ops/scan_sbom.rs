@@ -1101,6 +1101,26 @@ fn submitted_bom_ref(object: &Map<String, Value>) -> Result<Option<&str>, ScanSb
     Ok(Some(submitted))
 }
 
+/// The package URL a submitted object states, decomposed, `None` when it states
+/// none, or a refusal when the one it states is not a string
+/// ([`submitted_string`]) or is not a package URL at all ([`parse_purl`]).
+///
+/// ONE accessor for the ONE rule this member is read by, at both sites a
+/// component of the report is built: a `components[]` entry, whose coordinate
+/// the scan resolves from it ([`resolve_component_tree`]), and a deprecated 1.4
+/// `metadata.tools[]` entry, which carries it over into the tool component
+/// ([`tool_component`]). The purl specification states the member's grammar, so
+/// a value that grammar does not accept is not a value the member can hold, and
+/// a report carrying one would state the caller sent a coordinate no consumer
+/// of the document can resolve.
+fn submitted_purl(object: &Map<String, Value>) -> Result<Option<(&str, ParsedPurl)>, ScanSbomError> {
+    let Some(raw) = submitted_string(object, "purl")? else {
+        return Ok(None);
+    };
+    let parsed = parse_purl(raw).ok_or_else(|| invalid(SbomDefect::InvalidValue("purl")))?;
+    Ok(Some((raw, parsed)))
+}
+
 /// The component classification a submitted object states, `None` when it
 /// states none, or a refusal when the one it states is not a string
 /// ([`submitted_string`]) or names no value of the specification's
@@ -1140,6 +1160,107 @@ fn required_component_name(object: &Map<String, Value>) -> Result<&str, ScanSbom
     submitted_string(object, "name")?
         .filter(|name| !name.is_empty())
         .ok_or_else(|| invalid(SbomDefect::InvalidValue("name")))
+}
+
+/// The members CycloneDX types a plain STRING on a component object: its name,
+/// its version and the publisher of its distribution, read through
+/// [`submitted_string`] wherever a component of the report is built from a
+/// submitted object ([`validate_component_members`]).
+const COMPONENT_STRING_MEMBERS: &[&str] = &["name", "version", "publisher"];
+
+/// The members the same component object types an ARRAY of its own objects: the
+/// hashes of the component's distribution and its external references.
+const COMPONENT_ARRAY_MEMBERS: &[&str] = &["hashes", "externalReferences"];
+
+/// Read every member of a submitted object that the report's COMPONENT form is
+/// built from through the accessor that states what CycloneDX allows it to
+/// hold, refusing the document for the first member that carries another JSON
+/// type.
+///
+/// ONE rule for every site that builds a component of the report — a
+/// `components[]` entry ([`resolve_component_tree`]) and a deprecated 1.4
+/// `metadata.tools[]` entry ([`tool_component`]) alike — because the report is
+/// the submitted document with the scan's data ADDED to it: the member is
+/// carried over into a document the response presents as a CycloneDX 1.5 BOM,
+/// so a value the specification does not allow there cannot be copied into it
+/// whichever of those sites submitted it, and the refusal names the same member
+/// with the same sentence at both. Reading the members off ONE list, rather
+/// than off a list per site, is what keeps the two sites from disagreeing: a
+/// member this crate owns an accessor for is checked wherever the report would
+/// carry it instead of only where a per-site list happens to name it.
+///
+/// Requiredness is NOT decided here: a `components[]` entry must STATE a
+/// classification where a tool entry may leave it to the scan, so each site
+/// adds that on top ([`required_component_name`],
+/// [`submitted_component_type`]).
+fn validate_component_members(object: &Map<String, Value>) -> Result<(), ScanSbomError> {
+    // Each accessor is called for its type check; the values themselves are
+    // read again where the report is built.
+    for member in COMPONENT_STRING_MEMBERS {
+        let _string = submitted_string(object, member)?;
+    }
+    for member in COMPONENT_ARRAY_MEMBERS {
+        let _array = submitted_array(object, member)?;
+    }
+    let _declared_type = submitted_component_type(object)?;
+    // The identifier the document names this element by, bounded and typed by
+    // the rule the specification states for it.
+    let _bom_ref = submitted_bom_ref(object)?;
+    // The coordinate the scan resolves the component by, read by the purl
+    // grammar.
+    let _purl = submitted_purl(object)?;
+    // The array the report appends the scanner's own entries to: its type is
+    // checked for every object a component is built from, so whether a document
+    // is accepted does not depend on which of its components the advisory data
+    // happens to rule on.
+    let _properties = submitted_properties(object)?;
+    // An assembly's own children, which the report carries over as the
+    // component list they are.
+    let _components = submitted_components(object)?;
+    Ok(())
+}
+
+/// Read every entry of a `components[]` array the report CARRIES OVER as
+/// submitted, and everything nested under it, by the rule one component of the
+/// report is read by ([`validate_component_members`] plus the two members the
+/// component form requires).
+///
+/// An entry here is an ordinary component object rather than the tool object
+/// [`tool_component`] reads, so BOTH members CycloneDX 1.5 makes required on a
+/// component are required of it, exactly as they are of a `components[]` entry
+/// ([`resolve_component_tree`]): a classification, which the scan can state
+/// nothing for at this site (the [`TOOL_COMPONENT_TYPE`] a tool is reported
+/// under is the specification's for a TOOL, and the carry-over stamps nothing
+/// on a child), and a name.
+///
+/// The rule holds at every DEPTH, not only at the top of an array: CycloneDX
+/// 1.5 lets a component carry its own `components[]` (an assembly), and a
+/// carried-over subtree is part of the document the response presents as a
+/// CycloneDX 1.5 BOM, so a member the specification does not allow is refused
+/// wherever in that subtree it was submitted. The site that RESOLVES a
+/// `components[]` subtree walks it itself ([`resolve_component_tree`], which
+/// re-identifies every entry as it goes); this is the walk for a subtree the
+/// report keeps verbatim, where nothing else descends.
+///
+/// `depth` is bounded by [`MAX_COMPONENT_NESTING`], as every walk over
+/// caller-chosen input is, and a deeper tree is refused for the member it is
+/// nested under.
+fn validate_component_subtree(entries: &[Value], depth: usize) -> Result<(), ScanSbomError> {
+    if depth > MAX_COMPONENT_NESTING {
+        return Err(invalid(SbomDefect::InvalidValue("components")));
+    }
+    for entry in entries {
+        let object = component_object(entry)?;
+        validate_component_members(object)?;
+        if submitted_component_type(object)?.is_none() {
+            return Err(invalid(SbomDefect::InvalidValue("type")));
+        }
+        let _name = required_component_name(object)?;
+        if let Some(children) = submitted_components(object)? {
+            validate_component_subtree(children, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// The `bom-ref` values the report NAMES something by, and the mint that keeps
@@ -1345,8 +1466,13 @@ fn resolve_component_tree(
     for entry in entries {
         let object = component_object(entry)?;
 
+        // Every member the report's component form is built from, read through
+        // the accessor that states what it may hold — the one rule a tool
+        // component is built by too ([`validate_component_members`]).
+        validate_component_members(object)?;
+
         let declared_version = submitted_string(object, "version")?.unwrap_or_default();
-        let purl = submitted_string(object, "purl")?;
+        let purl = submitted_purl(object)?;
 
         // CycloneDX 1.5 makes `type` and `name` REQUIRED on a component, and
         // constrains `type` to its `classification` enumeration, so a document
@@ -1364,17 +1490,9 @@ fn resolve_component_tree(
         // component of the report reads this member by
         // ([`required_component_name`]), so one rule decides it for all of them.
         let name = required_component_name(object)?;
-        // The array the report appends the scanner's annotation to when this
-        // component is one the scan draws no conclusion about: its type is
-        // checked for every entry, so whether a document is accepted does not
-        // depend on which of its components the advisory data happens to rule
-        // on.
-        let _properties = submitted_properties(object)?;
 
-        let (package_type, package_name, version, purl_namespace) = match purl {
-            Some(raw) => {
-                let parsed =
-                    parse_purl(raw).ok_or_else(|| invalid(SbomDefect::InvalidValue("purl")))?;
+        let (package_type, package_name, version, purl_namespace) = match &purl {
+            Some((_, parsed)) => {
                 let version = parsed
                     .version
                     .as_deref()
@@ -1421,7 +1539,7 @@ fn resolve_component_tree(
             package_type,
             package_name,
             version,
-            purl: purl.map(str::to_string),
+            purl: purl.map(|(raw, _)| raw.to_string()),
             purl_namespace,
         });
 
@@ -2032,16 +2150,12 @@ fn scanner_service(scanner_version: &str) -> Value {
     })
 }
 
-/// The members a deprecated 1.4 `metadata.tools[]` entry — the CycloneDX tool
-/// object — types a STRING: the tool's vendor, its name and its version, as the
-/// CycloneDX schema declares them, plus the `publisher` of the component form
-/// the entry is reported as ([`tool_component`]), since an entry naming that
-/// member carries it over to the member of that same name.
-const TOOL_STRING_MEMBERS: &[&str] = &["vendor", "name", "version", "publisher"];
-
-/// The members the same tool object types an ARRAY of its own objects: the
-/// hashes of the tool's distribution and its external references.
-const TOOL_ARRAY_MEMBERS: &[&str] = &["hashes", "externalReferences"];
+/// The one member a deprecated 1.4 `metadata.tools[]` entry — the CycloneDX
+/// tool object — declares that the component form it is reported as has no
+/// member of that name for: the tool's vendor, which the mapping reports at the
+/// component `publisher` ([`tool_component`]) and which is therefore read by
+/// the rule that member is read by.
+const TOOL_VENDOR_MEMBER: &str = "vendor";
 
 /// The component `type` a tool is reported under when the entry states none.
 ///
@@ -2062,13 +2176,16 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 /// `publisher` the specification names.
 ///
 /// The entry's own members are read through the same accessors every other
-/// member of the report is ([`submitted_string`], [`submitted_array`]): what
-/// this builds is a COMPONENT of a report the response presents as a CycloneDX
-/// 1.5 BOM, so a member of a type the specification does not allow cannot be
-/// copied into it — the identically named `name` and `version` of a
-/// `components[]` entry are refused by that same rule
-/// ([`resolve_component_tree`]), and a report carrying them here would state
-/// the caller sent a tool component no consumer of that document can read.
+/// member of the report is ([`validate_component_members`], which is the one
+/// list of them): what this builds is a COMPONENT of a report the response
+/// presents as a CycloneDX 1.5 BOM, so a member of a type the specification
+/// does not allow cannot be copied into it — the identically named member of a
+/// `components[]` entry is refused by that same rule
+/// ([`resolve_component_tree`] calls the same function), and a report carrying
+/// it here would state the caller sent a tool component no consumer of that
+/// document can read. `vendor` is the only member read on its own
+/// ([`TOOL_VENDOR_MEMBER`]), because it is the only one the component form
+/// names nothing of.
 ///
 /// Everything else the entry carries is carried over AS SUBMITTED, for the
 /// reason the whole report is: it ADDS to the submitted document rather than
@@ -2095,21 +2212,22 @@ fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
         .ok_or_else(|| invalid(SbomDefect::InvalidValue("tools")))?;
     // Each accessor is called for its type check; the values themselves are
     // carried over below.
-    for member in TOOL_STRING_MEMBERS {
-        let _string = submitted_string(object, member)?;
-    }
-    for member in TOOL_ARRAY_MEMBERS {
-        let _array = submitted_array(object, member)?;
-    }
+    let _vendor = submitted_string(object, TOOL_VENDOR_MEMBER)?;
+    validate_component_members(object)?;
     let declared_type = submitted_component_type(object)?;
     // The component form's required members, decided by the rule every
     // component of the report is built by: a classification, which the scan
     // states below where the entry does not, and a name, which it cannot.
     let _name = required_component_name(object)?;
+    // An assembly's children are carried over with it, so they are components
+    // of the report too and the same rule reads them.
+    if let Some(children) = submitted_components(object)? {
+        validate_component_subtree(children, 1)?;
+    }
 
     let mut component = Map::new();
     for (member, value) in object {
-        if member.as_str() == "vendor" {
+        if member.as_str() == TOOL_VENDOR_MEMBER {
             continue;
         }
         component.insert(member.clone(), value.clone());
@@ -2117,7 +2235,7 @@ fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
     // Written AFTER the carry-over, so the mapping decides `publisher` for an
     // entry carrying both members whatever order the submitted object is read
     // in.
-    if let Some(vendor) = object.get("vendor") {
+    if let Some(vendor) = object.get(TOOL_VENDOR_MEMBER) {
         component.insert("publisher".to_string(), vendor.clone());
     }
     if declared_type.is_none() {

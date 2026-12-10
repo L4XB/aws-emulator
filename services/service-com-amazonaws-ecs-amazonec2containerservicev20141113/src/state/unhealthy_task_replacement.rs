@@ -23,6 +23,12 @@
 //!   the task one the scheduler stops — the task-level reading of the same results
 //!   (`Task$healthStatus`, "determined by the health of the essential containers in the
 //!   task"), so a failing check on a container the task can live without stops nothing;
+//! * so is a registration of it the LOAD BALANCER has found `unhealthy`
+//!   ([`super::load_balancer_target_health`]): that check is one of the checks the service
+//!   DEFINES for its tasks, which is why the same grace period is a period of ignoring
+//!   "unhealthy Elastic Load Balancing, VPC Lattice, and container health checks" — and the
+//!   stop it earns names the group that reached the verdict
+//!   ([`elb_health_check_failed_reason`]);
 //! * the stop is held off until the service's health-check GRACE PERIOD has run out from the
 //!   instant the task started, because that period is one the scheduler "ignores unhealthy
 //!   ... container health checks" for;
@@ -39,6 +45,27 @@
 //!   "fails any of its defined health checks and is stopped" beside the ones the scheduler
 //!   could not launch, so a revision whose containers never pass their probe is what the
 //!   deployment circuit breaker fails the rollout for ([`super::circuit_breaker`]).
+//!
+//! # The constraint the load balancer's verdict is read under
+//!
+//! `minimumHealthyPercent` is the one the same sentence names: "if any tasks are unhealthy and
+//! if `maximumPercent` doesn't allow the Amazon ECS scheduler to start replacement tasks, the
+//! scheduler stops the unhealthy tasks one-by-one — using the `minimumHealthyPercent` as a
+//! constraint — to clear up capacity to launch replacement tasks". A task the load balancer
+//! found `unhealthy` is NOT one of the tasks that count towards that floor (the same member:
+//! the scheduler "will wait for the load balancer target group health check to return a healthy
+//! status before counting the task towards the minimum healthy percent total"), so stopping it
+//! is allowed exactly while the tasks that would remain still MEET the floor
+//! ([`Self::meets_minimum_healthy_percent_without`]).
+//!
+//! That is what tells the two positions apart. A service whose ONLY task the load balancer
+//! found unhealthy is below its floor already: stopping that task would leave the service with
+//! none of the healthy tasks it must keep running, so the scheduler stops nothing and the
+//! registration stays exactly where it is — which is what a client reading such a service's
+//! target group sees. A ROLLOUT of a revision the load balancer finds unhealthy is the other
+//! position: the revision it is replacing is still running and still healthy, so the floor is
+//! met without the new task, which is stopped, replaced and counted — until the deployment
+//! circuit breaker has counted enough of them to fail that rollout.
 //!
 //! A task NO service placed is not replaced by anybody — the contrast
 //! [`super::service_steady_state`] states — so a standalone `RunTask`/`StartTask` task whose
@@ -74,6 +101,81 @@ pub const HEALTH_CHECK_FAILED_REASON: &str = "Task failed container health check
 /// the Amazon ECS service event messages use for a task that failed those checks.
 fn failed_health_checks_event(service_name: &str, task_id: &str) -> String {
     format!("(service {service_name}) (task {task_id}) failed container health checks.")
+}
+
+/// `Task$stoppedReason` of a task the service scheduler stopped because the LOAD BALANCER's
+/// health checks found the target it registered for that task `unhealthy` — Amazon ECS's own
+/// words for that stop, which name the group whose checks reached the verdict.
+pub fn elb_health_check_failed_reason(target_group_arn: &str) -> String {
+    format!("Task failed ELB health checks in (target-group {target_group_arn})")
+}
+
+/// The sentence [`elb_health_check_failed_reason`] begins with, which is what tells that stop
+/// apart from the other stops the scheduler makes ([`TaskRecord::stopped_for_failed_elb_health_check`]).
+const ELB_HEALTH_CHECK_FAILED_PREFIX: &str = "Task failed ELB health checks in (target-group ";
+
+/// What the event below says about a verdict the group gave no description of.
+const UNDESCRIBED_CHECK_FAILURE: &str = "Health checks failed";
+
+/// The event the scheduler writes on the service's own stream for that stop, in the wording
+/// the Amazon ECS service event messages use for a target its load balancer found unhealthy:
+/// the registration's own target and port, the group that reached the verdict and the account
+/// that group gives of what its checks found (`TargetHealth$Description`).
+fn unhealthy_target_event(
+    service_name: &str,
+    target_id: &str,
+    found: &UnhealthyTargetRegistration,
+) -> String {
+    let port = found
+        .port
+        .map_or_else(String::new, |port| format!(" (port {port})"));
+    let reason = found
+        .description
+        .as_deref()
+        .filter(|description| !description.is_empty())
+        .unwrap_or(UNDESCRIBED_CHECK_FAILURE);
+    format!(
+        "(service {service_name}) (instance {target_id}){port} is unhealthy in (target-group {}) \
+         due to (reason {reason})",
+        found.target_group_arn
+    )
+}
+
+/// WHICH of the checks a service defines for its tasks failed — which is what decides the
+/// words the stop and the event the scheduler writes carry.
+#[derive(Debug, Clone)]
+enum FailedCheck {
+    /// The health check the task definition declares for an essential container of the task.
+    Container,
+    /// The health check the load balancer makes of the target the scheduler registered for the
+    /// task, with the registration the verdict was reached against.
+    LoadBalancer {
+        /// The target the registration names, which the event reports the verdict for.
+        target_id: String,
+        found: UnhealthyTargetRegistration,
+    },
+}
+
+impl FailedCheck {
+    /// `Task$stoppedReason` of the stop this failure earns.
+    fn stopped_reason(&self) -> String {
+        match self {
+            Self::Container => HEALTH_CHECK_FAILED_REASON.to_string(),
+            Self::LoadBalancer { found, .. } => {
+                elb_health_check_failed_reason(&found.target_group_arn)
+            }
+        }
+    }
+
+    /// The event the scheduler writes on the service's stream for it.
+    fn event(&self, service_name: &str, task_id: &str) -> String {
+        match self {
+            Self::Container => failed_health_checks_event(service_name, task_id),
+            Self::LoadBalancer { target_id, found } => {
+                unhealthy_target_event(service_name, target_id, found)
+            }
+        }
+    }
 }
 
 impl ContainerRecord {
@@ -131,10 +233,22 @@ impl TaskRecord {
         self.stop_code.as_deref() == Some(STOP_CODE_SERVICE_SCHEDULER)
             && self.stopped_reason.as_deref() == Some(HEALTH_CHECK_FAILED_REASON)
     }
+
+    /// Whether the stop this task carries is the one a target the LOAD BALANCER found
+    /// `unhealthy` earns — read off the sentence that stop is worded in, whose variable part
+    /// is the group that reached the verdict ([`elb_health_check_failed_reason`]).
+    pub fn stopped_for_failed_elb_health_check(&self) -> bool {
+        self.stop_code.as_deref() == Some(STOP_CODE_SERVICE_SCHEDULER)
+            && self
+                .stopped_reason
+                .as_deref()
+                .is_some_and(|reason| reason.starts_with(ELB_HEALTH_CHECK_FAILED_PREFIX))
+    }
 }
 
 /// One stop this pass owes: which service's stream the event goes on, which task is stopped,
-/// the id that event names it by, and the instant it all falls due at.
+/// the id that event names it by, WHICH check of it failed, and the instant it all falls due
+/// at.
 struct UnhealthyTaskStop {
     /// `(clusterName, serviceName)` — the service whose scheduler makes the stop.
     service: (String, String),
@@ -142,6 +256,8 @@ struct UnhealthyTaskStop {
     task_arn: String,
     /// `Task$taskArn`'s id segment, which the scheduler's event names the task by.
     task_id: String,
+    /// The check of that task that failed, which the stop and the event are worded by.
+    failed: FailedCheck,
     /// The instant the stop fell due at: the reading's own instant, or the end of the grace
     /// period the service asked for, whichever is later.
     due: SystemTime,
@@ -158,10 +274,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// the task it stops leaves the state that owed it.
     pub(super) fn stop_unhealthy_service_tasks(&mut self, now: SystemTime) {
         for stop in self.unhealthy_service_task_stops(Some(now)) {
-            self.stop_service_task(&stop.task_arn, stop.due, HEALTH_CHECK_FAILED_REASON);
+            self.stop_service_task(&stop.task_arn, stop.due, &stop.failed.stopped_reason());
             let event = self.mint_service_event(
                 stop.due,
-                failed_health_checks_event(&stop.service.1, &stop.task_id),
+                stop.failed.event(&stop.service.1, &stop.task_id),
             );
             if let Some(service) = self.services.get_mut(&stop.service) {
                 service.record_events([event]);
@@ -205,7 +321,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .filter(|seconds| *seconds > 0)
                 .and_then(|seconds| u64::try_from(seconds).ok())
                 .map(Duration::from_secs);
-            let mut candidates: Vec<(&TaskRecord, SystemTime)> = self
+            let mut candidates: Vec<(&TaskRecord, SystemTime, FailedCheck)> = self
                 .tasks
                 .values()
                 .filter(|task| {
@@ -215,7 +331,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         && task.is_up()
                 })
                 .filter_map(|task| {
-                    let failed_at = task.failed_health_check_at()?;
+                    let (failed_at, failed) = self.failed_check_of(service, task)?;
                     let due = match grace {
                         // The period runs from "after a task has FIRST STARTED", so a task
                         // whose start instant this store cannot read is one whose period
@@ -229,9 +345,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         }
                         None => failed_at,
                     };
-                    Some((task, due))
+                    Some((task, due, failed))
                 })
-                .filter(|(_, due)| as_of.is_none_or(|as_of| *due <= as_of))
+                .filter(|(_, due, _)| as_of.is_none_or(|as_of| *due <= as_of))
                 .collect();
             // The one that fell due FIRST is the one this pass stops — the task whose check
             // failed earliest, which is the order "one-by-one" takes them in. Its ARN breaks
@@ -239,16 +355,105 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             candidates.sort_by(|left, right| {
                 (left.1, &left.0.task_arn).cmp(&(right.1, &right.0.task_arn))
             });
-            if let Some((task, due)) = candidates.first() {
+            if let Some((task, due, failed)) = candidates.first() {
                 stops.push(UnhealthyTaskStop {
                     service: (service.cluster_name.clone(), service.name.clone()),
                     task_arn: task.task_arn.clone(),
                     task_id: task.task_id.clone(),
+                    failed: failed.clone(),
                     due: *due,
                 });
             }
         }
         stops
+    }
+
+    /// WHICH check of `task` failed and WHEN, of the checks `service` defines for its tasks,
+    /// and `None` for a task none of them has failed.
+    ///
+    /// The EARLIEST of the two readings, since the task has been one the scheduler replaces
+    /// since then: the health check its definition declares for an essential container
+    /// ([`TaskRecord::failed_health_check_at`]) and the verdict the load balancer reached
+    /// against a registration the scheduler made for it
+    /// ([`super::load_balancer_target_health`]).
+    ///
+    /// The load balancer's verdict is read under the constraint the member that states it
+    /// names: stopping such a task is work the scheduler does to "clear up capacity to launch
+    /// replacement tasks", "using the `minimumHealthyPercent` as a constraint", so it is a stop
+    /// this store owes only while the tasks that would remain still meet that floor
+    /// ([`Self::meets_minimum_healthy_percent_without`]).
+    fn failed_check_of(
+        &self,
+        service: &ServiceRecord,
+        task: &TaskRecord,
+    ) -> Option<(SystemTime, FailedCheck)> {
+        let container = task
+            .failed_health_check_at()
+            .map(|at| (at, FailedCheck::Container));
+        let balancer = self
+            .unhealthy_target_of(task)
+            .filter(|_| self.meets_minimum_healthy_percent_without(service, task))
+            .map(|found| {
+                (
+                    found.since,
+                    FailedCheck::LoadBalancer {
+                        target_id: self.registered_target_id_of(task),
+                        found: found.clone(),
+                    },
+                )
+            });
+        match (container, balancer) {
+            (Some(container), Some(balancer)) => match container.0 <= balancer.0 {
+                true => Some(container),
+                false => Some(balancer),
+            },
+            (found, None) | (None, found) => found,
+        }
+    }
+
+    /// Whether `service` would still hold the tasks `minimumHealthyPercent` makes it keep
+    /// RUNNING once `task` were stopped — the constraint the scheduler stops an unhealthy task
+    /// under.
+    ///
+    /// The floor is a COUNT ([`super::minimum_healthy_tasks`], `minimumHealthyPercent` "as a
+    /// percentage of the `desiredCount` (rounded up to the nearest integer)") of the tasks that
+    /// count towards it ([`Self::counts_towards_minimum_healthy`]), which a task the load
+    /// balancer has returned no healthy status for is not — so what this asks is whether the
+    /// tasks that would REMAIN still meet the floor.
+    fn meets_minimum_healthy_percent_without(
+        &self,
+        service: &ServiceRecord,
+        task: &TaskRecord,
+    ) -> bool {
+        let floor = super::minimum_healthy_tasks(
+            &service.deployment_configuration,
+            service.desired_count,
+        );
+        if floor <= 0 {
+            return true;
+        }
+        let counted = self
+            .tasks
+            .values()
+            .filter(|held| {
+                held.task_arn != task.task_arn
+                    && held.cluster_name == service.cluster_name
+                    && held.service_name.as_deref() == Some(service.name.as_str())
+                    && held.desired_status == STATUS_RUNNING
+                    && self.counts_towards_minimum_healthy(held)
+            })
+            .count();
+        i64::try_from(counted).unwrap_or(i64::MAX) >= i64::from(floor)
+    }
+
+    /// The target the registration the load balancer's verdict was reached against NAMES: the
+    /// address an `awsvpc` task's own interface holds, else the task's ARN, which is what the
+    /// event reports the verdict for.
+    fn registered_target_id_of(&self, task: &TaskRecord) -> String {
+        task.attachments
+            .iter()
+            .find_map(AttachmentRecord::private_ipv4_address)
+            .map_or_else(|| task.task_id.clone(), str::to_string)
     }
 
     /// Whether `service`'s CURRENT rollout is still waiting on a container health check: a

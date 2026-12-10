@@ -552,8 +552,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // A rollout whose tasks declare a container health check has not reached a
             // steady state until that check has passed: the scheduler acts on those checks
             // ([`super::unhealthy_task_replacement`]), so a task still being evaluated is a
-            // task it is still waiting on.
-            let awaits_health = self.rollout_awaits_container_health(service);
+            // task it is still waiting on. Nor has one whose tasks the LOAD BALANCER has
+            // returned no healthy status for, which is the same wait on the checks that
+            // service makes ([`super::load_balancer_target_health`]).
+            let awaits_health = self.rollout_awaits_container_health(service)
+                || self.rollout_awaits_target_health(service);
             // And one whose tasks have only just come up has reached none either: a task the
             // service has not HELD is a task it may be about to lose
             // ([`Self::rollout_awaits_kept_tasks`]), so the rollout waits for its own task
@@ -3818,15 +3821,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .get(arn)
                     .is_some_and(|task| task.last_status == STATUS_RUNNING)
             });
-        // The tasks the FLOOR counts: the service's tasks that have reached `RUNNING`,
-        // whichever deployment placed them — they are the service's tasks either way.
+        // The tasks the FLOOR counts: the service's tasks that have reached `RUNNING` and that
+        // the load balancer — where the service uses one — has returned a healthy status for,
+        // whichever deployment placed them
+        // ([`super::load_balancer_target_health`]). They are the service's tasks either way,
+        // and a task those checks have not passed is not one the floor holds the scheduler to
+        // keeping.
         let counted_running = live
             .iter()
             .chain(replaced_running.iter())
             .filter(|arn| {
                 self.tasks
                     .get(*arn)
-                    .is_some_and(|task| task.last_status == STATUS_RUNNING)
+                    .is_some_and(|task| self.counts_towards_minimum_healthy(task))
             })
             .count();
         // What this pass may start and what it may stop, under the two percentages the

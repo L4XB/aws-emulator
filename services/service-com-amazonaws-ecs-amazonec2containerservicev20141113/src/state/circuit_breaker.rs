@@ -16,12 +16,13 @@
 //! the service scheduler can't launch the task, the task doesn't transition to a `RUNNING`
 //! state, or if it fails any of its defined health checks and is stopped" — and
 //! `DeploymentCircuitBreaker$resetOnHealthyTask`: "a task that reaches a healthy state resets
-//! the failure count to `0`", whose "default is `true`". Three stops answer that description
+//! the failure count to `0`", whose "default is `true`". Four stops answer that description
 //! ([`TaskRecord::failed_for_deployment`]): a launch this emulator cannot make is decided
 //! against the placement it was made into ([`evaluate_image_pulls`]) and the clock then stops
 //! the task it produced ([`TaskRecord::fail_launch`]), a task whose ESSENTIAL container's
 //! program ends is stopped at the instant it ended ([`super::container_runtime`]), and a task
-//! whose essential container failed the health check its definition declares is stopped by
+//! whose essential container failed the health check its definition declares — or whose
+//! registered target the LOAD BALANCER's own checks found unhealthy — is stopped by
 //! the scheduler that placed it ([`super::unhealthy_task_replacement`]). Either way the count
 //! is READ OFF the rollout's own task records
 //! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::deployment_launch_failures`])
@@ -197,7 +198,10 @@ impl TaskRecord {
     /// a deployment has "successfully running" rather than over the tasks it started at all.
     /// And the stop a task whose essential container FAILED ITS HEALTH CHECK earns
     /// ([`TaskRecord::stopped_for_failed_health_check`], [`super::unhealthy_task_replacement`])
-    /// is the third clause of that sentence, word for word. A stop the SCHEDULER made for
+    /// is the third clause of that sentence, word for word — as is the stop a task earns whose
+    /// registered target the LOAD BALANCER's own checks found unhealthy
+    /// ([`TaskRecord::stopped_for_failed_elb_health_check`]), which is another of the checks
+    /// its service defines for it. A stop the SCHEDULER made for
     /// any other reason, or a caller asked for, is none of them: the task was running and
     /// something else wanted it stopped.
     pub fn failed_for_deployment(&self) -> bool {
@@ -205,6 +209,7 @@ impl TaskRecord {
             self.stop_code.as_deref(),
             Some(STOP_CODE_TASK_FAILED_TO_START) | Some(STOP_CODE_ESSENTIAL_CONTAINER_EXITED)
         ) || self.stopped_for_failed_health_check()
+            || self.stopped_for_failed_elb_health_check()
     }
 
     /// WHEN the rollout lost it: the instant the stop it earned was recorded at (the task's

@@ -108,7 +108,7 @@ const CLIENT_ID: &str = "msk-sasl-iam-esm-suite";
 
 /// How long each function below is given to run one batch. Generous: what is under test is
 /// which records reach the handler, never how fast an interpreter gets through one.
-const FUNCTION_TIMEOUT: i64 = 60;
+pub(crate) const FUNCTION_TIMEOUT: i64 = 60;
 
 /// How long a wait for work a mapping has to do is given before the row is a failure. Well
 /// above every settle span the chain crosses — the cluster's, the topic's, the function's, the
@@ -125,10 +125,10 @@ const RESULT_OK: &str = "OK";
 
 /// The `StartingPosition` every row reads from: "the position in a stream from which to start
 /// reading" (`CreateEventSourceMappingInput$StartingPosition`).
-const TRIM_HORIZON: &str = "TRIM_HORIZON";
+pub(crate) const TRIM_HORIZON: &str = "TRIM_HORIZON";
 
 /// The environment variable the handler reads the cluster it must be told about from.
-const CLUSTER_ARN_VARIABLE: &str = "CLUSTER_ARN";
+pub(crate) const CLUSTER_ARN_VARIABLE: &str = "CLUSTER_ARN";
 
 /// How long a request below gives the broker to place the topics it names: a value in the
 /// request, not a bound on the test.
@@ -145,14 +145,14 @@ fn emulator() -> MultiServiceRouter {
 /// up: a provisioned cluster admitting SASL/IAM clients over TLS, and a serverless one, whose
 /// clients have SASL/IAM alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClusterKind {
+pub(crate) enum ClusterKind {
     Provisioned,
     Serverless,
 }
 
 /// Create the cluster `name` of `kind` through Amazon MSK's own API, answering the ARN that
 /// service minted for it.
-async fn given_cluster(
+pub(crate) async fn given_cluster(
     router: &MultiServiceRouter,
     case: &str,
     kind: ClusterKind,
@@ -198,7 +198,11 @@ async fn given_cluster(
 /// The first `host:port` pair the cluster publishes its SASL/IAM brokers at, once it publishes
 /// one: `GetBootstrapBrokers` refuses while the cluster is still being provisioned, so this
 /// looks again rather than waiting a span out.
-async fn published_sasl_iam(router: &MultiServiceRouter, case: &str, cluster: &str) -> String {
+pub(crate) async fn published_sasl_iam(
+    router: &MultiServiceRouter,
+    case: &str,
+    cluster: &str,
+) -> String {
     let uri = format!("/v1/clusters/{}/bootstrap-brokers", pct(cluster));
     let deadline = Instant::now() + CLOCK_BUDGET;
     loop {
@@ -224,7 +228,7 @@ async fn published_sasl_iam(router: &MultiServiceRouter, case: &str, cluster: &s
 /// control plane announced, authenticated with the payload Amazon MSK's IAM access control
 /// requires, framed with the same protocol implementation the cluster's own endpoint is served
 /// with — so every topic created and every record produced below travels the way a client's does.
-struct Client {
+pub(crate) struct Client {
     stream: tokio_rustls::client::TlsStream<TcpStream>,
     correlation: i32,
 }
@@ -232,7 +236,7 @@ struct Client {
 impl Client {
     /// Dial `authority` over TLS, after asserting it names this emulator's own interface, and
     /// complete the `AWS_MSK_IAM` exchange on it.
-    async fn connect(case: &str, authority: &str) -> Self {
+    pub(crate) async fn connect(case: &str, authority: &str) -> Self {
         let (host, port) = authority
             .rsplit_once(':')
             .unwrap_or_else(|| panic!("case {case:?}: {authority:?} is not a host:port pair"));
@@ -316,7 +320,7 @@ impl Client {
 
     /// `CreateTopics` for one topic with `partitions` partitions, asserting the broker created
     /// it — the one way a serverless cluster's topics come to exist.
-    async fn create_topic(&mut self, case: &str, topic: &str, partitions: i32) {
+    pub(crate) async fn create_topic(&mut self, case: &str, topic: &str, partitions: i32) {
         let answered: CreateTopicsResponse = self
             .call(
                 case,
@@ -346,7 +350,7 @@ impl Client {
 
     /// Wait until the brokers report `topic` with `partitions` partitions in their `Metadata`,
     /// which is what a client waits for before it produces.
-    async fn await_topic(&mut self, case: &str, topic: &str, partitions: usize) {
+    pub(crate) async fn await_topic(&mut self, case: &str, topic: &str, partitions: usize) {
         let deadline = Instant::now() + CLOCK_BUDGET;
         loop {
             let answered: MetadataResponse = self
@@ -381,7 +385,7 @@ impl Client {
     }
 
     /// `Produce` one record batch to one partition, asserting the broker took it.
-    async fn produce(
+    pub(crate) async fn produce(
         &mut self,
         case: &str,
         topic: &str,
@@ -449,7 +453,7 @@ impl Client {
     /// The offset the consumer group `group` has COMMITTED for one partition, as the group
     /// coordinator answers an `OffsetFetch` — the reading every other consumer of that group
     /// resumes from, and `None` for a partition the group has committed nothing for.
-    async fn committed_offset(
+    pub(crate) async fn committed_offset(
         &mut self,
         case: &str,
         group: &str,
@@ -484,7 +488,7 @@ impl Client {
 
     /// Send one request and read its response, framed exactly as the protocol frames them: a
     /// length, the request header for this API and version, and the body.
-    async fn call<Request: Encodable, Response: Decodable>(
+    pub(crate) async fn call<Request: Encodable, Response: Decodable>(
         &mut self,
         case: &str,
         key: ApiKey,
@@ -614,7 +618,7 @@ fn iam_connect_payload(host: &str) -> Value {
 /// The handler every function below runs: it refuses an event that is not the one Lambda gives a
 /// Kafka source, and forwards each record of the batch it was handed to the sink queue its
 /// environment names — so a body on that queue is a record that really reached a run.
-fn forwarding_handler() -> String {
+pub(crate) fn forwarding_handler() -> String {
     format!(
         r#"
 import base64

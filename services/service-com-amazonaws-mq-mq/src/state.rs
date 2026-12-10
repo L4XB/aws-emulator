@@ -1038,6 +1038,42 @@ pub fn validate_engine_type_filter(value: &str) -> Result<(), Invalid> {
     ))
 }
 
+/// The wire name of the member that names a broker engine's version.
+const ENGINE_VERSION_ATTRIBUTE: &str = "engineVersion";
+
+/// Refuse an `engineVersion` that names no version the service OFFERS for the
+/// engine the same request named.
+///
+/// A create may only name a version out of the per-engine catalog this service
+/// publishes ([`published_engine_versions`], which is the list
+/// `DescribeBrokerEngineTypes` serves), so a version outside it is refused before
+/// anything is minted rather than persisted on a resource that could not run it.
+/// An absent or empty member names no version at all and is left to the member's
+/// documented default ([`latest_engine_version`]).
+///
+/// The sentence is Amazon MQ'S OWN for this rule: fixed text, with the rejected
+/// version and the engine type taken from the request and the accepted values
+/// rendered from this service's catalog, newest first — the order that catalog
+/// publishes them in.
+pub fn validate_engine_version(engine_type: &str, requested: Option<&str>) -> Result<(), Invalid> {
+    let Some(version) = requested.filter(|version| !version.trim().is_empty()) else {
+        return Ok(());
+    };
+    let offered = published_engine_versions(engine_type);
+    if offered.contains(&version.trim()) {
+        return Ok(());
+    }
+    let valid_values: Vec<&str> = offered.iter().rev().copied().collect();
+    Err(Invalid::fixed(
+        ENGINE_VERSION_ATTRIBUTE,
+        format!(
+            "Broker engine version [{version}] is invalid for broker engine type \
+             [{engine_type}]. Valid values: [{}].",
+            valid_values.join(", ")
+        ),
+    ))
+}
+
 /// The subject Amazon MQ names when it refuses a value outside an enumerated
 /// member's value set.
 ///

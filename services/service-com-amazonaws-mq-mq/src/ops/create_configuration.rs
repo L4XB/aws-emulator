@@ -191,6 +191,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state::validate_configuration_name(&input.name).map_err(bad_request)?;
         state::validate_enum("engineType", &input.engine_type, ENGINE_TYPE_VALUES)
             .map_err(bad_request)?;
+        // Same rule as `CreateBroker`'s: a configuration is pinned to an engine
+        // version, so a version outside the catalog this service offers for that
+        // engine is refused before the configuration is minted.
+        state::validate_engine_version(&input.engine_type, input.engine_version.as_deref())
+            .map_err(bad_request)?;
         if let Some(strategy) = &input.authentication_strategy {
             state::validate_enum(
                 "authenticationStrategy",

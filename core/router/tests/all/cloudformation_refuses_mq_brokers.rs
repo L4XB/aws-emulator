@@ -13,8 +13,9 @@
 //!
 //! The rows differ along the CLASS of declaration Amazon MQ refuses — a documented bound on
 //! a user's password, the character set a username is held to, the subnet count a deployment
-//! mode fixes, and a logging switch that does not apply to the declared engine — so what is
-//! checked is the rule rather than one refusal.
+//! mode fixes, a logging switch that does not apply to the declared engine, and an engine
+//! version that engine is not offered on — so what is checked is the rule rather than one
+//! refusal.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -177,6 +178,24 @@ const ROWS: &[Row] = &[
             })
         },
         expected_reason: "audit logging is available on ACTIVEMQ brokers only",
+    },
+    Row {
+        case: "an engine version the declared engine is not offered on",
+        broker_name: "refused-engine-version",
+        properties: |name| {
+            json!({
+                "BrokerName": name,
+                "EngineType": "ACTIVEMQ",
+                // A release of an offered line, which is not itself one of the versions
+                // `DescribeBrokerEngineTypes` offers for creation.
+                "EngineVersion": "5.18.8",
+                "HostInstanceType": "mq.t3.micro",
+                "DeploymentMode": "SINGLE_INSTANCE",
+                "PubliclyAccessible": false,
+                "Users": [{ "Username": "orders-app", "Password": "a-long-enough-secret" }]
+            })
+        },
+        expected_reason: "is invalid for broker engine type",
     },
 ];
 

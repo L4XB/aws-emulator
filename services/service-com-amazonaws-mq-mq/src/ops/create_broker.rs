@@ -232,6 +232,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state::validate_broker_name(&input.broker_name).map_err(bad_request)?;
         state::validate_enum("engineType", &input.engine_type, ENGINE_TYPE_VALUES)
             .map_err(bad_request)?;
+        // `EngineVersion` is a free-form string on the wire, so the version the
+        // request names is checked against the versions this service OFFERS for
+        // that engine — the catalog `DescribeBrokerEngineTypes` publishes — before
+        // anything is minted: a broker is never provisioned on a release Amazon MQ
+        // does not offer.
+        state::validate_engine_version(&input.engine_type, input.engine_version.as_deref())
+            .map_err(bad_request)?;
         state::validate_enum(
             "deploymentMode",
             &input.deployment_mode,

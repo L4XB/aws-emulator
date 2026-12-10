@@ -38,9 +38,10 @@ const ENGINE_PATCH_RELEASES: &[(&str, &str)] = &[
 /// ([`latest_engine_version`]) when it named none — `EngineVersion` is documented as
 /// defaulting to "the latest available version for the specified broker engine type".
 ///
-/// A value that already names a patch release, and a line no release is published for,
-/// are reported as given: rewriting one into another engine's release would report a
-/// version the broker was never asked for.
+/// A create may only name a line this service offers
+/// ([`validate_engine_version`] refuses any other value), so a line no release is
+/// published for is reported as given rather than rewritten: answering another engine's
+/// release would report a version the broker was never asked for.
 pub fn resolved_engine_version(engine_type: &str, requested: Option<&str>) -> String {
     let line = requested
         .map(str::trim)

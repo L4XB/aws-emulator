@@ -517,7 +517,7 @@ const ROWS: &[Row] = &[
                         "Properties": {
                             "BrokerName": "audit-single",
                             "EngineType": "ACTIVEMQ",
-                            "EngineVersion": "5.17.6",
+                            "EngineVersion": "5.18",
                             "HostInstanceType": "mq.t3.micro",
                             "DeploymentMode": "SINGLE_INSTANCE",
                             "PubliclyAccessible": false,
@@ -543,9 +543,9 @@ const ROWS: &[Row] = &[
         },
         expected_name: "audit-single",
         expected_engine_type: "ActiveMQ",
-        // The template declared a release rather than a line, so that release is what
-        // the broker runs.
-        expected_engine_version: "5.17.6",
+        // The template declared an offered version LINE, so the broker runs that line's
+        // release.
+        expected_engine_version: "5.18.8",
         expected_deployment_mode: "SINGLE_INSTANCE",
         expected_host_instance_type: "mq.t3.micro",
         expected_publicly_accessible: false,

@@ -203,31 +203,26 @@ fn patch_release_of(line: &str) -> String {
 }
 
 /// RULE 2: a broker reports the engine release it RUNS — the patch release of the line
-/// its create named, the latest line's release when it named none, and the release
-/// itself when the create already named one.
+/// its create named, and the latest line's release when it named none. A create may only
+/// name a line the service offers (`engine_version_refusal.rs` covers the refusal), so
+/// every row of the table is one of those lines or the absent member.
 #[tokio::test]
 async fn a_broker_reports_the_engine_release_it_runs() {
     let mq = Mq::new("eu-west-1");
     let mut rows = 0usize;
 
     for engine_type in ENGINE_TYPE_VALUES {
-        // Every line this service publishes for the engine, the absent member, and a
-        // version that already names a release (which is reported as given).
+        // Every line this service publishes for the engine, plus the absent member.
         let mut requested: Vec<Option<String>> = published_engine_versions(engine_type)
             .iter()
             .map(|line| Some((*line).to_string()))
             .collect();
         requested.push(None);
-        let already_a_release = "5.17.6";
-        if *engine_type == ENGINE_TYPE_ACTIVEMQ {
-            requested.push(Some(already_a_release.to_string()));
-        }
 
         for request in requested {
             let case = format!("{engine_type}/{request:?}");
             let expected = match request.as_deref() {
                 None => patch_release_of(latest_engine_version(engine_type)),
-                Some(version) if version == already_a_release => version.to_string(),
                 Some(line) => patch_release_of(line),
             };
 

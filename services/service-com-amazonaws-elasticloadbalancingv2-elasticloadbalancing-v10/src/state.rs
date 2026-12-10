@@ -309,6 +309,18 @@ pub use family_members::{
     LISTENER_PROTOCOL_MEMBER, SCHEME_MEMBER,
 };
 
+/// The CLIENT CERTIFICATE IDENTITY FILTERS a listener admits a connection by, and which
+/// requests may state one at all.
+pub mod client_certificate_identity_filters;
+
+pub use client_certificate_identity_filters::{
+    check_client_certificate_identity_filter_value, check_client_certificate_identity_filters,
+    check_client_certificate_identity_filters_family,
+    family_admits_client_certificate_identity_filters, filter_mode_message,
+    stated_client_certificate_identity_filters, CLIENT_CERTIFICATE_IDENTITY_FILTER_MEMBER,
+    CLIENT_CERTIFICATE_VERIFY_MODE, EXACT_MATCH_TYPE, SAN_URI_FIELD,
+};
+
 /// Which members a target group HAS for the kind of target it holds: the target type whose
 /// targets are invoked rather than connected to carries no network identity at all.
 pub mod lambda_target_group_members;

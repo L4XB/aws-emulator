@@ -16,7 +16,8 @@
 //!
 //! This suite needs the WHOLE router rather than the service alone: the
 //! `elasticloadbalancing` SigV4 name is shared by three emulated services (see
-//! `elb_family_claim_table.rs`), so which of them answers an awsQuery `POST /` for this
+//! `elb_shared_name_claims_its_own_wire_surface.rs`), so which of them answers an awsQuery
+//! `POST /` for this
 //! action — and therefore whether a caller enumerating the catalogue is served at all — is
 //! a property of the assembled router. The service crate's own `sample_policy_catalog.rs`
 //! suite pins the catalogue's content against a router carrying that one service; this one

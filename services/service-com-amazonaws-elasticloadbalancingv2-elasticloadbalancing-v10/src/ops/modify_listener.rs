@@ -322,6 +322,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(&mutual_authentication),
             )
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+            // And the CLIENT CERTIFICATE IDENTITY FILTERS it carries are judged by the same
+            // clauses the create reads them by, against the configuration this call would
+            // leave behind: the mode a filter admits a connection under and the form of each
+            // value ([`crate::state::client_certificate_identity_filters`]).
+            crate::state::check_client_certificate_identity_filters(Some(&mutual_authentication))
+                .map_err(crate::scaffolded::Scaffolded::validation_error)?;
             updated.mutual_authentication = Some(mutual_authentication);
         }
         if !updated.handles_client_certificates() {
@@ -347,6 +353,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 family,
                 updated.protocol.as_deref(),
                 updated.port,
+            )
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+            // And so are the client certificate identity filters this call STATES, bracketed
+            // by the model to one family: a filter stated for any other is refused here, where
+            // the family is known, and nothing is written.
+            crate::state::check_client_certificate_identity_filters_family(
+                family,
+                input.mutual_authentication.as_ref(),
             )
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         }

@@ -281,6 +281,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
+        // And the CLIENT CERTIFICATE IDENTITY FILTERS that configuration may carry: the mode
+        // a filter admits a connection under, and the form each value holds, are read off the
+        // request alone, so a filter the listener could never admit a connection by is refused
+        // before anything is looked up
+        // ([`crate::state::client_certificate_identity_filters`]).
+        crate::state::check_client_certificate_identity_filters(
+            input.mutual_authentication.as_ref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
         // And so does the SECURITY POLICY: `SslPolicy` names one of the predefined policies
         // this service publishes ([`crate::ops::describe_ssl_policies`]), and a name outside
         // that catalogue names no policy a handshake could be negotiated under — so the
@@ -491,6 +501,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::load_balancer_family(&lb_type),
             candidate.protocol.as_deref(),
             candidate.port,
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
+        // And so are the client certificate identity filters, which the model brackets to one
+        // family — "[Network Load Balancers] The client certificate identity filters" — so a
+        // filter stated for any other family is refused here, where the family is known, and
+        // no listener is minted for it.
+        crate::state::check_client_certificate_identity_filters_family(
+            crate::state::load_balancer_family(&lb_type),
+            candidate.mutual_authentication.as_ref(),
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 

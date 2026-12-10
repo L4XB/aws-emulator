@@ -24,10 +24,8 @@
 //! ambiguity.
 //!
 //! The three-service table at the router layer is
-//! `core/router/tests/all/elasticloadbalancing_signing_name_claims.rs`, and the same two
-//! verdicts are pinned through a dispatch by
-//! `core/router/tests/all/elb_proxy_shares_the_elasticloadbalancing_key.rs` and
-//! `core/router/tests/all/elbproxy_shared_signing_name_routing.rs`.
+//! `core/router/tests/all/elb_shared_name_claims_its_own_wire_surface.rs`, which pins the
+//! same two verdicts through a dispatch of the assembled router as well.
 
 use std::sync::Arc;
 

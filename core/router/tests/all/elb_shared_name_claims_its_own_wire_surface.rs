@@ -34,11 +34,19 @@
 //! peer's, one that merely extends it, one no model of this name is, and the peer's own form
 //! under a key outside the family.
 //!
-//! Two layers are asserted, as the sibling suites of this family do: the claim predicate of
-//! each of the three services, where a second claimant is visible as such, and the WHOLE
-//! assembled router, so what claims a request here is what claims it in the emulator a
-//! client talks to. Assembling the router costs stack, so that half runs on an explicitly
-//! sized thread for the same reason `boot_serve.rs` does.
+//! Two layers are asserted: the claim predicate of each of the three services, where a second
+//! claimant is visible as such, and the WHOLE assembled router, so what claims a request here
+//! is what claims it in the emulator a client talks to. Assembling the router costs stack, so
+//! that half runs on an explicitly sized thread for the same reason `boot_serve.rs` does.
+//!
+//! This is the ONE table of that rule for the family: the rows the sibling claim suites each
+//! held a few of — a signed, presigned or unsigned request; the shared endpoint host, each
+//! peer's own, a bare emulator socket and a host of neither family; the query root post, the
+//! RPC form and a REST-shaped path; an envelope naming either API version, naming an action
+//! only one model declares, naming an action both declare, and naming no version at all — are
+//! rows of this one table, driven through one router assembly. Which of the two query API
+//! versions serves an envelope behind the shared front door is the sibling
+//! `elb_classic_and_v2_signing_name_routing.rs`, which tables that half over its own set.
 
 use std::sync::Arc;
 
@@ -64,6 +72,10 @@ const SHARED_HOST: &str = "elasticloadbalancing.us-east-1.amazonaws.com";
 const V2_HOST: &str = "elasticloadbalancingv2.us-east-1.amazonaws.com";
 const PROXY_HOST: &str = "elb-proxy.us-east-1.amazonaws.com";
 const BARE_HOST: &str = "localhost:9297";
+
+/// An endpoint host of NO service of this family, whose label resolves another service's
+/// routing key entirely.
+const UNRELATED_HOST: &str = "sqs.us-east-1.amazonaws.com";
 
 /// The API versions the two query models declare, which is what an awsQuery envelope names.
 const CLASSIC_VERSION: &str = "2012-06-01";
@@ -115,6 +127,9 @@ enum Wire {
         action: &'static str,
         version: &'static str,
     },
+    /// The same wire with NO `Version` field at all: the envelope names no API, so the front
+    /// door that owns the name reads it as its OWN API version.
+    QueryWithoutVersion { action: &'static str },
     /// `rpcv2Cbor`: `POST /service/<Service>/operation/<Operation>`, the body CBOR.
     Rpc {
         service: &'static str,
@@ -411,6 +426,225 @@ const ROWS: &[Row] = &[
         claimants: &[],
         answer: None,
     },
+    Row {
+        // The peer's own form under the ELBv2 model's key: the key is read FIRST, so the
+        // request is addressed to that model rather than to the peer — the peer declines it,
+        // which is what leaves one claimant. What the model addressed by a key answers for a
+        // path its own wire does not publish is its own rule, so only the claim half applies.
+        case: "the peer's RPC form signed for the ELBv2 model's key",
+        wire: Wire::Rpc {
+            service: PROXY_SERVICE_SHAPE,
+            operation: "ListProxies",
+        },
+        host: BARE_HOST,
+        addressed: Addressed::Signed(V2_ROUTE_KEY),
+        claimants: &[V2],
+        answer: None,
+    },
+    Row {
+        // An action only the ELBv2 model declares, named at that model's API version through
+        // the shared front door: the version decides which model's shapes resolve it.
+        case: "a root post naming an ELBv2-only action at the ELBv2 API version",
+        wire: Wire::Query {
+            action: "DescribeTargetGroups",
+            version: V2_VERSION,
+        },
+        host: SHARED_HOST,
+        addressed: Addressed::Signed(SHARED_SIGNING_NAME),
+        claimants: &[CLASSIC],
+        answer: Some(Answer {
+            status: 200,
+            carries: &["<DescribeTargetGroupsResponse", V2_ANSWER],
+            withholds: &[CLASSIC_ANSWER, PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // The same action with NO `Version` field: the envelope names no API, so the front
+        // door reads it at its own version, where that action is declared by nothing — and
+        // answers the modelled refusal in its own envelope, never the router's JSON document.
+        case: "a root post naming an ELBv2-only action with no API version at all",
+        wire: Wire::QueryWithoutVersion {
+            action: "DescribeTargetGroups",
+        },
+        host: SHARED_HOST,
+        addressed: Addressed::Signed(SHARED_SIGNING_NAME),
+        claimants: &[CLASSIC],
+        answer: Some(Answer {
+            status: 400,
+            carries: FRONT_DOOR_REFUSAL,
+            withholds: &["__type", PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // An action BOTH query models declare, at the Classic version: the two require
+        // DIFFERENT members of it, so the member the refusal names says which model answered.
+        case: "an action both query models declare, at the Classic API version",
+        wire: Wire::Query {
+            action: "DescribeTags",
+            version: CLASSIC_VERSION,
+        },
+        host: SHARED_HOST,
+        addressed: Addressed::Signed(SHARED_SIGNING_NAME),
+        claimants: &[CLASSIC],
+        answer: Some(Answer {
+            status: 400,
+            carries: &["<ErrorResponse", "loadBalancerNames"],
+            withholds: &["resourceArns", PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // And at the ELBv2 version, where the other model's required member is named.
+        case: "an action both query models declare, at the ELBv2 API version",
+        wire: Wire::Query {
+            action: "DescribeTags",
+            version: V2_VERSION,
+        },
+        host: SHARED_HOST,
+        addressed: Addressed::Signed(SHARED_SIGNING_NAME),
+        claimants: &[CLASSIC],
+        answer: Some(Answer {
+            status: 400,
+            carries: &["<ErrorResponse", "resourceArns"],
+            withholds: &["loadBalancerNames", PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // The scope decides, not the host: signed for the ELBv2 key while addressed to the
+        // shared endpoint host, the request is still the ELBv2 model's.
+        case: "a root post signed for the ELBv2 key on the shared endpoint host",
+        wire: Wire::Query {
+            action: "DescribeLoadBalancers",
+            version: V2_VERSION,
+        },
+        host: SHARED_HOST,
+        addressed: Addressed::Signed(V2_ROUTE_KEY),
+        claimants: &[V2],
+        answer: Some(Answer {
+            status: 200,
+            carries: &["<DescribeLoadBalancersResponse", V2_ANSWER],
+            withholds: &[CLASSIC_ANSWER, PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // The same rule the other way round: signed for the shared name while addressed to
+        // the peer's own endpoint host.
+        case: "a root post signed for the shared name on the peer's endpoint host",
+        wire: Wire::Query {
+            action: "DescribeLoadBalancers",
+            version: CLASSIC_VERSION,
+        },
+        host: PROXY_HOST,
+        addressed: Addressed::Signed(SHARED_SIGNING_NAME),
+        claimants: &[CLASSIC],
+        answer: Some(Answer {
+            status: 200,
+            carries: &["<DescribeLoadBalancersResponse", CLASSIC_ANSWER],
+            withholds: &[V2_ANSWER, PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // A bare emulator socket names no endpoint, so the credential scope alone resolves
+        // the key — which is how a client dialling the emulator's own address is served.
+        case: "a root post signed for the shared name on a bare emulator socket",
+        wire: Wire::Query {
+            action: "DescribeLoadBalancers",
+            version: CLASSIC_VERSION,
+        },
+        host: BARE_HOST,
+        addressed: Addressed::Signed(SHARED_SIGNING_NAME),
+        claimants: &[CLASSIC],
+        answer: Some(Answer {
+            status: 200,
+            carries: &["<DescribeLoadBalancersResponse", CLASSIC_ANSWER],
+            withholds: &[V2_ANSWER, PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // The unsigned form of the ELBv2 endpoint: the host label resolves that model's key.
+        case: "an unsigned root post on the ELBv2 endpoint host",
+        wire: Wire::Query {
+            action: "DescribeLoadBalancers",
+            version: V2_VERSION,
+        },
+        host: V2_HOST,
+        addressed: Addressed::Anonymous,
+        claimants: &[V2],
+        answer: Some(Answer {
+            status: 200,
+            carries: &["<DescribeLoadBalancersResponse", V2_ANSWER],
+            withholds: &[CLASSIC_ANSWER, PROXY_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // The peer's wire form unsigned on the shared endpoint host: the path says whose the
+        // request is, and an unsigned registry-style client reaches the peer.
+        case: "the RPC wire naming the peer, unsigned on the shared endpoint host",
+        wire: Wire::Rpc {
+            service: PROXY_SERVICE_SHAPE,
+            operation: "ListProxies",
+        },
+        host: SHARED_HOST,
+        addressed: Addressed::Anonymous,
+        claimants: &[PROXY],
+        answer: Some(Answer {
+            status: 200,
+            carries: &[PROXY_ANSWER],
+            withholds: &[CLASSIC_ANSWER, V2_ANSWER, NO_CLAIMANT],
+        }),
+    },
+    Row {
+        // On the peer's own endpoint host the PATH still decides: the query wire there is no
+        // surface of the peer, and no host label makes it one. What answers a request on an
+        // endpoint of another family is not this rule, so only the claim half applies.
+        case: "an unsigned root post on the peer's endpoint host",
+        wire: Wire::Query {
+            action: "DescribeLoadBalancers",
+            version: CLASSIC_VERSION,
+        },
+        host: PROXY_HOST,
+        addressed: Addressed::Anonymous,
+        claimants: &[],
+        answer: None,
+    },
+    Row {
+        // And an RPC form naming a service none of the three is, unsigned on the peer's own
+        // endpoint host: the endpoint key widens how the peer may be ADDRESSED, not what it
+        // claims.
+        case: "an unsigned RPC form naming another service on the peer's endpoint host",
+        wire: Wire::Rpc {
+            service: "SomeOtherService",
+            operation: "ListProxies",
+        },
+        host: PROXY_HOST,
+        addressed: Addressed::Anonymous,
+        claimants: &[],
+        answer: None,
+    },
+    Row {
+        // A host of no service of this family resolves no key of it, so neither wire form is
+        // claimed here. Which service answers a request addressed to ANOTHER service's
+        // endpoint is that service's rule, so only the claim half applies.
+        case: "an unsigned root post on a host of no service of this family",
+        wire: Wire::Query {
+            action: "DescribeLoadBalancers",
+            version: CLASSIC_VERSION,
+        },
+        host: UNRELATED_HOST,
+        addressed: Addressed::Anonymous,
+        claimants: &[],
+        answer: None,
+    },
+    Row {
+        case: "an unsigned RPC form naming the peer on a host of no service of this family",
+        wire: Wire::Rpc {
+            service: PROXY_SERVICE_SHAPE,
+            operation: "ListProxies",
+        },
+        host: UNRELATED_HOST,
+        addressed: Addressed::Anonymous,
+        claimants: &[],
+        answer: None,
+    },
 ];
 
 /// A SigV4 `Authorization` whose credential scope names `signing_name`. No signature is
@@ -431,7 +665,7 @@ const PRESIGNED: &str =
 /// The request one row describes.
 fn request_of(row: &Row) -> http::Request<bytes::Bytes> {
     let path = match row.wire {
-        Wire::Query { .. } => "/".to_string(),
+        Wire::Query { .. } | Wire::QueryWithoutVersion { .. } => "/".to_string(),
         Wire::Rpc { service, operation } => format!("/service/{service}/operation/{operation}"),
         Wire::Path(path) => path.to_string(),
     };
@@ -447,6 +681,10 @@ fn request_of(row: &Row) -> http::Request<bytes::Bytes> {
         Wire::Query { action, version } => {
             builder = builder.header("content-type", "application/x-www-form-urlencoded");
             bytes::Bytes::from(format!("Action={action}&Version={version}"))
+        }
+        Wire::QueryWithoutVersion { action } => {
+            builder = builder.header("content-type", "application/x-www-form-urlencoded");
+            bytes::Bytes::from(format!("Action={action}"))
         }
         Wire::Rpc { .. } => {
             builder = builder

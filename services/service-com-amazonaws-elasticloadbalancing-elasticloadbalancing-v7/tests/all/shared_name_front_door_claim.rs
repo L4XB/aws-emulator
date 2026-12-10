@@ -23,7 +23,8 @@
 //! What this suite owns, and what it does NOT: the ROUTER-level tables with every service
 //! of the shared name mounted together live in `core/router/tests/all/` — the two query
 //! API versions in `elb_classic_and_v2_signing_name_routing.rs` and the family's claims in
-//! `elb_signing_name_family_claims.rs`. This suite drives THIS front door alone, which is
+//! `elb_shared_name_claims_its_own_wire_surface.rs`. This suite drives THIS front door
+//! alone, which is
 //! what makes both halves of the rule visible separately: a request it claims is answered
 //! here in this endpoint's own `<ErrorResponse>` envelope, and a request it declines
 //! reaches nobody here.

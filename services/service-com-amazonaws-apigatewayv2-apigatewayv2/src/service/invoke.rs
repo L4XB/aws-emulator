@@ -255,7 +255,8 @@ use super::data_plane::{
     identity_source_value, json_response, not_found, path_of, path_segments,
     presents_identity_source, query_of, query_parameter_values, query_parameters,
     service_named_by_host, split_first_segment, FieldValues, EXECUTE_API_LABEL,
-    LOCAL_ENDPOINT_PREFIX, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS, UNPLACEABLE_STATUS,
+    FORBIDDEN_STATUS, LOCAL_ENDPOINT_PREFIX, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS,
+    UNPLACEABLE_STATUS,
 };
 use super::jwt;
 use crate::state::{
@@ -2304,16 +2305,24 @@ fn authorization<Eng: Send + Sync + 'static>(
                 );
                 return Authorization::Refused(forbidden());
             }
-            sigv4_authentication::Credential::Unauthenticated(class) => {
+            sigv4_authentication::Credential::Unauthenticated(refused) => {
                 tracing::info!(
                     api_id = %api.api_id,
                     stage = %stage.stage_name,
                     route_key = %route.route_key,
-                    refused = %class,
+                    refused = %refused.class(),
                     "refusing an invoke of an AWS_IAM route whose credential did not \
                      authenticate"
                 );
-                return Authorization::Refused(forbidden());
+                // The sentence AWS words THIS class with: a signature that did not match is
+                // answered with the canonical request and string-to-sign the gateway computed,
+                // and every other class with the gateway's own `Forbidden`
+                // ([`sigv4_authentication::Refused::message`]).
+                return Authorization::Refused(json_response(
+                    FORBIDDEN_STATUS,
+                    refused.message(),
+                    None,
+                ));
             }
         }
     }
@@ -2413,11 +2422,17 @@ fn authorization<Eng: Send + Sync + 'static>(
     // one `iss`, so an authorizer configured from the documented form, or from the address its
     // client dialled the pool at, records that one provider too.
     let minted_issuer = token_issuer::minted_issuer(engine, configured_issuer);
+    // And the KEY SET that same provider publishes, where this emulator serves it: the gate
+    // verifies the presented token's signature against the issuer's own published keys before
+    // it reads a single claim ([`super::jwt`], which states what a provider this emulator
+    // serves nothing for leaves undecided).
+    let key_set = token_issuer::published_key_set(engine, configured_issuer);
     let decision = jwt::evaluate(
         presented.as_deref(),
         jwt::Expectations {
             issuer: configured_issuer,
             minted_issuer: minted_issuer.as_deref(),
+            key_set: key_set.as_ref(),
             audience,
             scopes: &route.authorization_scopes,
         },

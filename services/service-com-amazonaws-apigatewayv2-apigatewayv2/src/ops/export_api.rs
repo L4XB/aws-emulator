@@ -23,9 +23,12 @@
 //! extensions that describe what no standard OpenAPI member can (the integration behind
 //! each route, the api's CORS configuration, its endpoint configuration, its tag set and
 //! the import/export algorithm version the document was written under). Every value comes
-//! from the store, so an exported definition states the api a later reader reports. An
-//! api's authorizers are reported by the operations that own them and are written into no
-//! document here.
+//! from the store, so an exported definition states the api a later reader reports. The
+//! AUTHORIZER each route is bound to travels with it: the operation states the requirement
+//! that names it ([`security_requirement`]) and the document declares that authorizer's own
+//! configuration once ([`security_schemes_object`]), which is what lets a reader of the
+//! document — this service's own definition reader included — rebuild the authorization each
+//! route is served under.
 //!
 //! ## Shape of an operation
 //!
@@ -191,9 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(export_version) = &input.export_version {
             if export_version != LATEST_EXPORT_VERSION {
-                return Err(bad_request(format!(
-                    "Invalid value for ExportVersion: '{export_version}'. Valid values \
-                     are: {LATEST_EXPORT_VERSION}."
+                return Err(bad_request(unsupported_export_version_message(
+                    export_version,
                 )));
             }
         }
@@ -351,6 +353,19 @@ const OUTPUT_TYPE_VALUES: &[&str] = &[JSON_OUTPUT_TYPE, YAML_OUTPUT_TYPE];
 /// (`ExportApi$ExportVersion`), so a request naming none runs under this one.
 const LATEST_EXPORT_VERSION: &str = "1.0";
 
+/// What a request naming an `ExportVersion` this operation does not serve is refused with.
+///
+/// API Gateway states the version that was ASKED FOR and the one version an export is written
+/// under: the sentence's fixed text, with the rejected value echoed from the request and
+/// [`LATEST_EXPORT_VERSION`] — the latest version this service exports under — named as the
+/// latest, so the sentence cannot drift from the version the operation serves.
+fn unsupported_export_version_message(export_version: &str) -> String {
+    format!(
+        "Version {export_version} is not supported. The latest export version is \
+         {LATEST_EXPORT_VERSION}."
+    )
+}
+
 /// How the protocol gate names this sub-resource in its refusal: the `exports` of
 /// `/v2/apis/{ApiId}/exports/{Specification}`, in the plural that gate's sentence takes.
 const EXPORT_RESOURCE_PLURAL: &str = "Exports";
@@ -465,8 +480,24 @@ fn exported_document(
     }
     document.insert(
         "paths".to_string(),
-        paths_object(routes, integrations, include_extensions),
+        paths_object(routes, integrations, &api.authorizers, include_extensions),
     );
+    // The AUTHORIZERS the exported operations are secured by, declared once under the
+    // document's own catalogue: a security requirement names a scheme, so the schemes the
+    // operations above named have to be declared for the document to describe what secures
+    // them ([`security_schemes_object`]).
+    if let Some(schemes) = security_schemes_object(routes, &api.authorizers, include_extensions)
+    {
+        let mut components = Map::new();
+        components.insert(
+            super::import_api::SECURITY_SCHEMES_MEMBER.to_string(),
+            Value::Object(schemes),
+        );
+        document.insert(
+            super::import_api::COMPONENTS_MEMBER.to_string(),
+            Value::Object(components),
+        );
+    }
     Value::Object(document)
 }
 
@@ -657,6 +688,7 @@ fn tags_array(tags: &::std::collections::BTreeMap<String, String>) -> Option<Val
 fn paths_object(
     routes: &::std::collections::BTreeMap<String, crate::state::Route>,
     integrations: &::std::collections::BTreeMap<String, crate::state::Integration>,
+    authorizers: &::std::collections::BTreeMap<String, crate::state::Authorizer>,
     include_extensions: bool,
 ) -> Value {
     let mut paths: ::std::collections::BTreeMap<String, Map<String, Value>> =
@@ -667,7 +699,7 @@ fn paths_object(
         };
         paths.entry(path.to_string()).or_default().insert(
             operation_key.to_string(),
-            operation_object(route, integrations, include_extensions),
+            operation_object(route, integrations, authorizers, include_extensions),
         );
     }
     Value::Object(
@@ -698,6 +730,7 @@ fn path_item_of(route_key: &str) -> Option<(&str, &'static str)> {
 fn operation_object(
     route: &crate::state::Route,
     integrations: &::std::collections::BTreeMap<String, crate::state::Integration>,
+    authorizers: &::std::collections::BTreeMap<String, crate::state::Authorizer>,
     include_extensions: bool,
 ) -> Value {
     let mut operation = Map::new();
@@ -732,7 +765,277 @@ fn operation_object(
             );
         }
     }
+    // What SECURES the route, as an OpenAPI Security Requirement: the authorizer the route is
+    // bound to, named the way the document declares it ([`security_requirement`]). It is no
+    // extension, so `IncludeExtensions` does not turn it off — a document that states no
+    // requirement for an authorized route describes an OPEN route, which is not the route the
+    // api holds.
+    if let Some(requirement) = security_requirement(route, authorizers) {
+        operation.insert(
+            super::import_api::SECURITY_MEMBER.to_string(),
+            requirement,
+        );
+    }
     Value::Object(operation)
+}
+
+// ---------------------------------------------------------------------------
+// The authorizers the exported operations are secured by
+// ---------------------------------------------------------------------------
+
+/// The authorizer `route` is bound to, or `None` for a route no authorizer of this api
+/// decides.
+///
+/// `Route$AuthorizerId` is "the identifier of the Authorizer resource to be associated with
+/// this route", and which `AuthorizerType` each `AuthorizationType` is associated with is the
+/// pairing this service already holds ([`crate::state::authorizer_type_authorizing`]) — so a
+/// route is reported as secured by an authorizer only where its own type names a kind of
+/// authorizer AND the id it carries resolves to an authorizer of that kind. A route of a type
+/// that decides without an authorizer resource (`NONE`, "open access", and `AWS_IAM`, which
+/// "uses AWS IAM permissions") names none, and neither does one whose id resolves to nothing:
+/// the document states the authorizer the route HAS.
+fn route_authorizer<'a>(
+    route: &crate::state::Route,
+    authorizers: &'a ::std::collections::BTreeMap<String, crate::state::Authorizer>,
+) -> Option<&'a crate::state::Authorizer> {
+    let required = crate::state::authorizer_type_authorizing(&route.authorization_type)?;
+    let authorizer = authorizers.get(route.authorizer_id.as_deref()?)?;
+    (authorizer.authorizer_type == required).then_some(authorizer)
+}
+
+/// One route's `security`: the single requirement naming the authorizer that decides it, whose
+/// value is the route's own `AuthorizationScopes`.
+///
+/// "A list of authorization scopes configured on a route. The scopes are used with a JWT
+/// authorizer to authorize the method invocation" (`Route$AuthorizationScopes`), which is
+/// exactly what a Security Requirement Object's value carries for a scheme that has scopes —
+/// so a route configuring none states the empty list, the spelling that says the scheme
+/// secures the operation and requires no scope.
+fn security_requirement(
+    route: &crate::state::Route,
+    authorizers: &::std::collections::BTreeMap<String, crate::state::Authorizer>,
+) -> Option<Value> {
+    let authorizer = route_authorizer(route, authorizers)?;
+    let mut requirement = Map::new();
+    requirement.insert(
+        authorizer.name.clone(),
+        Value::Array(
+            route
+                .authorization_scopes
+                .iter()
+                .map(|scope| Value::String(scope.clone()))
+                .collect(),
+        ),
+    );
+    Some(Value::Array(vec![Value::Object(requirement)]))
+}
+
+/// The document's `components.securitySchemes`: one scheme per authorizer an exported route is
+/// bound to, under the authorizer's own `Name` — the name each operation's requirement states
+/// it by.
+///
+/// `None` when no exported route is bound to an authorizer at all: there is no scheme to
+/// declare, and a document stating an empty catalogue would say the api has one.
+///
+/// An authorizer the exported configuration's routes do not name is NOT declared: a definition
+/// describes what secures the operations it carries, and the operations are the whole of what
+/// this document is of.
+fn security_schemes_object(
+    routes: &::std::collections::BTreeMap<String, crate::state::Route>,
+    authorizers: &::std::collections::BTreeMap<String, crate::state::Authorizer>,
+    include_extensions: bool,
+) -> Option<Map<String, Value>> {
+    let mut schemes = Map::new();
+    for route in routes.values() {
+        if path_item_of(&route.route_key).is_none() {
+            continue;
+        }
+        if let Some(authorizer) = route_authorizer(route, authorizers) {
+            schemes.insert(
+                authorizer.name.clone(),
+                Value::Object(security_scheme(authorizer, include_extensions)),
+            );
+        }
+    }
+    (!schemes.is_empty()).then_some(schemes)
+}
+
+/// One authorizer as an OpenAPI Security Scheme: the scheme kind its `AuthorizerType` travels
+/// as, plus — unless `IncludeExtensions` turns them off — the authorizer's own configuration
+/// under [`super::import_api::AUTHORIZER_EXTENSION`].
+///
+/// A `JWT` authorizer admits a bearer token an OAuth 2.0 provider issued, so it travels as an
+/// `oauth2` scheme whose `flows` are the provider's rather than the api's; a `REQUEST`
+/// authorizer reads the request parameter its `IdentitySource` names, which is what an
+/// `apiKey` scheme states with `name` and `in` ([`api_key_parameter`]). Those are the two
+/// kinds this service's own definition reader builds an authorizer FROM
+/// (`super::import_api`), so a document this exporter writes is one that reader reads back.
+fn security_scheme(
+    authorizer: &crate::state::Authorizer,
+    include_extensions: bool,
+) -> Map<String, Value> {
+    let mut scheme = Map::new();
+    if authorizer.authorizer_type == crate::state::AUTHORIZER_TYPE_JWT {
+        scheme.insert(
+            super::import_api::SCHEME_TYPE_MEMBER.to_string(),
+            Value::String(super::import_api::OAUTH2_SCHEME_TYPE.to_string()),
+        );
+        scheme.insert(
+            super::import_api::SCHEME_FLOWS_MEMBER.to_string(),
+            Value::Object(Map::new()),
+        );
+    } else {
+        let (location, name) = api_key_parameter(&authorizer.identity_source);
+        scheme.insert(
+            super::import_api::SCHEME_TYPE_MEMBER.to_string(),
+            Value::String(super::import_api::API_KEY_SCHEME_TYPE.to_string()),
+        );
+        scheme.insert(
+            super::import_api::SCHEME_NAME_MEMBER.to_string(),
+            Value::String(name),
+        );
+        scheme.insert(
+            super::import_api::SCHEME_IN_MEMBER.to_string(),
+            Value::String(location.to_string()),
+        );
+    }
+    if include_extensions {
+        scheme.insert(
+            super::import_api::AUTHORIZER_EXTENSION.to_string(),
+            Value::Object(authorizer_extension(authorizer)),
+        );
+    }
+    scheme
+}
+
+/// Which request parameter an `apiKey` scheme states, from the authorizer's `IdentitySource`:
+/// the place the first source names and the parameter's name within it.
+///
+/// "Currently only header-based and query parameter-based selections are supported, for
+/// example $request.header.Authorization" — the two forms
+/// [`crate::state::jwt_identity_source::JWT_IDENTITY_SOURCE_PREFIXES`] names, each paired here
+/// with the place an API Key Security Scheme states for it, so the pairing is read off the
+/// prefix itself rather than off the order that catalog happens to be written in. An
+/// authorizer whose sources name neither (a stage variable, a context parameter) has no request
+/// parameter for the scheme to state, so the scheme names the header the member's own example
+/// names, with the whole of the authorizer's `IdentitySource` still stated in the extension
+/// beside it.
+fn api_key_parameter(identity_source: &[String]) -> (&'static str, String) {
+    for source in identity_source {
+        let source = source.trim();
+        for prefix in crate::state::jwt_identity_source::JWT_IDENTITY_SOURCE_PREFIXES {
+            let Some(name) = source.strip_prefix(prefix).filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let place = if prefix.ends_with(QUERY_STRING_SOURCE_SEGMENT) {
+                super::import_api::SCHEME_IN_QUERY
+            } else {
+                super::import_api::SCHEME_IN_HEADER
+            };
+            return (place, name.to_string());
+        }
+    }
+    (
+        super::import_api::SCHEME_IN_HEADER,
+        DOCUMENTED_IDENTITY_HEADER.to_string(),
+    )
+}
+
+/// What the QUERY-STRING form of an identity source ends in, which is how the two forms
+/// `JWT_IDENTITY_SOURCE_PREFIXES` holds are told apart: `$request.querystring.<name>` reads a
+/// request query-string parameter and `$request.header.<name>` a request header.
+const QUERY_STRING_SOURCE_SEGMENT: &str = "querystring.";
+
+/// The request header `Authorizer$IdentitySource` names in its own example
+/// ("$request.header.Authorization"), which is the parameter an `apiKey` scheme states for an
+/// authorizer whose sources name no request parameter at all.
+const DOCUMENTED_IDENTITY_HEADER: &str = "Authorization";
+
+/// One authorizer as the `x-amazon-apigateway-authorizer` extension: its type, its identity
+/// source, and the configuration that type carries.
+///
+/// The extension spells the authorizer's `type` in lower case (the reader upper-cases it onto
+/// the modelled `AuthorizerType`), and its `identitySource` is the one expression the list
+/// spells — "the value is a comma-separated string of one or more mapping expressions"
+/// (`IdentitySourceList`), so the entries travel joined by that separator and a single-entry
+/// list is that entry. A member the authorizer does not carry is written as nothing rather
+/// than as a key with no value.
+fn authorizer_extension(authorizer: &crate::state::Authorizer) -> Map<String, Value> {
+    let jwt = authorizer.authorizer_type == crate::state::AUTHORIZER_TYPE_JWT;
+    let mut extension = Map::new();
+    extension.insert(
+        super::import_api::SCHEME_TYPE_MEMBER.to_string(),
+        Value::String(
+            if jwt {
+                super::import_api::JWT_AUTHORIZER_EXTENSION_TYPE
+            } else {
+                super::import_api::REQUEST_AUTHORIZER_EXTENSION_TYPE
+            }
+            .to_string(),
+        ),
+    );
+    if !authorizer.identity_source.is_empty() {
+        extension.insert(
+            "identitySource".to_string(),
+            Value::String(
+                authorizer
+                    .identity_source
+                    .join(crate::state::jwt_identity_source::IDENTITY_SOURCE_SEPARATOR),
+            ),
+        );
+    }
+    if jwt {
+        if let Some(configuration) = &authorizer.jwt_configuration {
+            let mut jwt_configuration = Map::new();
+            if let Some(issuer) = &configuration.issuer {
+                jwt_configuration.insert("issuer".to_string(), Value::String(issuer.clone()));
+            }
+            if let Some(audience) = &configuration.audience {
+                jwt_configuration.insert(
+                    "audience".to_string(),
+                    Value::Array(
+                        audience
+                            .iter()
+                            .map(|entry| Value::String(entry.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+            extension.insert(
+                "jwtConfiguration".to_string(),
+                Value::Object(jwt_configuration),
+            );
+        }
+        return extension;
+    }
+    if let Some(authorizer_uri) = &authorizer.authorizer_uri {
+        extension.insert(
+            "authorizerUri".to_string(),
+            Value::String(authorizer_uri.clone()),
+        );
+    }
+    if let Some(credentials) = &authorizer.authorizer_credentials_arn {
+        extension.insert(
+            "authorizerCredentials".to_string(),
+            Value::String(credentials.clone()),
+        );
+    }
+    if let Some(version) = &authorizer.authorizer_payload_format_version {
+        extension.insert(
+            "authorizerPayloadFormatVersion".to_string(),
+            Value::String(version.clone()),
+        );
+    }
+    if let Some(ttl) = authorizer.authorizer_result_ttl_in_seconds {
+        extension.insert(
+            "authorizerResultTtlInSeconds".to_string(),
+            Value::Number(ttl.into()),
+        );
+    }
+    if let Some(simple) = authorizer.enable_simple_responses {
+        extension.insert("enableSimpleResponses".to_string(), Value::Bool(simple));
+    }
+    extension
 }
 
 /// One integration as the `x-amazon-apigateway-integration` extension: the members this

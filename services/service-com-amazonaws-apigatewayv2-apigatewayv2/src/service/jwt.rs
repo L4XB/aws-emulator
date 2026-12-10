@@ -34,15 +34,27 @@
 //! # What is checked, and what is not
 //!
 //! The token's FORM is checked (a compact JWS of three segments, a JOSE header naming a
-//! signing algorithm, a claim set that is a JSON object) and its CLAIMS are checked
-//! against the recorded configuration. Its SIGNATURE is not verified: verifying it needs
-//! the verification key of the identity provider the `Issuer` names, which is published at
-//! that provider's own key-set endpoint, and this emulator makes no outbound connection to
-//! fetch one — so no key exists here against which a signature could be checked. A token
-//! whose header names the unsecured algorithm of RFC 7519 §6 (`alg` `none`), or whose
-//! signature segment is empty, is refused rather than treated as signed: that much is
-//! decidable from the token alone, and an unsecured token is one no identity provider
-//! issues and no JOSE verifier accepts.
+//! signing algorithm, a claim set that is a JSON object), its SIGNATURE is verified against
+//! the key set the issuer PUBLISHES wherever that key set is reachable, and its CLAIMS are
+//! checked against the recorded configuration.
+//!
+//! The signature is the FIRST clause, because every claim of an unverified token is a value
+//! the sender wrote: a token whose signature does not check out against the issuer's published
+//! key is refused whatever it claims. The key set reaches this module as
+//! [`Expectations::key_set`] — the set the provider the `Issuer` names publishes
+//! (`crate::service::invoke::token_issuer`), which for a provider THIS EMULATOR serves is held
+//! in this same process — and the check itself is the tree's one RFC 7515 §5.2 verification
+//! (`::service_common::jwt::verify`): find the key the header's `kid` names in that set and
+//! check the signature over the token's own encoded header and payload. `None` is a provider
+//! this emulator serves nothing for, whose key set is published at an endpoint of its own and
+//! which this emulator makes no outbound connection to fetch — there is no key here to check
+//! such a token against, so the clause cannot be decided and the claim clauses below are the
+//! whole of what the gate can apply.
+//!
+//! What is decidable from the token ALONE is refused whether or not a key set is reachable: a
+//! token whose header names the unsecured algorithm of RFC 7519 §6 (`alg` `none`), or whose
+//! signature segment is empty, is one no identity provider issues and no JOSE verifier
+//! accepts.
 
 use std::collections::BTreeMap;
 
@@ -127,6 +139,9 @@ pub enum Unauthorized {
     /// The token is unsecured — `alg` `none`, or an empty signature segment — so nothing
     /// issued it that a verifier could trust.
     Unsecured,
+    /// The signature does not check out against the key set the token's issuer publishes, so
+    /// nothing the token claims was stated by that issuer.
+    Signature,
     /// The `iss` claim is not the issuer the authorizer records, or there is none.
     Issuer,
     /// No `aud` entry (nor `client_id`) matches an entry of the recorded `Audience` list.
@@ -155,6 +170,15 @@ pub struct Expectations<'c> {
     /// `None` for a provider nothing here serves, where the recorded value is the only name
     /// of it there is.
     pub minted_issuer: Option<&'c str>,
+    /// The JSON Web Key Set (RFC 7517 §5) the provider [`Expectations::issuer`] names
+    /// PUBLISHES, when that provider is one THIS EMULATOR serves and so publishes it in this
+    /// same process (`crate::service::invoke::token_issuer`).
+    ///
+    /// `None` for a provider nothing here serves, whose keys are published at an endpoint this
+    /// emulator does not connect to: there is then no key to check a signature against, and
+    /// the clause is left undecided rather than decided against the token (see the module
+    /// header).
+    pub key_set: Option<&'c ::serde_json::Value>,
     /// `JWTConfiguration$Audience`. Empty when the configuration names none, which is a
     /// configuration the create accepts — then no audience clause applies, because the api
     /// recorded no recipient to require.
@@ -169,7 +193,8 @@ pub struct Expectations<'c> {
 /// it earns.
 ///
 /// The clauses are applied in the order a gate can decide them: the token has to BE a
-/// signed token before any claim of it is read, it has to come from the recorded issuer
+/// signed token, and one whose signature checks out against the issuer's published key,
+/// before any claim of it is read, it has to come from the recorded issuer
 /// and name a recorded audience before its validity window matters, and the route's scopes
 /// are the last word — the only clause that is a `403` rather than a `401`, because by
 /// then the caller is authenticated and merely not authorized for this route.
@@ -181,6 +206,12 @@ pub fn evaluate(presented: Option<&str>, expected: Expectations<'_>, now_unix_se
         Ok(claims) => claims,
         Err(refusal) => return Decision::Unauthorized(refusal),
     };
+    // The SIGNATURE, wherever the issuer's key set is reachable: an unverified token's claims
+    // are values its sender wrote, so nothing below is reached by a token the issuer did not
+    // sign.
+    if let Some(refusal) = signature_refusal(presented, expected.key_set) {
+        return Decision::Unauthorized(refusal);
+    }
     if let Some(refusal) = claims.refusal(expected, now_unix_seconds) {
         return Decision::Unauthorized(refusal);
     }
@@ -189,6 +220,25 @@ pub fn evaluate(presented: Option<&str>, expected: Expectations<'_>, now_unix_se
     } else {
         Decision::InsufficientScope
     }
+}
+
+/// The refusal `presented` earns against `key_set`, or `None` when the issuer signed it — and
+/// `None` when no key set is reachable, where the clause cannot be decided (see the module
+/// header).
+///
+/// The check is the tree's one RFC 7515 §5.2 verification, so a token this gate admits is one
+/// any verifier holding the same published key set would admit. The reason it reports is this
+/// module's own refusal class and never the verifier's wording: API Gateway answers one
+/// sentence whichever clause failed.
+fn signature_refusal(
+    presented: &str,
+    key_set: Option<&::serde_json::Value>,
+) -> Option<Unauthorized> {
+    let key_set = key_set?;
+    let token = ::service_common::jwt::without_bearer_scheme(presented.trim());
+    ::service_common::jwt::verify(token, key_set)
+        .err()
+        .map(|_| Unauthorized::Signature)
 }
 
 /// The claim set of a token whose FORM this module accepted: a JSON object, with nothing
@@ -532,6 +582,7 @@ mod tests {
         Expectations {
             issuer,
             minted_issuer: None,
+            key_set: None,
             audience,
             scopes,
         }
@@ -548,6 +599,7 @@ mod tests {
         Expectations {
             issuer,
             minted_issuer: Some(minted),
+            key_set: None,
             audience,
             scopes,
         }

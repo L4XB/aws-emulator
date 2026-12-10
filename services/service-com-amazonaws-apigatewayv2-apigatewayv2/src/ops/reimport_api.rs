@@ -264,6 +264,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PUT, not PATCH: what a definition describes is REPLACED by what this one
         // describes, so a member the new document leaves out is left out of the api too —
         // otherwise a reimport could only ever add to the api it was aimed at.
+        if let Some((limit_type, message)) =
+            super::import_api::authorizer_quota_exceeded(existing, &definition)
+        {
+            // The authorizers this document declares that the api holds nothing for would take
+            // it past the per-api quota, so nothing is written: the api keeps the
+            // configuration it had rather than coming back with a route whose authorizer could
+            // not be created.
+            return Err(too_many_requests(limit_type, message));
+        }
         existing.name = definition.name;
         existing.description = definition.description;
         existing.version = definition.version;
@@ -277,7 +286,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same records — and a route this document declares again keeps the `RouteId` and
         // the target `IntegrationId` it already had, so an id a caller captured before this
         // call still addresses the route and the integration that key names.
-        super::import_api::write_definition_routes(existing, definition.routes);
+        super::import_api::write_definition_routes(
+            existing,
+            definition.routes,
+            definition.authorizers,
+        );
         // The api's routes and integrations have changed, so every stage of it that
         // auto-deploys has the new configuration released to it.
         existing.redeploy_auto_deploying_stages(::std::time::SystemTime::now());

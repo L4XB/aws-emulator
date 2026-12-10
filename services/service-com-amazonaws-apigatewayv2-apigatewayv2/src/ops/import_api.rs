@@ -18,11 +18,15 @@
 //! rollback the API creation when a warning is encountered") turns into a refusal. Only a
 //! body that describes no api at all is refused outright.
 //!
-//! The document's SECURITY is read the same way: a security scheme whose kind names no
-//! authorizer this control plane can build ([`AUTHORIZABLE_SCHEME_TYPES`]) is carried over as
-//! nothing, and a method that asked to be secured is imported with no authorizer in front of
-//! it — each reported in `Warnings`, so a caller that set `FailOnWarnings` is refused rather
-//! than handed an api whose methods are open.
+//! The document's SECURITY is read the same way: a security scheme that describes an API
+//! Gateway authorizer ([`AUTHORIZER_EXTENSION`]) becomes one, and every method whose own
+//! `security` names that scheme is imported BEHIND it, with the route's `AuthorizationType`,
+//! `AuthorizerId` and `AuthorizationScopes` wired from the requirement. A scheme whose kind
+//! names no authorizer this control plane can build ([`AUTHORIZABLE_SCHEME_TYPES`]), and one
+//! that describes no authorizer at all, are carried over as nothing, and a method that asked
+//! to be secured and named no authorizer the import built is imported with nothing in front
+//! of it — each reported in `Warnings`, so a caller that set `FailOnWarnings` is refused
+//! rather than handed an api whose methods are open.
 //!
 //! The definition reader ([`parse_definition`] and the shapes it answers with) is `pub`
 //! because `ReimportApi` takes the SAME `Body` and `Basepath` members and so has to read
@@ -345,7 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and this inserts. Taking the entry back gives the STORED record, so the routes
         // and integrations below are written into the api a later GetApi reports.
         let stored = store.apis.entry(api_id).or_insert(record);
-        write_definition_routes(stored, definition.routes);
+        write_definition_routes(stored, definition.routes, definition.authorizers);
 
         let stored = stored.to_wire();
         Ok(ImportApiOutput {
@@ -564,17 +568,52 @@ pub(crate) const ENDPOINT_CONFIGURATION_EXTENSION: &str =
 /// Where a definition declares the security schemes its operations name: `securitySchemes`
 /// of the OpenAPI 3 `components` object, and the root `securityDefinitions` of a Swagger 2.0
 /// document, which is the same catalogue under that version's own name.
-const COMPONENTS_MEMBER: &str = "components";
-const SECURITY_SCHEMES_MEMBER: &str = "securitySchemes";
+///
+/// `pub(crate)`, like the extension keys above: the catalogue a definition is READ from is the
+/// one an EXPORT writes an api's authorizers into, so `ExportApi` names it from here rather
+/// than keeping a second spelling of it (`super::export_api`).
+pub(crate) const COMPONENTS_MEMBER: &str = "components";
+pub(crate) const SECURITY_SCHEMES_MEMBER: &str = "securitySchemes";
 const SECURITY_DEFINITIONS_MEMBER: &str = "securityDefinitions";
 
 /// The member a document and each of its operations names the schemes in force with — a
 /// list of requirements, where an EMPTY list states that nothing secures the operation.
-const SECURITY_MEMBER: &str = "security";
+pub(crate) const SECURITY_MEMBER: &str = "security";
 
 /// The member a security scheme states its kind with, which is what decides whether this
 /// import can carry it over at all.
-const SCHEME_TYPE_MEMBER: &str = "type";
+pub(crate) const SCHEME_TYPE_MEMBER: &str = "type";
+
+/// The extension one security scheme carries the API Gateway AUTHORIZER it stands for in:
+/// the authorizer's own type, its identity source and the configuration that type needs —
+/// the `Authorizer` resource's counterpart in a definition.
+pub(crate) const AUTHORIZER_EXTENSION: &str = "x-amazon-apigateway-authorizer";
+
+/// The scheme `type` an api's `JWT` authorizer travels as, and the member such a scheme
+/// states its OAuth 2.0 flows under: a JWT authorizer admits a bearer token an OAuth 2.0
+/// provider issued, and the flows a client obtains one by are the provider's rather than the
+/// api's, so the api states the member and declares no flow of its own.
+pub(crate) const OAUTH2_SCHEME_TYPE: &str = "oauth2";
+pub(crate) const SCHEME_FLOWS_MEMBER: &str = "flows";
+
+/// The scheme `type` an api's `REQUEST` authorizer travels as, and the two members such a
+/// scheme names the request parameter it is keyed on with (the OpenAPI API Key Security
+/// Scheme's own `name` and `in`).
+pub(crate) const API_KEY_SCHEME_TYPE: &str = "apiKey";
+pub(crate) const SCHEME_NAME_MEMBER: &str = "name";
+pub(crate) const SCHEME_IN_MEMBER: &str = "in";
+
+/// The two places an API Key Security Scheme's parameter may be read from, of the four
+/// OpenAPI defines: a request header and a request query-string parameter, which are the two
+/// an HTTP api's identity source may name (`crate::state::jwt_identity_source`).
+pub(crate) const SCHEME_IN_HEADER: &str = "header";
+pub(crate) const SCHEME_IN_QUERY: &str = "query";
+
+/// The `x-amazon-apigateway-authorizer` `type` of each `AuthorizerType` an HTTP api holds:
+/// the modelled value in the lower case a definition spells it in
+/// (`CreateAuthorizer$AuthorizerType`, `JWT | REQUEST`).
+pub(crate) const JWT_AUTHORIZER_EXTENSION_TYPE: &str = "jwt";
+pub(crate) const REQUEST_AUTHORIZER_EXTENSION_TYPE: &str = "request";
 
 /// The security-scheme `type` values an HTTP api's authorizer can be built FROM: `oauth2`
 /// and `openIdConnect`, the two an api carries as a `JWT` authorizer, and `apiKey`, the one
@@ -849,11 +888,57 @@ pub fn definition_quota_exceeded(definition: &ImportedApi) -> Option<(&'static s
             ),
         ));
     }
+    if definition.authorizers_exceed_quota {
+        return Some((
+            "Authorizer",
+            format!(
+                "The API definition declares more authorizers than the maximum number of \
+                 authorizers for an API ({}).",
+                crate::state::MAX_AUTHORIZERS_PER_API
+            ),
+        ));
+    }
     None
 }
 
-/// Write the routes `routes` describe, and the integration each one declared, into `api`,
-/// REPLACING the routes and integrations the api held before.
+/// The per-api authorizer quota this definition would take `api` PAST, as the `LimitType` and
+/// the message of the operation's `TooManyRequestsException`, or `None` for one that fits.
+///
+/// Asked by the operation that puts a definition over an api that may already hold authorizers
+/// (`ReimportApi`), because the definition-wide check above weighs only what the DOCUMENT
+/// declares. An authorizer the document declares under a name the api already holds is that
+/// authorizer put over again and takes no new room ([`write_definition_authorizers`]), so what
+/// is weighed is the names the api holds nothing for: the write must never drop one silently,
+/// which would leave the route that named it imported with nothing in front of it.
+pub fn authorizer_quota_exceeded(
+    api: &crate::state::Api,
+    definition: &ImportedApi,
+) -> Option<(&'static str, String)> {
+    let fresh = definition
+        .authorizers
+        .iter()
+        .filter(|imported| {
+            !api.authorizers
+                .values()
+                .any(|authorizer| authorizer.name == imported.name)
+        })
+        .count();
+    let total = api.authorizers.len().saturating_add(fresh);
+    (total > crate::state::MAX_AUTHORIZERS_PER_API).then(|| {
+        (
+            "Authorizer",
+            format!(
+                "The API definition declares {fresh} authorizers the API does not hold; the \
+                 maximum number of authorizers for an API is {}.",
+                crate::state::MAX_AUTHORIZERS_PER_API
+            ),
+        )
+    })
+}
+
+/// Write the routes `routes` describe, the integration each one declared and the authorizers
+/// `authorizers` describe into `api`, REPLACING the routes and integrations the api held
+/// before.
 ///
 /// The ONE materialisation of a read definition, asked by `ImportApi` for the api it mints
 /// and by `ReimportApi` for the api it PUTS over, so an imported and a reimported document
@@ -868,14 +953,23 @@ pub fn definition_quota_exceeded(definition: &ImportedApi) -> Option<(&'static s
 /// orphaned by one the same document minted again. Each integration is claimed by ONE
 /// declaration: where two routes the api held shared a target, the second declaration to
 /// ask for it mints an integration of its own, so the api holds as many integrations as the
-/// document declares.
+/// document declares. The authorizers go the same way, by NAME rather than by route key
+/// ([`write_definition_authorizers`]), and each route is written behind the one its own
+/// security requirement named.
 ///
 /// What the document does NOT declare is not carried: an OpenAPI definition describes no
 /// route response and no integration response (both are WebSocket-only children and an
 /// imported api is an HTTP one), so a carried route and integration are rebuilt from the
 /// declaration alone and hold none. Their id seeds ARE carried, so an id one of those
 /// children was given is never handed out again.
-pub fn write_definition_routes(api: &mut crate::state::Api, routes: Vec<ImportedRoute>) {
+pub fn write_definition_routes(
+    api: &mut crate::state::Api,
+    routes: Vec<ImportedRoute>,
+    authorizers: Vec<ImportedAuthorizer>,
+) {
+    // The AUTHORIZERS first, because a route's `AuthorizerId` names one: a route cannot be
+    // written behind an authorizer that does not exist yet.
+    let named = write_definition_authorizers(api, authorizers);
     // What the api held before this document was put over it, keyed by the natural key a
     // definition declares a route under — its route key, which is what identifies an
     // operation of the document (`{Method} {Path}`). Taking the collections out leaves the
@@ -923,13 +1017,44 @@ pub fn write_definition_routes(api: &mut crate::state::Api, routes: Vec<Imported
             Some(previous) => previous.route_id.clone(),
             None => api.mint_route_id(),
         };
+        // The authorizer this operation's own security requirement named, and what the route
+        // carries for it: the `AuthorizationType` the authorizer's own type is paired with
+        // (`crate::state::authorizer_type_authorizing`, read backwards), the authorizer's id,
+        // and the scopes the requirement listed — "the scopes are used with a JWT authorizer
+        // to authorize the method invocation" (`Route$AuthorizationScopes`), so only a route
+        // behind that kind of authorizer carries any.
+        let secured = imported
+            .secured_by
+            .and_then(|secured| named.get(&secured.scheme).map(|bound| (secured, bound)));
+        let (authorization_type, authorizer_id, authorization_scopes) = match secured {
+            Some((secured, (authorizer_id, authorizer_type))) => {
+                let jwt = authorizer_type == crate::state::AUTHORIZER_TYPE_JWT;
+                (
+                    if jwt {
+                        crate::state::JWT_AUTHORIZATION_TYPE
+                    } else {
+                        crate::state::CUSTOM_AUTHORIZATION_TYPE
+                    }
+                    .to_string(),
+                    Some(authorizer_id.clone()),
+                    if jwt { secured.scopes } else { Vec::new() },
+                )
+            }
+            None => (
+                crate::state::DEFAULT_AUTHORIZATION_TYPE.to_string(),
+                None,
+                Vec::new(),
+            ),
+        };
         api.routes.insert(
             route_id.clone(),
             crate::state::Route {
                 route_id,
                 route_key: imported.route_key,
                 target,
-                authorization_type: crate::state::DEFAULT_AUTHORIZATION_TYPE.to_string(),
+                authorization_type,
+                authorizer_id,
+                authorization_scopes,
                 // This definition states the whole configuration of the route it declares,
                 // so the two members that configuration consists of belong to the route
                 // whether the declaration filled them or left them empty
@@ -947,6 +1072,55 @@ pub fn write_definition_routes(api: &mut crate::state::Api, routes: Vec<Imported
             },
         );
     }
+}
+
+/// Write the authorizers `authorizers` describe into `api`, and report which `AuthorizerId`
+/// and `AuthorizerType` each one's NAME now resolves to — what a route's own security
+/// requirement is wired to.
+///
+/// An authorizer the api already holds under the name a scheme declares is the same authorizer
+/// put over again: it keeps its `AuthorizerId`, so an id a caller captured before a re-put
+/// still addresses the authorizer that name stands for, and the configuration it carries is
+/// rewritten from the document just read. A name the api holds nothing for mints a fresh id.
+///
+/// An authorizer the api holds that this document does NOT declare is left exactly as it is:
+/// authorizers are also written one at a time (`super::create_authorizer`), and a definition
+/// states what secures ITS operations rather than the whole of an api's authorizers — unlike
+/// the routes, where a key the document no longer declares is what stops answering.
+///
+/// The api's own per-api authorizer quota is weighed BEFORE anything is written — by the
+/// definition-wide check for what the document declares ([`definition_quota_exceeded`]) and by
+/// [`authorizer_quota_exceeded`] for what the api being put over already holds — so the stop
+/// below is that same bound applied again under the write and cannot be reached by a request
+/// those two admitted.
+fn write_definition_authorizers(
+    api: &mut crate::state::Api,
+    authorizers: Vec<ImportedAuthorizer>,
+) -> BTreeMap<String, (String, String)> {
+    let mut named: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for imported in authorizers {
+        let carried = api
+            .authorizers
+            .values()
+            .find(|authorizer| authorizer.name == imported.name)
+            .map(|authorizer| authorizer.authorizer_id.clone());
+        let authorizer_id = match carried {
+            Some(authorizer_id) => authorizer_id,
+            None => {
+                if api.authorizers.len() >= crate::state::MAX_AUTHORIZERS_PER_API {
+                    continue;
+                }
+                api.mint_authorizer_id()
+            }
+        };
+        let record = imported.into_record(authorizer_id.clone());
+        named.insert(
+            record.name.clone(),
+            (authorizer_id.clone(), record.authorizer_type.clone()),
+        );
+        api.authorizers.insert(authorizer_id, record);
+    }
+    named
 }
 
 /// The integration an operation's `x-amazon-apigateway-integration` extension describes,
@@ -1036,13 +1210,72 @@ impl ImportedIntegration {
     }
 }
 
-/// One route an imported operation becomes: its route key, and the integration the
+/// One route an imported operation becomes: its route key, the integration the
 /// operation declared for it (`None` when it declared none, which the import warns
-/// about).
+/// about), and the authorizer the operation's own `security` bound it to.
 #[derive(Debug, Clone)]
 pub struct ImportedRoute {
     pub route_key: String,
     pub integration: Option<ImportedIntegration>,
+    /// The security requirement that named an authorizer this definition declares — the
+    /// scheme's name and the scopes the requirement listed — or `None` for an operation no
+    /// authorizer of the document secures.
+    pub secured_by: Option<SecuredBy>,
+}
+
+/// What one operation's `security` requirement names: the security scheme, by the name the
+/// document declares it under, and the scopes that requirement lists for it.
+#[derive(Debug, Clone)]
+pub struct SecuredBy {
+    pub scheme: String,
+    pub scopes: Vec<String>,
+}
+
+/// One authorizer a definition's security scheme describes, as the members
+/// `CreateAuthorizer` would be called with.
+///
+/// Read from the scheme's [`AUTHORIZER_EXTENSION`], which is where a definition states the
+/// `Authorizer` resource a scheme stands for; a scheme carrying no such extension describes
+/// no authorizer this control plane can build, so none is built for it and the methods that
+/// named it are imported unsecured ([`unsecured_method_warning`]).
+#[derive(Debug, Clone)]
+pub struct ImportedAuthorizer {
+    /// The scheme's own name, which becomes the authorizer's `Name` — and the name every
+    /// security requirement of the document names it by.
+    pub name: String,
+    /// One of `AUTHORIZER_TYPE_VALUES`, read from the extension's `type`.
+    pub authorizer_type: String,
+    /// `IdentitySource`, the entries the extension's one `identitySource` expression spells.
+    pub identity_source: Vec<String>,
+    /// `JwtConfiguration`, for a `JWT` authorizer.
+    pub jwt_configuration: Option<JWTConfiguration>,
+    pub authorizer_uri: Option<String>,
+    pub authorizer_credentials_arn: Option<String>,
+    pub authorizer_payload_format_version: Option<String>,
+    pub authorizer_result_ttl_in_seconds: Option<i32>,
+    pub enable_simple_responses: Option<bool>,
+}
+
+impl ImportedAuthorizer {
+    /// The persisted authorizer this becomes under `authorizer_id` — the one record every
+    /// reader of an authorizer reports.
+    fn into_record(self, authorizer_id: String) -> crate::state::Authorizer {
+        crate::state::Authorizer {
+            authorizer_id,
+            name: self.name,
+            authorizer_type: self.authorizer_type,
+            authorizer_uri: self.authorizer_uri,
+            authorizer_credentials_arn: self.authorizer_credentials_arn,
+            authorizer_payload_format_version: self.authorizer_payload_format_version,
+            authorizer_result_ttl_in_seconds: self.authorizer_result_ttl_in_seconds,
+            enable_simple_responses: self.enable_simple_responses,
+            identity_source: self.identity_source,
+            // "Supported only for REQUEST authorizers" and not a member an OpenAPI security
+            // scheme states, so an imported authorizer carries none.
+            identity_validation_expression: None,
+            jwt_configuration: self.jwt_configuration,
+        }
+    }
 }
 
 /// What an import reads out of an OpenAPI definition: the api's own members, and one
@@ -1068,6 +1301,14 @@ pub struct ImportedApi {
     /// the quota rather than collecting every operation a body can declare, so this is
     /// what the import refuses on.
     pub routes_exceed_quota: bool,
+    /// The authorizers the document's security schemes describe, in the order they are
+    /// declared. Never longer than [`crate::state::MAX_AUTHORIZERS_PER_API`]: the read stops
+    /// at the quota and reports it through [`Self::authorizers_exceed_quota`].
+    pub authorizers: Vec<ImportedAuthorizer>,
+    /// Does the document describe MORE authorizers than one api may hold? The read stops at
+    /// the quota rather than building every scheme a body can declare, so this is what the
+    /// import is refused for.
+    pub authorizers_exceed_quota: bool,
     /// What the import could not carry over — reported in `Warnings`, and what
     /// `FailOnWarnings` rolls the import back for.
     pub warnings: Vec<String>,
@@ -1080,8 +1321,12 @@ pub struct ImportedApi {
 ///
 /// "The OpenAPI definition" (`ImportApi$Body`) is read in its JSON spelling, through
 /// `serde_json` under its own recursion limit, bounded by [`MAX_DEFINITION_BYTES`], by
-/// [`MAX_BASE_PATH_CHARS`] on the prefix every route's path carries, and by this
-/// service's own route quota, so the read cannot amplify what the body carries. A body in
+/// [`MAX_BASE_PATH_CHARS`] on the prefix every route's path carries, by this
+/// service's own route quota, by its authorizer quota on the schemes an authorizer is built
+/// from, and by [`MAX_SECURITY_REQUIREMENTS_READ`] and [`MAX_AUTHORIZATION_SCOPES_READ`] on the
+/// requirement list of one node and the scopes of one requirement — so
+/// the read cannot amplify what the body carries, and no step of it is a PRODUCT of two
+/// caller-chosen counts. A body in
 /// any OTHER spelling (the YAML one API Gateway also accepts) is REFUSED rather than guessed at:
 /// reading it needs a YAML parser this crate does not carry, and a refusal is the honest
 /// answer — never a partial import a caller would have to second-guess.
@@ -1151,6 +1396,8 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             .unwrap_or(false),
         routes: Vec::new(),
         routes_exceed_quota: false,
+        authorizers: Vec::new(),
+        authorizers_exceed_quota: false,
         warnings: Vec::new(),
         // Reported in the document's own member order, so the same definition always
         // reports the same `ImportInfo`.
@@ -1163,23 +1410,63 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             .collect(),
     };
 
-    // What the import could NOT carry over of the document's SECURITY, read before the paths
-    // that name it: a scheme whose kind names no authorizer this control plane can build is
-    // dropped, and every method that asked for security is then imported with nothing in front
-    // of it. Both are reported in the order a reader meets them — the catalogue, then the
-    // methods — because `Warnings` is a list and its order is part of the answer.
-    for (name, scheme_type) in declared_security_schemes(document) {
+    // The document's SECURITY, read before the paths that name it: each scheme either
+    // describes an authorizer this control plane can build — which the methods naming that
+    // scheme are then imported BEHIND — or it does not, and is carried over as nothing. Both
+    // are reported in the order a reader meets them — the catalogue, then the methods —
+    // because `Warnings` is a list and its order is part of the answer.
+    for (name, scheme) in declared_security_schemes(document) {
+        let scheme_type = scheme.string_member(SCHEME_TYPE_MEMBER).unwrap_or_default();
         if !AUTHORIZABLE_SCHEME_TYPES.contains(&scheme_type.as_str()) {
             report(
                 &mut definition.warnings,
                 unsupported_security_scheme_warning(&scheme_type, &name),
             );
+            continue;
+        }
+        match read_authorizer(&name, scheme) {
+            Ok(Some(authorizer)) => {
+                // Stop at the api's own authorizer quota instead of building every scheme the
+                // body declares: the import is refused for exceeding it either way
+                // ([`definition_quota_exceeded`]), and stopping here is what keeps the
+                // catalogue the paths below are resolved against bounded by that quota rather
+                // than by the number of schemes a caller can pack into one body.
+                if definition.authorizers.len() >= crate::state::MAX_AUTHORIZERS_PER_API {
+                    definition.authorizers_exceed_quota = true;
+                } else {
+                    definition.authorizers.push(authorizer);
+                }
+            }
+            // The scheme states no authorizer at all, which is every scheme written before
+            // these extensions existed: nothing is built and nothing is warned about here, so
+            // the methods that named it carry the one warning that says they were imported
+            // unsecured.
+            Ok(None) => {}
+            // It DOES state one, and the configuration it states is not one this service's
+            // own writers of an authorizer would accept: the reason is reported, so the caller
+            // can fix the definition rather than wonder why the methods came back open.
+            Err(reason) => report(
+                &mut definition.warnings,
+                unbuildable_authorizer_warning(&name, &reason),
+            ),
         }
     }
+    // The NAMES those authorizers are known by, indexed once: an operation's requirement is
+    // resolved by one lookup in this set rather than by a scan of the catalogue per
+    // requirement, so the read below is linear in what the document declares instead of the
+    // product of its paths, its requirements and its schemes.
+    let declared_authorizers: BTreeSet<String> = definition
+        .authorizers
+        .iter()
+        .map(|authorizer| authorizer.name.clone())
+        .collect();
     // Whether the DOCUMENT puts security on every operation that does not override it ("the
     // default security requirements for individual operations can be overridden"), which is
-    // what decides an operation that declares none of its own.
+    // what decides an operation that declares none of its own, and WHICH authorizer of this
+    // definition it names — resolved ONCE here rather than per operation.
     let secured_by_default = states_security(document);
+    let secured_by_default_authorizer =
+        bound_authorizer(security_requirements(document), &declared_authorizers);
 
     // What every route's path is prefixed with, once the request's `Basepath` is applied
     // to the base path the definition declares. Bounded here, because it is repeated into
@@ -1293,17 +1580,28 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
                     None
                 }
             };
-            // The method is imported either way, and this import creates no authorizer for
-            // any scheme the document declares — so a method that asked to be secured was
-            // not, which is what this warning reports at the method the document declared it
-            // on. An operation that states a `security` member of its own is judged on that
-            // one; one that states none inherits the document's.
-            let asked_for_security = if declaration.member(SECURITY_MEMBER).is_some() {
-                states_security(declaration)
+            // The method is imported either way, and the authorizer in front of it is the one
+            // its own `security` requirement names among the authorizers this definition
+            // declared — an operation that states a `security` member of its own is judged on
+            // that one; one that states none inherits the document's, resolved once above. A
+            // method that asked to be secured and named no such authorizer is imported with
+            // nothing in front of it, which is what this warning reports at the method the
+            // document declared it on.
+            let (asked_for_security, secured_by) = if declaration.member(SECURITY_MEMBER).is_some()
+            {
+                (
+                    states_security(declaration),
+                    bound_authorizer(security_requirements(declaration), &declared_authorizers),
+                )
             } else {
-                secured_by_default
+                // The document's own requirement, resolved once above and carried onto this
+                // route: what is copied is one scheme name and that requirement's scopes,
+                // which the route record holds for itself anyway and which
+                // [`MAX_AUTHORIZATION_SCOPES_READ`] bounds — so the copy is as large as the
+                // route it configures rather than as large as the body times the paths.
+                (secured_by_default, secured_by_default_authorizer.clone())
             };
-            if asked_for_security {
+            if asked_for_security && secured_by.is_none() {
                 report(
                     &mut definition.warnings,
                     unsecured_method_warning(method, path),
@@ -1312,6 +1610,7 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             definition.routes.push(ImportedRoute {
                 route_key,
                 integration,
+                secured_by,
             });
         }
     }
@@ -1343,13 +1642,13 @@ pub fn warnings_found_message(warnings: &[String]) -> String {
 }
 
 /// The security schemes a definition declares, in the order it declares them: each scheme's
-/// name and the `type` it states, which is the empty text for a scheme that states none.
+/// name and the scheme itself.
 ///
 /// One catalogue for both spellings of it — the OpenAPI 3 `components.securitySchemes` and the
 /// Swagger 2.0 root `securityDefinitions` — because they declare the same thing and this
 /// reader takes a document of either version ([`read_definition`] admits both `openapi` and
 /// `swagger`).
-fn declared_security_schemes(document: &Node) -> Vec<(String, String)> {
+fn declared_security_schemes(document: &Node) -> Vec<(String, &Node)> {
     let declared = document
         .member(COMPONENTS_MEMBER)
         .and_then(|components| components.member(SECURITY_SCHEMES_MEMBER))
@@ -1358,13 +1657,160 @@ fn declared_security_schemes(document: &Node) -> Vec<(String, String)> {
         .and_then(Node::entries)
         .unwrap_or_default()
         .iter()
-        .map(|(name, scheme)| {
-            (
-                name.clone(),
-                scheme.string_member(SCHEME_TYPE_MEMBER).unwrap_or_default(),
-            )
+        .map(|(name, scheme)| (name.clone(), scheme))
+        .collect()
+}
+
+/// The security requirements `node` — the document, or one operation of it — states: each
+/// scheme a requirement names and the scopes it lists for that scheme, in the order they are
+/// declared.
+///
+/// A Security Requirement Object maps a scheme's name to the scopes required of it, so a
+/// requirement naming several schemes contributes one entry each; a requirement that is no
+/// mapping names no scheme and contributes nothing. An entry's scopes are what
+/// `Route$AuthorizationScopes` carries for the route the operation becomes.
+///
+/// Bounded by [`MAX_SECURITY_REQUIREMENTS_READ`] in the number of entries and by
+/// [`MAX_AUTHORIZATION_SCOPES_READ`] in the scopes of one entry: this list is read once per
+/// operation the document declares, and the scopes of the entry that secures an operation are
+/// carried onto every route that entry secures — so both are factors a body could otherwise
+/// choose while choosing the number of paths as well.
+fn security_requirements(node: &Node) -> Vec<SecuredBy> {
+    node.member(SECURITY_MEMBER)
+        .and_then(Node::items)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|requirement| requirement.entries().unwrap_or_default())
+        .take(MAX_SECURITY_REQUIREMENTS_READ)
+        .map(|(scheme, scopes)| SecuredBy {
+            scheme: scheme.clone(),
+            scopes: scopes
+                .items()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|scope| scope.text().map(str::to_owned))
+                .take(MAX_AUTHORIZATION_SCOPES_READ)
+                .collect(),
         })
         .collect()
+}
+
+/// The most entries of one `security` list a definition is read for.
+///
+/// CHOSEN, not a modelled constraint: a Security Requirement Object names the schemes in force
+/// on what it covers, and an api holds at most [`crate::state::MAX_AUTHORIZERS_PER_API`]
+/// authorizers for them to name — so a list this long already names every authorizer an api
+/// could hold a hundred times over. The bound is what keeps the work of resolving ONE
+/// operation's authorizer constant: the list is read once per operation the document declares,
+/// and without it a body could spend its bytes on one very long list and have the read multiply
+/// it by every path.
+const MAX_SECURITY_REQUIREMENTS_READ: usize = 100 * crate::state::MAX_AUTHORIZERS_PER_API;
+
+/// The most scopes of ONE security requirement a definition is read for.
+///
+/// CHOSEN, not a modelled constraint: a requirement's scopes become the
+/// `AuthorizationScopes` of every route that requirement secures ("the scopes are used with a
+/// JWT authorizer to authorize the method invocation", `Route$AuthorizationScopes`), which a
+/// real route names a handful of — so this is far above any configuration a caller would write,
+/// and it is what keeps one requirement's own size from being multiplied by the paths the
+/// document declares. The same figure this service bounds its other caller-sized per-resource
+/// list by ([`crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER`]), so one definition cannot
+/// store a list a caller could not have written through `CreateRoute` either.
+const MAX_AUTHORIZATION_SCOPES_READ: usize = crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER;
+
+/// The first requirement of `requirements` that names an authorizer `declared` holds, or `None`
+/// when none of them does — the authorizer the route being read is written behind.
+///
+/// One lookup per requirement, in the index built once per definition, so resolving an
+/// operation's authorizer is linear in that operation's own requirement list and never a scan
+/// of the whole catalogue per entry.
+fn bound_authorizer(
+    requirements: Vec<SecuredBy>,
+    declared: &BTreeSet<String>,
+) -> Option<SecuredBy> {
+    requirements
+        .into_iter()
+        .find(|requirement| declared.contains(&requirement.scheme))
+}
+
+/// The authorizer one security scheme describes, `Ok(None)` for a scheme that describes none,
+/// or `Err` with the reason a described one cannot be built.
+///
+/// `AUTHORIZER_EXTENSION` is where a definition states the `Authorizer` resource a scheme
+/// stands for, and its `type` is which kind: `jwt` for the type "supported only for HTTP
+/// APIs", `request` for "a Lambda function using incoming request parameters"
+/// (`CreateAuthorizer$AuthorizerType`). Every other member is read onto the one the modelled
+/// `Authorizer` carries for it.
+///
+/// What the extension states is then held to exactly what this service's own writers of an
+/// authorizer hold a caller to — the ONE configuration gate they share
+/// (`crate::state::validate_authorizer_config`) — so an imported authorizer is one
+/// `CreateAuthorizer` could have created, and a configuration it would refuse is reported
+/// rather than stored.
+fn read_authorizer(name: &str, scheme: &Node) -> Result<Option<ImportedAuthorizer>, String> {
+    let Some(extension) = scheme.member(AUTHORIZER_EXTENSION) else {
+        return Ok(None);
+    };
+    let declared = extension.string_member(SCHEME_TYPE_MEMBER).unwrap_or_default();
+    let authorizer_type = match declared.trim().to_ascii_lowercase().as_str() {
+        JWT_AUTHORIZER_EXTENSION_TYPE => crate::state::AUTHORIZER_TYPE_JWT,
+        REQUEST_AUTHORIZER_EXTENSION_TYPE => crate::state::AUTHORIZER_TYPE_REQUEST,
+        _ => {
+            return Err(format!(
+                "'{AUTHORIZER_EXTENSION}.{SCHEME_TYPE_MEMBER}' must be one of \
+                 {JWT_AUTHORIZER_EXTENSION_TYPE}, {REQUEST_AUTHORIZER_EXTENSION_TYPE}"
+            ))
+        }
+    };
+    // "The value is a comma-separated string of one or more mapping expressions"
+    // (`IdentitySourceList`), which is how one extension states a list of them — so the
+    // expression is read back into the entries it spells, and a scheme stating none states an
+    // authorizer with no identity source, which a REQUEST authorizer with caching off may be.
+    let identity_source: Vec<String> = extension
+        .string_member("identitySource")
+        .map(|stated| {
+            stated
+                .split(crate::state::jwt_identity_source::IDENTITY_SOURCE_SEPARATOR)
+                .map(|entry| entry.trim().to_string())
+                .filter(|entry| !entry.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if identity_source.len() > crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER {
+        return Err(crate::state::identity_source_limit_message());
+    }
+    let jwt_configuration = extension.member("jwtConfiguration").map(|configuration| {
+        JWTConfiguration {
+            audience: configuration.string_list_member("audience"),
+            issuer: configuration.string_member("issuer"),
+        }
+    });
+    let authorizer_result_ttl_in_seconds = extension
+        .integer_member("authorizerResultTtlInSeconds")?
+        .and_then(|seconds| i32::try_from(seconds).ok());
+    let imported = ImportedAuthorizer {
+        name: name.to_string(),
+        authorizer_type: authorizer_type.to_string(),
+        identity_source,
+        jwt_configuration,
+        authorizer_uri: extension.string_member("authorizerUri"),
+        authorizer_credentials_arn: extension.string_member("authorizerCredentials"),
+        authorizer_payload_format_version: extension
+            .string_member("authorizerPayloadFormatVersion"),
+        authorizer_result_ttl_in_seconds,
+        enable_simple_responses: extension.boolean_member("enableSimpleResponses")?,
+    };
+    // An imported api speaks HTTP ("Supported only for HTTP APIs", `ImportApi$Body`), so the
+    // gate is asked about that protocol.
+    crate::state::validate_authorizer_config(
+        crate::state::HTTP_PROTOCOL_TYPE,
+        &imported.authorizer_type,
+        imported.authorizer_uri.as_deref(),
+        imported.authorizer_payload_format_version.as_deref(),
+        imported.jwt_configuration.as_ref(),
+        &imported.identity_source,
+    )?;
+    Ok(Some(imported))
 }
 
 /// Whether `node` — the document, or one operation of it — states that something secures what
@@ -1386,6 +1832,13 @@ fn states_security(node: &Node) -> bool {
 /// both taken from the submitted document.
 fn unsupported_security_scheme_warning(scheme_type: &str, name: &str) -> String {
     format!("Unsupported Security Scheme type '{scheme_type}' for '{name}'. Ignoring.")
+}
+
+/// The warning an import reports for a scheme that DOES describe an authorizer and describes
+/// one this service cannot create: the scheme's own name, and the reason the configuration gate
+/// gave ([`read_authorizer`]), so the caller can fix the definition.
+fn unbuildable_authorizer_warning(name: &str, reason: &str) -> String {
+    format!("Unable to create the authorizer '{name}': {reason}. Ignoring.")
 }
 
 /// The warning an import reports for a method that asked to be secured and was imported with

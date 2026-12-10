@@ -54,7 +54,14 @@ use ::emulator_server::{RequestAuthenticator, SigV4Authenticator};
 
 /// The CANONICAL REQUEST a signature is computed over and the string-to-sign built from it,
 /// which AWS quotes back for a signature that does not match; in a file of its own.
-mod canonical_request;
+///
+/// `pub`, like this module: both values are functions of the REQUEST alone, so the SIBLING
+/// `execute-api` data plane — the one API Gateway v2 serves its HTTP api routes and its
+/// WEBSOCKET opening handshakes on
+/// (`service-com-amazonaws-apigatewayv2-apigatewayv2::service::invoke::sigv4_authentication`)
+/// — quotes the same two values back for the same refusal by asking this module, rather than
+/// by keeping a second composition of SigV4's grammar.
+pub mod canonical_request;
 pub use canonical_request::ExpectedSigning;
 use canonical_request::expected_signing;
 

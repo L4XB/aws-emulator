@@ -48,12 +48,16 @@
 //! wire and the handle that socket was opened with, so a route that requires a credential
 //! decides the same thing there too.
 //!
-//! Nothing here reads or writes this service's records, and nothing it reads reaches a response:
-//! what a refusal tells the caller is the gateway's own sentence for a credential that did not
-//! admit the call ([`super::forbidden`]), and the CLASS is written only to this emulator's log.
+//! Nothing here reads or writes this service's records, and nothing it reads reaches a response
+//! except what the CALLER itself sent: a signature that did not match is answered the way AWS
+//! answers one — the mismatch sentence, with the canonical request and the string-to-sign this
+//! plane computed from the request being signed ([`Refused::signature_mismatch`]), which is how
+//! a signing client finds its own bug — and every other class is the gateway's own sentence
+//! ([`super::forbidden`]), with the class written only to this emulator's log.
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::emulator_server::{RequestAuthenticator, SigV4Authenticator};
+use ::service_com_amazonaws_apigateway_backplanecontrolservice::service::invoke::sigv4_authentication::canonical_request;
 use ::smithy_server_runtime::OperationContext;
 
 /// The signing name an invoke of a deployed stage is signed under: the `execute-api` service AWS
@@ -65,18 +69,101 @@ const EXECUTE_API_SIGNING_NAME: &str = crate::state::EXECUTE_API_LABEL;
 /// back so the log names the class rather than the authenticator's own sentence.
 const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
 
+/// The sentence AWS refuses a signature that is not the one the credential's secret produces
+/// with, up to the two values it then quotes back ([`Refused::message`]).
+///
+/// The tree's ONE statement of that sentence (`service_common::authentication_refusal`), so
+/// this plane and every other surface that reports a signature AWS would refuse word it alike.
+const SIGNATURE_MISMATCH_SENTENCE: &str =
+    ::service_common::authentication_refusal::SIGNATURE_MISMATCH_MESSAGE;
+
 /// What the credential a request presented came to, for the route whose `AuthorizationType`
 /// requires one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Credential {
     /// The request presented none at all.
     Absent,
     /// It presented one this emulator accepts for this plane: either the signature verified
     /// against the credential's own secret, or this emulator verifies no signature anywhere.
     Authenticated,
-    /// It presented one that did not authenticate. The class is for the record this emulator
-    /// keeps of the refusal; the caller is told the gateway's own sentence and nothing else.
-    Unauthenticated(&'static str),
+    /// It presented one that did not authenticate; see [`Refused`].
+    Unauthenticated(Refused),
+}
+
+/// Why a presented credential did not authenticate: the CLASS a record of the refusal names,
+/// and the sentence the CALLER is told.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Refused {
+    /// One of the classes below, for this emulator's own record of the refusal.
+    class: &'static str,
+    /// What AWS tells the caller for this class, where it is more than the gateway's own
+    /// sentence; `None` leaves the refusal worded as every other `403` of these planes is.
+    stated: Option<String>,
+}
+
+/// Prints the CLASS and never the sentence, so neither can reach a log through a formatted
+/// record.
+///
+/// A signature mismatch's sentence quotes the canonical request back, which covers the headers
+/// the request's own `SignedHeaders` element declared — and a client signing with a session
+/// credential declares the one its session token travels in. AWS quotes that back to the caller
+/// that sent it, and this plane answers the same; writing it anywhere else is what this keeps
+/// from happening by accident.
+impl ::std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.debug_struct("Refused")
+            .field("class", &self.class)
+            .field("stated", &"<not logged>")
+            .finish()
+    }
+}
+
+impl Refused {
+    /// A credential the authenticator will not act on, or that nothing here could verify: the
+    /// caller is told the gateway's own sentence and nothing else.
+    fn of_class(class: &'static str) -> Self {
+        Self {
+            class,
+            stated: ::std::option::Option::None,
+        }
+    }
+
+    /// A SIGNATURE that is not the one the credential's secret produces over this request.
+    ///
+    /// A mismatch is the one authentication failure a caller can act on by itself, and AWS
+    /// answers it with the canonical request and the string-to-sign IT computed, so the client
+    /// can diff them against its own and see which part of the request its signer read
+    /// differently. Both are functions of the REQUEST alone and carry no secret, and they are
+    /// composed by the tree's ONE composition of SigV4's grammar — the sibling `execute-api`
+    /// data plane's ([`canonical_request`]), asked here rather than written a second time — so
+    /// the two planes quote one value back for one request. A request stating too little to
+    /// compose them (no `SignedHeaders`, no credential scope) is the sentence alone.
+    fn signature_mismatch(req: &RtRequest) -> Self {
+        let stated = match canonical_request::expected_signing(req) {
+            Some(expected) => {
+                format!("{SIGNATURE_MISMATCH_SENTENCE}{}", expected.stated())
+            }
+            ::std::option::Option::None => SIGNATURE_MISMATCH_SENTENCE.to_string(),
+        };
+        Self {
+            class: SIGNATURE_MISMATCH,
+            stated: Some(stated),
+        }
+    }
+
+    /// How this refusal is NAMED in this emulator's record of it: the class alone, carrying
+    /// nothing of the request.
+    pub(crate) fn class(&self) -> &'static str {
+        self.class
+    }
+
+    /// The sentence the CALLER reads for this refusal, in the `{"message": …}` envelope every
+    /// answer of these planes carries.
+    pub(crate) fn message(&self) -> &str {
+        self.stated
+            .as_deref()
+            .unwrap_or(super::super::data_plane::FORBIDDEN_MESSAGE)
+    }
 }
 
 /// The classes a presented credential is refused as, which are what a record of the refusal
@@ -111,13 +198,13 @@ pub(crate) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>
     // Past the guard above this emulator DOES accept access keys, so the authenticator it accepts
     // them through has to be there: a credential nothing can verify is refused rather than served.
     let Some(authenticator) = SigV4Authenticator::minted_credentials() else {
-        return Credential::Unauthenticated(UNVERIFIABLE);
+        return Credential::Unauthenticated(Refused::of_class(UNVERIFIABLE));
     };
     // The verification reads the request as the front door would: its method, its URI and its
     // headers, beside the body the signature covers. A request this plane cannot re-present at all
     // carries no signature anything could verify.
     let Some(parts) = parts_of(req) else {
-        return Credential::Unauthenticated(SIGNATURE_MISMATCH);
+        return Credential::Unauthenticated(Refused::signature_mismatch(req));
     };
     let body = req.body().bytes().unwrap_or_default();
     match authenticator.verify(
@@ -128,13 +215,13 @@ pub(crate) fn credential(req: &RtRequest, serving: Option<&OperationContext<'_>>
     ) {
         Ok(()) => Credential::Authenticated,
         Err(refused) if refused.code == SIGNATURE_MISMATCH_CODE => {
-            Credential::Unauthenticated(SIGNATURE_MISMATCH)
+            Credential::Unauthenticated(Refused::signature_mismatch(req))
         }
         // Everything else the authenticator refuses is a credential it will not act on: it holds
         // no secret for that access key id, the session token presented does not belong to it,
         // the signing window has passed, or the scope names another service than the one an
         // invoke of a deployed stage is signed under.
-        Err(_) => Credential::Unauthenticated(UNKNOWN_CREDENTIAL),
+        Err(_) => Credential::Unauthenticated(Refused::of_class(UNKNOWN_CREDENTIAL)),
     }
 }
 
@@ -162,7 +249,7 @@ pub(crate) fn credential_where_nothing_can_verify(
 /// branches are decidable without an emulator.
 fn verdict_where_nothing_verifies(verifies_signatures: bool) -> Credential {
     if verifies_signatures {
-        Credential::Unauthenticated(UNVERIFIABLE)
+        Credential::Unauthenticated(Refused::of_class(UNVERIFIABLE))
     } else {
         Credential::Authenticated
     }
@@ -376,11 +463,11 @@ mod tests {
     /// is one fact about the emulator and not anything in the request.
     #[test]
     fn a_surface_that_verifies_nothing_refuses_wherever_signatures_are_checked() {
-        let cases: &[(&str, bool, Credential)] = &[
+        let cases: Vec<(&str, bool, Credential)> = vec![
             (
                 "an emulator that verifies signatures",
                 true,
-                Credential::Unauthenticated(UNVERIFIABLE),
+                Credential::Unauthenticated(Refused::of_class(UNVERIFIABLE)),
             ),
             (
                 "an emulator that verifies none",
@@ -388,10 +475,10 @@ mod tests {
                 Credential::Authenticated,
             ),
         ];
-        for (case, verifies, expected) in cases {
+        for (case, verifies, expected) in &cases {
             let verdict = verdict_where_nothing_verifies(*verifies);
             assert_eq!(
-                verdict, *expected,
+                &verdict, expected,
                 "case {case:?}: expected {expected:?}, got {verdict:?}"
             );
         }

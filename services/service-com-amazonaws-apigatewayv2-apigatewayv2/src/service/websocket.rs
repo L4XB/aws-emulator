@@ -846,7 +846,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         &deployment.configuration,
         |name: &str| req.headers().get(name).map(str::to_string),
         req.uri(),
-        credential,
+        credential.clone(),
         // WHETHER IAM allows this caller the invoke of the `$connect` route, decided through
         // the engine's own STS and IAM records and the credential store the request is being
         // served under. A seam carrying no context reaches no credential store to resolve a
@@ -860,7 +860,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
     );
     let authorizer = match authorization {
         Ok(authorizer) => authorizer,
-        Err((status, message)) => return Err(refused(status, message)),
+        Err((status, message)) => return Err(refused(status, &message)),
     };
     // WHO the credential this handshake presented speaks for, which the connection request's
     // own event reports under `requestContext.identity` — the same reading the api's own
@@ -1029,7 +1029,12 @@ fn refused_by_the_connection_request(
 pub(crate) type OwedDecision = (crate::state::Authorizer, Vec<String>);
 
 /// The refusal a step of the handshake owes by itself: a status and the sentence it carries.
-pub(crate) type HandshakeRefusal = (u16, &'static str);
+///
+/// The sentence is BORROWED for every class the gateway words itself and OWNED for the one it
+/// composes from the request being refused — AWS's signature-mismatch text, which quotes back
+/// the canonical request the caller's own signature was computed over
+/// ([`super::invoke::sigv4_authentication::Refused::message`]).
+pub(crate) type HandshakeRefusal = (u16, ::std::borrow::Cow<'static, str>);
 
 /// The DECISION the connection request's authorization is still owed, or the refusal its
 /// precondition already owes.
@@ -1145,7 +1150,7 @@ where
                             "refusing a WebSocket opening handshake: IAM does not allow its \
                              caller to invoke this AWS_IAM connection request's route"
                         );
-                        Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
+                        Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE.into()))
                     }
                 }
             }
@@ -1160,20 +1165,25 @@ where
                 // A handshake carrying NOTHING to authenticate is the missing-token class,
                 // not the forbidden one: the client has yet to sign its request at all
                 // ([`super::data_plane::MISSING_AUTHENTICATION_TOKEN_MESSAGE`]).
-                Err((FORBIDDEN_STATUS, MISSING_AUTHENTICATION_TOKEN_MESSAGE))
+                Err((
+                    FORBIDDEN_STATUS,
+                    MISSING_AUTHENTICATION_TOKEN_MESSAGE.into(),
+                ))
             }
-            Credential::Unauthenticated(class) => {
+            Credential::Unauthenticated(refused) => {
                 tracing::info!(
                     api_id = %api.api_id,
                     stage = %stage.stage_name,
                     route_key = %route.route_key,
-                    refused = %class,
+                    refused = %refused.class(),
                     "refusing a WebSocket opening handshake: the credential its AWS_IAM \
                      connection request presented did not authenticate"
                 );
-                // A credential WAS presented and did not admit the call, which is the
-                // forbidden class.
-                Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
+                // A credential WAS presented and did not admit the call: the client reads the
+                // sentence AWS words THAT class with — a signature that did not match quotes
+                // back the canonical request and the string-to-sign the gateway computed, and
+                // every other class is the gateway's own `Forbidden`.
+                Err((FORBIDDEN_STATUS, refused.message().to_string().into()))
             }
         };
     }
@@ -1199,7 +1209,7 @@ where
             "the connection request's route is authorized by an authorizer this api does \
              not hold"
         );
-        return Err((UNPLACEABLE_STATUS, INTERNAL_MESSAGE));
+        return Err((UNPLACEABLE_STATUS, INTERNAL_MESSAGE.into()));
     };
     let query_parameters = query_parameters(uri);
     let absent: Vec<&str> = authorizer
@@ -1224,7 +1234,7 @@ where
             "refusing a WebSocket opening handshake: an identity source of the connection \
              request's authorizer is absent, so the authorizer is not invoked"
         );
-        return Err((UNAUTHORIZED_STATUS, UNAUTHORIZED_MESSAGE));
+        return Err((UNAUTHORIZED_STATUS, UNAUTHORIZED_MESSAGE.into()));
     }
     // Every identity source is there, so the authorizer's own function decides. The VALUES
     // travel with the decision, which is what it is cached under.

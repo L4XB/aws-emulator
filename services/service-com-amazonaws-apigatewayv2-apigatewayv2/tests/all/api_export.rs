@@ -1215,7 +1215,26 @@ async fn an_export_request_outside_what_the_operation_serves_is_refused() {
             format!("{OAS30}?outputType=JSON&exportVersion=2.0"),
             400,
             "BadRequestException",
-            "Invalid value for ExportVersion: '2.0'. Valid values are: 1.0.".to_string(),
+            "Version 2.0 is not supported. The latest export version is 1.0.".to_string(),
+        ),
+        (
+            // The rejected version is ECHOED from the request and the latest one is the
+            // service's own, so another unsupported version is refused with that version in
+            // the same sentence.
+            "a later export algorithm version",
+            api_id.clone(),
+            format!("{OAS30}?outputType=JSON&exportVersion=3.1"),
+            400,
+            "BadRequestException",
+            "Version 3.1 is not supported. The latest export version is 1.0.".to_string(),
+        ),
+        (
+            "an export algorithm version that is no version at all",
+            api_id.clone(),
+            format!("{OAS30}?outputType=JSON&exportVersion=latest"),
+            400,
+            "BadRequestException",
+            "Version latest is not supported. The latest export version is 1.0.".to_string(),
         ),
         (
             "an api of the protocol an OpenAPI document describes no operation of",

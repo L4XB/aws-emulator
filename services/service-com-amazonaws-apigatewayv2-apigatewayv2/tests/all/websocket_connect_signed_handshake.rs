@@ -17,8 +17,10 @@
 //! > served under a context, and the handle the operation that opened it was given is what
 //! > the verification reads the accepted credentials off.
 //!
-//! For the WEBSOCKET plane that refusal is `403` `{"message":"Forbidden"}` beside the ids of
-//! the call, and an admitted connection request is answered `101 Switching Protocols` once the
+//! For the WEBSOCKET plane that refusal is `403` beside the ids of the call — with AWS's
+//! signature-mismatch message, which quotes back the canonical request the gateway computed,
+//! where the SIGNATURE is what did not verify, and `{"message":"Forbidden"}` for every other
+//! class — and an admitted connection request is answered `101 Switching Protocols` once the
 //! `$connect` route's own backend has admitted it.
 //!
 //! The second table is the deploy-gated half of `Api$DisableExecuteApiEndpoint` driven over
@@ -48,6 +50,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::http_api_backend_dispatch::{activate, package};
+use crate::http_api_signed_invoke::{assert_sentence, SIGNATURE_MISMATCH_SENTENCE};
 use crate::websocket_connect_identity_source_socket_answer::{
     answered_at, Answered, SWITCHING_PROTOCOLS,
 };
@@ -501,6 +504,264 @@ async fn handshake(
     answered_at(case, stream, authority, sent, &fields).await
 }
 
+/// How long a presigned handshake this suite writes stays valid, and the algorithm every SigV4
+/// presign states.
+const PRESIGN_VALIDITY_SECONDS: u64 = 300;
+const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
+
+/// `at` in the compact instant form a SigV4 presign states (`YYYYMMDDThhmmssZ`), derived from
+/// the one RFC 3339 rendering this tree formats an instant in, so the value a row sends and the
+/// value it was signed under are one instant. A SigV4 instant names whole seconds, so the
+/// sub-second part that rendering may carry is dropped rather than written into the field.
+fn amz_instant(at: std::time::SystemTime) -> String {
+    let rendered = ::aws_smithy_types::DateTime::from(at)
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .expect("an instant renders");
+    let (date, after_date) = rendered
+        .split_once('T')
+        .unwrap_or_else(|| panic!("an instant states a date and a time of day, got {rendered:?}"));
+    let time = after_date
+        .split(['.', 'Z'])
+        .next()
+        .unwrap_or_else(|| panic!("an instant states a time of day, got {rendered:?}"));
+    format!(
+        "{date}T{time}Z",
+        date = date.replace('-', ""),
+        time = time.replace(':', "")
+    )
+}
+
+/// What one presigned handshake states about its own signature, which is what AWS quotes back
+/// when that signature does not verify.
+struct Presigned {
+    /// The query the handshake is SENT with, the signature field included.
+    sent_query: String,
+    /// The canonical query string the signature covers: every field but the signature, by name.
+    canonical_query: String,
+    /// The instant and the credential scope the string-to-sign names.
+    instant: String,
+    scope: String,
+}
+
+/// Presign one opening handshake at `authority`'s `path` the way a client of AWS presigns a
+/// `wss://` URL — the credential, the instant, the validity and the signed-header list in the
+/// QUERY rather than in an `Authorization` field, over the `host` header alone and an empty
+/// body — with `forged` put in `X-Amz-Signature` instead of the computed one when it is given.
+///
+/// The signature itself is the tree's one presigned-request signer
+/// (`service_common::in_process_sigv4::presigned_query_signature`), so what a row presents is a
+/// signature the emulator's own verifier re-computes rather than a value written here.
+fn presigned(
+    case: &str,
+    authority: &str,
+    path: &str,
+    callback: &EmbeddedEmulator,
+    forged: Option<&str>,
+) -> Presigned {
+    let (key_id, secret) = published_credential(callback);
+    let signed_at = std::time::SystemTime::now();
+    let instant = amz_instant(signed_at);
+    let scope = format!(
+        "{date}/{REGION}/{INVOKE_SIGNING_NAME}/aws4_request",
+        date = &instant[..instant.len().min(8)]
+    );
+    // The signer adds the five fields a presign states to the url's own query, which carries
+    // none, so the canonical query it covers is exactly those five — written here in the order
+    // the canonical request states them (by name) and with the one escape a credential scope
+    // carries.
+    let canonical_query = format!(
+        "X-Amz-Algorithm={SIGV4_ALGORITHM}\
+         &X-Amz-Credential={credential}\
+         &X-Amz-Date={instant}\
+         &X-Amz-Expires={PRESIGN_VALIDITY_SECONDS}\
+         &X-Amz-SignedHeaders=host",
+        credential = format!("{key_id}/{scope}").replace('/', "%2F"),
+    );
+    let signature = ::service_common::in_process_sigv4::presigned_query_signature(
+        &::service_common::in_process_sigv4::PresignedRequest {
+            method: "GET",
+            url: &format!("ws://{authority}{path}"),
+            headers: &[("host", authority)],
+            signing_name: INVOKE_SIGNING_NAME,
+            region: REGION,
+            signed_at,
+            expires_in: Duration::from_secs(PRESIGN_VALIDITY_SECONDS),
+        },
+        &key_id,
+        &secret,
+    )
+    .unwrap_or_else(|| panic!("case {case:?}: the handshake must presign"));
+    let presented = forged.unwrap_or(&signature);
+    Presigned {
+        sent_query: format!("{canonical_query}&X-Amz-Signature={presented}"),
+        canonical_query,
+        instant,
+        scope,
+    }
+}
+
+/// The signature a forged row presents: the length of a real one, and none of its bytes.
+const ZEROED_SIGNATURE: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// RULE: an `AWS_IAM` `$connect` route refuses a PRESIGNED handshake whose `X-Amz-Signature`
+/// does not verify with `403` and AWS's signature-mismatch message: the fixed sentence, then —
+/// each under its own label — the canonical request and the string-to-sign THE GATEWAY computed
+/// from the request being signed (its verb, its path, its canonical query string, the headers
+/// its own `X-Amz-SignedHeaders` declares, and the credential scope and instant its
+/// `X-Amz-Credential` and `X-Amz-Date` name). Those two values are what a signing client diffs
+/// against its own to find its bug, so they are composed here INDEPENDENTLY of the service and
+/// the whole message asserted; the same URL with the signature the signer really computed
+/// completes the handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_presign_is_refused_with_the_canonical_request_the_gateway_computed() {
+    let (emulator, engine) = verifying_emulator();
+    let callback = EmbeddedEmulator::from_router(emulator.clone());
+    let function = given_function(&emulator, &callback, &engine, "presigned-connect-handler").await;
+    let gated = given_api(
+        &emulator,
+        &callback,
+        "presigned-connect-gated",
+        "AWS_IAM",
+        "live",
+        &function,
+    )
+    .await;
+    let path = format!("/{}", gated.stage);
+
+    // The precondition: a presign the signer really computed is admitted, so the refusal below
+    // is about the signature and about nothing else. Offered until the `$connect` function's
+    // runtime has answered one, each attempt presigned at the instant it is made.
+    let case = "a presign this emulator's own verifier re-computes";
+    let deadline = Instant::now() + ADMISSION_BUDGET;
+    let admitted = loop {
+        let valid = presigned(case, &gated.authority, &path, &callback, None);
+        let sent = format!("{path}?{}", valid.sent_query);
+        let stream = dial_loopback(case, &gated.authority)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: the socket must accept, got {error}"));
+        let answered = answered_at(case, stream, &gated.authority, &sent, &[]).await;
+        if answered.status == SWITCHING_PROTOCOLS || Instant::now() >= deadline {
+            break answered;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    };
+    assert_completed(case, &admitted);
+
+    // The forged row: the same URL with a signature of the right length and none of the right
+    // bytes.
+    let case = "the same presigned URL with its signature replaced by zeros";
+    let forged = presigned(
+        case,
+        &gated.authority,
+        &path,
+        &callback,
+        Some(ZEROED_SIGNATURE),
+    );
+    let sent = format!("{path}?{}", forged.sent_query);
+    let stream = dial_loopback(case, &gated.authority)
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: the socket must accept, got {error}"));
+    let answered = answered_at(case, stream, &gated.authority, &sent, &[]).await;
+
+    // The two values the refusal has to quote back, composed from what the handshake SENT.
+    let empty_payload = ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest([]));
+    let canonical_request = format!(
+        "GET\n{path}\n{query}\nhost:{authority}\n\nhost\n{empty_payload}",
+        query = forged.canonical_query,
+        authority = gated.authority,
+    );
+    let string_to_sign = format!(
+        "{SIGV4_ALGORITHM}\n{instant}\n{scope}\n{hash}",
+        instant = forged.instant,
+        scope = forged.scope,
+        hash = ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+            canonical_request.as_bytes()
+        )),
+    );
+    let expected = format!(
+        "{SIGNATURE_MISMATCH_SENTENCE}\n\nThe Canonical String for this request should have \
+         been\n'{canonical_request}'\n\nThe String-to-Sign should have been\n'{string_to_sign}'\n"
+    );
+    assert_eq!(
+        answered.status, FORBIDDEN,
+        "case {case:?}: expected the handshake refused {FORBIDDEN}, got {} with head {:?} and \
+         body {:?}",
+        answered.status, answered.head, answered.body
+    );
+    let document: Value = serde_json::from_str(&answered.body).unwrap_or(Value::Null);
+    assert_eq!(
+        document.get("message").and_then(Value::as_str),
+        Some(expected.as_str()),
+        "case {case:?}: expected the mismatch message quoting the canonical request and the \
+         string-to-sign the gateway computed, got {:?}",
+        answered.body
+    );
+
+    // The SAME forged presign, made at this emulator's own service endpoint instead of the
+    // api's announced socket: the two seams read one credential through one verification, so
+    // what the client is told about its signature cannot differ between them.
+    let case = "the same forged presign made at this emulator's service endpoint";
+    let endpoint_host = format!(
+        "{api_id}.execute-api.{REGION}.amazonaws.com",
+        api_id = gated.api_id
+    );
+    let served = crate::websocket_handshake_data_plane::send(
+        &emulator,
+        &endpoint_host,
+        "GET",
+        &sent,
+        &[
+            ("connection", "Upgrade"),
+            ("upgrade", "websocket"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("sec-websocket-version", "13"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        served.status,
+        FORBIDDEN,
+        "case {case:?}: expected the handshake refused {FORBIDDEN}, got {}",
+        served.summary()
+    );
+    assert_sentence(
+        case,
+        &crate::websocket_handshake_data_plane::message(&served),
+        SIGNATURE_MISMATCH_SENTENCE,
+    );
+
+    // And the same forged presign made the way a client of AWS makes it: over the in-band TLS
+    // upgrade the announced `wss://` address is dialled with. What a client is told about its
+    // signature cannot turn on whether the connection carrying the handshake was encrypted.
+    let case = "the same forged presign over the announced wss:// address";
+    let forged = presigned(
+        case,
+        &gated.authority,
+        &path,
+        &callback,
+        Some(ZEROED_SIGNATURE),
+    );
+    let sent = format!("{path}?{}", forged.sent_query);
+    let conn = dial_loopback(case, &gated.authority)
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: the socket must accept, got {error}"));
+    let stream = crate::websocket_tls_transport::upgrade_to_tls(conn).await;
+    let answered = answered_at(case, stream, &gated.authority, &sent, &[]).await;
+    assert_eq!(
+        answered.status, FORBIDDEN,
+        "case {case:?}: expected the handshake refused {FORBIDDEN}, got {} with head {:?} and \
+         body {:?}",
+        answered.status, answered.head, answered.body
+    );
+    let document: Value = serde_json::from_str(&answered.body).unwrap_or(Value::Null);
+    assert_sentence(
+        case,
+        document.get("message").and_then(Value::as_str).unwrap_or_default(),
+        SIGNATURE_MISMATCH_SENTENCE,
+    );
+}
+
 /// Assert the handshake COMPLETED: `101`, with the accept field RFC 6455 §4.2.2 requires of a
 /// server that switched the protocol.
 fn assert_completed(case: &str, answered: &Answered) {
@@ -544,11 +805,13 @@ fn assert_refused(case: &str, answered: &Answered, status: u16, message: &str) {
         "case {case:?}: expected exactly the members {REFUSAL_MEMBERS:?}, got {:?}",
         answered.body
     );
-    assert_eq!(
-        object.get("message").and_then(Value::as_str),
-        Some(message),
-        "case {case:?}: expected the refusal worded {message:?}, got {:?}",
-        answered.body
+    assert_sentence(
+        case,
+        object
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        message,
     );
 }
 
@@ -608,13 +871,15 @@ const ROWS: &[Row] = &[
         case: "correctly signed, then the request target altered after signing",
         signed: Signed::Published(INVOKE_SIGNING_NAME),
         altered: true,
-        refused: Some((FORBIDDEN, FORBIDDEN_MESSAGE)),
+        // The signature is one over a request nobody sent, which AWS answers with its
+        // signature-mismatch message rather than with the gateway's own sentence.
+        refused: Some((FORBIDDEN, SIGNATURE_MISMATCH_SENTENCE)),
     },
     Row {
         case: "the published access key id with another secret",
         signed: Signed::AnotherSecret,
         altered: false,
-        refused: Some((FORBIDDEN, FORBIDDEN_MESSAGE)),
+        refused: Some((FORBIDDEN, SIGNATURE_MISMATCH_SENTENCE)),
     },
     Row {
         case: "an access key id this emulator never issued",
@@ -640,9 +905,10 @@ const ROWS: &[Row] = &[
 
 /// RULE: an `AWS_IAM` `$connect` route admits the caller whose signature the emulator serving
 /// the handshake can VERIFY — at the api's own announced socket as at every other address that
-/// api is served at — and refuses every credential that does not authenticate with that
-/// route's own `403` `{"message":"Forbidden"}`, while a route left at open access is reached
-/// signed or not.
+/// api is served at — and refuses every credential that does not authenticate `403`: with AWS's
+/// signature-mismatch message where the SIGNATURE is what did not verify, and with that route's
+/// own `{"message":"Forbidden"}` otherwise, while a route left at open access is reached signed
+/// or not.
 #[tokio::test]
 async fn an_iam_connect_route_admits_the_signature_this_emulator_verifies() {
     let (emulator, engine) = verifying_emulator();

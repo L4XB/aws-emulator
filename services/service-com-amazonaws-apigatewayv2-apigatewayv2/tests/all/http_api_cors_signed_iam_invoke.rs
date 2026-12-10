@@ -49,6 +49,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::{http, EmbeddedEmulator, MultiServiceRouter};
 
 use crate::api_lifecycle::{as_str, REGION};
+use crate::http_api_signed_invoke::{assert_sentence, SIGNATURE_MISMATCH_SENTENCE};
 
 /// The signing name an invoke of a deployed stage is signed under: the `execute-api` service
 /// AWS publishes the invoke endpoint and the `execute-api:Invoke` action under.
@@ -113,6 +114,17 @@ impl Credential {
     /// Whether a route that requires a credential admits this caller.
     fn authenticates(self) -> bool {
         self == Self::Signed
+    }
+
+    /// The sentence the refusal of this caller carries: a SIGNATURE that did not verify is
+    /// answered with AWS's mismatch message (which quotes the canonical request back), and a
+    /// credential scoped elsewhere or absent altogether with the gateway's own `Forbidden`.
+    fn refusal_sentence(self) -> &'static str {
+        if self == Self::SignedThenAltered {
+            SIGNATURE_MISMATCH_SENTENCE
+        } else {
+            FORBIDDEN_MESSAGE
+        }
     }
 }
 
@@ -485,7 +497,7 @@ async fn an_origin_decides_nothing_about_whether_a_signed_invoke_is_served() {
             // whichever origin the request names.
             let refused = route.requires_a_credential && !credential.authenticates();
             let (status, message, location) = if refused {
-                (FORBIDDEN, Some(FORBIDDEN_MESSAGE), None)
+                (FORBIDDEN, Some(credential.refusal_sentence()), None)
             } else {
                 route.admitted
             };
@@ -509,12 +521,19 @@ async fn an_origin_decides_nothing_about_whether_a_signed_invoke_is_served() {
                     "case {case:?}: expected {status}, got {}",
                     answer.summary()
                 );
-                assert_eq!(
-                    answer.message.as_deref(),
-                    message,
-                    "case {case:?}: expected the sentence {message:?}, got {}",
-                    answer.summary()
-                );
+                match message {
+                    Some(expected) => assert_sentence(
+                        &case,
+                        answer.message.as_deref().unwrap_or_default(),
+                        expected,
+                    ),
+                    None => assert_eq!(
+                        answer.message.as_deref(),
+                        None,
+                        "case {case:?}: expected no sentence at all, got {}",
+                        answer.summary()
+                    ),
+                }
                 assert_eq!(
                     answer.location.as_deref(),
                     location,

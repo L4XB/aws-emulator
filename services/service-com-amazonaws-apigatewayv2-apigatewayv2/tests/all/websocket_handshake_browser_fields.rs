@@ -11,9 +11,9 @@
 //! there only the api's records decide it (the stage, the deployment released to that stage, the
 //! `$connect` route's authorization and that route's integration). A handshake a browser made
 //! from ANOTHER site is refused `403 {"message":"Forbidden"}` before any record of the api is
-//! read, and one addressed by a `Host` no bind of this emulator answers is refused `421` — the
-//! two readings a core HTTP listener makes for every request on one of its own ports, which a
-//! native listener has to make itself.**
+//! read, and one addressed by a `Host` this endpoint does not serve is refused `403
+//! {"message":"Forbidden"}` too — an upgrade is a call to a stage of an api, so what the client
+//! reads is the gateway's own refusal of a call it serves nothing for.**
 //!
 //! Why the self-origin half: an address that refused every `Origin` would be unreachable for
 //! every client library there is, because a WebSocket client states the address it dialled as
@@ -51,11 +51,10 @@ use crate::websocket_transport_data_plane::{
 };
 
 /// The status a completed handshake carries (RFC 6455 §4.1); the one this address answers a
-/// handshake it does not serve — a stage it has no deployment for, and a browser's request from
-/// another site; and the one it answers a `Host` no bind of this emulator answers.
+/// handshake it does not serve — a stage it has no deployment for, a browser's request from
+/// another site, and a `Host` this endpoint does not serve.
 const SWITCHING_PROTOCOLS: u16 = 101;
 const FORBIDDEN: u16 = 403;
-const MISDIRECTED_REQUEST: u16 = 421;
 
 /// The status the gateway answers a connection request its api's own configuration cannot
 /// serve, which is what the `$connect` case below reads.
@@ -353,10 +352,11 @@ async fn the_handshakes_own_address_decides_and_the_apis_records_decide_the_rest
     );
 }
 
-/// RULE: a handshake addressed by a `Host` no bind of this emulator answers is refused `421`,
-/// the same reading a core HTTP listener makes — the guard against a page that resolved a name
-/// of its own to this address. On a wildcard bind the operator exposed the port deliberately
-/// and no single address names it, so there every `Host` is served.
+/// RULE: a handshake addressed by a `Host` no bind of this emulator answers is refused `403`
+/// `{"message":"Forbidden"}`, the gateway's own refusal of a call it serves nothing for — the
+/// guard against a page that resolved a name of its own to this address. On a wildcard bind the
+/// operator exposed the port deliberately and no single address names it, so there every `Host`
+/// is served.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_no_bind_of_this_emulator_answers_is_refused() {
     let setup = "a deployed WEBSOCKET stage addressed by a host of the client's own choosing";
@@ -374,7 +374,7 @@ async fn a_host_no_bind_of_this_emulator_answers_is_refused() {
     if confined {
         assert_eq!(
             answered.err(),
-            Some(MISDIRECTED_REQUEST),
+            Some(FORBIDDEN),
             "case {case:?}: a confined bind must refuse the host it was not bound on"
         );
     } else {

@@ -772,6 +772,9 @@ struct Refusal {
 #[derive(Debug, Clone)]
 enum RefusalBody {
     Gateway(String),
+    /// A refusal the gateway states about a handshake that named no call at all; see
+    /// [`Refusal::addressed_nowhere`].
+    GatewayWithoutTheCall(String),
     Backend(Option<String>),
 }
 
@@ -781,6 +784,22 @@ impl Refusal {
         Self {
             status,
             body: RefusalBody::Gateway(message.to_string()),
+        }
+    }
+
+    /// A refusal the gateway states about a handshake refused by its own ADDRESSING — before any
+    /// record of the api was read, and so before this plane minted a connection or a request to
+    /// name.
+    ///
+    /// The body is the SENTENCE ALONE, which is what the `execute-api` endpoint answers a call
+    /// it serves nothing for: the two ids every other answer of this plane carries name the
+    /// connection this handshake would have opened and the request it was served under, and a
+    /// handshake refused at its address opened neither — so stating them would name a call that
+    /// never existed.
+    fn addressed_nowhere(status: u16, message: &str) -> Self {
+        Self {
+            status,
+            body: RefusalBody::GatewayWithoutTheCall(message.to_string()),
         }
     }
 
@@ -814,6 +833,17 @@ impl Refusal {
                     super::super::data_plane::JSON_CONTENT_TYPE,
                 );
                 Some(gateway_frame(message, connection_id, request_id))
+            }
+            // The sentence alone, in the same media type: a handshake refused at its own
+            // address names no call ([`Refusal::addressed_nowhere`]).
+            RefusalBody::GatewayWithoutTheCall(message) => {
+                response = response.header(
+                    "content-type",
+                    super::super::data_plane::JSON_CONTENT_TYPE,
+                );
+                Some(
+                    ::serde_json::json!({ FRAME_MESSAGE_MEMBER: message }).to_string(),
+                )
             }
             // The integration's own bytes, relayed as it returned them: nothing here says
             // what they are, so no media type is stated for them.
@@ -852,7 +882,9 @@ impl Refusal {
     /// refuses a client words its reason.
     fn logged_message(&self) -> Option<String> {
         match &self.body {
-            RefusalBody::Gateway(message) => Some(message.clone()),
+            RefusalBody::Gateway(message) | RefusalBody::GatewayWithoutTheCall(message) => {
+                Some(message.clone())
+            }
             RefusalBody::Backend(body) => ::serde_json::from_str::<::serde_json::Value>(
                 body.as_deref().unwrap_or_default(),
             )
@@ -992,7 +1024,7 @@ async fn admission(
         metrics.served(route, refused_connection(status));
         return Decided::refused(
             Some(offered.connection),
-            Refusal::gateway(status, message),
+            Refusal::gateway(status, &message),
         );
     }
     let mut connection = offered.connection;
@@ -1266,7 +1298,12 @@ fn offered(
 ///    name of its own to this address is addressing the socket by a name no bind of this
 ///    emulator answers). A handshake carrying no `Host` at all names no address to check and is
 ///    left to the browser reading below, which has no self-origin to admit and so admits no
-///    origin.
+///    origin. A handshake naming a host this endpoint does not serve is refused the way an
+///    `execute-api` endpoint refuses a call it serves no stage for: `403`
+///    `{"message":"Forbidden"}` ([`Refusal::addressed_nowhere`]) — the upgrade IS a call to a
+///    stage of an api, so the gateway's own refusal is what the client reads, rather than a
+///    status of the transport guard's own choosing, and the body is the sentence alone because
+///    a handshake refused at its address opened no connection to name.
 /// 2. The BROWSER-SET fields say the handshake was not made from ANOTHER SITE. An RFC 6455
 ///    handshake is one of the few requests a page can make to a port on the developer's own
 ///    machine with no CORS preflight to stop it, and the frames it then carries are ones that
@@ -1293,9 +1330,9 @@ fn addressing_refusal(offer: &Offer) -> Option<Refusal> {
             host = %named,
             "refusing a WebSocket handshake addressed by a host this socket does not serve"
         );
-        return Some(Refusal::gateway(
-            super::endpoint_http::MISDIRECTED_REQUEST,
-            super::endpoint_http::HOST_NOT_ALLOWED.trim_end(),
+        return Some(Refusal::addressed_nowhere(
+            super::super::data_plane::FORBIDDEN_STATUS,
+            super::super::data_plane::FORBIDDEN_MESSAGE,
         ));
     }
     let origin = offer.header(::http::header::ORIGIN.as_str());

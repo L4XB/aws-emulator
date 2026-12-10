@@ -20,6 +20,10 @@
 //! A provider this emulator serves nothing for is left exactly as it is recorded: there is no
 //! other name of it to learn, and the gate compares the one value the authorizer holds.
 //!
+//! The same provider is where the token's SIGNATURE is checked against: a provider this
+//! emulator serves publishes its key set in this very process ([`published_key_set`]), so the
+//! gate reads it here and verifies with it rather than making a connection to fetch it.
+//!
 //! LOCK ORDER: this takes the user-pool service's state lock and nothing else. Nothing in that
 //! service reads this one's state, so the order this data plane takes — its own store, then the
 //! user pool's — is the only one taken. The sibling REST data plane resolves a
@@ -40,10 +44,41 @@ pub(super) fn minted_issuer<Eng: Send + Sync + 'static>(
     engine: &Eng,
     configured: &str,
 ) -> Option<String> {
+    pool_of(engine, configured, |pool| pool.issuer())
+}
+
+/// The JSON Web Key Set the provider `configured` names PUBLISHES, when this emulator serves
+/// that provider; `None` for a provider nothing here serves.
+///
+/// "A verifier must decode the token and verify the signature against the key the token's
+/// `kid` names in the pool's `jwks.json`" is how a relying party checks a token of such a
+/// provider, and the set those keys are published in is the pool's own
+/// (`UserPool::jwks`, the same value that pool serves at its `jwks_uri`) — so it is READ from
+/// the pool here rather than fetched over a connection, and it carries PUBLIC key parameters
+/// only. Nothing is written: the pool is read for the keys it announces.
+pub(super) fn published_key_set<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    configured: &str,
+) -> Option<::serde_json::Value> {
+    pool_of(engine, configured, |pool| pool.jwks())
+}
+
+/// `read` applied to the user pool the provider `configured` names, for a provider this
+/// emulator serves; `None` for a provider nothing here serves.
+///
+/// A user pool's issuer ends in the pool's own id, which is how the pool that would publish it
+/// is found, and the WHOLE value still has to be an issuer that pool publishes
+/// (`UserPool::publishes_issuer`) — so a value that merely ends in a pool's id names that pool
+/// no more than it names any other.
+fn pool_of<Eng: Send + Sync + 'static, T>(
+    engine: &Eng,
+    configured: &str,
+    read: impl FnOnce(&user_pools::state::UserPool) -> T,
+) -> Option<T> {
     let configured = configured.trim().trim_end_matches('/');
     let user_pool_id = configured.rsplit('/').next()?;
     let pools = user_pools::state::service_state(engine)?;
     let pools = pools.lock();
     let pool = pools.pool(user_pool_id)?;
-    pool.publishes_issuer(configured).then(|| pool.issuer())
+    pool.publishes_issuer(configured).then(|| read(pool))
 }

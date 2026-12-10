@@ -9,10 +9,10 @@
 //! dispatched once per occurrence the window's schedule names and once per target inside each
 //! run — so each `{{…}}` pseudo parameter a parameter value states is replaced, in the copy the
 //! dispatch delivers, by the live id of the dispatch being made: the window, the registered
-//! task, the registered target, the run, the task execution and the invocation. Everything
-//! else in the value is handed on exactly as written, including a `{{…}}` name no id of a
-//! window run stands for. The stored registration is untouched: a read of the task reports the
-//! template it was registered with.
+//! task, the registered target, the run, the task execution and the invocation, and the ONE
+//! resource the criteria that invocation is for address. Everything else in the value is handed
+//! on exactly as written, including a `{{…}}` name no id of a window run stands for. The stored
+//! registration is untouched: a read of the task reports the template it was registered with.
 //!
 //! That is the whole point of registering a templated parameter: a target that correlates its
 //! own work back to the window invocation that started it — recording the run id, looking the
@@ -36,11 +36,14 @@
 //! engine so the one occurrence its own schedule names has already passed, and every read that
 //! waits looks AGAIN until the condition holds or a generous deadline passes.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ssm_amazonssm::state::ComAmazonawsSsmAmazonssmState;
+use service_com_amazonaws_ssm_amazonssm::state::{
+    ComAmazonawsSsmAmazonssmState, ManagedNodeRecord, RESOURCE_TYPE_EC2_INSTANCE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::parameter_store::{call, router_with_engine, REGION};
@@ -244,10 +247,20 @@ async fn dispatched(
     let window = create_window(router, case, name).await;
     let window_task_id = register_task(router, case, &window, task).await;
     age_window(engine, case, &window);
+    await_dispatch(router, case, &window, window_task_id).await
+}
 
+/// Look again until the ONE dispatch `window` opened has been handed to the serving service and
+/// that service has minted the id of the action it performed, and answer the live ids of it.
+async fn await_dispatch(
+    router: &MultiServiceRouter,
+    case: &str,
+    window: &str,
+    window_task_id: String,
+) -> Ids {
     let deadline = Instant::now() + DEADLINE;
     loop {
-        let reported = invocations(router, case, &window).await;
+        let reported = invocations(router, case, window).await;
         if let Some(found) = reported
             .iter()
             .find(|invocation| invocation["ExecutionId"].as_str().is_some())
@@ -261,7 +274,7 @@ async fn dispatched(
                     .to_string()
             };
             return Ids {
-                window: window.clone(),
+                window: window.to_string(),
                 task: window_task_id,
                 run: member("WindowExecutionId"),
                 task_execution: member("TaskExecutionId"),
@@ -581,6 +594,221 @@ async fn an_automation_dispatch_delivers_the_live_ids() {
             json!([template]),
             "case {case:?}: expected the registered template read back as written, got \
              {invocation_parameters}"
+        );
+    }
+}
+
+/// One node of [`REGION`] carrying `tags`, written through this service's own node store the
+/// way an agent's registration writes one — a target that DESCRIBES nodes addresses a resource
+/// only where a node of that Region answers it, and no public operation of this service
+/// registers one.
+fn given_node(engine: &Arc<engine::InMemoryEngine>, id: &str, tags: &[(&str, &str)]) {
+    let mut record =
+        ManagedNodeRecord::registering(id, RESOURCE_TYPE_EC2_INSTANCE, SystemTime::now());
+    record.tags = tags
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect::<BTreeMap<String, String>>();
+    assert!(
+        engine
+            .state::<ComAmazonawsSsmAmazonssmState>()
+            .lock()
+            .insert_managed_node(REGION, record),
+        "a seeded node must carry the node id it is stored under"
+    );
+}
+
+/// A node id of the 17-character form the modelled `InstanceId` pattern admits.
+const NODE: &str = "i-0123456789abcdef0";
+
+/// A second one, for the rows whose criteria address more than one resource.
+const OTHER_NODE: &str = "i-0123456789abcdef1";
+
+/// The tag [`NODE`] carries, which is how a criterion DESCRIBES it rather than naming it.
+const NODE_TAG: &str = "Sim2realWindowTarget";
+
+/// The value of that tag.
+const NODE_TAG_VALUE: &str = "the-one-node";
+
+/// RULE: `{{RESOURCE_ID}}` names "the ID of the target resource" of the dispatch, so the copy a
+/// dispatch delivers carries the id of the ONE resource the criteria that invocation is for
+/// address — whether those criteria NAME it by node id or DESCRIBE it by tag — and carries the
+/// reference as written where they address none or several, the way every other pseudo
+/// parameter the dispatch holds no value for is handed on.
+///
+/// The rows differ along HOW the criteria address the resource (by node id, by a tag and its
+/// value, by a tag key whatever its value, by the wildcard), how many resources they address
+/// (one, two, none) and where the reference stands in the value.
+#[tokio::test]
+async fn an_automation_dispatch_delivers_the_resource_the_criteria_address() {
+    let (router, engine) = router_with_engine();
+    given_runbook(&router, "the resource rows").await;
+    given_node(&engine, NODE, &[(NODE_TAG, NODE_TAG_VALUE)]);
+
+    // (case, the criteria the task states, the registered value, the value delivered)
+    let rows: [(&str, Value, &str, String); 7] = [
+        (
+            "a criterion naming the node by id",
+            json!([{ "Key": "InstanceIds", "Values": [NODE] }]),
+            "{{RESOURCE_ID}}",
+            NODE.to_string(),
+        ),
+        (
+            "a criterion naming a node by id that registered nothing here",
+            json!([{ "Key": "InstanceIds", "Values": [OTHER_NODE] }]),
+            "{{RESOURCE_ID}}",
+            OTHER_NODE.to_string(),
+        ),
+        (
+            "a tag criterion describing the one node that carries it",
+            json!([{ "Key": format!("tag:{NODE_TAG}"), "Values": [NODE_TAG_VALUE] }]),
+            "{{RESOURCE_ID}}",
+            NODE.to_string(),
+        ),
+        (
+            "a tag-key criterion describing the one node that carries that key",
+            json!([{ "Key": "tag-key", "Values": [NODE_TAG] }]),
+            "{{RESOURCE_ID}}",
+            NODE.to_string(),
+        ),
+        (
+            "the wildcard, which describes the one node this Region holds",
+            json!([{ "Key": "InstanceIds", "Values": ["*"] }]),
+            "stop {{RESOURCE_ID}} now",
+            format!("stop {NODE} now"),
+        ),
+        (
+            "criteria naming two resources, which address no single one",
+            json!([{ "Key": "InstanceIds", "Values": [NODE, OTHER_NODE] }]),
+            "{{RESOURCE_ID}}",
+            "{{RESOURCE_ID}}".to_string(),
+        ),
+        (
+            "a tag criterion no node of this Region answers",
+            json!([{ "Key": "tag:NothingCarriesThis", "Values": ["absent"] }]),
+            "{{RESOURCE_ID}}",
+            "{{RESOURCE_ID}}".to_string(),
+        ),
+    ];
+
+    for (ordinal, (case, criteria, template, expected)) in rows.into_iter().enumerate() {
+        let task = json!({
+            "TaskArn": RUNBOOK,
+            "TaskType": "AUTOMATION",
+            "Priority": 1,
+            "Targets": criteria,
+            "TaskInvocationParameters": {
+                "Automation": { "Parameters": { RUNBOOK_PARAMETER: [template] } },
+            },
+        });
+        let ids = dispatched(
+            &router,
+            &engine,
+            case,
+            &format!("pseudo-parameter-resource-window-{ordinal}"),
+            &task,
+        )
+        .await;
+
+        let delivered = delivered_to_the_runbook(&router, case, &ids, RUNBOOK_PARAMETER).await;
+        let want = vec![expected.clone()];
+        assert_eq!(
+            delivered, want,
+            "case {case:?}: expected the execution to carry {want:?}, got {delivered:?}"
+        );
+
+        // The REGISTRATION is untouched: a read of the task still reports the template.
+        let (invocation_parameters, _) = registered_parameters(&router, case, &ids).await;
+        assert_eq!(
+            invocation_parameters["Automation"]["Parameters"][RUNBOOK_PARAMETER],
+            json!([template]),
+            "case {case:?}: expected the registered template read back as written, got \
+             {invocation_parameters}"
+        );
+    }
+}
+
+/// RULE: the criteria a dispatch resolves `{{RESOURCE_ID}}` against are the REGISTERED
+/// TARGET's own where the task names one by id ("the maintenance window target ID" such an
+/// invocation is reported against), not the task's — so a task registered against a target
+/// whose criteria describe one node delivers that node's id.
+///
+/// The rows differ along how the registered target's criteria address the resource and how many
+/// resources they address.
+#[tokio::test]
+async fn a_dispatch_against_a_registered_target_delivers_that_targets_resource() {
+    let (router, engine) = router_with_engine();
+    given_runbook(&router, "the registered-target rows").await;
+    given_node(&engine, NODE, &[(NODE_TAG, NODE_TAG_VALUE)]);
+
+    // (case, the criteria the TARGET is registered with, the value delivered)
+    let rows: [(&str, Value, String); 3] = [
+        (
+            "a target registered with the tag the one node carries",
+            json!([{ "Key": format!("tag:{NODE_TAG}"), "Values": [NODE_TAG_VALUE] }]),
+            NODE.to_string(),
+        ),
+        (
+            "a target registered with the node's id",
+            json!([{ "Key": "InstanceIds", "Values": [NODE] }]),
+            NODE.to_string(),
+        ),
+        (
+            "a target registered with two node ids, addressing no single resource",
+            json!([{ "Key": "InstanceIds", "Values": [NODE, OTHER_NODE] }]),
+            "{{RESOURCE_ID}}".to_string(),
+        ),
+    ];
+
+    for (ordinal, (case, criteria, expected)) in rows.into_iter().enumerate() {
+        let window = create_window(
+            &router,
+            case,
+            &format!("pseudo-parameter-registered-target-window-{ordinal}"),
+        )
+        .await;
+        let registered = ssm(
+            &router,
+            case,
+            "RegisterTargetWithMaintenanceWindow",
+            &json!({
+                "WindowId": window,
+                "ResourceType": "INSTANCE",
+                "Targets": criteria,
+            }),
+        )
+        .await;
+        let window_target_id = registered["WindowTargetId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the register reports a WindowTargetId, got {registered}")
+            })
+            .to_string();
+        let window_task_id = register_task(
+            &router,
+            case,
+            &window,
+            &json!({
+                "TaskArn": RUNBOOK,
+                "TaskType": "AUTOMATION",
+                "Priority": 1,
+                "Targets": [{ "Key": "WindowTargetIds", "Values": [window_target_id] }],
+                "TaskInvocationParameters": {
+                    "Automation": {
+                        "Parameters": { RUNBOOK_PARAMETER: ["{{RESOURCE_ID}}"] },
+                    },
+                },
+            }),
+        )
+        .await;
+        age_window(&engine, case, &window);
+        let ids = await_dispatch(&router, case, &window, window_task_id).await;
+
+        let delivered = delivered_to_the_runbook(&router, case, &ids, RUNBOOK_PARAMETER).await;
+        let want = vec![expected.clone()];
+        assert_eq!(
+            delivered, want,
+            "case {case:?}: expected the execution to carry {want:?}, got {delivered:?}"
         );
     }
 }

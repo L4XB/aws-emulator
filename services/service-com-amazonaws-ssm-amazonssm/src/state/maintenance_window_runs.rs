@@ -906,6 +906,10 @@ impl ComAmazonawsSsmAmazonssmState {
                         task_execution_id: &task_execution_id,
                         invocation_id: &invocation_id,
                         window_target_id: window_target_id.as_deref(),
+                        // Which resource the dispatch runs against is read off the criteria it
+                        // is for, where the node store can be reached
+                        // ([`ComAmazonawsSsmAmazonssmState::owed_task_start`]).
+                        resource_id: None,
                     },
                 );
                 self.insert_maintenance_window_execution_task_invocation(

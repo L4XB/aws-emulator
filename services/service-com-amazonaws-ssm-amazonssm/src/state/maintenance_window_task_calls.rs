@@ -44,7 +44,10 @@
 //! What the registration states for a task's parameters is a TEMPLATE, not a constant: the
 //! parameter values it holds are resolved against the ids of the dispatch being made before the
 //! target is called ([`super::maintenance_window_pseudo_parameters`]), so a target sees the
-//! window, the task, the run, the task execution and the invocation it was started for. The
+//! window, the task, the run, the task execution and the invocation it was started for, and the
+//! RESOURCE the dispatch runs against — which is the criteria this invocation is for resolved
+//! against the node store ([`ComAmazonawsSsmAmazonssmState::dispatch_resource`]), the one value
+//! of an expansion that is neither a record of the run nor stated by the registration. The
 //! stored registration is untouched by that — it is what a read of the task reports — so the
 //! expansion exists only in the document one dispatch carries.
 
@@ -101,6 +104,15 @@ impl ComAmazonawsSsmAmazonssmState {
         task: &MaintenanceWindowTaskRecord,
         ids: InvocationIds<'_>,
     ) -> Option<OwedTaskStart> {
+        // The resource this dispatch RUNS AGAINST, which is the one thing a parameter template
+        // can name that is neither a record of the run nor stated by the registration: it is
+        // read off the criteria this invocation is for, which only the node store can resolve
+        // ([`Self::dispatch_resource`]).
+        let resource = self.dispatch_resource(region, task, &ids);
+        let ids = InvocationIds {
+            resource_id: resource.as_deref(),
+            ..ids
+        };
         let body = match task.task_type.as_str() {
             TASK_TYPE_STEP_FUNCTIONS => state_machine_start(task, ids),
             TASK_TYPE_AUTOMATION => automation_start(task, ids),
@@ -138,6 +150,88 @@ impl ComAmazonawsSsmAmazonssmState {
         })
     }
 
+    /// The node criteria ONE dispatch of `task` is for: "the targets, either managed nodes or
+    /// tags" the registered target this invocation names was registered with
+    /// (`MaintenanceWindowTarget$Targets`), and — for an invocation against no registered
+    /// target — the node criteria the TASK itself states, which are its own targets minus the
+    /// ones that name registered targets by id rather than describing nodes.
+    ///
+    /// `None` where the invocation names a registered target the window no longer holds: a
+    /// target that was deregistered names no criteria at all.
+    fn invocation_criteria(
+        &self,
+        region: &str,
+        task: &MaintenanceWindowTaskRecord,
+        ids: &InvocationIds<'_>,
+    ) -> Option<Vec<Target>> {
+        match ids.window_target_id {
+            Some(window_target_id) => Some(
+                self.maintenance_window_target(region, ids.window_id, window_target_id)?
+                    .targets
+                    .clone(),
+            ),
+            None => Some(
+                task.targets
+                    .iter()
+                    .filter(|criterion| {
+                        criterion
+                            .key
+                            .as_deref()
+                            .is_none_or(|key| !key.eq_ignore_ascii_case(WINDOW_TARGET_IDS_KEY))
+                    })
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The ONE resource this dispatch runs against, or `None` where the criteria it is for
+    /// address no single resource.
+    ///
+    /// A criterion either NAMES its resources or DESCRIBES them, and both are read the way
+    /// every other reader of a target in this service reads them: the node ids a criterion
+    /// names are its own values ([`super::commands::node_ids_a_target_names`]) — addressed
+    /// whether or not this endpoint holds a registration for them, since what the dispatch
+    /// performs reaches an Amazon EC2 instance through that service's API — and a criterion
+    /// that names none describes the registered nodes the one node matcher resolves it to
+    /// ([`super::commands::nodes_matching_target`]).
+    ///
+    /// The reference it fills names "the ID of the target resource", one resource, so a
+    /// dispatch whose criteria address several — or none — holds no value for it and the
+    /// reference is handed to the target as written
+    /// ([`super::maintenance_window_pseudo_parameters`]). A second resource is therefore
+    /// enough to answer, which is where this stops looking.
+    fn dispatch_resource(
+        &self,
+        region: &str,
+        task: &MaintenanceWindowTaskRecord,
+        ids: &InvocationIds<'_>,
+    ) -> Option<String> {
+        let criteria = self.invocation_criteria(region, task, ids)?;
+        let mut addressed: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
+        for criterion in &criteria {
+            let named = super::commands::node_ids_a_target_names(criterion);
+            if named.is_empty() {
+                addressed.extend(
+                    super::commands::nodes_matching_target(self, region, criterion)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(str::to_string),
+                );
+            } else {
+                addressed.extend(named.into_iter().map(str::to_string));
+            }
+            if addressed.len() > 1 {
+                return None;
+            }
+        }
+        match addressed.len() {
+            1 => addressed.into_iter().next(),
+            _ => None,
+        }
+    }
+
     /// The `SendCommand` one dispatch of a `RUN_COMMAND` `task` owes, or `None` when this
     /// invocation names a registered target the window no longer holds — a target that was
     /// deregistered names no nodes, so there is nothing to send a command to.
@@ -151,23 +245,7 @@ impl ComAmazonawsSsmAmazonssmState {
         // for — "the targets, either managed nodes or tags" that target was registered with
         // (`MaintenanceWindowTarget$Targets`) — and, for an invocation against no registered
         // target, the node criteria the TASK itself names.
-        let targets: Vec<Target> = match ids.window_target_id {
-            Some(window_target_id) => self
-                .maintenance_window_target(region, ids.window_id, window_target_id)?
-                .targets
-                .clone(),
-            None => task
-                .targets
-                .iter()
-                .filter(|criterion| {
-                    criterion
-                        .key
-                        .as_deref()
-                        .is_none_or(|key| !key.eq_ignore_ascii_case(WINDOW_TARGET_IDS_KEY))
-                })
-                .cloned()
-                .collect(),
-        };
+        let targets: Vec<Target> = self.invocation_criteria(region, task, &ids)?;
         // "Targets is required if you don't provide one or more managed node IDs in the call"
         // (`SendCommandRequest$Targets`): a task that names no node and no criteria at all
         // names nothing to run a command ON, so the dispatch owes no call rather than one
@@ -572,6 +650,7 @@ mod tests {
             task_execution_id: "33333333-3333-3333-3333-333333333333",
             invocation_id: "44444444-4444-4444-4444-444444444444",
             window_target_id: None,
+            resource_id: None,
         }
     }
 

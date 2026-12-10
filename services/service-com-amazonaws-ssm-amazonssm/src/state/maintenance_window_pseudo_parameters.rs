@@ -23,6 +23,20 @@
 //! `{{…}}` — a target's own templating, a `{{ssm:…}}` reference — which is the target's to
 //! resolve and not this service's.
 //!
+//! ## The resource, and why a dispatch may hold no single one
+//!
+//! `{{RESOURCE_ID}}` is the one value of the expansion that is not a record of the run: it is
+//! the resource the dispatch RUNS AGAINST, worked out from the criteria the invocation is for
+//! where the node store can be read ([`super::maintenance_window_task_calls`]). It is
+//! SINGULAR, and so is an invocation here: a dispatch of a task is recorded against ONE
+//! registered target, which is what "the maintenance window target ID" an invocation is
+//! reported under names (`MaintenanceWindowExecutionTaskInvocationIdentity$WindowTargetId`),
+//! and nothing of that record carries a second resource. So criteria that address exactly one
+//! resource fill the reference, and criteria that address several would be one dispatch PER
+//! resource — a shape this emulator's one-invocation-per-registered-target record does not
+//! express — which is why such a dispatch holds no value for the reference and falls to the
+//! policy above rather than filling it with one resource of several.
+//!
 //! WHAT a reference is, where it ends and how much a substitution may grow are not decided
 //! here: `{{ Name }}` is the one reference form this service reads everywhere, so the scan and
 //! the substitution are [`super::document_references`]' and this module supplies only the ids
@@ -54,6 +68,14 @@ const TASK_EXECUTION_ID: &str = "TASK_EXECUTION_ID";
 /// (`MaintenanceWindowExecutionTaskInvocationIdentity$InvocationId`).
 const INVOCATION_ID: &str = "INVOCATION_ID";
 
+/// The one naming "the ID of the target resource" — the resource this dispatch runs AGAINST,
+/// rather than one of the records the dispatch is reported through.
+///
+/// Singular, so it stands for a dispatch that addresses ONE resource; which resource that is
+/// comes from the criteria the invocation is for and is worked out where the node store can be
+/// read ([`super::maintenance_window_task_calls`]).
+const RESOURCE_ID: &str = "RESOURCE_ID";
+
 /// The fewest bytes of a template one reference can take up (`{{x}}` minus the name), which is
 /// what bounds how many of them a template of a given length can hold.
 const SHORTEST_REFERENCE: usize = 4;
@@ -79,6 +101,10 @@ pub struct InvocationIds<'ids> {
     /// The registered target this invocation is for, or `None` for one against the node
     /// criteria the task itself names — which holds no target registration to name.
     pub window_target_id: Option<&'ids str>,
+    /// The ONE resource this dispatch runs against, or `None` where the criteria it is for
+    /// address no single resource — none, or several, in which case the dispatch holds no
+    /// value for a reference that names one.
+    pub resource_id: Option<&'ids str>,
 }
 
 impl InvocationIds<'_> {
@@ -111,6 +137,7 @@ impl InvocationIds<'_> {
             self.task_execution_id.len(),
             self.invocation_id.len(),
             self.window_target_id.map_or(0, str::len),
+            self.resource_id.map_or(0, str::len),
         ]
         .into_iter()
         .max()
@@ -130,6 +157,7 @@ impl InvocationIds<'_> {
             WINDOW_EXECUTION_ID => Some(self.window_execution_id),
             TASK_EXECUTION_ID => Some(self.task_execution_id),
             INVOCATION_ID => Some(self.invocation_id),
+            RESOURCE_ID => self.resource_id,
             _ => None,
         }
     }
@@ -154,6 +182,7 @@ mod tests {
             task_execution_id: "33333333-3333-3333-3333-333333333333",
             invocation_id: "44444444-4444-4444-4444-444444444444",
             window_target_id: Some("55555555-5555-5555-5555-555555555555"),
+            resource_id: Some("i-0123456789abcdef0"),
         }
     }
 
@@ -164,7 +193,7 @@ mod tests {
     #[test]
     fn every_pseudo_parameter_a_dispatch_holds_an_id_for_is_replaced() {
         // (case, the registered template, the expansion)
-        let rows: [(&str, &str, String); 10] = [
+        let rows: [(&str, &str, String); 11] = [
             ("a value that is nothing but the window", "{{WINDOW_ID}}", "mw-0123456789abcdef0".to_string()),
             (
                 "the registered task",
@@ -190,6 +219,11 @@ mod tests {
                 "the invocation",
                 "{{INVOCATION_ID}}",
                 "44444444-4444-4444-4444-444444444444".to_string(),
+            ),
+            (
+                "the resource the dispatch runs against",
+                "{{RESOURCE_ID}}",
+                "i-0123456789abcdef0".to_string(),
             ),
             (
                 "one embedded in surrounding text",
@@ -284,18 +318,25 @@ mod tests {
     }
 
     /// RULE: a pseudo parameter naming a record this dispatch has none of — a target
-    /// registration, for an invocation against the task's own node criteria — is left standing
-    /// too, while the ids the dispatch does hold still resolve.
+    /// registration, for an invocation against the task's own node criteria, or a single target
+    /// resource, for one whose criteria address none or several — is left standing too, while
+    /// the ids the dispatch does hold still resolve.
     #[test]
     fn a_dispatch_against_no_registered_target_leaves_that_parameter_standing() {
         let mut ids = ids();
         ids.window_target_id = None;
+        ids.resource_id = None;
         // (case, the registered template, the expansion)
-        let rows: [(&str, &str, String); 3] = [
+        let rows: [(&str, &str, String); 4] = [
             (
                 "the target parameter it holds no id for",
                 "{{WINDOW_TARGET_ID}}",
                 "{{WINDOW_TARGET_ID}}".to_string(),
+            ),
+            (
+                "the resource parameter it holds no id for",
+                "{{RESOURCE_ID}}",
+                "{{RESOURCE_ID}}".to_string(),
             ),
             (
                 "an id it does hold, beside it",

@@ -38,7 +38,7 @@ use super::domain_lifecycle::{
 };
 use super::domain_rest_bulk_and_index_apis::{counted, created_index};
 use super::domain_rest_data_plane::{endpoint_of, rest, rest_payload, rest_prefixed};
-use super::published_domain_address::{dialable_authority, published_endpoint};
+use super::published_domain_address::{names_the_domains_endpoint, published_endpoint};
 
 /// The domain every row below is served by.
 const DOMAIN: &str = "published-plane-alerting";
@@ -139,14 +139,14 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The address the domain published for its own data plane, once it is a bare `host:port` a
-/// client can dial.
+/// The host the domain published for its own data plane, once it is the host NAME a client
+/// resolves and sends to.
 ///
-/// The wait is for the CONDITION — the listener the domain publishes is open, which is what
-/// gives the member that shape — and not for a span of time.
+/// The wait is for the CONDITION — the domain publishing that host — and not for a span of
+/// time.
 async fn dialable_endpoint(emulator: &Emulator, domain: &str) -> String {
-    poll_until(&format!("the published address of {domain:?}"), || async {
-        dialable_authority(&published_endpoint(emulator, domain, domain).await)
+    poll_until(&format!("the published host of {domain:?}"), || async {
+        names_the_domains_endpoint(&published_endpoint(emulator, domain, domain).await, domain)
     })
     .await;
     published_endpoint(emulator, domain, domain).await

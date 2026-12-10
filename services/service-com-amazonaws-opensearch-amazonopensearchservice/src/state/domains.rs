@@ -28,22 +28,27 @@ pub struct Domain {
     ///
     /// This is the PUBLIC host, which only a domain provisioned OUTSIDE a VPC is
     /// reachable on; a VPC-access domain is reached on the hosts
-    /// [`Self::vpc_access_endpoints`] publishes instead. What the control plane PUBLISHES
-    /// for this domain's data plane is [`Self::published_endpoint`] — the address a client
-    /// of this emulator can reach — and this host is served beside it, for a client that
-    /// resolves AWS's own hosts.
+    /// [`Self::vpc_access_endpoints`] publishes instead. It sits in a zone AWS serves, so it
+    /// is not what the control plane PUBLISHES: what it publishes is the same labels over the
+    /// zone this emulator announces its own names in ([`Self::published_endpoint`]), and this
+    /// host is served beside it, for a client that resolves AWS's own hosts.
     pub endpoint: String,
-    /// The endpoint THIS emulator answers on, `host[:port]`, as it stood when the domain
-    /// was created ([`emulator_endpoint_authority`]) — what
-    /// [`Self::published_endpoint`] builds the address a client is handed from.
-    pub published_at: String,
+    /// The DNS zone this emulator may announce this domain's own names in, resolved once by
+    /// the create that minted the domain ([`announced_zone`]) — the name of the host that
+    /// request reached this emulator at, or the zone RFC 6761 reserves for the loopback
+    /// interface the core binds its listeners on.
+    ///
+    /// It is the zone [`Self::published_endpoint`] writes the published host over, so the name
+    /// a client is handed leads back to this process and never into a zone AWS serves. Stored
+    /// rather than re-read, because the endpoint is a name a client keeps.
+    pub announced_zone: String,
     /// The `host:port` of the LISTENER this emulator opened for this domain's own data plane
     /// ([`domain_plane`]), and `None` for a domain no listener could be opened for.
     ///
-    /// It is what [`Self::published_endpoint`] publishes where there is one, because
-    /// `DomainStatus$Endpoint` is an address a client takes as a HOST — it signs it, hands it
-    /// to an OpenSearch client as one, and joins an absolute request path onto it — and only
-    /// an address with no path of its own can be used that way.
+    /// It is where this emulator SERVES the domain's data plane beside its front door, and no
+    /// part of what [`Self::published_endpoint`] publishes: `DomainStatus$Endpoint` is a DNS
+    /// host name — a client resolves it, signs it as a host and points a `CNAME` at it — and a
+    /// value carrying a port can be none of those things.
     pub plane_authority: Option<String>,
     /// The opaque id the hosts of a VPC-access domain's endpoints carry, minted once
     /// for the domain when it comes to hold `VPCOptions` and `None` while it holds
@@ -1116,29 +1121,39 @@ impl Domain {
         Some(endpoints)
     }
 
-    /// The address the control plane PUBLISHES for this domain's public data plane —
+    /// The host the control plane PUBLISHES for this domain's public data plane —
     /// `DomainStatus$Endpoint`, "the domain-specific endpoint used to submit index, search,
     /// and data upload requests to the domain".
     ///
-    /// It is the address a client of this emulator can REACH the domain at, because a client
-    /// builds its index and search requests on the value it is handed: the host AWS names this
-    /// endpoint ([`Self::endpoint`]) resolves nowhere here, so publishing it would announce a
-    /// data plane nothing answers at.
+    /// The member targets `ServiceUrl`, documented with AWS's own example
+    /// (`search-imdb-movies-oopcnjfn6ugo.eu-west-1.es.amazonaws.com`), so the value is a DNS
+    /// HOST NAME: no port, no path. That is what a client does with it — it resolves it, signs
+    /// it as the host of its requests, hands it to an OpenSearch client as one, and points a
+    /// `CNAME` at it to front the domain with a custom endpoint, none of which a value
+    /// carrying a port or a path can be used for.
     ///
-    /// The address is the `host:port` of the LISTENER this emulator opened for the domain
-    /// ([`Self::plane_authority`]) — an address with no path, which is what lets a client use
-    /// the value as the HOST it is. A domain no listener could be opened for falls back to the
-    /// prefixed path-style address on this emulator's own endpoint
-    /// ([`published_domain_address`]), which the front door serves too, and a record that never
-    /// recorded an emulator endpoint to that host rather than to a path naming no host at all.
+    /// The name carries the labels AWS gives this endpoint ([`Self::endpoint`]'s own first
+    /// label and the Region) over the zone THIS emulator may announce a name in
+    /// ([`Self::announced_zone`]), so it leads back to this process rather than to a zone AWS
+    /// serves ([`published_domain_host`]). The `host:port` of the listener this emulator
+    /// opened for the domain ([`Self::plane_authority`]) is where the name is SERVED and is no
+    /// part of it.
     pub fn published_endpoint(&self) -> String {
-        if let Some(authority) = &self.plane_authority {
-            return authority.clone();
+        published_domain_host(&self.endpoint_label(), &self.region, &self.announced_zone)
+    }
+
+    /// The first label of the host AWS names this domain's endpoint by — the
+    /// [`DOMAIN_ENDPOINT_LABEL`] prefix, the domain's name and the opaque suffix minted for
+    /// it — which every name of this endpoint carries, whatever zone it is written in.
+    ///
+    /// A record that never had one (an engine that minted no endpoint name) falls back to the
+    /// prefix and the domain's own name, so the value published is a name of this domain
+    /// rather than a host naming nothing.
+    fn endpoint_label(&self) -> String {
+        match self.endpoint.split('.').next().unwrap_or_default() {
+            "" => format!("{DOMAIN_ENDPOINT_LABEL}-{}", self.domain_name),
+            label => label.to_string(),
         }
-        if self.published_at.is_empty() {
-            return self.endpoint.clone();
-        }
-        published_domain_address(&self.published_at, &self.domain_name)
     }
 
     /// The DUAL-STACK host a domain reached on a PUBLIC endpoint is also reachable on,
@@ -1168,14 +1183,13 @@ impl Domain {
     /// This domain as `DomainStatus` — what `CreateDomain`, `DescribeDomain` and
     /// `DeleteDomain` answer with.
     ///
-    /// The address it publishes for the domain's PUBLIC data plane is the one a client of
-    /// this emulator reaches that domain at ([`Self::published_endpoint`]), whoever is
-    /// reading: a client builds its requests on the value it is handed, so an address
-    /// nothing answers at is an address no client can use. `EndpointV2` and the VPC-access
-    /// hosts beside it are the names AWS gives the SAME cluster reached over both address
-    /// families or from INSIDE a VPC — neither of which a client of this emulator is
-    /// positioned to dial on AWS either — and the data plane serves those hosts too, for a
-    /// caller that resolves AWS's own names.
+    /// The host it publishes for the domain's PUBLIC data plane is the NAME this emulator
+    /// answers that domain at ([`Self::published_endpoint`]), whoever is reading: every one of
+    /// these members targets `ServiceUrl`, a DNS host name a client resolves, signs as a host
+    /// and may point a `CNAME` at, so none of them carries a port or a path. `EndpointV2` and
+    /// the VPC-access hosts beside it are the names AWS gives the SAME cluster reached over
+    /// both address families or from INSIDE a VPC, and the data plane serves those hosts too,
+    /// for a caller that resolves AWS's own names.
     pub fn to_status(&self) -> DomainStatus {
         // Where this domain is reachable decides which endpoint members it reports:
         // the map is present exactly for a VPC-access domain, and the public endpoint

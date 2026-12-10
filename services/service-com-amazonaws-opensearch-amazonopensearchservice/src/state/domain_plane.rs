@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS one domain's own data plane is published at, and what keeps it open.
+//! The ADDRESS one domain's own data plane is SERVED at, and what keeps it open.
 //!
 //! `DomainStatus$Endpoint` is "the domain-specific endpoint used to submit index, search, and
-//! data upload requests to the domain": not a label a caller reads back, but the address a
-//! client is CONFIGURED with. AWS publishes a bare HOST there — no scheme, no port and no
-//! path — so a client takes that value as a host: it signs it, it hands it to an OpenSearch
-//! client as `hosts=[{'host': <endpoint>, …}]`, and it joins an absolute request path onto
-//! it. A value carrying a path is therefore unusable to every client that does any of those
-//! three, however reachable it is for one that concatenates.
+//! data upload requests to the domain": not a label a caller reads back, but the endpoint a
+//! client is CONFIGURED with. AWS publishes a bare HOST NAME there — no scheme, no port and no
+//! path — so a client takes that value as a name: it resolves it, it signs it, it hands it to
+//! an OpenSearch client as `hosts=[{'host': <endpoint>, …}]`, and it points a `CNAME` at it.
+//! What is published is therefore a name this emulator announces in its own zone
+//! ([`super::published_domain_host`]), and this module is one of the two places that name is
+//! ANSWERED at — the other being the front door, which resolves a request by the published
+//! host it carries ([`crate::service::domain_rest`]).
 //!
-//! A domain publishes a listener of ITS OWN, opened through the core
+//! A domain gets a listener of ITS OWN, opened through the core
 //! (`engine.listeners().tcp(..)`, which owns the socket, the bind interface, the TLS, the
 //! connection cap and the idle timeout): ONE listener per domain, so the ADDRESS identifies
 //! the domain and the whole path of a request stays the client's. The HTTP/1.1 the client then
 //! speaks on that connection is framed by the `hyper` server on the decrypted stream
 //! ([`http_wire`]), which is what lets this address ADMIT the requests a client sends it
-//! concurrently — a bulk load from several threads — rather than shedding them. The host AWS
-//! names a domain's endpoint by
-//! (`search-<domain>-<suffix>.<region>.es.amazonaws.com`) resolves nowhere on the machine
-//! this emulator runs on, and the emulator's own front door can only serve a request that
-//! carries the domain in its path ([`crate::service::domain_rest`]), which a client told a
-//! bare host does not.
+//! concurrently — a bulk load from several threads — rather than shedding them. The port the
+//! core assigned it is this emulator's own, which is why it stays out of the published member
+//! and is read off the domain's record ([`super::Domain::plane_authority`]) by a caller in
+//! this process that opens a connection.
 //!
 //! The handle lives in
 //! [`super::ComAmazonawsOpensearchAmazonopensearchserviceState::domain_planes`] under the
@@ -36,17 +36,18 @@
 //! diverge in what they serve.
 //!
 //! An emulator that can open no listener at all (a host driving it on a runtime with no IO)
-//! publishes the prefixed path-style address instead ([`super::published_domain_address`]),
-//! so a domain is never left reporting an address nothing serves.
+//! leaves the domain with no socket of its own, and the name it publishes keeps being answered
+//! at the front door, so a domain is never left reporting an endpoint nothing serves.
 //!
-//! # Who answers at that address
+//! # Who answers at the endpoint
 //!
-//! The address is an ADDRESS, so nothing can be read off its host: a client inside this
-//! emulator that is handed one (a running function that read `Endpoint` out of the control
-//! plane and dials it) cannot tell which service answers there the way it can for an endpoint
-//! host. So the authority is recorded with this service's signing name where every such
-//! reader looks ([`::service_common::published_data_planes`]) — for as long as the port is
-//! open, which is why the handle that keeps it open is what withdraws the record.
+//! A client INSIDE this emulator that was handed a domain's endpoint (a running function that
+//! read `Endpoint` out of the control plane and sends to it) cannot read WHICH service answers
+//! there off the value: the published host's first label is the domain's own, and the socket's
+//! `host:port` is an address, so neither names a service. So BOTH are recorded with this
+//! service's signing name where every such reader looks
+//! ([`::service_common::published_data_planes`]) — for as long as the domain answers there,
+//! which is why the handle that keeps the port open is what withdraws the records.
 
 use super::ComAmazonawsOpensearchAmazonopensearchserviceState as ServiceState;
 
@@ -58,11 +59,13 @@ mod http_wire;
 /// One domain's data-plane listener: the address it answers on, and the handle that keeps it
 /// open.
 pub struct DomainPlane {
-    /// The `host:port` a client dials this domain at, as it was recorded where a reader
-    /// resolves which service answers at an address, so the drop below can withdraw the very
-    /// key the publish wrote.
+    /// The `host:port` a client in this process dials this domain at.
     authority: String,
-    /// Where that record lives, for as long as this handle does. `None` on an engine that
+    /// Every address recorded as ANSWERED by this service for this domain — this socket's own
+    /// `host:port` and the host name the control plane publishes ([`Self::announcing`]) — so
+    /// the drop below withdraws the very keys the publishes wrote.
+    announced: Vec<String>,
+    /// Where those records live, for as long as this handle does. `None` on an engine that
     /// vends no such records, where nothing was recorded either.
     published: Option<::service_common::published_data_planes::PublishedPlanes>,
     /// Held only to keep the port open; the core owns the socket and its TLS. Dropping it
@@ -76,16 +79,31 @@ impl DomainPlane {
     pub fn authority(&self) -> &str {
         &self.authority
     }
+
+    /// Record `host` — the NAME `DomainStatus$Endpoint` publishes for this domain — as a host
+    /// this service answers, beside the socket's own address.
+    ///
+    /// A client in this process sends to the value the control plane handed it, which is that
+    /// name and carries no port; nothing about the name says which service answers for it, so
+    /// it is recorded here exactly as the address is, and withdrawn with it.
+    fn announcing(&mut self, host: &str) {
+        if let Some(published) = &self.published {
+            published.publish(host, super::ARN_NAMESPACE);
+        }
+        self.announced.push(host.to_string());
+    }
 }
 
-/// The record of WHO answers at this address lasts exactly as long as the port does: the
+/// The record of WHO answers for this domain lasts exactly as long as its plane does: the
 /// listener closes as this handle drops (the delete that removes the domain drops it), so the
-/// address stops resolving to this service at the same instant rather than naming a service
-/// for a port nothing listens on.
+/// address and the name stop resolving to this service at the same instant rather than naming
+/// a service for a domain that is gone.
 impl Drop for DomainPlane {
     fn drop(&mut self) {
         if let Some(published) = &self.published {
-            published.withdraw(&self.authority);
+            for announced in &self.announced {
+                published.withdraw(announced);
+            }
         }
     }
 }
@@ -102,22 +120,22 @@ impl std::fmt::Debug for DomainPlane {
     }
 }
 
-/// Open the listener the domain `domain_name` is published on and record its address on the
-/// stored domain, so every reader of that domain reports the address this emulator answers it
-/// at.
+/// Open the listener the domain `domain_name` is served on and record its address on the
+/// stored domain, so a caller in this process can reach the domain at the address this
+/// emulator answers it at.
 ///
 /// Called by the create that stored the domain, after the store's lock is released and BEFORE
-/// it answers: the address a reader publishes for a domain has to be this listener's, so the
-/// listener exists from the instant the domain does. The descriptors withhold it until the
-/// cluster behind it is up ([`super::Domain::cluster_exists`]), which is when the provisioning
-/// the clock owes the domain falls due ([`super::DOMAIN_PROVISIONING`]) — so an address a
-/// caller reads is one that already answers. The bind therefore happens with no store
-/// held rather than on a task of its own.
+/// it answers, so the listener exists from the instant the domain does. The descriptors
+/// withhold the endpoint until the cluster behind it is up
+/// ([`super::Domain::cluster_exists`]), which is when the provisioning the clock owes the
+/// domain falls due ([`super::DOMAIN_PROVISIONING`]) — so an endpoint a caller reads is one
+/// that already answers. The bind therefore happens with no store held rather than on a task
+/// of its own.
 ///
-/// IDEMPOTENT, and checked BEFORE a socket is bound: a domain already published at an address
-/// keeps that address, because a client may be dialling it. Nothing is published either when
-/// no listener can be opened, or when the domain is already gone: the record keeps the
-/// prefixed path-style address, which is what [`super::published_domain_address`] answers.
+/// IDEMPOTENT, and checked BEFORE a socket is bound: a domain already served at an address
+/// keeps that address, because a client may be dialling it. Nothing is recorded either when
+/// no listener can be opened, or when the domain is already gone: the name the domain
+/// publishes is then answered at the front door alone.
 pub async fn publish<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     state: &::engine::ServiceState<ServiceState>,
@@ -127,7 +145,7 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     if state.lock().domain_planes.contains_key(domain_name) {
         return;
     }
-    let Some(plane) = opened(engine, domain_name, callback).await else {
+    let Some(mut plane) = opened(engine, domain_name, callback).await else {
         return;
     };
     let authority = plane.authority().to_string();
@@ -145,18 +163,24 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         return;
     };
     record.plane_authority = Some(authority);
+    // The HOST NAME the control plane publishes for this domain is recorded as answered by
+    // this service too ([`DomainPlane::announcing`]), because that is the value a client in
+    // this process is handed and sends to — and nothing about it says which service answers
+    // for it. Read off the record itself, so the name recorded is the name published.
+    let published_host = record.published_endpoint();
+    plane.announcing(&published_host);
     store.domain_planes.insert(domain_name.to_string(), plane);
 }
 
 /// Open one domain's listener on a TASK of its own, so a runtime that cannot open a socket at
-/// ALL leaves the domain publishing the prefixed path-style address instead of taking the
-/// create down with it.
+/// ALL leaves the domain served at the front door alone instead of taking the create down with
+/// it.
 ///
 /// A host may drive this emulator on an executor built with no IO driver — a current-thread
 /// runtime a test harness or an embedding host built without one — where binding a socket is
 /// not an error the bind reports but a panic the runtime raises. A panic on a task is the
 /// task's ([`::tokio::task::JoinError`]), so it is answered here as "no listener could be
-/// opened", which is the position [`super::published_domain_address`] already covers.
+/// opened", which leaves the published name answered at the front door.
 async fn opened<Eng: Send + Sync + 'static>(
     engine: ::std::sync::Arc<Eng>,
     domain_name: &str,
@@ -178,8 +202,8 @@ async fn opened<Eng: Send + Sync + 'static>(
 }
 
 /// Open one domain's listener, or `None` when this engine vends none and when the socket
-/// cannot be bound at all. Either leaves the domain publishing the prefixed path-style address
-/// rather than taking the request down with it.
+/// cannot be bound at all. Either leaves the domain answered at the front door rather than
+/// taking the request down with it.
 ///
 /// It runs with no store held, which is what keeps the bind off any lock: a host driving this
 /// emulator in process may poll a request on another executor, or on a runtime built with no
@@ -225,6 +249,7 @@ async fn open<Eng: Send + Sync + 'static>(
         published.publish(&authority, super::ARN_NAMESPACE);
     }
     Some(DomainPlane {
+        announced: vec![authority.clone()],
         authority,
         published,
         _listener: listener,

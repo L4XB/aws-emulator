@@ -787,16 +787,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .use_case
                 .unwrap_or_else(|| DEFAULT_USE_CASE.to_string()),
             endpoint: domain_endpoint(&name, &suffix, &region),
-            // Where a client of THIS emulator reaches the domain's data plane, which is
-            // what `DomainStatus$Endpoint` publishes: the endpoint this process answers
-            // on, read from the framework rather than from the request, so a domain
-            // CloudFormation created through an in-process call publishes the address a
-            // client can reach exactly as a directly created one does.
-            published_at: crate::state::emulator_endpoint_authority(ctx),
+            // The zone this emulator may announce this domain's own names in, read off the
+            // address this request reached it at ([`crate::state::announced_zone`]) and stored,
+            // because `DomainStatus$Endpoint` is a name a client keeps: every later reader
+            // reports the one name rather than re-deriving a different one per request.
+            announced_zone: crate::state::announced_zone(ctx),
             // The listener this emulator opens for the domain's own data plane is opened
             // once this store is released, and records its address on the stored record
-            // ([`crate::state::domain_plane`]): until then the domain publishes the
-            // prefixed path-style address on this emulator's own endpoint.
+            // ([`crate::state::domain_plane`]): it is where the published name is served
+            // beside the front door, and no part of that name.
             plane_authority: None,
             // Minted below by the store, which is the one place that decides a
             // VPC-access domain needs a host id of its own.

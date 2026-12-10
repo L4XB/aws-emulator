@@ -313,9 +313,16 @@ impl Started {
         (status, parsed(&text))
     }
 
-    /// One signed request to the ADDRESS the domain published, dialled the way a client
-    /// configured with that address dials it: the endpoint is the authority the request is
-    /// SENT to as well as the host it carries, and the whole of the path is the client's.
+    /// One signed request to the ENDPOINT the domain published, sent the way a client
+    /// configured with that endpoint sends it: the published value is a DNS host name
+    /// (`ServiceUrl`), so it is the HOST the request carries and signs, and the whole of the
+    /// path is the client's.
+    ///
+    /// The name lies in the zone this emulator announces its own names in, which a resolver
+    /// answers with the interface the core binds on; what carries no port is the NAME, so the
+    /// connection is opened to this emulator's own front door — the address a client with a
+    /// resolver or a hosts entry for that name reaches — and the front door resolves the
+    /// request to the domain whose published host it carries.
     fn at_endpoint(
         &self,
         endpoint: &str,
@@ -330,7 +337,7 @@ impl Started {
             &[]
         };
         let (status, text) = self.call(Sent {
-            authority: endpoint,
+            authority: &self.front_door(),
             host: endpoint,
             signing_name: "es",
             method,
@@ -566,7 +573,13 @@ fn a_deployed_audited_domain_is_usable_on_a_started_emulator() {
          own endpoint output {endpoint:?}, got {domain_status}"
     );
 
-    // The published address serves the cluster's own banner for the domain the stack created.
+    // The published value is the domain's endpoint HOST NAME (`ServiceUrl`), which carries no
+    // port and no path, and the name serves the cluster's own banner for the domain the stack
+    // created.
+    assert!(
+        !endpoint.contains(':') && !endpoint.contains('/') && endpoint.contains('.'),
+        "the deployment must publish the domain's endpoint host name, got {endpoint:?}"
+    );
     let (status, banner) = started.at_endpoint(&endpoint, "GET", "/", None);
     assert_eq!(
         (status, banner["name"].as_str()),

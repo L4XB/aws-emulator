@@ -4,15 +4,15 @@
 //!
 //! Three rules, each over a SET of inputs rather than one recorded call:
 //!
-//! * **every address a control-plane answer publishes for a domain's data plane is one a
-//!   client DIALS as published, and dialling it reaches THAT domain.**
+//! * **every host a control-plane answer publishes for a domain's data plane is a DNS host
+//!   name a client can USE as one, and addressing it reaches THAT domain.**
 //!   `DomainStatus$Endpoint` is the "domain-specific endpoint used to submit index, search,
 //!   and data upload requests" and `Endpoints`/`EndpointV2` are the same thing for a domain
-//!   reached inside a VPC or over both address families — so a client builds its requests
-//!   on the value it was handed and sends them there, and a value nothing answers at is a
-//!   value no client can use. The public endpoint is therefore this emulator's own endpoint
-//!   with the reserved path that names this plane and the domain, since the host AWS names
-//!   that endpoint by resolves nowhere here; the hosts beside it are AWS's own names for a
+//!   reached inside a VPC or over both address families — all three target `ServiceUrl`, whose
+//!   documented form is a host name — so a client resolves the value it was handed, signs it
+//!   and sends its requests to it, and a value carrying a port is one no client can use that
+//!   way. The public endpoint is therefore the labels AWS gives that endpoint over the zone
+//!   this emulator announces its own names in; the hosts beside it are AWS's own names for a
 //!   domain's other addresses, which the plane serves too. The rows span every access mode
 //!   a domain publishes an address for and every reader that publishes one;
 //! * **a domain's access policy decides each principal its statements NAME, and a statement
@@ -166,16 +166,15 @@ fn published_addresses(status: &Value, case: &str) -> Vec<(String, String)> {
     addresses
 }
 
-/// The two halves of a PUBLISHED address: the authority a client dials — the host its
+/// The two halves of a PUBLISHED address: the authority a client sends to — the host its
 /// request carries and signs — and whatever the published value carries after it, which is
 /// the prefix of the request path.
 ///
-/// One reading for both shapes a published address takes: the address a client of this
-/// emulator reaches the domain at (this emulator's own endpoint, with the reserved path that
-/// names the plane and the domain) and the host AWS names an endpoint by (an authority
-/// alone, where the prefix is empty). `pub(crate)` because a request a sibling suite sends
-/// to the same published value under another credential scheme reads it HERE rather than
-/// growing a second copy of the split.
+/// Every host the control plane publishes is a NAME alone, so the second half is empty for
+/// one; the split is kept because a suite also addresses the `host:port` this emulator serves
+/// a domain at and the prefixed path-style address a caller inside this emulator uses.
+/// `pub(crate)` because a request a sibling suite sends to the same published value under
+/// another credential scheme reads it HERE rather than growing a second copy of the split.
 pub(crate) fn split_address(address: &str) -> (&str, &str) {
     match address.find('/') {
         Some(end) => (&address[..end], &address[end..]),
@@ -224,22 +223,57 @@ pub(crate) fn refusal_message(answer: &Answer) -> String {
         .to_string()
 }
 
-/// Whether `address` is an address a client DIALS as published: a bare `host:port` authority
-/// with no scheme and no path, on a loopback host — which is the shape of the listener this
-/// emulator opens for a domain's own data plane, and what `DomainStatus$Endpoint` has to be
-/// for a client that takes the value as the host it is.
+/// Whether `value` is a DNS HOST NAME: two or more non-empty labels of the letters, digits
+/// and hyphens a label is written with, joined by dots, with no port, no path, no scheme and
+/// no address literal.
 ///
-/// The host and the port are per-run values (the port is the operating system's), so what a
-/// case asserts is the SHAPE; that dialling the value reaches that very domain is asserted by
-/// the rows below.
-pub(crate) fn dialable_authority(address: &str) -> bool {
-    let Some((host, port)) = address.rsplit_once(':') else {
-        return false;
-    };
-    !address.contains('/')
-        && !address.contains("://")
-        && port.parse::<u16>().is_ok_and(|port| port != 0)
-        && (host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()))
+/// The form `ServiceUrl` documents for a domain's endpoint
+/// (`search-imdb-movies-oopcnjfn6ugo.eu-west-1.es.amazonaws.com`) and the only form a client
+/// can use the member as what it is: hand it to a resolver, write it as the value of a
+/// `CNAME` or a Route 53 ALIAS record, place it in a URL host or a `Host` header, and sign it.
+pub(crate) fn names_a_host(value: &str) -> bool {
+    let labels: Vec<&str> = value.split('.').collect();
+    labels.len() > 1
+        && value.parse::<std::net::IpAddr>().is_err()
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+}
+
+/// Whether `address` is the host name the control plane publishes for `domain`'s public
+/// endpoint: a host name ([`names_a_host`]) carrying the labels AWS gives that endpoint — the
+/// `search-` prefix, the domain's own name, the opaque per-domain suffix and the Region —
+/// over the zone this emulator announces its own names in.
+///
+/// The SUFFIX label is a per-domain value and the zone is read from the shared reading of
+/// which zone this emulator may announce in
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`, which is the zone for an emulator
+/// reached at an address, as every case here reaches it), so what a case asserts is the form
+/// and the labels and not one run's value; that the name reaches that very domain is asserted
+/// by using it.
+pub(crate) fn names_the_domains_endpoint(address: &str, domain: &str) -> bool {
+    let zone = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
+    names_a_host(address)
+        && address.starts_with(&format!("search-{domain}-"))
+        && address.ends_with(&format!(".{REGION}.es.{zone}"))
+}
+
+/// The `host:port` this emulator SERVES `domain`'s data plane at: the address of the listener
+/// it opened for the domain, read out of the shared engine's own store.
+///
+/// The published member is a HOST NAME and carries no port, so a case that opens a real
+/// connection reads the port the core assigned here — the way a suite of another service that
+/// publishes a name reads the socket its name stands for.
+pub(crate) fn served_authority(emulator: &Emulator, domain: &str) -> String {
+    let store = emulator.store();
+    let held = store.lock();
+    held.domains
+        .get(domain)
+        .and_then(|held| held.plane_authority.clone())
+        .unwrap_or_else(|| panic!("expected a listener to be open for {domain:?}"))
 }
 
 /// One domain to publish an address for: how it is reached, and which members the rule says
@@ -313,15 +347,15 @@ fn create_body(row: &AccessRow) -> Value {
     body
 }
 
-/// RULE: every address a control-plane answer publishes for a domain's data plane is an
-/// address a client DIALS as published — the same value whichever endpoint the reading
-/// request reached — and dialling it reaches THAT domain.
+/// RULE: every host a control-plane answer publishes for a domain's data plane is a DNS host
+/// name — the same value whichever endpoint the reading request reached — and addressing it
+/// reaches THAT domain.
 ///
-/// The PUBLIC endpoint a client is told is this emulator's own endpoint with the reserved
-/// path that names this plane and the domain, because the host AWS names that endpoint by
-/// resolves nowhere for a client of this emulator; the VPC-access hosts beside it are the
-/// names AWS gives the addresses a domain is reached on from inside a VPC, which the plane
-/// serves too.
+/// The PUBLIC endpoint a client is told is the labels AWS gives that endpoint over the zone
+/// this emulator announces its own names in, because `ServiceUrl` is a host name and a name in
+/// a zone AWS serves would lead a client out of this emulator; the VPC-access hosts beside it
+/// are the names AWS gives the addresses a domain is reached on from inside a VPC, which the
+/// plane serves too.
 ///
 /// Each row is checked on every reader that publishes such an address (the create's own
 /// answer, the single-domain read and the batch read), on every member it publishes one in,
@@ -363,10 +397,10 @@ async fn every_published_domain_address_is_dialled_as_published_and_reaches_that
             row.members
         );
 
-        // The PUBLIC endpoint publishes the address a client of this emulator reaches the
-        // domain at: the `host:port` of the listener this emulator opened for the domain —
-        // an authority with no path of its own, because the member is an address a client
-        // takes as the HOST it is. The hosts beside it publish the
+        // The PUBLIC endpoint publishes the NAME this emulator answers the domain at: the
+        // labels AWS gives that endpoint over the zone this emulator announces its own names
+        // in, with no port and no path, because `ServiceUrl` is a DNS host name a client
+        // resolves, signs and points a CNAME at. The hosts beside it publish the
         // names AWS gives a domain's other addresses — the `search-` label under the
         // service's dual-stack domain for a version 2 endpoint, and the `vpc-endpoint-`
         // shapes `DomainStatus`' own examples name for a domain reached inside a VPC, over
@@ -375,9 +409,9 @@ async fn every_published_domain_address_is_dialled_as_published_and_reaches_that
         for (member, address) in &addresses {
             if member == "Endpoint" {
                 assert!(
-                    dialable_authority(address),
-                    "case {case:?}: expected {member} to publish the host:port of the listener \
-                     this emulator opened for the domain, got {address:?}"
+                    names_the_domains_endpoint(address, row.domain),
+                    "case {case:?}: expected {member} to publish the host name this emulator \
+                     answers the domain at, got {address:?}"
                 );
                 continue;
             }

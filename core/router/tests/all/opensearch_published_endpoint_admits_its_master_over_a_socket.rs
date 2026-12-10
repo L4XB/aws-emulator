@@ -29,11 +29,15 @@
 //!
 //! Three crates have to agree for any of it to hold — AWS IAM holds the role and its identity
 //! policy, AWS STS vends the session and resolves its principal, and Amazon OpenSearch Service
-//! judges the create, publishes the address and serves the data plane — so the suite lives in
+//! judges the create, publishes the endpoint and serves the data plane — so the suite lives in
 //! the cross-service target. Every call travels the wire: the control plane through the
 //! router's front door, each with a real SigV4 signature, and the data plane through a real
-//! TLS connection to the published `host:port`, which is the one thing calling the handler
-//! directly cannot show.
+//! TLS connection to the `host:port` this emulator serves the domain at, which is the one thing
+//! calling the handler directly cannot show. `DomainStatus$Endpoint` itself publishes the host
+//! NAME that socket answers for and carries no port (`ServiceUrl` is a DNS host name), so the
+//! port the core assigned is read off the domain's own record
+//! ([`served_domain_authority`]) — the way a client in this process reaches a plane whose
+//! published member is a name.
 //!
 //! Every wait is for a CONDITION and never for a span: the domain is read again until it
 //! publishes an address it is done processing or a generous deadline passes, so nothing here
@@ -86,12 +90,32 @@ const STOCK_CLIENT_HEADERS: [(&str, &str); 3] = [
 
 /// The emulator as it is ASSEMBLED, on one engine, with request authentication ON — the
 /// configuration a client starts it in, where a signature is checked rather than taken as
-/// presented.
-fn build_router() -> MultiServiceRouter {
+/// presented. The engine is answered beside it, because the `host:port` this emulator serves a
+/// domain's data plane at lives in that engine's own store ([`served_domain_authority`]).
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = aws_emulator_router::build_router(engine);
+    let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(true);
-    router
+    (router, engine)
+}
+
+/// The `host:port` this emulator SERVES `domain`'s data plane at: the address of the listener
+/// the core opened for the domain, read out of the shared engine's own store.
+///
+/// `DomainStatus$Endpoint` publishes a host NAME and carries no port, so a client that opens a
+/// real connection reads the port the core assigned here. `pub(crate)` so the sibling suite
+/// that dials a domain's data plane reads it through this one spelling rather than keeping a
+/// second copy.
+pub(crate) fn served_domain_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
+    let state = ::service_com_amazonaws_opensearch_amazonopensearchservice::state::service_state(
+        &**engine,
+    )
+    .expect("the shared engine holds the OpenSearch Service store");
+    let held = state.lock();
+    held.domains
+        .get(domain)
+        .and_then(|held| held.plane_authority.clone())
+        .unwrap_or_else(|| panic!("expected a listener to be open for {domain:?}"))
 }
 
 /// A credential a request is signed with: the id it presents, the secret it is signed with and
@@ -703,7 +727,7 @@ fn error_type(body: &str) -> String {
 /// cluster with its own `security_exception`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_published_endpoint_serves_its_master_whichever_credential_signs_the_request() {
-    let router = build_router();
+    let (router, engine) = build_router();
     let published = Credential::published();
     let user_arn = caller_arn(&router, &published, "the account's published key pair").await;
     created_role(&router, &published, MASTER_ROLE).await;
@@ -736,16 +760,20 @@ async fn the_published_endpoint_serves_its_master_whichever_credential_signs_the
         },
     ];
 
-    let mut published_addresses: Vec<String> = Vec::new();
+    let mut served_addresses: Vec<String> = Vec::new();
     for row in &rows {
         let endpoint = published_domain(&router, &published, row.domain, &row.master).await;
-        // The address a client is handed is one it can dial: a host:port of this emulator,
-        // never a host of AWS's that resolves nowhere near this process.
+        // What a client is handed is a NAME: `ServiceUrl` is a DNS host name, so the value
+        // carries no port and never a host of AWS's that resolves nowhere near this process.
         assert!(
-            !endpoint.contains("amazonaws.com") && endpoint.contains(':'),
-            "case {:?}: expected an address this emulator serves, got {endpoint:?}",
+            !endpoint.contains("amazonaws.com")
+                && !endpoint.contains(':')
+                && endpoint.contains('.'),
+            "case {:?}: expected the host name this emulator answers for, got {endpoint:?}",
             row.case
         );
+        // The `host:port` that name is ANSWERED at, which is what a real socket is opened to.
+        let served = served_domain_authority(&engine, row.domain);
         for shape in &REQUEST_SHAPES {
             // A fresh index per request shape, so the writes of one shape are not the repeats
             // of another's: what is under test is the admission, not an index's own conflict.
@@ -754,7 +782,7 @@ async fn the_published_endpoint_serves_its_master_whichever_credential_signs_the
                 let case = format!("{} / {} / {}", row.case, shape.case, step.case);
                 let (status, body) = dial(
                     &case,
-                    &endpoint,
+                    &served,
                     Some(&row.credential),
                     step.method,
                     &step.path,
@@ -778,7 +806,7 @@ async fn the_published_endpoint_serves_its_master_whichever_credential_signs_the
                 }
             }
         }
-        published_addresses.push(endpoint);
+        served_addresses.push(served);
     }
 
     // THE OTHER DIRECTION, on the first row's address: what the rule admits is the master and
@@ -787,10 +815,10 @@ async fn the_published_endpoint_serves_its_master_whichever_credential_signs_the
     // emulator cannot verify (which is read as presenting none), and presenting one it DOES
     // verify for a principal this domain's configuration does not bind, which is the cluster's
     // own decision rather than the authentication layer's.
-    let endpoint = published_addresses
+    let endpoint = served_addresses
         .first()
         .cloned()
-        .expect("the rows above published an address");
+        .expect("the rows above served an address");
     let never_minted = Credential {
         access_key_id: "ASIAEXAMPLENEVERMINTED".to_string(),
         secret_access_key: "0123456789abcdef0123456789abcdef01234567".to_string(),

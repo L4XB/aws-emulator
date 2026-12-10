@@ -402,8 +402,14 @@ async fn settled(router: &MultiServiceRouter, credential: &Credential, case: &st
     }
 }
 
-/// One request a client sends by DIALLING the address the domain published — a real TLS
-/// connection to that `host:port`, signed as every other request here is.
+/// One request a client sends by DIALLING the `host:port` this emulator serves the domain's
+/// data plane at — a real TLS connection to that address, signed as every other request here
+/// is.
+///
+/// `DomainStatus$Endpoint` publishes the host NAME that socket answers for and carries no port
+/// (`ServiceUrl` is a DNS host name), so the address dialled is read off the domain's own
+/// record (`crate::opensearch_published_endpoint_admits_its_master_over_a_socket::\
+/// served_domain_authority`).
 async fn dial(
     case: &str,
     endpoint: &str,
@@ -452,7 +458,7 @@ async fn dial(
             building = building.body(payload);
         }
         let answered = building.send().unwrap_or_else(|error| {
-            panic!("case {named:?}: the published address {dialled} answered nothing: {error}")
+            panic!("case {named:?}: the served address {dialled} answered nothing: {error}")
         });
         let status = answered.status().as_u16();
         (status, answered.text().unwrap_or_default())
@@ -572,7 +578,7 @@ async fn publishing_turned_on_by_an_update_delivers_each_log_type_to_its_own_gro
     };
 
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = aws_emulator_router::build_router(engine);
+    let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(true);
     let credential = Credential::published();
 
@@ -603,6 +609,17 @@ async fn publishing_turned_on_by_an_update_delivers_each_log_type_to_its_own_gro
         .as_str()
         .expect("the settled domain publishes an address")
         .to_string();
+    // The published value is the host NAME this emulator answers for and carries no port, so
+    // the rows below open their real connections to the `host:port` it is SERVED at.
+    assert!(
+        !endpoint.contains(':') && endpoint.contains('.'),
+        "case \"the settled domain\": expected the host name this emulator answers for, got \
+         {endpoint:?}"
+    );
+    let endpoint =
+        crate::opensearch_published_endpoint_admits_its_master_over_a_socket::served_domain_authority(
+            &engine, DOMAIN,
+        );
 
     // Turning publishing on: one call, naming each log type's own destination by the BARE
     // group ARN.

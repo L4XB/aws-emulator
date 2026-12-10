@@ -23,27 +23,26 @@
 //!
 //! # What a request addresses
 //!
-//! A client on the machine this emulator runs on resolves a domain's endpoint host nowhere
-//! at all, so it reaches the emulator and carries what it was told; three addressings
-//! resolve:
+//! A domain's endpoint is a NAME, and a client on the machine this emulator runs on resolves
+//! every name this emulator announces in its own zone to the interface the core binds on, so
+//! it reaches this emulator carrying what it was told; three addressings resolve:
 //!
-//! * THE PUBLISHED ADDRESS, which is what `DomainStatus$Endpoint` carries: the `host:port` of
-//!   the listener this emulator opened for that one domain
-//!   ([`crate::state::domain_plane`]), where the ADDRESS names the domain and the whole path
-//!   of the request stays the client's. That is the form the member has to have, because a
-//!   client takes the value as the HOST it is — it signs it, hands it to an OpenSearch client
-//!   as one, and joins an absolute request path onto it. Such a request arrives on the
-//!   domain's own socket rather than at this front door ([`serve_published`]); it is resolved
-//!   HERE as well, by the authority it addresses, so an in-process client handed that address
-//!   reaches the domain too;
+//! * THE PUBLISHED NAME, which is what `DomainStatus$Endpoint` carries: the host this emulator
+//!   announces for that one domain (`crate::state::published_domain_host`), where the HOST
+//!   names the domain and the whole path of the request stays the client's. That is the form
+//!   the member has to have, because a client takes the value as the host name it is — it
+//!   resolves it, signs it, hands it to an OpenSearch client as one, and points a `CNAME` at
+//!   it to front the domain with a custom endpoint;
+//! * THE DOMAIN'S OWN LISTENER, the `host:port` this emulator SERVES that name at
+//!   ([`crate::state::domain_plane`]): a request opened there arrives on the domain's own
+//!   socket rather than at this front door ([`serve_published`]); the authority is resolved
+//!   HERE as well, so an in-process client handed that address reaches the domain too;
 //! * PREFIXED PATH-STYLE: the data plane is named by the reserved namespace segment
 //!   (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`) and
 //!   [`DATA_PLANE_SEGMENT`], then the domain's name or its endpoint host, then the request
 //!   path — `/_aws/es/{domain-or-host}/{path}`. That segment begins with `_`, which no
 //!   modelled path segment of any service does, so the prefix collides with no
-//!   control-plane route. It is what a caller inside this emulator uses, and what a domain
-//!   publishes when no listener of its own could be opened (see
-//!   `crate::state::published_domain_address`);
+//!   control-plane route. It is what a caller inside this emulator uses;
 //! * HOST-STYLE, the addressing a client that resolves AWS's own hosts uses: the request's
 //!   host IS a host some domain of this store publishes — the public host AWS names its
 //!   endpoint (`crate::state::domain_endpoint`), the dual-stack host
@@ -752,9 +751,9 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
     })
 }
 
-/// Whether `domain` publishes its data plane AT the whole authority `authority` — the
-/// `host:port` of the listener this emulator opened for it
-/// ([`crate::state::domain_plane`]), which is the address `DomainStatus$Endpoint` carries.
+/// Whether `domain` is SERVED at the whole authority `authority` — the `host:port` of the
+/// listener this emulator opened for it ([`crate::state::domain_plane`]), which is where the
+/// name `DomainStatus$Endpoint` publishes is answered.
 ///
 /// Matched as a whole and case-insensitively, because the port is part of what identifies the
 /// listener: another port of the same host is another domain's plane, or this emulator's own
@@ -766,8 +765,9 @@ fn publishes_authority(domain: &Domain, authority: &str) -> bool {
         .is_some_and(|published| published.eq_ignore_ascii_case(authority))
 }
 
-/// Whether `domain` publishes `host`: its public endpoint, the dual-stack public host
-/// beside it (`DomainStatus$EndpointV2`), or one of the VPC-access hosts
+/// Whether `domain` publishes `host`: the NAME the control plane publishes for its public
+/// endpoint (`DomainStatus$Endpoint`), the host AWS names that endpoint by, the dual-stack
+/// public host beside it (`DomainStatus$EndpointV2`), or one of the VPC-access hosts
 /// `DomainStatus$Endpoints` reports for a domain provisioned inside a VPC.
 ///
 /// Every host the control plane publishes for the domain's data plane is here, because
@@ -775,6 +775,9 @@ fn publishes_authority(domain: &Domain, authority: &str) -> bool {
 /// a published address this plane did not resolve would be one the service announced and
 /// then did not serve.
 fn publishes_host(domain: &Domain, host: &str) -> bool {
+    if domain.published_endpoint().eq_ignore_ascii_case(host) {
+        return true;
+    }
     if domain.endpoint == host {
         return true;
     }

@@ -108,12 +108,15 @@ const SECURITY_EXCEPTION: &str = "security_exception";
 
 /// The emulator as it is ASSEMBLED, on one engine, with request authentication ON — the
 /// configuration a client starts it in, where a signature is checked rather than taken as
-/// presented.
-fn build_router() -> MultiServiceRouter {
+/// presented. The engine is answered beside it, because the `host:port` this emulator serves a
+/// domain's data plane at lives in that engine's own store
+/// (`crate::opensearch_published_endpoint_admits_its_master_over_a_socket::\
+/// served_domain_authority`).
+fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = aws_emulator_router::build_router(engine);
+    let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(true);
-    router
+    (router, engine)
 }
 
 /// A credential a request is signed with: the id it presents, the secret it is signed with and
@@ -423,10 +426,13 @@ fn create_body(domain: &str, master: &str, resource: &str) -> Value {
     })
 }
 
-/// Create `domain` and WAIT for the address it publishes, polling the condition a client polls
-/// for: `Processing` false with an `Endpoint` to dial. Answers that endpoint.
+/// Create `domain` and WAIT for the endpoint it publishes, polling the condition a client
+/// polls for: `Processing` false with an `Endpoint` to send to. Answers the `host:port` this
+/// emulator SERVES that endpoint at, which is what a real connection is opened to — the
+/// published member is a host NAME and carries no port.
 async fn published_domain(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     credential: &Credential,
     domain: &str,
     master: &str,
@@ -461,14 +467,19 @@ async fn published_domain(
         let reported = read["DomainStatus"].clone();
         let endpoint = reported["Endpoint"].as_str().unwrap_or_default().to_string();
         if reported["Processing"].as_bool() == Some(false) && !endpoint.is_empty() {
-            // The address a client is handed is one it can DIAL: a host:port of this emulator,
-            // never a host of AWS's that resolves nowhere near this process.
+            // What a client is handed is a NAME: `ServiceUrl` is a DNS host name, so the value
+            // carries no port and never a host of AWS's that resolves nowhere near this
+            // process. The connection below is opened to the `host:port` this emulator answers
+            // that name at.
             assert!(
-                !endpoint.contains("amazonaws.com") && endpoint.contains(':'),
-                "case DescribeDomain({domain:?}): expected an address this emulator serves, got \
-                 {endpoint:?}"
+                !endpoint.contains("amazonaws.com")
+                    && !endpoint.contains(':')
+                    && endpoint.contains('.'),
+                "case DescribeDomain({domain:?}): expected the host name this emulator answers \
+                 for, got {endpoint:?}"
             );
-            return endpoint;
+            return crate::opensearch_published_endpoint_admits_its_master_over_a_socket::
+                served_domain_authority(engine, domain);
         }
         assert!(
             Instant::now() < giving_up_at,
@@ -767,7 +778,7 @@ struct Spelling {
 /// grants in force on it are spelled, on an emulator that verifies the signature it presents.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_iam_master_configures_its_domains_security_plugin_over_the_published_address() {
-    let router = build_router();
+    let (router, engine) = build_router();
     let published = Credential::published();
     let spellings = vec![
         Spelling {
@@ -808,6 +819,7 @@ async fn the_iam_master_configures_its_domains_security_plugin_over_the_publishe
         let master = assumed(&router, &published, spelling.master_role).await;
         let endpoint = published_domain(
             &router,
+            &engine,
             &published,
             spelling.domain,
             &role_arn(spelling.master_role),
@@ -839,7 +851,7 @@ struct Asked<'c> {
 /// presenting no credential material at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_masters_own_records_decide_every_other_principal_on_the_published_address() {
-    let router = build_router();
+    let (router, engine) = build_router();
     let published = Credential::published();
     let resource = prefixed_resource();
     // Every role here is allowed this service's data-plane actions on the domain by its own
@@ -861,6 +873,7 @@ async fn the_masters_own_records_decide_every_other_principal_on_the_published_a
     let domain = "fgacboot-boundary";
     let endpoint = published_domain(
         &router,
+        &engine,
         &published,
         domain,
         &role_arn(BOUNDARY_MASTER_ROLE),

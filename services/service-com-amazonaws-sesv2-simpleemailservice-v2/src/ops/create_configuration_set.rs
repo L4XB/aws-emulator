@@ -212,14 +212,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::configuration_set_delivery_options(options).map_err(bad_request)?;
         }
         if let Some(options) = input.tracking_options {
-            let https_policy = match options.https_policy {
-                Some(policy) => Some(enum_value("HttpsPolicy", policy, HTTPS_POLICY_VALUES)?),
-                None => None,
-            };
-            record.tracking_options = Some(TrackingOptions {
-                custom_redirect_domain: options.custom_redirect_domain,
-                https_policy,
-            });
+            // The same shared projection every write of a set's tracking options goes
+            // through, so a create and a later write of them cannot read the request's
+            // members differently.
+            let stated =
+                crate::state::configuration_set_tracking_options(options).map_err(bad_request)?;
+            // A set created with message threading has to state what SES needs to thread
+            // its replies at all; an update of a set that already holds them states only
+            // the members it changes.
+            if let Some(refusal) = stated
+                .message_threading
+                .as_ref()
+                .and_then(crate::state::message_threading_create_refusal)
+            {
+                return Err(bad_request(refusal));
+            }
+            record.tracking_options = Some(stated);
         }
         if let Some(options) = input.reputation_options {
             record.reputation_metrics_enabled = options.reputation_metrics_enabled;
@@ -296,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(domain) = record
             .tracking_options
             .as_ref()
-            .map(|options| options.custom_redirect_domain.clone())
+            .and_then(|options| options.custom_redirect_domain.clone())
         {
             store.settle(::std::time::SystemTime::now());
             if !crate::state::tracking_domain_is_verified(&store, &region, &domain) {
@@ -338,19 +346,4 @@ fn bad_request(message: impl Into<String>) -> CreateConfigurationSetError {
         message: Some(message.into()),
     })
     .into()
-}
-
-/// `value` when it is one of `allowed`, and the refusal naming `member` otherwise.
-fn enum_value(
-    member: &str,
-    value: String,
-    allowed: &[&str],
-) -> Result<String, CreateConfigurationSetError> {
-    if allowed.contains(&value.as_str()) {
-        return Ok(value);
-    }
-    Err(bad_request(format!(
-        "{member} {value} is not one of {}.",
-        allowed.join(", ")
-    )))
 }

@@ -38,8 +38,18 @@ pub struct TooManyRequestsException {
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#TrackingOptions")]
 #[derive(Debug, Clone, Default)]
 pub struct TrackingOptions {
-    pub custom_redirect_domain: String,
+    pub custom_redirect_domain: Option<String>,
     pub https_policy: Option<String>,
+    pub message_threading: Option<MessageThreading>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sesv2#MessageThreading")]
+#[derive(Debug, Clone, Default)]
+pub struct MessageThreading {
+    pub status: Option<String>,
+    pub reply_to_local_part_prefix: Option<String>,
+    pub reply_to_display_name: Option<String>,
+    pub reply_rule_set_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#DeliveryOptions")]

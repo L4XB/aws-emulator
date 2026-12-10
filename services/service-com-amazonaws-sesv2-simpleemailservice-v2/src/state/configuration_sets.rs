@@ -182,17 +182,25 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             .tracking_options
             .as_ref()
             .and_then(|options| options.https_policy.clone());
-        self.tracking_options =
-            published
-                .custom_redirect_domain
-                .clone()
-                .map(|domain| crate::ops::types::TrackingOptions {
-                    custom_redirect_domain: domain,
-                    // The policy the tracking link is followed under is this surface's own
-                    // member — the classic surface's model carries none — so whatever this
-                    // service holds for the set is kept.
-                    https_policy,
-                });
+        // The message-threading options are this surface's own member too — the classic
+        // surface's model carries none — so whatever this service holds for the set is
+        // kept, and the structure is reported only where one of the members that may
+        // stand alone in it (the tracking domain or the threading options) is there.
+        let message_threading = self
+            .tracking_options
+            .as_ref()
+            .and_then(|options| options.message_threading.clone());
+        let custom_redirect_domain = published.custom_redirect_domain.clone();
+        self.tracking_options = (custom_redirect_domain.is_some()
+            || message_threading.is_some())
+        .then_some(crate::ops::types::TrackingOptions {
+            custom_redirect_domain,
+            // The policy the tracking link is followed under is this surface's own
+            // member — the classic surface's model carries none — so whatever this
+            // service holds for the set is kept.
+            https_policy,
+            message_threading,
+        });
         self.delivery_options = match (shared_tls_policy, self.delivery_options.take()) {
             // The dedicated IP pool and the delivery window are this surface's own members
             // of the same structure, so a shared TLS policy is written onto the delivery
@@ -240,7 +248,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             custom_redirect_domain: self
                 .tracking_options
                 .as_ref()
-                .map(|options| options.custom_redirect_domain.clone()),
+                .and_then(|options| options.custom_redirect_domain.clone()),
             tls_policy: self
                 .delivery_options
                 .as_ref()
@@ -640,6 +648,131 @@ pub fn configuration_set_delivery_options(
         || configured.max_delivery_seconds.is_some()
         || configured.shared_pool_delivery_mode.is_some();
     Ok(states_a_member.then_some(configured))
+}
+
+/// The tracking configuration a write of ONE configuration set states, from the members
+/// the request carried, or the refusal wording for a value the model does not admit.
+///
+/// Shared by every operation that writes a set's tracking options, so the configuration a
+/// set ends up with does not depend on which one wrote it.
+///
+/// `TrackingOptions` holds two things a set may be configured with independently: the
+/// domain its open- and click-tracking links are served from, and the message-threading
+/// options its replies are threaded under — "You must specify `CustomRedirectDomain`,
+/// `MessageThreading`, or both", so an object that states NEITHER configures nothing and is
+/// refused ([`TRACKING_OPTIONS_STATE_NOTHING`]) rather than stored as an object a caller
+/// configured nothing in. `CustomRedirectDomain` carries a default of the empty string, so
+/// a request that leaves it empty states no domain and it is held ABSENT, exactly as one
+/// that omits it: a set that holds no domain of its own tracks through SES's own. The
+/// enum-valued members (`HttpsPolicy` and the threading `Status`) carry their values as
+/// plain strings, so their value sets are enforced here with the service's shared wording
+/// ([`modelled_enum_value`]).
+pub fn configuration_set_tracking_options(
+    options: crate::ops::types::TrackingOptions,
+) -> Result<crate::ops::types::TrackingOptions, String> {
+    let custom_redirect_domain = options
+        .custom_redirect_domain
+        .filter(|domain| !domain.is_empty());
+    let https_policy = match options.https_policy {
+        Some(policy) => Some(modelled_enum_value(
+            "HttpsPolicy",
+            policy,
+            crate::ops::types::HTTPS_POLICY_VALUES,
+        )?),
+        None => None,
+    };
+    let message_threading = match options.message_threading {
+        Some(threading) => Some(crate::ops::types::MessageThreading {
+            status: match threading.status {
+                Some(status) => Some(modelled_enum_value(
+                    "MessageThreading.Status",
+                    status,
+                    crate::ops::types::FEATURE_STATUS_VALUES,
+                )?),
+                None => None,
+            },
+            // The reply-to prefix, the display name and the rule-set ARN each carry a
+            // modelled length and pattern, refused on the request boundary, so a value
+            // that reaches here is one SES would thread a reply under.
+            ..threading
+        }),
+        None => None,
+    };
+    if custom_redirect_domain.is_none() && message_threading.is_none() {
+        return Err(TRACKING_OPTIONS_STATE_NOTHING.to_string());
+    }
+    Ok(crate::ops::types::TrackingOptions {
+        custom_redirect_domain,
+        https_policy,
+        message_threading,
+    })
+}
+
+/// How this service words `BadRequestException` for a write of a configuration set's
+/// tracking options that states neither the tracking domain nor the threading options.
+///
+/// Stated once for every operation that writes them, so the refusal reads the same
+/// whichever one the request reached. It is the requirement `TrackingOptions` states of
+/// itself — "You must specify `CustomRedirectDomain`, `MessageThreading`, or both" — and
+/// has no variable part: neither member was there to name.
+pub const TRACKING_OPTIONS_STATE_NOTHING: &str =
+    "You must specify CustomRedirectDomain, MessageThreading, or both.";
+
+/// The refusal for message-threading options a set cannot be CREATED with, or `None`
+/// where they are complete.
+///
+/// `MessageThreading$Status` and `MessageThreading$ReplyRuleSetArn` are each documented
+/// with "You must specify this value when you create a configuration set that uses message
+/// threading": a set whose create states message threading at all has to say whether
+/// threading is on and which Mail Manager rule set processes the replies, so a create that
+/// omits either is refused and nothing is stored. The refusal names the member that was
+/// missing, worded as this service words a member required by what another member says
+/// ([`crate::state::MESSAGE_THREADING_MEMBER_REQUIRED`]); an UPDATE of a set that already
+/// holds threading options states only the members it changes, so this is the create's
+/// rule rather than the structure's.
+pub fn message_threading_create_refusal(
+    threading: &crate::ops::types::MessageThreading,
+) -> Option<String> {
+    for (member, stated) in [
+        ("Status", threading.status.is_some()),
+        ("ReplyRuleSetArn", threading.reply_rule_set_arn.is_some()),
+    ] {
+        if !stated {
+            return Some(format!("{member}{MESSAGE_THREADING_MEMBER_REQUIRED}"));
+        }
+    }
+    None
+}
+
+/// The rest of the sentence a create refused for an incomplete `MessageThreading` answers,
+/// after the name of the member that was missing.
+pub const MESSAGE_THREADING_MEMBER_REQUIRED: &str =
+    " is required when you create a configuration set that uses message threading.";
+
+/// The message-threading options a configuration set holds once an update has stated
+/// `stated` over the `held` options it carried.
+///
+/// `UpdateConfigurationSet$TrackingOptions` is documented as a member-wise update of them —
+/// "You can specify only the message threading members that you want to change. [SES] does
+/// not change the members that you omit" — so a member the update states is written and a
+/// member it omits keeps the value the set held. An EMPTY value is a value: the reply-to
+/// prefix documents one ("An empty value, or no value, means that the local part has the
+/// token only"), so it is written like any other rather than read as an omission.
+pub fn merged_message_threading(
+    held: Option<&crate::ops::types::MessageThreading>,
+    stated: crate::ops::types::MessageThreading,
+) -> crate::ops::types::MessageThreading {
+    let held = held.cloned().unwrap_or_default();
+    crate::ops::types::MessageThreading {
+        status: stated.status.or(held.status),
+        reply_to_local_part_prefix: stated
+            .reply_to_local_part_prefix
+            .or(held.reply_to_local_part_prefix),
+        reply_to_display_name: stated
+            .reply_to_display_name
+            .or(held.reply_to_display_name),
+        reply_rule_set_arn: stated.reply_rule_set_arn.or(held.reply_rule_set_arn),
+    }
 }
 
 /// The `VdmOptions` a write of ONE configuration set's VDM preferences stores, from the

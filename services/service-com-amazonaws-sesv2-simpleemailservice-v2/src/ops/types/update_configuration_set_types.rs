@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sesv2-simpleemailservic
 pub struct UpdateConfigurationSetInput {
     pub configuration_set_name: String,
     pub message_security_options: Option<MessageSecurityOptions>,
+    pub tracking_options: Option<TrackingOptions>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sesv2#UpdateConfigurationSetResponse")]

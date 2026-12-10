@@ -54,6 +54,11 @@
 //!   configuration set to update.
 //! * `MessageSecurityOptions` (MessageSecurityOptions) — The security options that apply to
 //!   the MIME message itself for messages sent with the configuration set.
+//! * `TrackingOptions` (TrackingOptions) — The tracking options to update for the
+//!   configuration set. Use the MessageThreading member to change the message threading
+//!   options. You can specify only the message threading members that you want to change.
+//!   Amazon SES API v2 does not change the members that you omit. To change the custom
+//!   tracking domain, use PutConfigurationSetTrackingOptions.
 //!
 //! ## Errors
 //!
@@ -149,13 +154,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.configuration_set_name;
         if !crate::state::configuration_set_name_is_valid(&name) {
-            return Err(UpdateConfigurationSetErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(crate::state::configuration_set_name_invalid(&name)),
-                },
-            )
-            .into());
+            return Err(bad_request(crate::state::configuration_set_name_invalid(
+                &name,
+            )));
         }
+
+        // The tracking options the request states, read before the set is resolved: a
+        // value the model does not admit is refused as input whichever set the request
+        // addressed. The same shared projection every write of a set's tracking options
+        // goes through, so this update and the create cannot read the request's members
+        // differently.
+        let stated_tracking_options = match input.tracking_options {
+            Some(options) => Some(
+                crate::state::configuration_set_tracking_options(options).map_err(bad_request)?,
+            ),
+            None => None,
+        };
 
         let mut store = state.lock();
         let Some(record) = store.configuration_sets.get_mut(&name) else {
@@ -179,8 +193,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.message_security_options = Some(options);
         }
 
+        // Of a set's tracking options this operation writes the MESSAGE-THREADING ones:
+        // "Use the MessageThreading member to change the message threading options. You
+        // can specify only the message threading members that you want to change. [SES]
+        // does not change the members that you omit. To change the custom tracking
+        // domain, use PutConfigurationSetTrackingOptions" — so the domain the set serves
+        // its redirects from, and the policy it follows them under, are left as the set
+        // holds them, and each threading member the request omits keeps its held value
+        // ([`crate::state::merged_message_threading`]). A set that held no tracking
+        // options at all ends up holding the threading options alone, which is a
+        // configuration `TrackingOptions` admits on its own.
+        if let Some(threading) = stated_tracking_options.and_then(|stated| stated.message_threading)
+        {
+            let held = record.tracking_options.take();
+            let message_threading = crate::state::merged_message_threading(
+                held.as_ref()
+                    .and_then(|held| held.message_threading.as_ref()),
+                threading,
+            );
+            record.tracking_options = Some(TrackingOptions {
+                message_threading: Some(message_threading),
+                ..held.unwrap_or_default()
+            });
+        }
+
         // `UpdateConfigurationSetResponse` carries no members: the updated set is read
         // back with `GetConfigurationSet`.
         Ok(UpdateConfigurationSetOutput {})
     }
+}
+
+/// Refuse the request with this service's input error.
+fn bad_request(message: impl Into<String>) -> UpdateConfigurationSetError {
+    UpdateConfigurationSetErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
 }

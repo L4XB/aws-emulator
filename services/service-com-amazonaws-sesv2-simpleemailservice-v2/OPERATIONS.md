@@ -804,7 +804,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateConfigurationSet
 
 - **Route:** `POST /v2/email/update-configuration-sets -> 200`
-- **Input:** `ConfigurationSetName` (string, required), `MessageSecurityOptions` (MessageSecurityOptions)
+- **Input:** `ConfigurationSetName` (string, required), `MessageSecurityOptions` (MessageSecurityOptions), `TrackingOptions` (TrackingOptions)
 - **Output:** (no members)
 - **Errors:** `BadRequestException (HTTP 400)`, `NotFoundException (HTTP 404)`, `TooManyRequestsException (HTTP 429)`
 

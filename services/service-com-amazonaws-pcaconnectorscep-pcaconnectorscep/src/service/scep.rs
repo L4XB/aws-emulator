@@ -73,6 +73,7 @@
 //! which is the point of the request and is recorded by that service under the CA that signed
 //! it.
 
+mod authority;
 mod capabilities;
 mod cert_rep;
 mod enrolment;
@@ -131,17 +132,6 @@ const CA_UNAVAILABLE_STATUS: u16 = 502;
 /// service reports that same condition with renders as, so one condition has one class on
 /// both of this service's wires.
 const INTERNAL_FAILURE_STATUS: u16 = 500;
-
-/// How large a PEM body this plane will decode a certificate out of.
-///
-/// `CertificateBody` is bounded by Amazon Web Services Private CA's own model at 32 KiB; the
-/// ceiling here is that bound with room for the PEM framing, so the work one SCEP request
-/// costs is bounded whatever the answer carries.
-const MAX_CA_CERTIFICATE_BYTES: usize = 64 * 1024;
-
-/// The PEM label of an X.509 certificate (RFC 7468 section 5), which is the only block this
-/// plane takes a certificate out of.
-const PEM_LABEL_CERTIFICATE: &str = "CERTIFICATE";
 
 /// One connector's SCEP data plane, as the one [`ErasedOperation`] the service holds for it.
 ///
@@ -265,38 +255,19 @@ impl<Eng: Send + Sync + 'static> ScepDataPlane<Eng> {
     /// `GetCACert`: the certificate of the private CA this connector links, as the DER
     /// certificate RFC 8894 answers with.
     ///
-    /// The certificate comes from Amazon Web Services Private CA's OWN read
-    /// (`GetCertificateAuthorityCertificate`) rather than from anything this service stored,
-    /// so what a device enrols against is the certificate that service holds right now.
+    /// The certificate comes from Amazon Web Services Private CA's OWN read, through the one
+    /// read of it this plane has ([`authority::certificate_pem`]), rather than from anything
+    /// this service stored — so what a device enrols against is the certificate that service
+    /// holds right now, and it is the same certificate the enrolment is answered under.
     async fn get_ca_cert(
         &self,
         ctx: &OperationContext<'_>,
         region: &str,
         certificate_authority_arn: &str,
     ) -> RtResponse {
-        let answer = super::private_ca::client(ctx, region)
-            .get_certificate_authority_certificate()
-            .certificate_authority_arn(certificate_authority_arn)
-            .send()
-            .await;
-        let certificate = match answer {
-            Ok(answer) => answer.certificate,
-            Err(error) => {
-                ::tracing::warn!(
-                    certificate_authority = %certificate_authority_arn,
-                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                    "the connector's private CA did not answer with its certificate"
-                );
-                return refused(
-                    CA_UNAVAILABLE_STATUS,
-                    "The private certificate authority this connector links holds no \
-                     certificate to present.",
-                );
-            }
-        };
-        let Some(der) = certificate
+        let Some(der) = authority::certificate_pem(ctx, region, certificate_authority_arn)
+            .await
             .as_deref()
-            .filter(|pem| pem.len() <= MAX_CA_CERTIFICATE_BYTES)
             .and_then(certificate_der)
         else {
             return refused(
@@ -317,7 +288,7 @@ impl<Eng: Send + Sync + 'static> ScepDataPlane<Eng> {
 /// malformed-input defects live.
 fn certificate_der(body: &str) -> Option<Vec<u8>> {
     let block = ::pem::parse(body).ok()?;
-    (block.tag() == PEM_LABEL_CERTIFICATE && !block.contents().is_empty())
+    (block.tag() == authority::PEM_LABEL_CERTIFICATE && !block.contents().is_empty())
         .then(|| block.contents().to_vec())
 }
 

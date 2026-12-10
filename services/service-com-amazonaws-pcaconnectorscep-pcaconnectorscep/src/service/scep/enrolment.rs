@@ -93,10 +93,6 @@ const ENROLLED_CERTIFICATE_VALIDITY: Duration = Duration::from_secs(365 * 24 * 6
 /// Amazon Web Services Private CA takes one.
 const PEM_LABEL_CERTIFICATION_REQUEST: &str = "CERTIFICATE REQUEST";
 
-/// The PEM label of an X.509 certificate (RFC 7468 section 5), which is how that service
-/// hands one back.
-const PEM_LABEL_CERTIFICATE: &str = "CERTIFICATE";
-
 /// Serve one `PKIOperation` for the connector `addressed` names, which links
 /// `certificate_authority_arn`.
 pub(super) async fn pki_operation<Eng: Send + Sync + 'static>(
@@ -381,39 +377,20 @@ fn pki_message_of(req: &RtRequest) -> Option<PkiMessage> {
     pki_message::read_pki_message(&der)
 }
 
-/// The certificate Amazon Web Services Private CA holds for `certificate_authority_arn`, read
-/// through that service's own `GetCertificateAuthorityCertificate` — the same read `GetCACert`
-/// answers from.
+/// The certificate Amazon Web Services Private CA holds for `certificate_authority_arn`, as
+/// this path needs it: decoded, because the envelope a device addressed to that CA is opened
+/// against it and the answer is signed under it.
+///
+/// The read itself is the one read of it this plane has ([`super::authority`]) — the same read
+/// `GetCACert` answers from — and only what is taken out of the body it answers is this path's
+/// own.
 async fn authority_certificate(
     ctx: &OperationContext<'_>,
     region: &str,
     certificate_authority_arn: &str,
 ) -> Option<Certificate> {
-    let answer = crate::service::private_ca::client(ctx, region)
-        .get_certificate_authority_certificate()
-        .certificate_authority_arn(certificate_authority_arn)
-        .send()
-        .await;
-    let certificate = match answer {
-        Ok(answer) => answer.certificate,
-        Err(error) => {
-            ::tracing::warn!(
-                certificate_authority = %certificate_authority_arn,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the connector's private CA did not answer with its certificate"
-            );
-            return None;
-        }
-    };
-    certificates_of_pem(
-        certificate
-            .as_deref()
-            // The same ceiling `GetCACert` reads a certificate under, so the work one SCEP
-            // request costs is bounded whatever the answer carries.
-            .filter(|pem| pem.len() <= super::MAX_CA_CERTIFICATE_BYTES)?,
-    )
-    .into_iter()
-    .next()
+    let pem = super::authority::certificate_pem(ctx, region, certificate_authority_arn).await?;
+    certificates_of_pem(&pem).into_iter().next()
 }
 
 /// The X.509 certificates a PEM body frames, in the order it frames them. A block of another
@@ -422,7 +399,7 @@ fn certificates_of_pem(body: &str) -> Vec<Certificate> {
     ::pem::parse_many(body)
         .unwrap_or_default()
         .into_iter()
-        .filter(|block| block.tag() == PEM_LABEL_CERTIFICATE)
+        .filter(|block| block.tag() == super::authority::PEM_LABEL_CERTIFICATE)
         .filter_map(|block| Certificate::from_der(block.contents()).ok())
         .collect()
 }

@@ -882,6 +882,11 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// `additional_event_data` is what the handler reported about the call beside its
     /// parameters ([`report_additional_event_data`]), for the services whose records carry
     /// one.
+    ///
+    /// Everything here is what only the operation's OWN types can answer — the typed
+    /// outcome's code, sentence, rendered output and refusal; the record itself is built by
+    /// [`served_api_call`], which names no operation type, so the one copy of that code
+    /// serves every wrapped operation of every service instead of one copy per operation.
     fn served_call(
         &self,
         request_parameters: &serde_json::Value,

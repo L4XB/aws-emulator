@@ -99,41 +99,48 @@ struct Row {
 /// The rows: a front end's statement of the client's address, the `Host` of a client dialling
 /// this process directly in three forms, and one of AWS's own hosts — which names no address of
 /// this process, so the announcement stays on the base this process is served at.
+///
+/// Every port written here is below the range the operating system assigns a listener this
+/// emulator opens on loopback (Linux's `ip_local_port_range`, 32768 upwards): the endpoint
+/// these rows subscribe is a Lambda function URL, which is published on a socket of its own,
+/// and a service answering at an authority claims every request addressed there — so a row
+/// stating an address the OS could hand that socket would have its SNS calls claimed by
+/// Lambda too and answered `AmbiguousService`.
 const ROWS: &[Row] = &[
     Row {
         case: "a front end re-addressing the publish here, stating the client's own address",
         served_at: "https://127.0.0.1:9297",
         reached: "127.0.0.1:9297",
-        forwarded: Some("127.0.0.1:46327"),
-        announced: "127.0.0.1:46327",
+        forwarded: Some("127.0.0.1:9463"),
+        announced: "127.0.0.1:9463",
     },
     Row {
         case: "a client dialling this process on an address other than the published base",
         served_at: "https://127.0.0.1:9297",
-        reached: "127.0.0.1:46327",
+        reached: "127.0.0.1:9463",
         forwarded: None,
-        announced: "127.0.0.1:46327",
+        announced: "127.0.0.1:9463",
     },
     Row {
         case: "the loopback name on a port of its own",
-        served_at: "https://localhost:43677",
-        reached: "localhost:38211",
+        served_at: "https://localhost:9436",
+        reached: "localhost:9382",
         forwarded: None,
-        announced: "localhost:38211",
+        announced: "localhost:9382",
     },
     Row {
         case: "an IPv6 loopback literal carrying a port",
         served_at: "https://[::1]:9297",
-        reached: "[::1]:38211",
+        reached: "[::1]:9382",
         forwarded: None,
-        announced: "[::1]:38211",
+        announced: "[::1]:9382",
     },
     Row {
         case: "a publish that reached one of AWS's own hosts, announced the served address",
-        served_at: "https://127.0.0.1:43677",
+        served_at: "https://127.0.0.1:9436",
         reached: "sns.us-east-1.amazonaws.com",
         forwarded: None,
-        announced: "127.0.0.1:43677",
+        announced: "127.0.0.1:9436",
     },
 ];
 

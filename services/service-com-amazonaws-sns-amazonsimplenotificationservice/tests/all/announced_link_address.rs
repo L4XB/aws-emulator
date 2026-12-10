@@ -29,7 +29,7 @@
 //! address and not two is that both name this process's own host.
 //!
 //! The rows differ along the FORM of the address this emulator is published at — a loopback
-//! literal on the well-known data port, the loopback name on an OS-assigned port, an IPv6
+//! literal on the well-known data port, the loopback name on a port of its own, an IPv6
 //! literal on a third — which is what the announcement follows. A process served on NO port
 //! is the last row: there the fallback is Amazon SNS's own endpoint host for the topic's
 //! region, which every reader inside the process resolves. Each row drives one subscription
@@ -74,12 +74,12 @@ fn served_rows() -> Vec<ServedRow> {
             served_at: Some("https://127.0.0.1:9297"),
         },
         ServedRow {
-            case: "the loopback name on an OS-assigned port",
-            served_at: Some("https://localhost:43677"),
+            case: "the loopback name on a port of its own",
+            served_at: Some("https://localhost:9436"),
         },
         ServedRow {
             case: "an IPv6 loopback literal on a port of its own",
-            served_at: Some("https://[::1]:38100"),
+            served_at: Some("https://[::1]:9381"),
         },
         ServedRow {
             case: "a process served on no port at all",

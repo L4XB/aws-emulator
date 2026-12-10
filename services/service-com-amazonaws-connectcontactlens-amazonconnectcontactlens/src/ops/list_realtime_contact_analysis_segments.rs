@@ -323,6 +323,11 @@ fn admitted_categories(
             .filter(|(_, details)| admits(Some(details)))
             .map(|(name, details)| (name.clone(), details.clone()))
             .collect(),
+        // The filter decides WHICH matched categories a caller may view and nothing
+        // else, so every other member of the stored value — `InteractionStage`, the
+        // stage of the contact the matches occurred in — is carried through exactly as
+        // stored.
+        ..categories.clone()
     }
 }
 
@@ -333,7 +338,8 @@ fn admitted_categories(
 /// leaves it as stored. One that does carries only the categories `condition` admits; a
 /// category segment the filter admits nothing of is not returned at all, unless the
 /// segment also carries an analysis the filter says nothing about (a transcript, a
-/// post-contact summary, extracted information), which stays.
+/// post-contact summary, extracted information, an automated interaction summary), which
+/// stays.
 fn visible_segment(
     segment: &RealtimeContactAnalysisSegment,
     condition: &Condition<'_>,
@@ -349,10 +355,15 @@ fn visible_segment(
         categories: (!nothing_admitted).then_some(admitted),
         ..segment.clone()
     };
+    // Nothing is left of the segment only when the filter removed its categories and it
+    // carries no other analysis: every analysis a `RealtimeContactAnalysisSegment` can
+    // carry beside `Categories` keeps the segment visible
+    // (`smithy_query(query="shape",shape="RealtimeContactAnalysisSegment")`).
     let empty = visible.categories.is_none()
         && visible.transcript.is_none()
         && visible.post_contact_summary.is_none()
-        && visible.extracted_information.is_none();
+        && visible.extracted_information.is_none()
+        && visible.automated_interaction_summary.is_none();
     (!empty).then_some(visible)
 }
 

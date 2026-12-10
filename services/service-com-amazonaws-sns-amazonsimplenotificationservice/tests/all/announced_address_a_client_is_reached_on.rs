@@ -115,39 +115,45 @@ struct Row {
 /// Every served row publishes a base OTHER than the address its client is reached on, which is
 /// what a front end re-addressing traffic to this process makes of every call, so each row says
 /// which of the two addresses the announcement follows.
+///
+/// Every port written here is below the range the operating system assigns a listener this
+/// emulator opens on loopback (Linux's `ip_local_port_range`, 32768 upwards): a service
+/// answering at an authority claims every request addressed there, so a row stating an address
+/// the OS could hand one of this process's own sockets would have its calls claimed by that
+/// service too and answered `AmbiguousService`.
 fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a front end re-addressing the call here, stating the client's own address",
             served_at: Some("https://127.0.0.1:9297"),
             host: "127.0.0.1:9297",
-            forwarded: Some("127.0.0.1:46327"),
+            forwarded: Some("127.0.0.1:9463"),
             region: "us-west-2",
-            announced: "127.0.0.1:46327",
+            announced: "127.0.0.1:9463",
         },
         Row {
             case: "a client dialling this process on an address other than the published base",
             served_at: Some("https://127.0.0.1:9297"),
-            host: "127.0.0.1:46327",
+            host: "127.0.0.1:9463",
             forwarded: None,
             region: "us-east-1",
-            announced: "127.0.0.1:46327",
+            announced: "127.0.0.1:9463",
         },
         Row {
             case: "the loopback name on a port of its own",
-            served_at: Some("https://localhost:43677"),
-            host: "localhost:38211",
+            served_at: Some("https://localhost:9436"),
+            host: "localhost:9382",
             forwarded: None,
             region: "eu-central-1",
-            announced: "localhost:38211",
+            announced: "localhost:9382",
         },
         Row {
             case: "an IPv6 loopback literal",
             served_at: Some("https://[::1]:9297"),
-            host: "[::1]:38211",
+            host: "[::1]:9382",
             forwarded: None,
             region: "us-west-2",
-            announced: "[::1]:38211",
+            announced: "[::1]:9382",
         },
         Row {
             case: "a caller that resolves AWS's own names, announced the served address",

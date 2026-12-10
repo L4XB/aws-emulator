@@ -222,9 +222,9 @@ fn served_rows() -> Vec<ServedRow> {
             announced_host: "127.0.0.1",
         },
         ServedRow {
-            case: "the loopback name on an OS-assigned port",
-            served_at: "https://localhost:43677",
-            announced: "localhost:43677",
+            case: "the loopback name on a port of its own",
+            served_at: "https://localhost:9436",
+            announced: "localhost:9436",
             announced_host: "localhost",
         },
     ]

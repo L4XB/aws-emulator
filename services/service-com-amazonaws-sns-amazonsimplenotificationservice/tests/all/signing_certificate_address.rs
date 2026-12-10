@@ -440,9 +440,9 @@ async fn a_delivered_envelope_names_the_certificate_on_the_sns_endpoint_of_its_r
 async fn a_publish_reaching_the_emulators_own_endpoint_names_the_certificate_there() {
     let rows = [
         ("a loopback address", "127.0.0.1:9297"),
-        ("a host name", "localhost:38211"),
+        ("a host name", "localhost:9382"),
         ("a host name carrying no port", "localhost"),
-        ("an IPv6 loopback literal", "[::1]:43677"),
+        ("an IPv6 loopback literal", "[::1]:9436"),
     ];
     for (index, (case, authority)) in rows.into_iter().enumerate() {
         let emulator = emulator(false);
@@ -763,7 +763,7 @@ struct AuthorityRow {
 }
 
 /// The rows, differing along the FORM of the address the client reached — the published data
-/// port on the loopback interface, an ephemeral port on it, a host name carrying a port, a
+/// port on the loopback interface, a second port on it, a host name carrying a port, a
 /// host name carrying none, an IPv6 literal, and one of AWS's own endpoint hosts (the address
 /// a caller that resolves AWS's own names reached, which names no address of this process) —
 /// and along the Region the message belongs to, which is what the announced authority falls
@@ -777,16 +777,16 @@ fn authority_rows() -> Vec<AuthorityRow> {
             announced: "127.0.0.1:9297",
         },
         AuthorityRow {
-            case: "a loopback address on an ephemeral port, a topic of another Region",
-            reached: "127.0.0.1:43677",
+            case: "a loopback address on a port of its own, a topic of another Region",
+            reached: "127.0.0.1:9436",
             region: "us-west-2",
-            announced: "127.0.0.1:43677",
+            announced: "127.0.0.1:9436",
         },
         AuthorityRow {
             case: "a host name carrying a port",
-            reached: "localhost:38211",
+            reached: "localhost:9382",
             region: "us-east-1",
-            announced: "localhost:38211",
+            announced: "localhost:9382",
         },
         AuthorityRow {
             case: "a host name carrying no port, a topic of a third Region",
@@ -960,14 +960,14 @@ fn served_rows() -> Vec<ServedRow> {
         ServedRow {
             case: "a publish that reached another address of this process than the published \
                    base, as a front end re-addressing its traffic here makes every call",
-            served_at: Some("https://127.0.0.1:43677"),
-            reached: "127.0.0.1:38211",
+            served_at: Some("https://127.0.0.1:9436"),
+            reached: "127.0.0.1:9382",
             region: "us-west-2",
-            announced: "127.0.0.1:38211",
+            announced: "127.0.0.1:9382",
         },
         ServedRow {
             case: "a host name carrying a port",
-            served_at: Some("https://localhost:38211"),
+            served_at: Some("https://localhost:9382"),
             reached: "localhost:9297",
             region: "eu-central-1",
             announced: "localhost:9297",

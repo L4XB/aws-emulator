@@ -11,12 +11,28 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connectcontactlens-amazonconnectcontactlens.json");
 
+/// The values `AutomatedInteractionSummaryFailureCode` accepts on the wire.
+pub const AUTOMATED_INTERACTION_SUMMARY_FAILURE_CODE_VALUES: &[&str] = &["CRIS_ONLY_FEATURE", "FAILED_SAFETY_GUIDELINES", "INSUFFICIENT_CONVERSATION_CONTENT", "INTERNAL_ERROR", "INVALID_ANALYSIS_CONFIGURATION", "QUOTA_EXCEEDED"];
+
+
+/// The values `AutomatedInteractionSummaryStatus` accepts on the wire.
+pub const AUTOMATED_INTERACTION_SUMMARY_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED"];
+
+
 /// The values `ExtractedInformationFailureCode` accepts on the wire.
 pub const EXTRACTED_INFORMATION_FAILURE_CODE_VALUES: &[&str] = &["FAILED_SAFETY_GUIDELINES", "INSUFFICIENT_CONVERSATION_CONTENT", "INTERNAL_ERROR", "MAX_PACKAGE_FEATURE_ONLY", "QUOTA_EXCEEDED"];
 
 
+/// The values `InputType` accepts on the wire.
+pub const INPUT_TYPE_VALUES: &[&str] = &["DTMF", "VOICE"];
+
+
+/// The values `InteractionStage` accepts on the wire.
+pub const INTERACTION_STAGE_VALUES: &[&str] = &["AFTER_CONTACT_WORK", "AGENT_INTERACTION", "AUTOMATED_INTERACTION"];
+
+
 /// The values `PostContactSummaryFailureCode` accepts on the wire.
-pub const POST_CONTACT_SUMMARY_FAILURE_CODE_VALUES: &[&str] = &["FAILED_SAFETY_GUIDELINES", "INSUFFICIENT_CONVERSATION_CONTENT", "INTERNAL_ERROR", "INVALID_ANALYSIS_CONFIGURATION", "QUOTA_EXCEEDED"];
+pub const POST_CONTACT_SUMMARY_FAILURE_CODE_VALUES: &[&str] = &["CRIS_ONLY_FEATURE", "FAILED_SAFETY_GUIDELINES", "INSUFFICIENT_CONVERSATION_CONTENT", "INTERNAL_ERROR", "INVALID_ANALYSIS_CONFIGURATION", "QUOTA_EXCEEDED"];
 
 
 /// The values `PostContactSummaryStatus` accepts on the wire.

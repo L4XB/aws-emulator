@@ -63,6 +63,7 @@ pub struct RealtimeContactAnalysisSegment {
     pub categories: Option<Categories>,
     pub post_contact_summary: Option<PostContactSummary>,
     pub extracted_information: Option<ExtractedInformation>,
+    pub automated_interaction_summary: Option<AutomatedInteractionSummary>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcontactlens#Transcript")]
@@ -77,6 +78,8 @@ pub struct Transcript {
     pub sentiment: Option<String>,
     pub issues_detected: Option<Vec<IssueDetected>>,
     pub language_code: Option<String>,
+    pub interaction_stage: Option<String>,
+    pub input_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcontactlens#IssueDetected")]
@@ -97,6 +100,7 @@ pub struct CharacterOffsets {
 pub struct Categories {
     pub matched_categories: Vec<String>,
     pub matched_details: std::collections::HashMap<String, CategoryDetails>,
+    pub interaction_stage: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcontactlens#CategoryDetails")]
@@ -129,6 +133,7 @@ pub struct ExtractedInformation {
     pub extraction_definition_display_label: Option<String>,
     pub extracted_values: Option<Vec<ExtractedInformationValue>>,
     pub failure_code: Option<String>,
+    pub interaction_stage: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcontactlens#ExtractedInformationValue")]
@@ -136,6 +141,14 @@ pub struct ExtractedInformation {
 pub struct ExtractedInformationValue {
     pub content: String,
     pub points_of_interest: Vec<PointOfInterest>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connectcontactlens#AutomatedInteractionSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct AutomatedInteractionSummary {
+    pub content: Option<String>,
+    pub status: String,
+    pub failure_code: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcontactlens#AccessDeniedException")]

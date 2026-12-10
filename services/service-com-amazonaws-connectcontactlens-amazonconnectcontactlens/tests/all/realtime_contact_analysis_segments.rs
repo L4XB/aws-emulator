@@ -18,10 +18,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_connectcontactlens_amazonconnectcontactlens as contact_lens;
 
 use contact_lens::ops::types::{
-    Categories, CategoryDetails, CharacterOffsets, ExtractedInformation, ExtractedInformationValue,
-    IssueDetected, PointOfInterest, PostContactSummary, RealtimeContactAnalysisSegment, Transcript,
-    EXTRACTED_INFORMATION_FAILURE_CODE_VALUES, POST_CONTACT_SUMMARY_FAILURE_CODE_VALUES,
-    POST_CONTACT_SUMMARY_STATUS_VALUES, SENTIMENT_VALUE_VALUES,
+    AutomatedInteractionSummary, Categories, CategoryDetails, CharacterOffsets,
+    ExtractedInformation, ExtractedInformationValue, IssueDetected, PointOfInterest,
+    PostContactSummary, RealtimeContactAnalysisSegment, Transcript,
+    AUTOMATED_INTERACTION_SUMMARY_FAILURE_CODE_VALUES, AUTOMATED_INTERACTION_SUMMARY_STATUS_VALUES,
+    EXTRACTED_INFORMATION_FAILURE_CODE_VALUES, INPUT_TYPE_VALUES, INTERACTION_STAGE_VALUES,
+    POST_CONTACT_SUMMARY_FAILURE_CODE_VALUES, POST_CONTACT_SUMMARY_STATUS_VALUES,
+    SENTIMENT_VALUE_VALUES,
 };
 use contact_lens::state::{
     service_state, AnalysisSession, SessionKey, MAX_PAGE_SIZE, VOICE_DATA_RETENTION,
@@ -169,6 +172,8 @@ fn transcript_segment(index: usize) -> RealtimeContactAnalysisSegment {
             sentiment: None,
             issues_detected: None,
             language_code: None,
+            interaction_stage: None,
+            input_type: None,
         }),
         ..Default::default()
     }
@@ -400,6 +405,8 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                 sentiment: None,
                 issues_detected: None,
                 language_code: None,
+                interaction_stage: None,
+                input_type: None,
             }),
             ..Default::default()
         },
@@ -429,6 +436,8 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                     sentiment: Some((*sentiment).to_string()),
                     issues_detected: None,
                     language_code: None,
+                    interaction_stage: None,
+                    input_type: None,
                 }),
                 ..Default::default()
             },
@@ -472,6 +481,8 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                     },
                 ]),
                 language_code: None,
+                interaction_stage: None,
+                input_type: None,
             }),
             ..Default::default()
         },
@@ -527,6 +538,7 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                 ]
                 .into_iter()
                 .collect(),
+                interaction_stage: None,
             }),
             ..Default::default()
         },
@@ -554,6 +566,7 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
             categories: Some(Categories {
                 matched_categories: Vec::new(),
                 matched_details: std::collections::HashMap::new(),
+                interaction_stage: None,
             }),
             ..Default::default()
         },
@@ -617,6 +630,7 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                         }],
                     }]),
                     failure_code: Some((*failure_code).to_string()),
+                    interaction_stage: None,
                 }),
                 ..Default::default()
             },
@@ -656,6 +670,8 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                     sentiment: None,
                     issues_detected: None,
                     language_code: Some(language_code.to_string()),
+                    interaction_stage: None,
+                    input_type: None,
                 }),
                 ..Default::default()
             },
@@ -671,6 +687,165 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                 }
             }),
         ));
+    }
+
+    // The stage of the contact a piece of analysis belongs to, and how the customer
+    // provided a transcript's input. Both catalogs are the model's own
+    // (`smithy_query(query="shape",shape="InteractionStage")` and
+    // `smithy_query(query="shape",shape="InputType")`), so values the issue never cited
+    // — `AUTOMATED_INTERACTION`, `AFTER_CONTACT_WORK`, `DTMF` — are covered too.
+    for stage in INTERACTION_STAGE_VALUES {
+        for input_type in INPUT_TYPE_VALUES {
+            cases.push((
+                format!("transcript in stage {stage} with input type {input_type}"),
+                RealtimeContactAnalysisSegment {
+                    transcript: Some(Transcript {
+                        id: format!("seg-{stage}-{input_type}"),
+                        participant_id: "p-6".to_string(),
+                        participant_role: "CUSTOMER".to_string(),
+                        content: "press one for sales".to_string(),
+                        begin_offset_millis: 12_000,
+                        end_offset_millis: 12_400,
+                        sentiment: None,
+                        issues_detected: None,
+                        language_code: None,
+                        interaction_stage: Some((*stage).to_string()),
+                        input_type: Some((*input_type).to_string()),
+                    }),
+                    ..Default::default()
+                },
+                json!({
+                    "Transcript": {
+                        "Id": format!("seg-{stage}-{input_type}"),
+                        "ParticipantId": "p-6",
+                        "ParticipantRole": "CUSTOMER",
+                        "Content": "press one for sales",
+                        "BeginOffsetMillis": 12_000,
+                        "EndOffsetMillis": 12_400,
+                        "InteractionStage": stage,
+                        "InputType": input_type,
+                    }
+                }),
+            ));
+        }
+    }
+
+    for stage in INTERACTION_STAGE_VALUES {
+        cases.push((
+            format!("categories matched in stage {stage}"),
+            RealtimeContactAnalysisSegment {
+                categories: Some(Categories {
+                    matched_categories: vec!["Cancellation".to_string()],
+                    matched_details: [(
+                        "Cancellation".to_string(),
+                        CategoryDetails {
+                            points_of_interest: vec![PointOfInterest {
+                                begin_offset_millis: 13_000,
+                                end_offset_millis: 13_500,
+                            }],
+                            rule_id: None,
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    interaction_stage: Some((*stage).to_string()),
+                }),
+                ..Default::default()
+            },
+            json!({
+                "Categories": {
+                    "MatchedCategories": ["Cancellation"],
+                    "MatchedDetails": {
+                        "Cancellation": {
+                            "PointsOfInterest": [
+                                { "BeginOffsetMillis": 13_000, "EndOffsetMillis": 13_500 }
+                            ]
+                        }
+                    },
+                    "InteractionStage": stage,
+                }
+            }),
+        ));
+
+        cases.push((
+            format!("extracted information from stage {stage}"),
+            RealtimeContactAnalysisSegment {
+                extracted_information: Some(ExtractedInformation {
+                    extraction_definition_id: format!("def-{stage}"),
+                    extraction_definition_name: "OrderNumber".to_string(),
+                    extraction_definition_display_label: None,
+                    extracted_values: Some(vec![ExtractedInformationValue {
+                        content: "B-9876".to_string(),
+                        points_of_interest: vec![PointOfInterest {
+                            begin_offset_millis: 14_000,
+                            end_offset_millis: 14_200,
+                        }],
+                    }]),
+                    failure_code: None,
+                    interaction_stage: Some((*stage).to_string()),
+                }),
+                ..Default::default()
+            },
+            json!({
+                "ExtractedInformation": {
+                    "ExtractionDefinitionId": format!("def-{stage}"),
+                    "ExtractionDefinitionName": "OrderNumber",
+                    "ExtractedValues": [{
+                        "Content": "B-9876",
+                        "PointsOfInterest": [
+                            { "BeginOffsetMillis": 14_000, "EndOffsetMillis": 14_200 }
+                        ],
+                    }],
+                    "InteractionStage": stage,
+                }
+            }),
+        ));
+    }
+
+    // The summary of the self-service part of the contact. A COMPLETED summary carries
+    // its content and no failure code; a FAILED one is enumerated against every failure
+    // code the model declares for it
+    // (`smithy_query(query="shape",shape="AutomatedInteractionSummary")`).
+    for status in AUTOMATED_INTERACTION_SUMMARY_STATUS_VALUES {
+        if *status == "COMPLETED" {
+            cases.push((
+                "automated interaction summary COMPLETED".to_string(),
+                RealtimeContactAnalysisSegment {
+                    automated_interaction_summary: Some(AutomatedInteractionSummary {
+                        content: Some("The customer asked the IVR for sales.".to_string()),
+                        status: (*status).to_string(),
+                        failure_code: None,
+                    }),
+                    ..Default::default()
+                },
+                json!({
+                    "AutomatedInteractionSummary": {
+                        "Content": "The customer asked the IVR for sales.",
+                        "Status": status,
+                    }
+                }),
+            ));
+            continue;
+        }
+        for failure_code in AUTOMATED_INTERACTION_SUMMARY_FAILURE_CODE_VALUES {
+            cases.push((
+                format!("automated interaction summary {status}/{failure_code}"),
+                RealtimeContactAnalysisSegment {
+                    automated_interaction_summary: Some(AutomatedInteractionSummary {
+                        content: None,
+                        status: (*status).to_string(),
+                        failure_code: Some((*failure_code).to_string()),
+                    }),
+                    ..Default::default()
+                },
+                json!({
+                    "AutomatedInteractionSummary": {
+                        "Status": status,
+                        "FailureCode": failure_code,
+                    }
+                }),
+            ));
+        }
     }
 
     cases.push((
@@ -690,6 +865,7 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                 )]
                 .into_iter()
                 .collect(),
+                interaction_stage: None,
             }),
             ..Default::default()
         },
@@ -721,6 +897,8 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                 sentiment: Some("NEUTRAL".to_string()),
                 issues_detected: None,
                 language_code: None,
+                interaction_stage: None,
+                input_type: None,
             }),
             categories: Some(Categories {
                 matched_categories: vec!["Escalation".to_string()],
@@ -736,6 +914,7 @@ async fn stored_segments_round_trip_in_their_modeled_shape() {
                 )]
                 .into_iter()
                 .collect(),
+                interaction_stage: None,
             }),
             ..Default::default()
         },
@@ -1251,6 +1430,7 @@ fn category_segment(name: &str, rule_id: Option<&str>) -> RealtimeContactAnalysi
             )]
             .into_iter()
             .collect(),
+            interaction_stage: None,
         }),
         ..Default::default()
     }
@@ -1482,6 +1662,7 @@ async fn a_filter_prunes_the_categories_of_one_segment() {
             ]
             .into_iter()
             .collect(),
+            interaction_stage: None,
         }),
         ..Default::default()
     };
@@ -1553,6 +1734,220 @@ async fn a_filter_leaves_everything_but_the_categories_of_a_segment() {
          {returned:?} in {:?}",
         reply.body
     );
+}
+
+/// A filter prunes the matched categories of a segment and nothing else: the pruned
+/// `Categories` comes back carrying every other member it was stored with, the stage of
+/// the contact the matches occurred in among them.
+///
+/// The rows vary the stage — every value the model's own `InteractionStage` enum
+/// declares (`smithy_query(query="shape",shape="InteractionStage")`) — and in each one
+/// the stored categories really are pruned, so the member survives a rewritten value
+/// rather than an untouched one.
+#[tokio::test]
+async fn pruning_the_categories_of_a_segment_keeps_their_other_members() {
+    for stage in INTERACTION_STAGE_VALUES {
+        let case = format!("stage={stage}");
+        let engine = build_engine();
+        let router = build_router(&engine);
+        seed_rule_tags(&engine, INSTANCE, RULE_PUBLIC, &[("Visibility", "PUBLIC")]);
+        seed_rule_tags(&engine, INSTANCE, RULE_PRIVATE, &[("Visibility", "PRIVATE")]);
+
+        let mut segment = category_segment("Cancellation", Some(RULE_PUBLIC));
+        let categories = segment
+            .categories
+            .as_mut()
+            .expect("a category segment carries Categories");
+        categories.interaction_stage = Some((*stage).to_string());
+        categories.matched_categories.push("Escalation".to_string());
+        categories.matched_details.insert(
+            "Escalation".to_string(),
+            CategoryDetails {
+                points_of_interest: vec![PointOfInterest {
+                    begin_offset_millis: 3_000,
+                    end_offset_millis: 4_000,
+                }],
+                rule_id: Some(RULE_PRIVATE.to_string()),
+            },
+        );
+        seed(
+            &engine,
+            AnalysisSession::new(INSTANCE, CONTACT)
+                .with_segments([segment])
+                .completed(true),
+        );
+
+        let filter = json!({ "CategoriesAttributeFilter": { "TagCondition": {
+            "TagKey": "Visibility", "TagValue": "PUBLIC", "ComparisonType": "EQUALS"
+        } } });
+        let reply = list(&router, &filtered_request(INSTANCE, CONTACT, None, &filter)).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: expected HTTP 200, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.segments(),
+            vec![json!({
+                "Categories": {
+                    "MatchedCategories": ["Cancellation"],
+                    "MatchedDetails": {
+                        "Cancellation": {
+                            "PointsOfInterest": [
+                                { "BeginOffsetMillis": 1_000, "EndOffsetMillis": 2_000 }
+                            ],
+                            "RuleId": RULE_PUBLIC,
+                        }
+                    },
+                    "InteractionStage": stage,
+                }
+            })],
+            "case {case}: expected the admitted category with the stored InteractionStage, \
+             got {:?}",
+            reply.segments()
+        );
+    }
+}
+
+/// A segment whose every matched category a filter hides is still returned when it also
+/// carries another analysis: the hidden `Categories` is gone and everything else comes
+/// back as stored.
+///
+/// The rows span every analysis a `RealtimeContactAnalysisSegment` can carry beside
+/// `Categories` (`smithy_query(query="shape",shape="RealtimeContactAnalysisSegment")`).
+#[tokio::test]
+async fn a_hidden_category_leaves_the_other_analyses_of_a_segment() {
+    let hidden = category_segment("Escalation", Some(RULE_PRIVATE)).categories;
+    let rows: [(&str, RealtimeContactAnalysisSegment, Value); 4] = [
+        (
+            "a transcript",
+            RealtimeContactAnalysisSegment {
+                categories: hidden.clone(),
+                ..transcript_segment(7)
+            },
+            json!({
+                "Transcript": {
+                    "Id": "t-7",
+                    "ParticipantId": "participant-1",
+                    "ParticipantRole": "AGENT",
+                    "Content": "utterance 7",
+                    "BeginOffsetMillis": 7_000,
+                    "EndOffsetMillis": 7_900,
+                }
+            }),
+        ),
+        (
+            "a post-contact summary",
+            RealtimeContactAnalysisSegment {
+                categories: hidden.clone(),
+                post_contact_summary: Some(PostContactSummary {
+                    content: Some("The customer asked to cancel.".to_string()),
+                    status: "COMPLETED".to_string(),
+                    failure_code: None,
+                }),
+                ..Default::default()
+            },
+            json!({
+                "PostContactSummary": {
+                    "Content": "The customer asked to cancel.",
+                    "Status": "COMPLETED",
+                }
+            }),
+        ),
+        (
+            "extracted information",
+            RealtimeContactAnalysisSegment {
+                categories: hidden.clone(),
+                extracted_information: Some(ExtractedInformation {
+                    extraction_definition_id: "def-order".to_string(),
+                    extraction_definition_name: "OrderNumber".to_string(),
+                    extraction_definition_display_label: None,
+                    extracted_values: Some(vec![ExtractedInformationValue {
+                        content: "C-5555".to_string(),
+                        points_of_interest: vec![PointOfInterest {
+                            begin_offset_millis: 15_000,
+                            end_offset_millis: 15_300,
+                        }],
+                    }]),
+                    failure_code: None,
+                    interaction_stage: Some("AGENT_INTERACTION".to_string()),
+                }),
+                ..Default::default()
+            },
+            json!({
+                "ExtractedInformation": {
+                    "ExtractionDefinitionId": "def-order",
+                    "ExtractionDefinitionName": "OrderNumber",
+                    "ExtractedValues": [{
+                        "Content": "C-5555",
+                        "PointsOfInterest": [
+                            { "BeginOffsetMillis": 15_000, "EndOffsetMillis": 15_300 }
+                        ],
+                    }],
+                    "InteractionStage": "AGENT_INTERACTION",
+                }
+            }),
+        ),
+        (
+            "an automated interaction summary",
+            RealtimeContactAnalysisSegment {
+                categories: hidden.clone(),
+                automated_interaction_summary: Some(AutomatedInteractionSummary {
+                    content: Some("The customer asked the IVR for sales.".to_string()),
+                    status: "COMPLETED".to_string(),
+                    failure_code: None,
+                }),
+                ..Default::default()
+            },
+            json!({
+                "AutomatedInteractionSummary": {
+                    "Content": "The customer asked the IVR for sales.",
+                    "Status": "COMPLETED",
+                }
+            }),
+        ),
+    ];
+
+    for (case, segment, expected) in rows {
+        let engine = build_engine();
+        let router = build_router(&engine);
+        seed_rule_tags(&engine, INSTANCE, RULE_PRIVATE, &[("Visibility", "PRIVATE")]);
+        seed(
+            &engine,
+            AnalysisSession::new(INSTANCE, CONTACT)
+                .with_segments([segment])
+                .completed(true),
+        );
+
+        let filter = json!({ "CategoriesAttributeFilter": { "TagCondition": {
+            "TagKey": "Visibility", "TagValue": "PUBLIC", "ComparisonType": "EQUALS"
+        } } });
+        let reply = list(&router, &filtered_request(INSTANCE, CONTACT, None, &filter)).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: expected HTTP 200, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.segments(),
+            vec![expected.clone()],
+            "case {case:?}: expected {expected:?} with the hidden category gone, got {:?}",
+            reply.segments()
+        );
+
+        // The read changed nothing: an unfiltered caller still sees the hidden category.
+        let unfiltered = list(&router, &request(INSTANCE, CONTACT, None, None)).await;
+        assert_eq!(
+            identities(&unfiltered),
+            vec![identity(&{
+                let mut stored = expected;
+                stored["Categories"] = json!({ "MatchedCategories": ["Escalation"] });
+                stored
+            })],
+            "case {case:?}: a filtered read must not drop the stored category, got {:?}",
+            unfiltered.body
+        );
+    }
 }
 
 /// A rule identifier is resolved within the instance the request names: the same

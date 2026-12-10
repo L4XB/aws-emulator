@@ -1066,7 +1066,47 @@ pub fn validate_cluster_name(value: &str) -> Result<(), ValidationException> {
     }
 }
 
+/// The administrator names the database engine keeps for itself, which no cluster's
+/// `adminUserName` may take over.
+///
+/// Source: the third constraint `CreateClusterInput$adminUserName` states —
+/// "Cannot be a reserved word" — beside the length bound and the character form the
+/// other two state. The member documents the constraint without enumerating the words,
+/// so what is reserved is what the engine running the cluster already administers
+/// itself under: an Amazon DocumentDB elastic cluster is operated by the same
+/// Amazon RDS-managed engine family the instance-based clusters are, which creates its
+/// own accounts on every database it provisions — the `rdsadmin` superuser it keeps on
+/// each of them, beside the replication and monitoring accounts that family's role
+/// lists name next to it — so a request asking for an administrator under one of those
+/// names is asking for the engine's own account. It is the catalogue the RDS front door
+/// of this emulator refuses a `MasterUsername` against for the same reason
+/// (`service-com-amazonaws-rds-amazonrdsv19`'s `RESERVED_MASTER_USERNAMES`, whose doc
+/// states the source), so the two surfaces of one engine family cannot disagree on what
+/// the engine holds. Only names a well-formed `adminUserName` could carry at all are
+/// listed: the MongoDB-compatible engine's internal `__system` identity, and any account
+/// an engine names with a dot, carry characters the member's own character form already
+/// excludes, so neither needs an entry and nothing is refused twice.
+///
+/// An entry is matched without regard to case ([`is_reserved_admin_user_name`]): the
+/// engine holds the account whatever case a request spells it in, so every spelling of
+/// a reserved word is that reserved word.
+pub const RESERVED_ADMIN_USER_NAMES: &[&str] = &["rdsadmin", "rdsrepladmin", "rdstopmgr"];
+
+/// Whether `value` names one of [`RESERVED_ADMIN_USER_NAMES`], in any case.
+pub fn is_reserved_admin_user_name(value: &str) -> bool {
+    RESERVED_ADMIN_USER_NAMES
+        .iter()
+        .any(|reserved| value.eq_ignore_ascii_case(reserved))
+}
+
 /// Refuse an `adminUserName` outside the documented form.
+///
+/// `CreateClusterInput$adminUserName` documents THREE constraints — "Must be from 1 to
+/// 63 letters or numbers", "The first character must be a letter" and "Cannot be a
+/// reserved word" — and each is refused in its own sentence: the length bound names the
+/// member (restating an oversized value would repeat the input), the character form
+/// names the rejected value, and so does the reserved word, which a caller recognises
+/// and can replace.
 pub fn validate_admin_user_name(member: &str, value: &str) -> Result<(), ValidationException> {
     let (min, max) = NAME_LEN;
     let label = member_label(member);
@@ -1078,14 +1118,21 @@ pub fn validate_admin_user_name(member: &str, value: &str) -> Result<(), Validat
     }
     let well_formed = value.chars().all(|c| c.is_ascii_alphanumeric())
         && value.starts_with(|c: char| c.is_ascii_alphabetic());
-    if well_formed {
-        Ok(())
-    } else {
-        Err(invalid_input(
+    if !well_formed {
+        return Err(invalid_input(
             value,
             &format!("{label} must begin with a letter and contain only letters or numbers."),
-        ))
+        ));
     }
+    // A name of the documented form is still not an administrator the service will
+    // mint when the engine reserves it ([`RESERVED_ADMIN_USER_NAMES`]).
+    if is_reserved_admin_user_name(value) {
+        return Err(invalid_input(
+            value,
+            &format!("{label} cannot be a reserved word."),
+        ));
+    }
+    Ok(())
 }
 
 /// A kind of resource this service owns, named the way AWS names it.

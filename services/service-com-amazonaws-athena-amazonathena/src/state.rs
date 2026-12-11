@@ -357,6 +357,12 @@ impl WorkGroupRecord {
     /// `WorkGroupDescriptionString` is 0 to 1024 characters, so a workgroup nobody gave a
     /// description to has the EMPTY one rather than none, and a client reading a summary
     /// can tell that from a member it was not told about.
+    ///
+    /// The upgrade-agent configuration is reported the same way, through
+    /// [`reported_upgrade_agent_configuration`]: a structure carrying the status the
+    /// workgroup's upgrade agent has in effect, for every workgroup a listing reports,
+    /// rather than a member left out (RECORDED BEHAVIOUR — the model declares no such
+    /// member; see [`crate::ops::types::work_group_summary_wire`]).
     pub fn to_summary(&self) -> WorkGroupSummary {
         WorkGroupSummary {
             name: Some(self.name.clone()),
@@ -367,6 +373,7 @@ impl WorkGroupRecord {
             // Filled only for an IAM Identity Center enabled workgroup, whose Identity
             // Center application this emulator does not create.
             identity_center_application_arn: None,
+            upgrade_agent_configuration: Some(reported_upgrade_agent_configuration()),
         }
     }
 

@@ -17,7 +17,7 @@
 //! empty are two different workgroups — the first holds Athena's defaults, the second holds
 //! what it was given — and both read back as what they hold.
 
-use crate::ops::types::WorkGroupConfiguration;
+use crate::ops::types::{UpgradeAgentConfiguration, WorkGroupConfiguration};
 
 /// What one of the boolean switches of a `WorkGroupConfiguration` means when no create or
 /// update ever set it: off. `WorkGroupConfiguration$RequesterPaysEnabled` states it for its
@@ -49,6 +49,35 @@ pub const QUERY_EXECUTIONS_SYSTEM_TABLE: &str = "QUERY_EXECUTIONS";
 /// RECORDED BEHAVIOUR, like [`SYSTEM_TABLES`]: the model declares no `QuerySchedulingType`
 /// member, so there is nothing a request can set and every workgroup reports this one.
 pub const QUERY_SCHEDULING_TYPE_DEFAULT: &str = "DEFAULT";
+
+/// The upgrade-agent status of a workgroup that no upgrade-agent setting was ever stored for:
+/// the agent is off.
+///
+/// RECORDED BEHAVIOUR, like [`QUERY_SCHEDULING_TYPE_DEFAULT`]: the model declares no
+/// upgrade-agent shape at all, so no request can ask for an agent and every workgroup reports
+/// this status. See [`reported_upgrade_agent_configuration`].
+pub const UPGRADE_AGENT_STATUS_OFF: &str = "OFF";
+
+/// The upgrade-agent configuration a listing reports for a workgroup: the status it has in
+/// effect, reported EXPLICITLY.
+///
+/// Athena reports a workgroup's upgrade-agent state as a structure rather than by leaving it
+/// out, so a client inventorying the agent per workgroup reads an explicit status instead of
+/// having to tell "the agent is not enabled" from "the service said nothing". The model
+/// declares no upgrade-agent member anywhere, so no create or update can store a setting for
+/// one: every workgroup this account holds — the ones a create registered and the default one
+/// no create registered — is a workgroup with no upgrade-agent setting, and reports
+/// [`UPGRADE_AGENT_STATUS_OFF`].
+///
+/// DERIVED at read time and never written, exactly like
+/// [`effective_work_group_configuration`]: a switch nothing set is reported with the value it
+/// has rather than left out.
+#[must_use]
+pub fn reported_upgrade_agent_configuration() -> UpgradeAgentConfiguration {
+    UpgradeAgentConfiguration {
+        status: Some(UPGRADE_AGENT_STATUS_OFF.to_string()),
+    }
+}
 
 /// The configuration a workgroup is created with when the create carried NONE at all.
 ///

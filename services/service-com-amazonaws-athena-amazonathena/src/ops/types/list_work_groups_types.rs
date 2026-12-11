@@ -25,14 +25,8 @@ pub struct ListWorkGroupsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#WorkGroupSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct WorkGroupSummary {
-    pub name: Option<String>,
-    pub state: Option<String>,
-    pub description: Option<String>,
-    pub creation_time: Option<::aws_smithy_types::DateTime>,
-    pub engine_version: Option<EngineVersion>,
-    pub identity_center_application_arn: Option<String>,
-}
+// `WorkGroupSummary` is NOT declared here: the wire carries a member the on-disk model does not
+// declare on it, which the derive above cannot admit, so the shape lives in
+// `types::work_group_summary_wire` — a file no model refresh writes — and is re-exported by
+// `types/mod.rs` like every other.
 

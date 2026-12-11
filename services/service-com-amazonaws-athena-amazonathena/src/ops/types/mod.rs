@@ -37,6 +37,10 @@ pub mod capacity_reservation_wire;
 // the model does not declare on the shape; see this module's own note.
 pub mod work_group_configuration_wire;
 
+// Declared here rather than in `list_work_groups_types` for the same reason: the wire carries a
+// member the model does not declare on the shape; see this module's own note.
+pub mod work_group_summary_wire;
+
 pub mod batch_get_named_query_types;
 pub mod batch_get_prepared_statement_types;
 pub mod batch_get_query_execution_types;
@@ -119,6 +123,8 @@ pub mod update_work_group_types;
 pub use capacity_reservation_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use work_group_configuration_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use work_group_summary_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use engine_version_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

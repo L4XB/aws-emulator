@@ -8,16 +8,23 @@
 #![allow(unused_imports)]
 
 use super::*;
-mod wire_value_sets;
-mod site_to_site_vpn_shapes;
-mod secondary_network_shapes;
-mod routing_shapes;
+
+// Split into child modules so no file of this crate runs past the project's length limit.
+// Each child holds one concern's shapes and nothing else; the `pub use` globs re-export them
+// all, so every path that named one of these shapes still resolves through this module. A
+// shape whose declaration carries a hand-written exception to the boundary constraint walk
+// lives in the child named for its concern (`launch_template_shapes`), so the exception is
+// stated where the shape is.
+mod launch_template_shapes;
 mod network_interface_shapes;
 mod reachability_analysis_shapes;
-mod launch_template_shapes;
+mod routing_shapes;
+mod secondary_network_shapes;
+mod site_to_site_vpn_shapes;
+mod wire_value_sets;
 pub use launch_template_shapes::*;
-pub use reachability_analysis_shapes::*;
 pub use network_interface_shapes::*;
+pub use reachability_analysis_shapes::*;
 pub use routing_shapes::*;
 pub use secondary_network_shapes::*;
 pub use site_to_site_vpn_shapes::*;
@@ -2111,102 +2118,6 @@ pub struct IpamScopeExternalAuthorityConfiguration {
     pub external_resource_identifier: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayRoute")]
-#[derive(Debug, Clone, Default)]
-pub struct LocalGatewayRoute {
-    pub destination_cidr_block: Option<String>,
-    pub local_gateway_virtual_interface_group_id: Option<String>,
-    pub r#type: Option<String>,
-    pub state: Option<String>,
-    pub local_gateway_route_table_id: Option<String>,
-    pub local_gateway_route_table_arn: Option<String>,
-    pub owner_id: Option<String>,
-    pub subnet_id: Option<String>,
-    pub coip_pool_id: Option<String>,
-    pub network_interface_id: Option<String>,
-    pub destination_prefix_list_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayRouteTable")]
-#[derive(Debug, Clone, Default)]
-pub struct LocalGatewayRouteTable {
-    pub local_gateway_route_table_id: Option<String>,
-    pub local_gateway_route_table_arn: Option<String>,
-    pub local_gateway_id: Option<String>,
-    pub outpost_arn: Option<String>,
-    pub owner_id: Option<String>,
-    pub state: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub mode: Option<String>,
-    pub state_reason: Option<StateReason>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#StateReason")]
-#[derive(Debug, Clone, Default)]
-pub struct StateReason {
-    pub code: Option<String>,
-    pub message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayRouteTableVirtualInterfaceGroupAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct LocalGatewayRouteTableVirtualInterfaceGroupAssociation {
-    pub local_gateway_route_table_virtual_interface_group_association_id: Option<String>,
-    pub local_gateway_virtual_interface_group_id: Option<String>,
-    pub local_gateway_id: Option<String>,
-    pub local_gateway_route_table_id: Option<String>,
-    pub local_gateway_route_table_arn: Option<String>,
-    pub owner_id: Option<String>,
-    pub state: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayRouteTableVpcAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct LocalGatewayRouteTableVpcAssociation {
-    pub local_gateway_route_table_vpc_association_id: Option<String>,
-    pub local_gateway_route_table_id: Option<String>,
-    pub local_gateway_route_table_arn: Option<String>,
-    pub local_gateway_id: Option<String>,
-    pub vpc_id: Option<String>,
-    pub owner_id: Option<String>,
-    pub state: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayVirtualInterface")]
-#[derive(Debug, Clone, Default)]
-pub struct LocalGatewayVirtualInterface {
-    pub local_gateway_virtual_interface_id: Option<String>,
-    pub local_gateway_id: Option<String>,
-    pub local_gateway_virtual_interface_group_id: Option<String>,
-    pub local_gateway_virtual_interface_arn: Option<String>,
-    pub outpost_lag_id: Option<String>,
-    pub vlan: Option<i32>,
-    pub local_address: Option<String>,
-    pub peer_address: Option<String>,
-    pub local_bgp_asn: Option<i32>,
-    pub peer_bgp_asn: Option<i32>,
-    pub peer_bgp_asn_extended: Option<i64>,
-    pub owner_id: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub configuration_state: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayVirtualInterfaceGroup")]
-#[derive(Debug, Clone, Default)]
-pub struct LocalGatewayVirtualInterfaceGroup {
-    pub local_gateway_virtual_interface_group_id: Option<String>,
-    pub local_gateway_virtual_interface_ids: Option<Vec<String>>,
-    pub local_gateway_id: Option<String>,
-    pub owner_id: Option<String>,
-    pub local_bgp_asn: Option<i32>,
-    pub local_bgp_asn_extended: Option<i64>,
-    pub local_gateway_virtual_interface_group_arn: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub configuration_state: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#AddPrefixListEntry")]
 #[derive(Debug, Clone, Default)]
 pub struct AddPrefixListEntry {
@@ -2745,72 +2656,6 @@ pub struct TransitGatewayPolicyRuleMetaData {
     pub meta_data_value: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayPrefixListReference")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayPrefixListReference {
-    pub transit_gateway_route_table_id: Option<String>,
-    pub prefix_list_id: Option<String>,
-    pub prefix_list_owner_id: Option<String>,
-    pub state: Option<String>,
-    pub blackhole: Option<bool>,
-    pub transit_gateway_attachment: Option<TransitGatewayPrefixListAttachment>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayPrefixListAttachment")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayPrefixListAttachment {
-    pub transit_gateway_attachment_id: Option<String>,
-    pub resource_type: Option<String>,
-    pub resource_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRoute")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayRoute {
-    pub destination_cidr_block: Option<String>,
-    pub prefix_list_id: Option<String>,
-    pub transit_gateway_route_table_announcement_id: Option<String>,
-    pub transit_gateway_attachments: Option<Vec<TransitGatewayRouteAttachment>>,
-    pub r#type: Option<String>,
-    pub state: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteAttachment")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayRouteAttachment {
-    pub resource_id: Option<String>,
-    pub transit_gateway_attachment_id: Option<String>,
-    pub resource_type: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteTable")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayRouteTable {
-    pub transit_gateway_route_table_id: Option<String>,
-    pub transit_gateway_id: Option<String>,
-    pub state: Option<String>,
-    pub default_association_route_table: Option<bool>,
-    pub default_propagation_route_table: Option<bool>,
-    pub creation_time: Option<::aws_smithy_types::DateTime>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteTableAnnouncement")]
-#[derive(Debug, Clone, Default)]
-pub struct TransitGatewayRouteTableAnnouncement {
-    pub transit_gateway_route_table_announcement_id: Option<String>,
-    pub transit_gateway_id: Option<String>,
-    pub core_network_id: Option<String>,
-    pub peer_transit_gateway_id: Option<String>,
-    pub peer_core_network_id: Option<String>,
-    pub peering_attachment_id: Option<String>,
-    pub announcement_direction: Option<String>,
-    pub transit_gateway_route_table_id: Option<String>,
-    pub state: Option<String>,
-    pub creation_time: Option<::aws_smithy_types::DateTime>,
-    pub tags: Option<Vec<Tag>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#VerifiedAccessSseSpecificationRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct VerifiedAccessSseSpecificationRequest {
@@ -3204,6 +3049,17 @@ pub struct PrivateDnsNameConfiguration {
 pub struct SupportedRegionDetail {
     pub region: Option<String>,
     pub service_state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VpnConcentrator")]
+#[derive(Debug, Clone, Default)]
+pub struct VpnConcentrator {
+    pub vpn_concentrator_id: Option<String>,
+    pub state: Option<String>,
+    pub transit_gateway_id: Option<String>,
+    pub transit_gateway_attachment_id: Option<String>,
+    pub r#type: Option<String>,
+    pub tags: Option<Vec<Tag>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#Byoasn")]

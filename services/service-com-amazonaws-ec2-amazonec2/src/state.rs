@@ -3102,6 +3102,14 @@ pub use capacity_manager_monitored_tags::*;
 pub mod capacity_manager_organization;
 pub use capacity_manager_organization::*;
 
+/// The Amazon EC2 integration with AWS Organizations in one Region: the two levels the account
+/// turns on there, the state a feature of it is reported in, and the organization path an AMI
+/// created under image organization path stamping records — read from the service that owns
+/// the organization. A SUBMODULE for the same reason [`capacity_manager_organization`] is one,
+/// and `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod aws_organizations_integration;
+pub use aws_organizations_integration::*;
+
 // ---------------------------------------------------------------------------
 // Managed resource visibility (the account-wide setting)
 // ---------------------------------------------------------------------------

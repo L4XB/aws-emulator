@@ -246,11 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // `ctx` carries request metadata only, and nothing about an AMI is a fact of the
+        // `ctx` carries request metadata only. Nothing else about an AMI is a fact of the
         // Region the request was signed for (the modelled `Image` carries no Region member),
-        // so this operation reads none of it. The store is reached through the engine held on
-        // `self`.
-        let _ = ctx;
+        // but the organization path an AMI records IS one: image organization path stamping is
+        // enabled per Region, so the Region of the request decides whether this register
+        // stamps the AMI it creates. The store is reached through the engine held on `self`.
+        let region = state::request_region(ctx.parts());
 
         // "A name for your AMI" (`Name`) is `@required` but modelled `clientOptional`, so a
         // request that left it out reaches this handler as an empty string rather than being
@@ -329,6 +330,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| state::REGISTERED_IMAGE_DEFAULT_ARCHITECTURE.to_string());
 
         let state_handle = state::require_service_state(&*self.engine)?;
+        // "Amazon EC2 records the path when the owning account creates the AMI, if the
+        // account's organization has image organization path stamping enabled in that Amazon
+        // Web Services Region" (`Image$OwnerOrganizationPaths`): the stamp an AMI created in
+        // this Region now carries, taken through the crate's ONE reader of it, which asks AWS
+        // Organizations for the path. Read BEFORE the store is locked, because that hop
+        // awaits, and it only READS, so a request that goes on to be refused changes nothing
+        // by having asked.
+        let owner_organization_paths =
+            state::image_organization_path_stamp(&state_handle, ctx, &region).await;
         let mut store = state_handle.lock();
         // A move the clock already owes a record of this store fell due whether or not
         // anybody called, so those moves are applied before this call reads it.
@@ -424,6 +434,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // copies nothing, so the AMI is usable as soon as it is registered.
             state: state::IMAGE_STATE_AVAILABLE.to_string(),
             tags,
+            // "The organization path of the account that owns the AMI, as it was when the AMI
+            // was created" (`Image$OwnerOrganizationPaths`): the stamp read above, which is
+            // nothing at all for a Region where the feature is off or an owner that belongs to
+            // no organization.
+            owner_organization_paths,
             ..state::ImageSpec::default()
         };
 

@@ -541,6 +541,8 @@ pub mod disable_address_transfer_types;
 pub mod disable_allowed_images_settings_types;
 pub mod disable_application_status_check_suppression_types;
 pub mod disable_aws_network_performance_metric_subscription_types;
+pub mod disable_aws_organizations_feature_types;
+pub mod disable_aws_organizations_management_types;
 pub mod disable_capacity_manager_types;
 pub mod disable_ebs_encryption_by_default_types;
 pub mod disable_fast_launch_types;
@@ -584,6 +586,8 @@ pub mod enable_address_transfer_types;
 pub mod enable_allowed_images_settings_types;
 pub mod enable_application_status_check_suppression_types;
 pub mod enable_aws_network_performance_metric_subscription_types;
+pub mod enable_aws_organizations_feature_types;
+pub mod enable_aws_organizations_management_types;
 pub mod enable_capacity_manager_types;
 pub mod enable_ebs_encryption_by_default_types;
 pub mod enable_fast_launch_types;
@@ -616,6 +620,7 @@ pub mod get_allowed_images_settings_types;
 pub mod get_associated_enclave_certificate_iam_roles_types;
 pub mod get_associated_ipv6_pool_cidrs_types;
 pub mod get_aws_network_performance_data_types;
+pub mod get_aws_organizations_feature_state_types;
 pub mod get_capacity_manager_attributes_types;
 pub mod get_capacity_manager_metric_data_types;
 pub mod get_capacity_manager_metric_dimensions_types;
@@ -1933,6 +1938,10 @@ pub use disable_application_status_check_suppression_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disable_aws_network_performance_metric_subscription_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disable_aws_organizations_feature_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disable_aws_organizations_management_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disable_capacity_manager_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disable_ebs_encryption_by_default_types::*;
@@ -2019,6 +2028,10 @@ pub use enable_application_status_check_suppression_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use enable_aws_network_performance_metric_subscription_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use enable_aws_organizations_feature_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use enable_aws_organizations_management_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use enable_capacity_manager_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use enable_ebs_encryption_by_default_types::*;
@@ -2082,6 +2095,8 @@ pub use get_associated_enclave_certificate_iam_roles_types::*;
 pub use get_associated_ipv6_pool_cidrs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_aws_network_performance_data_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_aws_organizations_feature_state_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_capacity_manager_attributes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

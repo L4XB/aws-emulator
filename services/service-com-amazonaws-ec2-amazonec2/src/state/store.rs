@@ -4187,6 +4187,22 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`Self::disable_image_block_public_access`], so the operation that reports the
     /// setting and the two that change it cannot disagree.
     pub(super) image_block_public_access: BTreeMap<String, &'static str>,
+    /// The Regions this account has the Amazon EC2 integration with AWS Organizations turned
+    /// ON in, each under the features enabled there — see
+    /// [`aws_organizations_integration`](super::aws_organizations_integration)'s docs.
+    ///
+    /// Keyed by the Region of the request that set it ([`request_region`]), both levels of the
+    /// integration being account-level facts OF A REGION. A Region that is absent has the
+    /// integration off; the entry holds exactly the features enabled there, each a
+    /// `&'static str` from the modelled catalog ([`aws_organizations_feature`]) rather than a
+    /// request's own text. Read it through
+    /// [`Self::aws_organizations_management_enabled`] / [`Self::aws_organizations_feature_state`]
+    /// and write it through [`Self::enable_aws_organizations_management`],
+    /// [`Self::disable_aws_organizations_management`] and
+    /// [`Self::set_aws_organizations_feature`], so the operations that report the integration
+    /// and the ones that change it cannot disagree; bounded by
+    /// [`MAX_AWS_ORGANIZATIONS_INTEGRATION_REGIONS`].
+    pub(super) aws_organizations_integration: BTreeMap<String, BTreeSet<&'static str>>,
     /// The account's instance metadata service (IMDS) defaults — see the module docs.
     ///
     /// Read it through [`Self::instance_metadata_defaults`] and write it through
@@ -4870,6 +4886,10 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // No Region has block public access for AMIs turned on until an enable reaches
             // it there, so a fresh account holds the empty map.
             image_block_public_access: BTreeMap::new(),
+            // No Region has the integration with AWS Organizations turned on until an enable
+            // reaches it there, and "no feature is enabled by default"
+            // (`EnableAwsOrganizationsManagement`), so a fresh account holds the empty map.
+            aws_organizations_integration: BTreeMap::new(),
             // An account that has never called `ModifyInstanceMetadataDefaults` has no
             // account-level IMDS default at all: every setting is absent, which is what
             // `AccountInstanceMetadataDefaults::default()` is.

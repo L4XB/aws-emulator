@@ -317,7 +317,7 @@ fn refusal(refused: ::service_common::jsonata::Refused) -> String {
 mod tests {
     use super::{
         configured_text, is_expression, EvaluationBudget, MAX_BODY_BYTES,
-        MAX_EVALUATIONS_PER_CALL, MAX_SCALAR_BYTES,
+        MAX_EVALUATION_MS_PER_CALL, MAX_EVALUATIONS_PER_CALL, MAX_SCALAR_BYTES,
     };
     use crate::state::{EventPayload, StoredEvent, StructuredPayload};
 
@@ -532,6 +532,12 @@ mod tests {
         let event = event();
         let mut budget = EvaluationBudget::new();
         for spent in 0..MAX_EVALUATIONS_PER_CALL {
+            // The NUMBER is what this test is about, so the call's TIME allowance is
+            // topped back up before each evaluation: what the budget's other half has
+            // left is a fact of how fast the host ran the evaluations before it, and an
+            // assertion that depended on that would pass on one machine and fail on a
+            // loaded one. The count below is charged exactly as a call charges it.
+            budget.allowed_ms = MAX_EVALUATION_MS_PER_CALL;
             let carried = configured_text(
                 "{% $events.Data.detail.orderId %}",
                 &event,
@@ -545,6 +551,9 @@ mod tests {
                  {carried:?}"
             );
         }
+        // Past the count, with time still on the clock: the refusal below is the NUMBER
+        // bound's, which is what this test asserts.
+        budget.allowed_ms = MAX_EVALUATION_MS_PER_CALL;
         let refused = configured_text(
             "{% $events.Data.detail.orderId %}",
             &event,
@@ -554,6 +563,39 @@ mod tests {
         assert!(
             refused.is_err(),
             "expected the evaluation past the budget to be refused, got {refused:?}"
+        );
+        let literal = configured_text("plain", &event, MAX_SCALAR_BYTES, &mut budget);
+        assert_eq!(
+            literal.as_ref().map(|text| text.as_deref()),
+            Ok(Some("plain")),
+            "a literal is carried whatever the budget holds, got {literal:?}"
+        );
+    }
+
+    /// RULE: the TIME half of the same budget is spent by what the evaluations took, so
+    /// a call whose allowance is gone evaluates nothing further however many
+    /// evaluations it has left — the bound the loop above tops up, asserted here on its
+    /// own rather than against the clock of a shared machine.
+    #[test]
+    fn the_expressions_of_one_call_are_bounded_in_time() {
+        let event = event();
+        let mut budget = EvaluationBudget::new();
+        // The allowance one call gets, spent whole by the work it did.
+        budget.spend(::std::time::Duration::from_millis(
+            u64::try_from(MAX_EVALUATION_MS_PER_CALL).expect("the allowance fits a u64"),
+        ));
+        let refused = configured_text(
+            "{% $events.Data.detail.orderId %}",
+            &event,
+            MAX_SCALAR_BYTES,
+            &mut budget,
+        );
+        assert!(
+            refused.as_ref().is_err_and(|reason| {
+                reason.contains(&MAX_EVALUATION_MS_PER_CALL.to_string())
+            }),
+            "expected the refusal to name the {MAX_EVALUATION_MS_PER_CALL} millisecond \
+             allowance, got {refused:?}"
         );
         let literal = configured_text("plain", &event, MAX_SCALAR_BYTES, &mut budget);
         assert_eq!(

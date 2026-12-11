@@ -37,7 +37,7 @@ use smithy_server_runtime::OperationContext;
 /// Organizations is partition-global: it holds one organization per management account
 /// whichever Region it is asked in, so this is this service's own constant rather than anything
 /// read off a request — no part of a caller's request becomes a destination.
-const ORGANIZATIONS_HOME_REGION: &str = super::DEFAULT_REGION;
+pub const ORGANIZATIONS_HOME_REGION: &str = super::DEFAULT_REGION;
 
 /// Whether the calling account belongs to an AWS Organization.
 ///

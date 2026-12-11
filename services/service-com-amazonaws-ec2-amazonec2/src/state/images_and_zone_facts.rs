@@ -1641,6 +1641,18 @@ pub struct ImageSpec {
     /// `CreateImage`" (`Image$SourceInstanceId`), and `None` for an image no instance was
     /// imaged into — which is every image a register, a copy or an import produces.
     pub source_instance_id: Option<String>,
+    /// "The organization path of the account that owns the AMI, as it was when the AMI was
+    /// created … Amazon EC2 records the path when the owning account creates the AMI, if the
+    /// account's organization has image organization path stamping enabled in that Amazon Web
+    /// Services Region" (`Image$OwnerOrganizationPaths`).
+    ///
+    /// Recorded by the writer that CREATES the image, because the path is a fact of the moment
+    /// of creation: the one stamp every such writer takes
+    /// ([`ComAmazonawsEc2Amazonec2State::image_organization_path_stamp`]) is what fills this,
+    /// and `None` is an image created where no path was recorded — stamping off in that
+    /// Region, or an owner that belongs to no organization. "Amazon EC2 doesn't add it to AMIs
+    /// that already exist", so nothing writes it onto a stored image afterwards.
+    pub owner_organization_paths: Option<Vec<crate::ops::types::OwnerOrganizationPath>>,
 }
 
 /// An EBS-backed Linux machine image of the calling account, created now and available:
@@ -1690,6 +1702,9 @@ impl Default for ImageSpec {
             source_image_region: None,
             // Set only "if the AMI was created using CreateImage" (`Image$SourceInstanceId`).
             source_instance_id: None,
+            // An image carries its owner's organization path only where the writer that
+            // created it recorded one (see the field's own docs).
+            owner_organization_paths: None,
         }
     }
 }
@@ -2022,6 +2037,10 @@ impl ComAmazonawsEc2Amazonec2State {
             // An image whose owner published no instance-type specification is
             // compatible with every instance type its architecture offers.
             instance_type_specification: None,
+            // "as it was when the AMI was created" (`Image$OwnerOrganizationPaths`): the stamp
+            // the writer that created this image recorded, and nothing at all for an image
+            // created with none (see [`ImageSpec::owner_organization_paths`]).
+            owner_organization_paths: spec.owner_organization_paths,
             image_id: Some(image_id.clone()),
             // "The location of the AMI" (`Image$ImageLocation`): the manifest location the
             // register named, and otherwise `<owner>/<name>` — the location the

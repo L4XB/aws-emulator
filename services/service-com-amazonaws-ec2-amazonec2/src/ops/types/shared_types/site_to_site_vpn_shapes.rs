@@ -13,17 +13,6 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VpnConcentrator")]
-#[derive(Debug, Clone, Default)]
-pub struct VpnConcentrator {
-    pub vpn_concentrator_id: Option<String>,
-    pub state: Option<String>,
-    pub transit_gateway_id: Option<String>,
-    pub transit_gateway_attachment_id: Option<String>,
-    pub r#type: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#Phase1EncryptionAlgorithmsRequestListValue")]
 #[derive(Debug, Clone, Default)]
 pub struct Phase1EncryptionAlgorithmsRequestListValue {

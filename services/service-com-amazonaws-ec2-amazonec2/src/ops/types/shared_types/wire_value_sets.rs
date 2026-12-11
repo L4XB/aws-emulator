@@ -184,6 +184,14 @@ pub const AVAILABILITY_ZONE_OPT_IN_STATUS_VALUES: &[&str] = &["not-opted-in", "o
 pub const AVAILABILITY_ZONE_STATE_VALUES: &[&str] = &["available", "constrained", "impaired", "information", "unavailable"];
 
 
+/// The values `AwsOrganizationsFeature` accepts on the wire.
+pub const AWS_ORGANIZATIONS_FEATURE_VALUES: &[&str] = &["image-organization-path-stamping"];
+
+
+/// The values `AwsOrganizationsFeatureStateValue` accepts on the wire.
+pub const AWS_ORGANIZATIONS_FEATURE_STATE_VALUE_VALUES: &[&str] = &["disabled", "enabled"];
+
+
 /// The values `BandwidthWeightingType` accepts on the wire.
 pub const BANDWIDTH_WEIGHTING_TYPE_VALUES: &[&str] = &["default", "ebs-1", "vpc-1"];
 

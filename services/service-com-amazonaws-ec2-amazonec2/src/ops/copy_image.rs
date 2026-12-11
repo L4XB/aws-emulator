@@ -420,6 +420,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let state_handle = require_service_state(&*self.engine)?;
+        // "Amazon EC2 records the path when the owning account creates the AMI, if the
+        // account's organization has image organization path stamping enabled in that Amazon
+        // Web Services Region" (`Image$OwnerOrganizationPaths`): "the copy operation must be
+        // initiated in the destination Region", so the Region of THIS request is the one whose
+        // feature decides whether the copy is stamped. Taken through the crate's ONE reader of
+        // that stamp, which asks AWS Organizations for the path, and read BEFORE the store is
+        // locked, because that hop awaits; it only READS, so a request that goes on to be
+        // refused changes nothing by having asked.
+        let owner_organization_paths =
+            state::image_organization_path_stamp(&state_handle, ctx, &region).await;
         let mut store = state_handle.lock();
         // A move the clock already owes a record of this store fell due whether or not
         // anybody called, so those moves are applied before this call reads it.
@@ -603,6 +613,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // named as holding it.
             source_image_id: Some(input.source_image_id.clone()),
             source_image_region: Some(source_region.clone()),
+            // "as it was when the AMI was created" (`Image$OwnerOrganizationPaths`): the stamp
+            // read above, which the copy records as an AMI created now rather than taking the
+            // source's — "Amazon EC2 doesn't add it to AMIs that already exist", and a copy is
+            // a new AMI of the copying account.
+            owner_organization_paths,
             ..state::ImageSpec::default()
         };
 

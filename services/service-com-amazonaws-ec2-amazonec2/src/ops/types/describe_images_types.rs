@@ -64,6 +64,7 @@ pub struct Image {
     pub image_watermarks: Option<Vec<ImageWatermark>>,
     pub scan_results: Option<ScanResults>,
     pub instance_type_specification: Option<InstanceTypeSpecification>,
+    pub owner_organization_paths: Option<Vec<OwnerOrganizationPath>>,
     pub image_id: Option<String>,
     pub image_location: Option<String>,
     pub state: Option<String>,
@@ -101,5 +102,11 @@ pub struct InstanceTypeSpecification {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceTypeItem {
     pub instance_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#OwnerOrganizationPath")]
+#[derive(Debug, Clone, Default)]
+pub struct OwnerOrganizationPath {
+    pub path: Option<String>,
 }
 

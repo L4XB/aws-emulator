@@ -1188,7 +1188,9 @@ where
 /// value and a request carrying no body carries no member: the layer in front of every
 /// operation refuses such a call before any handler runs. This states the same
 /// requirement for a call that reaches this path without a payload, with the same
-/// sentence, so one requirement cannot be worded two ways.
+/// sentence and from the same position in the order — ahead of every rule about what the
+/// request addresses or names — so one requirement cannot be worded two ways and cannot
+/// be answered in two orders either.
 #[must_use]
 pub fn empty_body_message() -> String {
     crate::service::required_payload::absent_payload_message()
@@ -1308,10 +1310,16 @@ impl SamplingRefusal {
 /// ([`TurnRequest::request_content_type`]) — is derived here, from the request
 /// this path is handed.
 ///
-/// In order: HOW the call addressed the job is settled first, because that is a
-/// property of the request alone and of nothing it names
-/// ([`unservable_job_arn_message`]); then a request carrying no inference
-/// request payload is refused; then the `JobArn` is resolved, because it names
+/// In order: a request carrying no inference request payload is refused FIRST,
+/// because the payload is a member the model itself requires and a request the
+/// model would not admit is answered about its own values before the service
+/// decides anything about what the request addresses — which is the position the
+/// layer in front of every operation answers that same requirement from
+/// ([`crate::service::required_payload`]), so the sentence a caller gets for it
+/// does not depend on which of the two read the request. Then HOW the call
+/// addressed the job is settled, because that is a property of the request alone
+/// and of nothing it names ([`unservable_job_arn_message`]); then the `JobArn` is
+/// resolved, because it names
 /// the job the turn belongs to, created in the SageMaker control plane — this
 /// service's model binds no operation that creates, lists or deletes one, so the
 /// job is resolved against the directory that control plane writes
@@ -1341,11 +1349,11 @@ where
     Eng: Send + Sync + 'static,
     F: FnOnce(usize) -> Result<(Vec<u8>, String), ResponseBodyFailure>,
 {
-    if let Some(message) = unservable_job_arn_message(request.job_arn, region) {
-        return Err(SamplingRefusal::invalid(message));
-    }
     if request.request_body.is_empty() {
         return Err(SamplingRefusal::invalid(empty_body_message()));
+    }
+    if let Some(message) = unservable_job_arn_message(request.job_arn, region) {
+        return Err(SamplingRefusal::invalid(message));
     }
     if !job_exists(engine, request.job_arn) {
         return Err(SamplingRefusal::invalid(job_not_found_message(

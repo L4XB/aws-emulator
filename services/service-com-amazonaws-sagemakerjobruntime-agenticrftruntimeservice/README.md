@@ -174,7 +174,13 @@ A value that misses the modelled constraints never gets that far: it is refused
 `400 ValidationException` by the front door (`Input arn … is malformed`), and so is a
 sampling request carrying no `Body` at all — that member is `@httpPayload`, so the
 whole request body is its value and a request without one carries no member, which is
-reported as the `@required` violation it is (`service::required_payload`). The input
+reported as the `@required` violation it is (`service::required_payload`). What the
+model itself requires is settled ahead of both steps above, the ARN's partition,
+Region and category included, so a request that both breaks a modelled requirement
+and addresses a job this endpoint does not answer for is told about its own values —
+and it is told that whether the front door read the body or the shared sampling path
+did, since `state::serve_sampling_turn` states the payload requirement from the same
+position, so one order holds on every path into an operation. The input
 ARN is read BEFORE the rest of the request is, so a value that is not an ARN at all is
 refused on that fact alone — the bare malformed-ARN sentence, with no clause count in
 front of it and no clause about any other member, the absent `Body` included, since an

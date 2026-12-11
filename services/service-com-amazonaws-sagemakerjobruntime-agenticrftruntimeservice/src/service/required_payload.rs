@@ -22,6 +22,12 @@
 //! ([`super::InModelledEnvelope`]), beside the violations the walk does collect and ahead
 //! of what the request ADDRESSES ([`super::job_arn_scope`]) and of the job it names, so a
 //! request the model would not admit is answered about its own values first.
+//!
+//! That layer can only read bytes the transport has already buffered, so the shared
+//! sampling path states the same requirement from the SAME position — ahead of the
+//! addressing rules and of the job — for a call that reaches it with a payload this layer
+//! could not see (`crate::state::serve_sampling_turn`). Which of the two read the request
+//! is therefore invisible to the caller: one order holds on both paths.
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::smithy_server_runtime::{Violation, ViolationKind};
@@ -58,7 +64,8 @@ pub(super) fn absent_payload(operation: &str, req: &RtRequest) -> Option<Violati
 ///
 /// Public to the crate because the sampling pre-flight states the same requirement for a
 /// call that reaches it without a payload (`crate::state::serve_sampling_turn`), and one
-/// requirement is one sentence.
+/// requirement is one sentence — answered from one position in the order, so the two
+/// readings of it cannot answer a caller differently.
 #[must_use]
 pub(crate) fn absent_payload_message() -> String {
     let (_, member, sensitive) = REQUIRED_PAYLOAD_MEMBERS[0];

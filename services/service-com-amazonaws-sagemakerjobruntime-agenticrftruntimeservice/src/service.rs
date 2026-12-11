@@ -82,6 +82,12 @@ pub(crate) mod job_arn_scope;
 /// modelled `@required` member of this service the framework's own walk cannot see.
 pub(crate) mod required_payload;
 
+/// In which ORDER this service answers the refusals ONE request can owe at once, pinned
+/// over both of the paths that read a request: this layer, and the shared sampling
+/// pre-flight a call reaches when the layer could not read the request body.
+#[cfg(test)]
+mod refusal_order;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext,

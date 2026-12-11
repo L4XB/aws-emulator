@@ -32,7 +32,8 @@ const NAMESPACE: &str = "com.amazonaws.supplychain";
 /// `datasetIdentifier` is the dataset the load wrote, as the ARN a client names a dataset
 /// by — present for an event that named its own target, absent for one loaded into the
 /// dataset the service keeps for its event type (see
-/// [`crate::state::entity_event_dataset_load`]). The model declares it `@required`, which
+/// [`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`]).
+/// The model declares it `@required`, which
 /// the recorded response of such an event contradicts; see the module note.
 #[derive(Debug, Clone, Default)]
 pub struct DataIntegrationEventDatasetTargetDetails {

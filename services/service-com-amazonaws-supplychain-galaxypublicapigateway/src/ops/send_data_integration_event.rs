@@ -13,6 +13,12 @@
 //! `ServiceQuotaExceededException` (402); and a replayed `clientToken` answers with the
 //! event the first call recorded.
 //!
+//! An event of any OTHER type is loaded into the data-lake dataset the service keeps for
+//! that type (`crate::state::ENTITY_EVENT_DATASETS`, in the `asc` namespace), so the load
+//! such an event reports is READ from that dataset of the addressed instance's data lake —
+//! succeeded while the lake holds it, failed while it does not — rather than assumed; see
+//! [`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`].
+//!
 //! The event's `data` payload is NOT stored: the modelled `DataIntegrationEvent` shape the
 //! reads answer carries no member for it, so nothing a read reports could come from it —
 //! and the member is `@sensitive`.
@@ -311,9 +317,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             }
             // Every other type is loaded into the dataset the service keeps for it, which no
-            // client addresses, so the load is reported without naming one. The pair above
-            // has already been settled, so neither mismatched pairing reaches this arm.
-            _ => Some(crate::state::entity_event_dataset_load()),
+            // client addresses, so the load is read from THAT dataset of this instance's
+            // data lake and reported without naming one: it succeeded while the lake holds
+            // the dataset the event's type is loaded into, and failed while it does not. The
+            // pair above has already been settled, so neither mismatched pairing reaches
+            // this arm.
+            _ => store.entity_event_dataset_load(&input.instance_id, &input.event_type),
         };
 
         // The store holds its events for the life of the process and this is the only

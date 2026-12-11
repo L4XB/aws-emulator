@@ -818,32 +818,60 @@ pub const DATASET_LOAD_STATUS_SUCCEEDED: &str = "SUCCEEDED";
 /// [`DATA_INTEGRATION_EVENT_TYPE_DATASET`], whose request carries the operation itself.
 pub const DATASET_LOAD_OPERATION_TYPE_APPEND: &str = "APPEND";
 
-/// The load an accepted event of an ENTITY type drives, as the event reads report it.
+/// The `DataIntegrationEventDatasetLoadStatus` the load of an accepted event reports when
+/// the data lake holds no dataset for it to load into.
 ///
-/// Every event type beside [`DATA_INTEGRATION_EVENT_TYPE_DATASET`] is loaded into the
-/// data-lake dataset the service keeps for that type — each type's own documentation says
-/// which ("scn.data.supplyplan - Send data to supply_plan dataset", and one such line per
-/// type) — so the event the send records reports THAT load: the operation it performs
-/// ([`DATASET_LOAD_OPERATION_TYPE_APPEND`], the request having named none) and the status it
-/// reached ([`DATASET_LOAD_STATUS_SUCCEEDED`]), which is what lets a client that sent an
-/// event read back whether it was loaded.
+/// The value `FAILED` of that enum
+/// (`smithy_query(query="shape", shape="DataIntegrationEventDatasetLoadStatus")`): the send
+/// is accepted — "The real-time data events are stored in an Amazon Web Services service
+/// before being processed and stored in data lake" (the operation's own documentation) — so
+/// a destination that is not in the data lake is a failure of the LOAD, which the modelled
+/// execution reports through this status and its `message` ("The failure message (if any) of
+/// failed event load execution to dataset").
+pub const DATASET_LOAD_STATUS_FAILED: &str = "FAILED";
+
+/// The data-lake dataset the service keeps for each event type that names no target of its
+/// own: the `eventType`, then the name of the dataset in [`SERVICE_DATASET_NAMESPACE`] whose
+/// records such an event is loaded into.
 ///
-/// It reports NO `datasetIdentifier`: that member is the dataset ARN a client addressed, and
-/// no client addresses the dataset the service keeps for an entity type (the model notes
-/// such a dataset carries internal fields "not allowed to be provided by client directly").
-/// RECORDED: the recorded event read of an entity event reports the details with that member
-/// absent, which is why it is optional on the structure (see
-/// `crate::ops::types::event_load_wire`).
-pub fn entity_event_dataset_load() -> DataIntegrationEventDatasetTargetDetails {
-    DataIntegrationEventDatasetTargetDetails {
-        dataset_identifier: None,
-        operation_type: DATASET_LOAD_OPERATION_TYPE_APPEND.to_string(),
-        dataset_load_execution: DataIntegrationEventDatasetLoadExecutionDetails {
-            status: DATASET_LOAD_STATUS_SUCCEEDED.to_string(),
-            // No failure to report for a load the store accepted.
-            message: None,
-        },
-    }
+/// SOURCE: the `eventType` member's own documentation
+/// (`smithy_query(query="doc", shape="SendDataIntegrationEventRequest", member="eventType")`),
+/// which carries one "Send data to <name> dataset" line per type — "scn.data.supplyplan -
+/// Send data to supply_plan dataset", "scn.data.inventorylevel - Send data to inv_level
+/// dataset", and so on. [`DATA_INTEGRATION_EVENT_TYPE_DATASET`] has no entry: it is the one
+/// type documented as sending "data directly to any specified dataset", so its event names
+/// its own target instead. The names are data entities of the `asc` namespace, which is what
+/// the `name` member of `CreateDataLakeDatasetRequest` documents a dataset of that namespace
+/// must be one of.
+pub const ENTITY_EVENT_DATASETS: [(&str, &str); 15] = [
+    ("scn.data.forecast", "forecast"),
+    ("scn.data.inboundorder", "inbound_order"),
+    ("scn.data.inboundorderline", "inbound_order_line"),
+    (
+        "scn.data.inboundorderlineschedule",
+        "inbound_order_line_schedule",
+    ),
+    ("scn.data.inventorylevel", "inv_level"),
+    ("scn.data.outboundorderline", "outbound_order_line"),
+    ("scn.data.outboundshipment", "outbound_shipment"),
+    ("scn.data.processheader", "process_header"),
+    ("scn.data.processoperation", "process_operation"),
+    ("scn.data.processproduct", "process_product"),
+    ("scn.data.reservation", "reservation"),
+    ("scn.data.shipment", "shipment"),
+    ("scn.data.shipmentstop", "shipment_stop"),
+    ("scn.data.shipmentstoporder", "shipment_stop_order"),
+    ("scn.data.supplyplan", "supply_plan"),
+];
+
+/// The name of the dataset [`ENTITY_EVENT_DATASETS`] keeps for `event_type`, or `None` for
+/// an event type that names no dataset of its own — [`DATA_INTEGRATION_EVENT_TYPE_DATASET`],
+/// whose event names its target itself.
+pub fn entity_event_dataset_name(event_type: &str) -> Option<&'static str> {
+    ENTITY_EVENT_DATASETS
+        .iter()
+        .find(|(candidate, _)| *candidate == event_type)
+        .map(|(_, dataset)| *dataset)
 }
 
 /// Whether the `eventType` a send names and the `datasetTarget` its request carried
@@ -857,7 +885,8 @@ pub fn entity_event_dataset_load() -> DataIntegrationEventDatasetTargetDetails {
 /// of exactly [`DATA_INTEGRATION_EVENT_TYPE_DATASET`]: an event of that type is loaded into
 /// the dataset its OWN request names, so a send of it carrying no target names no
 /// destination to load into at all; an event of any other type is loaded into the dataset
-/// the service keeps for that type ([`entity_event_dataset_load`]), which no request
+/// the service keeps for that type
+/// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`]), which no request
 /// chooses, so a target such a send carries configures nothing. The model cannot express
 /// the dependency — the member is plainly optional — so the pair is checked here and
 /// refused with the modelled 400, in the same sentence forms the flow writes refuse their
@@ -1802,6 +1831,64 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             return None;
         }
         self.datasets.get(&key)
+    }
+
+    /// The load an accepted event of an ENTITY type drove, projected from the data lake of
+    /// the instance the send addressed — `None` for an event type this service keeps no
+    /// dataset for ([`DATA_INTEGRATION_EVENT_TYPE_DATASET`], whose event names its own
+    /// target), whose event therefore reports no load of this kind at all.
+    ///
+    /// Every other event type is loaded into the data-lake dataset the service keeps for
+    /// that type ([`ENTITY_EVENT_DATASETS`], from the `eventType` member's own
+    /// documentation) in [`SERVICE_DATASET_NAMESPACE`], so the load the event reports is a
+    /// projection of THAT dataset rather than a value of its own: while this instance's lake
+    /// holds it, the load appended the event's records to it
+    /// ([`DATASET_LOAD_OPERATION_TYPE_APPEND`], the request having named no operation) and so
+    /// reached [`DATASET_LOAD_STATUS_SUCCEEDED`]; while the lake holds no such dataset the
+    /// load had nothing to write and reports [`DATASET_LOAD_STATUS_FAILED`] with the
+    /// crate's one sentence for a dataset the lake does not hold
+    /// ([`dataset_not_found_message`]) in the `message` the modelled execution carries for a
+    /// failure. Either way the SEND is accepted and the event recorded: the event is stored
+    /// before it is processed into the data lake, so a missing destination fails the load,
+    /// not the send.
+    ///
+    /// The load is read ONCE, by the send that drove it, and recorded — a dataset created or
+    /// deleted afterwards cannot change what an event that was already loaded reports.
+    ///
+    /// It reports NO `datasetIdentifier`: that member is the dataset ARN a client addressed,
+    /// and no client addresses the dataset the service keeps for an entity type (the model
+    /// notes such a dataset carries internal fields "not allowed to be provided by client
+    /// directly"). RECORDED: the recorded event read of an entity event reports the details
+    /// with that member absent, which is why it is optional on the structure (see
+    /// `crate::ops::types::event_load_wire`).
+    pub fn entity_event_dataset_load(
+        &self,
+        instance_id: &str,
+        event_type: &str,
+    ) -> Option<DataIntegrationEventDatasetTargetDetails> {
+        let dataset_name = entity_event_dataset_name(event_type)?;
+        // Addressed exactly as every dataset of this store is — the instance, the namespace
+        // and the name — so the dataset the load wrote is one THIS instance's lake holds and
+        // a dataset of another instance's lake is no destination for this send.
+        let held = self.datasets.contains_key(&dataset_key(
+            instance_id,
+            SERVICE_DATASET_NAMESPACE,
+            dataset_name,
+        ));
+        Some(DataIntegrationEventDatasetTargetDetails {
+            dataset_identifier: None,
+            operation_type: DATASET_LOAD_OPERATION_TYPE_APPEND.to_string(),
+            dataset_load_execution: DataIntegrationEventDatasetLoadExecutionDetails {
+                status: if held {
+                    DATASET_LOAD_STATUS_SUCCEEDED.to_string()
+                } else {
+                    DATASET_LOAD_STATUS_FAILED.to_string()
+                },
+                message: (!held).then(|| {
+                    dataset_not_found_message(dataset_name, SERVICE_DATASET_NAMESPACE)
+                }),
+            },
+        })
     }
 
     /// Drop every dataset of `instance_id`: a dataset is addressed by its instance, so

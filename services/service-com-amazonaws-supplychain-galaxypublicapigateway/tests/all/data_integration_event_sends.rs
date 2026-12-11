@@ -217,6 +217,14 @@ async fn a_sent_event_is_recorded_and_read_back() {
     let emulator = Emulator::new();
     let instance_id = emulator.given_instance().await;
 
+    // An event of an entity type is loaded into the dataset the service keeps for that type
+    // (the `eventType` member's "Send data to <name> dataset" line), so the lake is given
+    // each of those datasets first: these rows are about what a send RECORDS, while a load
+    // whose destination the lake does not hold belongs to the dataset-load suite.
+    for dataset in ["shipment", "forecast", "supply_plan"] {
+        emulator.given_dataset(&instance_id, "asc", dataset).await;
+    }
+
     // Rows span the shapes a send takes: several event types, a request that stamps its own
     // `eventTimestamp` and one that leaves the service to stamp it.
     let rows = [

@@ -13,8 +13,9 @@
 //! is recorded for it; once the identifier resolves, the send records exactly one event
 //! and every read answers from that record. An event of any OTHER type names no target of
 //! its own, because the service keeps one dataset per entity type for it, so its event
-//! reports the load into THAT dataset. An `instanceId` naming no instance of this
-//! account is refused by the gateway's authorization step before the target is looked up
+//! reports the load into THAT dataset of the addressed instance's data lake — succeeded
+//! while the lake holds it, failed while it does not. An `instanceId` naming no instance of
+//! this account is refused by the gateway's authorization step before the target is looked up
 //! at all, and an `eventId` an instance holds no event under is a not-found.
 //!
 //! WHICH event the target belongs to is the `eventType`, not the member's presence: the
@@ -185,6 +186,17 @@ impl Emulator {
             .to_string()
     }
 
+    /// `GetDataLakeDataset` for one triple — what the data lake itself reports about the
+    /// dataset a load claims to have written.
+    async fn get_dataset(&self, instance_id: &str, namespace: &str, name: &str) -> (u16, Value) {
+        self.send(
+            "GET",
+            &format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets/{name}"),
+            None,
+        )
+        .await
+    }
+
     /// `DeleteDataLakeDataset` for one triple.
     async fn delete_dataset(&self, instance_id: &str, namespace: &str, name: &str) -> (u16, Value) {
         self.send(
@@ -282,6 +294,69 @@ fn event_id_of(case: &str, body: &Value) -> String {
 /// One record, in the `JsonObject` form the `data` member documents for a single record.
 fn one_record() -> Value {
     json!({ "id": "sim-1" })
+}
+
+/// The data-lake dataset the service keeps for each event type that names no target of its
+/// own, written out HERE rather than read from the crate: which dataset an entity event is
+/// loaded into is the requirement, so a drift in the catalog the handler answers from fails
+/// this suite instead of travelling with it.
+///
+/// SOURCE: the `eventType` member's own documentation
+/// (`smithy_query(query="doc", shape="SendDataIntegrationEventRequest", member="eventType")`),
+/// which carries one "Send data to <name> dataset" line per type. The one type documented as
+/// sending "data directly to any specified dataset" has no entry: its event names its own
+/// target.
+const ENTITY_DATASETS: [(&str, &str); 15] = [
+    ("scn.data.forecast", "forecast"),
+    ("scn.data.inboundorder", "inbound_order"),
+    ("scn.data.inboundorderline", "inbound_order_line"),
+    (
+        "scn.data.inboundorderlineschedule",
+        "inbound_order_line_schedule",
+    ),
+    ("scn.data.inventorylevel", "inv_level"),
+    ("scn.data.outboundorderline", "outbound_order_line"),
+    ("scn.data.outboundshipment", "outbound_shipment"),
+    ("scn.data.processheader", "process_header"),
+    ("scn.data.processoperation", "process_operation"),
+    ("scn.data.processproduct", "process_product"),
+    ("scn.data.reservation", "reservation"),
+    ("scn.data.shipment", "shipment"),
+    ("scn.data.shipmentstop", "shipment_stop"),
+    ("scn.data.shipmentstoporder", "shipment_stop_order"),
+    ("scn.data.supplyplan", "supply_plan"),
+];
+
+/// `FAILED` of the modelled `DataIntegrationEventDatasetLoadStatus`
+/// (`smithy_query(query="shape", shape="DataIntegrationEventDatasetLoadStatus")`): the status
+/// a load that had no dataset to write reports.
+const DATASET_LOAD_STATUS_FAILED: &str = "FAILED";
+
+/// The sentence a load reports when the data lake holds no dataset of the `asc` namespace
+/// for the event's type, written out HERE rather than read from the crate: it is this
+/// service's one sentence for a dataset the lake does not hold — the recorded wording of a
+/// dataset read's 404 — with the dataset's own name and its namespace interpolated.
+fn dataset_not_held_sentence(name: &str) -> String {
+    format!("Dataset {name} not exist in namespace asc")
+}
+
+/// The `datasetTargetDetails` of one event: the load it drove, as a client reads it.
+fn load_of(case: &str, event: &Value) -> Value {
+    event
+        .get("datasetTargetDetails")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: the event reports no dataset load: {event}"))
+}
+
+/// The `datasetTargetDetails.datasetLoadExecution.message` of one event, absent for a load
+/// with no failure to report.
+fn load_message(event: &Value) -> Option<String> {
+    event
+        .get("datasetTargetDetails")
+        .and_then(|details| details.get("datasetLoadExecution"))
+        .and_then(|execution| execution.get("message"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// The `datasetTargetDetails.datasetLoadExecution.status` of one event.
@@ -578,30 +653,64 @@ async fn a_send_against_a_dataset_the_instance_holds_is_recorded_and_read_back()
     );
 }
 
-/// RULE: an event type that names no target of its own is loaded into the dataset the
-/// service keeps for that type, so the send records it WITH that load — the APPEND operation
-/// the load performs and the status it reached — and WITHOUT a `datasetIdentifier`, because
-/// no client addresses that dataset. Every modelled `eventType` beside `scn.data.dataset`,
-/// whose event names its target itself.
+/// RULE: the catalog of datasets the service keeps — the one the handler answers from —
+/// covers every modelled `eventType` that names no target of its own, and no other: the
+/// `eventType` member documents one "Send data to <name> dataset" line per such type, so a
+/// type the enum carries and the catalog misses would be a load into nothing.
 #[tokio::test]
-async fn an_event_of_an_entity_type_reports_the_load_into_its_own_dataset() {
-    let emulator = Emulator::new();
-    let instance = emulator.given_instance("event types").await;
-
-    // Every modelled event type beside the one that names its own target, so no type is left
-    // to ride on another's row.
-    let entity_types: Vec<&str> = DATA_INTEGRATION_EVENT_TYPE_VALUES
+async fn every_modelled_entity_event_type_names_the_dataset_it_is_loaded_into() {
+    let modelled: Vec<&str> = DATA_INTEGRATION_EVENT_TYPE_VALUES
         .iter()
         .copied()
         .filter(|event_type| *event_type != DATASET_EVENT_TYPE)
         .collect();
-    assert!(
-        entity_types.len() > 1,
-        "the modelled enum carries more than one non-dataset event type"
+    let catalogued: Vec<&str> = ENTITY_DATASETS
+        .iter()
+        .map(|(event_type, _)| *event_type)
+        .collect();
+    let mut sorted = catalogued.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        sorted, modelled,
+        "the catalog must name exactly the modelled entity event types, got {catalogued:?} \
+         against {modelled:?}"
     );
 
+    // And every name it keeps is one dataset of its own: two types sharing a dataset would
+    // make one type's load unobservable through the other's.
+    let mut datasets: Vec<&str> = ENTITY_DATASETS.iter().map(|(_, name)| *name).collect();
+    datasets.sort_unstable();
+    let total = datasets.len();
+    datasets.dedup();
+    assert_eq!(
+        datasets.len(),
+        total,
+        "each entity event type is loaded into a dataset of its own, got {datasets:?}"
+    );
+}
+
+/// RULE: an event type that names no target of its own is loaded into the data-lake dataset
+/// the service keeps for that type — the `asc`-namespace dataset the `eventType` member
+/// documents for it — so the load the event reports is a projection of THAT dataset: it
+/// reports the APPEND operation the load performs and, WITHOUT a `datasetIdentifier` because
+/// no client addresses that dataset, the status the load reached — succeeded while the
+/// addressed instance's data lake holds the dataset, failed with the service's sentence for a
+/// dataset the lake does not hold while it does not. The send itself is accepted either way,
+/// the event being recorded before it is processed into the data lake.
+///
+/// The table spans every modelled entity event type, and for each one the two states of the
+/// dataset it is loaded into: not in the lake, and in it.
+#[tokio::test]
+async fn an_event_of_an_entity_type_reports_the_load_into_the_dataset_the_service_keeps() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("event types").await;
+
     let mut recorded = 0;
-    for event_type in entity_types {
+    for (event_type, dataset) in ENTITY_DATASETS {
+        // A brand-new instance comes with the `asc` namespace and no dataset in it, so the
+        // dataset this type is loaded into is not there yet: the send is accepted and the
+        // load it drove reports the failure, naming the dataset it had nothing to write to.
+        let before = format!("{event_type} / the lake holds no such dataset");
         let (status, body) = emulator
             .send_event(
                 &instance,
@@ -614,42 +723,114 @@ async fn an_event_of_an_entity_type_reports_the_load_into_its_own_dataset() {
             .await;
         assert_eq!(
             status, 200,
-            "case {event_type:?}: expected 200, got {status} with {body}"
+            "case {before:?}: expected 200, got {status} with {body}"
         );
-        let event_id = event_id_of(event_type, &body);
+        let unloaded_event_id = event_id_of(&before, &body);
+        recorded += 1;
+
+        let (status, body) = emulator.get_event(&instance, &unloaded_event_id).await;
+        assert_eq!(
+            status, 200,
+            "case {before:?}: GetDataIntegrationEvent expected 200, got {status} with {body}"
+        );
+        let unloaded = event_of(&before, &body);
+        assert_eq!(
+            load_status(&before, &unloaded),
+            DATASET_LOAD_STATUS_FAILED,
+            "case {before:?}: a load with no dataset to write cannot have succeeded, got \
+             {unloaded}"
+        );
+        assert_eq!(
+            load_message(&unloaded),
+            Some(dataset_not_held_sentence(dataset)),
+            "case {before:?}: the failed load must name the dataset the lake does not hold, got \
+             {unloaded}"
+        );
+        // The data lake agrees with the load: it holds no such dataset.
+        let (status, body) = emulator.get_dataset(&instance, "asc", dataset).await;
+        assert_eq!(
+            status, 404,
+            "case {before:?}: GetDataLakeDataset expected 404, got {status} with {body}"
+        );
+
+        // Once the dataset the type is loaded into is in the lake, the load succeeds and has
+        // no failure to report.
+        let after = format!("{event_type} / the lake holds the dataset");
+        emulator
+            .given_dataset(&after, &instance, "asc", dataset)
+            .await;
+        let (status, body) = emulator
+            .send_event(
+                &instance,
+                json!({
+                    "eventType": event_type,
+                    "eventGroupId": format!("group-{event_type}"),
+                    "data": one_record().to_string(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {after:?}: expected 200, got {status} with {body}"
+        );
+        let event_id = event_id_of(&after, &body);
         recorded += 1;
 
         let (status, body) = emulator.get_event(&instance, &event_id).await;
         assert_eq!(
             status, 200,
-            "case {event_type:?}: GetDataIntegrationEvent expected 200, got {status} with {body}"
+            "case {after:?}: GetDataIntegrationEvent expected 200, got {status} with {body}"
         );
-        let event = event_of(event_type, &body);
+        let event = event_of(&after, &body);
         assert_eq!(
             event.get("eventType").and_then(Value::as_str),
             Some(event_type),
-            "case {event_type:?}: the event must report the type it was sent as, got {event}"
+            "case {after:?}: the event must report the type it was sent as, got {event}"
         );
-        let details = event.get("datasetTargetDetails").unwrap_or_else(|| {
-            panic!("case {event_type:?}: the event reports no dataset load: {event}")
-        });
+        let details = load_of(&after, &event);
         assert!(
             details.get("datasetIdentifier").is_none(),
-            "case {event_type:?}: a load into a dataset no client addressed names none, got \
-             {details}"
+            "case {after:?}: a load into a dataset no client addressed names none, got {details}"
         );
         // `APPEND` of the modelled `DataIntegrationEventDatasetOperationType`: the load adds
         // the event's records to that dataset.
         assert_eq!(
             details.get("operationType").and_then(Value::as_str),
             Some(DATA_INTEGRATION_EVENT_DATASET_OPERATION_TYPE_VALUES[0]),
-            "case {event_type:?}: an entity event's load appends, got {details}"
+            "case {after:?}: an entity event's load appends, got {details}"
         );
         assert_eq!(
-            load_status(event_type, &event),
+            load_status(&after, &event),
             DATASET_LOAD_STATUS_SUCCEEDED,
-            "case {event_type:?}: an accepted event's load must reach its terminal status, got \
-             {event}"
+            "case {after:?}: an accepted event's load must reach its terminal status, got {event}"
+        );
+        assert_eq!(
+            load_message(&event),
+            None,
+            "case {after:?}: a load with no failure reports no message, got {event}"
+        );
+        // The dataset the succeeded load wrote is one the data lake itself reports.
+        let (status, body) = emulator.get_dataset(&instance, "asc", dataset).await;
+        assert_eq!(
+            status, 200,
+            "case {after:?}: GetDataLakeDataset expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body.get("dataset")
+                .and_then(|held| held.get("name"))
+                .and_then(Value::as_str),
+            Some(dataset),
+            "case {after:?}: the lake must hold the dataset the load wrote, got {body}"
+        );
+
+        // The load was read once, by the send that drove it: the event recorded before the
+        // dataset existed still reports its failure.
+        let (_, body) = emulator.get_event(&instance, &unloaded_event_id).await;
+        let again = event_of(&before, &body);
+        assert_eq!(
+            again, unloaded,
+            "case {before:?}: a recorded event's load cannot change under a later create, got \
+             {again}"
         );
     }
 
@@ -657,6 +838,53 @@ async fn an_event_of_an_entity_type_reports_the_load_into_its_own_dataset() {
         emulator.stored_events(&instance),
         recorded,
         "every accepted send recorded exactly one event"
+    );
+}
+
+/// RULE: the same projection the other way round — a dataset the data lake held and no longer
+/// holds is a load the event reports as failed, so the status follows the store at the moment
+/// the send drove the load rather than a value fixed per event type. The row is an entity type
+/// the reported defect did not cite.
+#[tokio::test]
+async fn an_entity_load_into_a_dataset_the_lake_no_longer_holds_fails() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("deleted entity dataset").await;
+    let (event_type, dataset) = ("scn.data.processoperation", "process_operation");
+
+    emulator
+        .given_dataset("deleted entity dataset", &instance, "asc", dataset)
+        .await;
+    let (status, body) = emulator.delete_dataset(&instance, "asc", dataset).await;
+    assert_eq!(
+        status, 200,
+        "the dataset must be deleted first, got {status} with {body}"
+    );
+
+    let (status, body) = emulator
+        .send_event(
+            &instance,
+            json!({
+                "eventType": event_type,
+                "eventGroupId": "group-deleted",
+                "data": one_record().to_string(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {event_type:?}: expected 200, got {status} with {body}"
+    );
+    let event_id = event_id_of(event_type, &body);
+
+    let (_, body) = emulator.get_event(&instance, &event_id).await;
+    let event = event_of(event_type, &body);
+    assert_eq!(
+        (load_status(event_type, &event), load_message(&event)),
+        (
+            DATASET_LOAD_STATUS_FAILED.to_string(),
+            Some(dataset_not_held_sentence(dataset))
+        ),
+        "case {event_type:?}: a load into a deleted dataset must report its failure, got {event}"
     );
 }
 
@@ -1160,6 +1388,15 @@ async fn the_dataset_target_member_belongs_to_the_dataset_event_type_alone() {
     let held = emulator
         .given_dataset("the target pairing", &instance, "default", "lines")
         .await;
+    // Every entity type is loaded into the dataset the service keeps for it, so this lake is
+    // given each of those datasets: these rows are about the PAIRING of `eventType` and
+    // `datasetTarget`, while whether an entity load's destination exists is the subject of
+    // `an_event_of_an_entity_type_reports_the_load_into_the_dataset_the_service_keeps`.
+    for (_, dataset) in ENTITY_DATASETS {
+        emulator
+            .given_dataset("the target pairing", &instance, "asc", dataset)
+            .await;
+    }
     // A well-formed identifier of the same instance's lake that no dataset was created
     // under, so a row can carry a target that resolves to nothing.
     let absent = dataset_arn(&instance, "default", "never_created");

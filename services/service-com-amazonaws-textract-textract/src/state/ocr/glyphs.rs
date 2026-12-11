@@ -121,6 +121,10 @@ mod bounds;
 #[path = "glyphs/zprobe.rs"]
 mod letterform_pairs;
 
+/// Which of a figure and the letter it is cut from a mark is.
+#[cfg(test)]
+mod figures_cut_from_letters;
+
 /// The side of the grid a mark and a template are compared on.
 const FINE: usize = 16;
 
@@ -232,9 +236,9 @@ const MOST_STRAY: f32 = 0.5;
 /// a stem are left out with them.
 const SIDE_ROWS: f32 = 0.1;
 
-/// How far apart a mark's own width must stand from ONE FACE's two cuts of two characters for
-/// the WIDTH to say which of them the mark is ([`set_apart`]): half a cell of the frame's grid,
-/// which is [`FRAME_WIDE`] capital heights across its [`FINE`] cells.
+/// How far apart ONE FACE's two cuts of two characters must be set for the WIDTH to say which
+/// of them a mark is ([`set_apart`]): half a cell of the frame's grid, which is [`FRAME_WIDE`]
+/// capital heights across its [`FINE`] cells.
 ///
 /// Less than that and the two cuts stand inside the very cell the blur and the one-cell search
 /// cover, so the width adds nothing to what the grids already measured; more and it is a
@@ -2252,6 +2256,11 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
     // characters that differ by one stroke of a letterform the same grid, so a pair the sharp
     // ink does separate — a flat side against a bowl, a bar against a shoulder — is a pair the
     // ink DID decide, and the word it stands in has nothing to add to it.
+    //
+    // And the two have to be ONE LETTERFORM at two proportions to begin with
+    // ([`CUT_FROM_ONE_LETTERFORM`]): that is the whole of what leaves which CLASS a mark belongs
+    // to open, since a figure and the letter of another letterform are told apart by the whole
+    // of either grid.
     let outside_stems = |ch: char| !STEMS.contains(&ch);
     let sharp_of = |candidate: &Candidate| -> f32 {
         let held = &bank()[candidate.held];
@@ -2274,8 +2283,8 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
                 })
                 .reduce(|held, found| if found.score > held.score { found } else { held })
         };
-        let figure = closest(&|ch: char| ch.is_ascii_digit() && outside_stems(ch));
-        let letter = closest(&|ch: char| ch.is_ascii_alphabetic() && outside_stems(ch));
+        let figure = closest(&|ch: char| ch.is_ascii_digit() && cut_from(best.ch, ch));
+        let letter = closest(&|ch: char| ch.is_ascii_alphabetic() && cut_from(best.ch, ch));
         // The pair is the character the ink NAMED and the closest character of the OTHER class:
         // what it is for is the one question the ink of a single mark cannot answer, which class
         // the mark belongs to, and that question is about the character it was read as. A pair
@@ -2319,10 +2328,17 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
 }
 
 /// Which of two characters a mark's own WIDTH says it is, as the face it was read from cuts
-/// them: the one that face sets NEARER the width of the mark's own ink. `None` where the mark's
-/// width stands about as far from the one cut as from the other ([`WIDTHS_ALIKE`]) — the face
-/// setting the two alike included — so the width says nothing, or where there is no one face to
-/// measure in.
+/// them: the one that face sets NEARER the width of the mark's own ink. `None` where that face
+/// sets the two characters ALIKE ([`WIDTHS_ALIKE`]), so the width says nothing, or where there
+/// is no one face to measure in.
+///
+/// What the width is held against is how far apart the face sets the TWO CUTS, since that is
+/// what decides whether the width says anything at all: two cuts the face sets inside one cell
+/// of each other stand inside the very cell the blur and the one-cell search cover, and the
+/// width then adds nothing to what the grids already measured. Where the face does set them
+/// apart, the mark's own width is measured off its pixels in the capital heights of its line —
+/// a measure far finer than that cell — and the nearer of the two cuts is the reading, wherever
+/// in the span between them the mark stands.
 ///
 /// A figure and the letter it was cut from are the same ink but for a proportion: the ring of a
 /// `0` against the wider ring of an `O`, the spine of a `5` against the wider spine of an `S`,
@@ -2341,13 +2357,14 @@ fn set_apart(mark: &Mark, one: char, other: char, face: Option<usize>) -> Option
             .and_then(|glyph| glyph.faces.iter().find(|cut| cut.face == face))
             .map(|cut| cut.ink.width)
     };
-    let (one_apart, other_apart) = (
-        (mark.width - width_of(one)?).abs(),
-        (mark.width - width_of(other)?).abs(),
-    );
-    if (one_apart - other_apart).abs() <= WIDTHS_ALIKE {
+    let (one_width, other_width) = (width_of(one)?, width_of(other)?);
+    if (one_width - other_width).abs() <= WIDTHS_ALIKE {
         return None;
     }
+    let (one_apart, other_apart) = (
+        (mark.width - one_width).abs(),
+        (mark.width - other_width).abs(),
+    );
     Some(if one_apart < other_apart { one } else { other })
 }
 
@@ -2538,6 +2555,47 @@ impl StemSet {
 /// figure one and the bar. Which of them a face gives a serif, a tail or a flag differs from
 /// face to face, so a mark that is a bare stem is every one of them at once.
 pub(super) const STEMS: &[char] = &['I', 'l', '1', '|'];
+
+/// The FIGURE and LETTER pairs a face cuts from ONE LETTERFORM: the ring of a `0` and of an
+/// `O`, the spine of a `5` and of an `S`, the bowl of a `6` and of a `G`, the two counters of
+/// an `8` and of a `B`, the bar and arm of a `2` and of a `Z`, the bowl and tail of a `9` and
+/// of a `g`, and the same letterforms where the letter is the small one.
+///
+/// Source: the pairs the bank's own faces draw as one letterform at two proportions, which is
+/// what [`Alike`] is about — the pairs this module's own docs name, and the pairs the figure
+/// against the letter suites of [`super::letterforms`] are set from. A figure and a letter of
+/// ANOTHER letterform — a `7` beside a `T`, an `8` beside an `A`, a `4` beside an `A` — are two
+/// letterforms, and which of those a mark is, is what the grids and the ink as drawn already
+/// measure over the whole of either grid: a pair of them is not alike however closely the two
+/// happen to agree with one mark's ink, and settling such a pair on the mark's WIDTH names a
+/// character the ink put behind.
+///
+/// The bare [`STEMS`] are no part of it: the capital i, the small l and the figure one are the
+/// same case of the same rule and are settled by the ink the FACE draws each of them with and
+/// the word they stand in ([`StemSet`], [`super::settle_stems`]).
+const CUT_FROM_ONE_LETTERFORM: &[(char, char)] = &[
+    ('0', 'O'),
+    ('0', 'o'),
+    ('2', 'Z'),
+    ('2', 'z'),
+    ('5', 'S'),
+    ('5', 's'),
+    ('6', 'G'),
+    ('8', 'B'),
+    ('9', 'g'),
+];
+
+/// Whether `one` and `other` are the same character, or a figure and the letter that face cuts
+/// it from ([`CUT_FROM_ONE_LETTERFORM`]) — with the bare [`STEMS`] left out either way.
+fn cut_from(one: char, other: char) -> bool {
+    if STEMS.contains(&one) || STEMS.contains(&other) {
+        return false;
+    }
+    one == other
+        || CUT_FROM_ONE_LETTERFORM
+            .iter()
+            .any(|(figure, letter)| (one, other) == (*figure, *letter) || (one, other) == (*letter, *figure))
+}
 
 /// Which FIGURE and which LETTER one mark's ink agrees with as closely as the best of the
 /// two: where it holds one of each, nothing the ink carries says which of the two CLASSES

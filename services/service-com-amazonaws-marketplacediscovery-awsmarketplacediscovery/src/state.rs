@@ -92,11 +92,14 @@ mod seller_publishing;
 /// The identifier this catalog issues for one fulfillment option of a product, which carries
 /// nothing of the product it fulfils or the route it delivers.
 mod fulfillment_option_identity;
+mod breadth_rows;
+pub(crate) use breadth_rows::*;
 
 pub(crate) use fulfillment_option_identity::issued_fulfillment_option_id;
 
 pub(crate) use seller_publishing::{
-    publishes_promotional_media, seller_engagements, seller_resources, SellerContacts,
+    publishes_promotional_media, seller_compliance_documents, seller_engagements, seller_resources,
+    SellerContacts,
 };
 
 pub use listing_attributes::{ListingAttributes, HAS_TRUST_CENTER};
@@ -107,10 +110,10 @@ pub use page_cursor::{decode_page_token, encode_page_token, page, PageCursorKey}
 pub use announced_address::announced_page_base;
 
 pub use catalog_pages::{
-    announced_engagements, announced_offer_terms, announced_page, announced_promotional_media,
-    announced_resources, catalog_page_not_found_page, catalog_page_path, catalog_page_route,
-    CatalogPageAddress, CatalogPageKind, PublishedPage, ServedCatalogPage,
-    CATALOG_PAGE_IMAGE_MEDIA_TYPE, CATALOG_PAGE_MEDIA_TYPE,
+    announced_compliance_documents, announced_engagements, announced_offer_terms, announced_page,
+    announced_promotional_media, announced_resources, catalog_page_not_found_page,
+    catalog_page_path, catalog_page_route, CatalogPageAddress, CatalogPageKind, PublishedPage,
+    ServedCatalogPage, CATALOG_PAGE_IMAGE_MEDIA_TYPE, CATALOG_PAGE_MEDIA_TYPE,
 };
 
 pub use saas_fulfillment::{
@@ -131,10 +134,12 @@ pub use listing_reviews::{
 use crate::ops::types::{
     AmazonMachineImageEbsVolume, AmazonMachineImageFulfillmentOption,
     AmazonMachineImageOperatingSystem, AmazonMachineImageRecommendation,
-    AmazonMachineImageSecurityGroup, ApiFulfillmentOption, AwsSupportedService, Category,
-    CloudFormationFulfillmentOption, ContainerFulfillmentOption, ContainerOperatingSystem,
-    DataArtifact, DataExchangeFulfillmentOption, DocumentItem,
-    Ec2ImageBuilderComponentFulfillmentOption, EksAddOnFulfillmentOption,
+    AmazonMachineImageSecurityGroup, ApiFulfillmentOption, AwsSupportedService,
+    AwsVpcSseConnectFulfillmentOption, Category, CloudFormationFulfillmentOption,
+    ContainerFulfillmentOption, ContainerOperatingSystem, DataArtifact,
+    DataAsAServiceFulfillmentOption, DataExchangeFulfillmentOption, DocumentItem,
+    Ec2ImageBuilderComponentFulfillmentOption, EcrPublicFulfillmentOption,
+    EksAddOnFulfillmentOption,
     EksAddOnOperatingSystem, FreeTrialPricingTerm, FulfillmentOption, FulfillmentOptionSummary,
     GrantItem, HelmFulfillmentOption, RenewalTerm,
     HelmOperatingSystem, LegalTerm, ListingBadge, ListingSummary,
@@ -143,9 +148,11 @@ use crate::ops::types::{
     PurchaseOptionAssociatedEntity, PurchaseOptionBadge,
     PromotionalEmbeddedImage, PromotionalEmbeddedVideo, PromotionalMedia, PurchaseOptionSummary,
     RateCardItem, RecurringPaymentTerm, Resource, ReviewSourceSummary,
-    ReviewSummary, SaasFulfillmentOption, SageMakerAlgorithmFulfillmentOption,
+    ReviewSummary, RtbModuleFulfillmentOption, SaasFulfillmentOption,
+    SageMakerAlgorithmFulfillmentOption,
     SageMakerAlgorithmRecommendation, SageMakerModelFulfillmentOption,
-    SageMakerModelRecommendation, SearchFilter, SellerEngagement, SellerInformation, SupportTerm,
+    SageMakerModelRecommendation, SearchFilter, SellerComplianceDocument, SellerEngagement,
+    SellerInformation, SupportTerm,
     UsageBasedPricingTerm, UsageBasedRateCardItem, UseCase, UseCaseEntry, UseCaseInformation,
     UseCaseSummary, UseCaseSummaryEntry, ValidityTerm,
 };
@@ -222,6 +229,7 @@ pub const PURCHASE_OPTION_BADGE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("FUTURE_DATED", "Future dated"),
     ("REPLACEMENT_OFFER", "Replacement offer"),
     ("AUTO_RENEW", "Auto-renew"),
+    ("AMENDMENT", "Amendment"),
 ];
 
 /// The human-readable name of every fulfillment option type, which is what both
@@ -246,6 +254,10 @@ pub const FULFILLMENT_OPTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("SAAS", "SaaS"),
     ("SAGEMAKER_ALGORITHM", "SageMaker algorithm"),
     ("SAGEMAKER_MODEL", "SageMaker model"),
+    ("RTB_MODULE", "AWS RTB Fabric module"),
+    ("ECR_PUBLIC", "Amazon ECR Public"),
+    ("DATA_AS_A_SERVICE", "Data as a Service"),
+    ("AWS_VPC_SSE_CONNECT", "AWS VPC SSE Connect"),
 ];
 
 /// The `DeployedOnAwsStatus` each `FulfillmentOptionType` implies for the product it
@@ -262,7 +274,8 @@ pub const FULFILLMENT_OPTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
 ///   seller and deployed on no AWS infrastructure of the buyer's: a SaaS subscription or an
 ///   API.
 /// * `NOT_APPLICABLE` — the option delivers no deployable software at all, so deployment
-///   does not apply: a Data Exchange data set or a professional services engagement.
+///   does not apply: a Data Exchange data set, data the seller delivers as a service, or a
+///   professional services engagement.
 ///
 /// The table is keyed by the model's own enum values
 /// (`smithy_query(query="shape",shape="FulfillmentOptionType")`), so a product's reported
@@ -280,6 +293,17 @@ pub const FULFILLMENT_DEPLOYMENT_STATUS: &[(&str, &str)] = &[
     ("SAAS", "NOT_DEPLOYED"),
     ("SAGEMAKER_ALGORITHM", "DEPLOYED"),
     ("SAGEMAKER_MODEL", "DEPLOYED"),
+    // A module the buyer attaches to its own AWS RTB Fabric links, so the seller's software
+    // runs on AWS infrastructure once fulfilled.
+    ("RTB_MODULE", "DEPLOYED"),
+    // A container image the buyer pulls from Amazon ECR Public and runs itself, exactly as
+    // the `CONTAINER` route is.
+    ("ECR_PUBLIC", "DEPLOYED"),
+    // Data the seller delivers as a service: no deployable software at all.
+    ("DATA_AS_A_SERVICE", "NOT_APPLICABLE"),
+    // A service the seller hosts and the buyer reaches from its own VPC, so nothing of it is
+    // deployed on the buyer's AWS infrastructure.
+    ("AWS_VPC_SSE_CONNECT", "NOT_DEPLOYED"),
 ];
 
 /// The deployment status one fulfillment option type implies, per
@@ -322,6 +346,10 @@ pub fn fulfillment_option_id(option: &FulfillmentOption) -> &str {
         FulfillmentOption::saasFulfillmentOption(o) => &o.fulfillment_option_id,
         FulfillmentOption::sageMakerAlgorithmFulfillmentOption(o) => &o.fulfillment_option_id,
         FulfillmentOption::sageMakerModelFulfillmentOption(o) => &o.fulfillment_option_id,
+        FulfillmentOption::rtbModuleFulfillmentOption(o) => &o.fulfillment_option_id,
+        FulfillmentOption::ecrPublicFulfillmentOption(o) => &o.fulfillment_option_id,
+        FulfillmentOption::dataAsAServiceFulfillmentOption(o) => &o.fulfillment_option_id,
+        FulfillmentOption::awsVpcSseConnectFulfillmentOption(o) => &o.fulfillment_option_id,
     }
 }
 
@@ -343,6 +371,10 @@ pub fn fulfillment_option_type(option: &FulfillmentOption) -> &str {
         FulfillmentOption::saasFulfillmentOption(o) => &o.fulfillment_option_type,
         FulfillmentOption::sageMakerAlgorithmFulfillmentOption(o) => &o.fulfillment_option_type,
         FulfillmentOption::sageMakerModelFulfillmentOption(o) => &o.fulfillment_option_type,
+        FulfillmentOption::rtbModuleFulfillmentOption(o) => &o.fulfillment_option_type,
+        FulfillmentOption::ecrPublicFulfillmentOption(o) => &o.fulfillment_option_type,
+        FulfillmentOption::dataAsAServiceFulfillmentOption(o) => &o.fulfillment_option_type,
+        FulfillmentOption::awsVpcSseConnectFulfillmentOption(o) => &o.fulfillment_option_type,
     }
 }
 
@@ -371,6 +403,14 @@ fn set_usage_instructions(option: &mut FulfillmentOption, instructions: String) 
             o.usage_instructions = instructions;
         }
         FulfillmentOption::sageMakerModelFulfillmentOption(o) => {
+            o.usage_instructions = instructions;
+        }
+        FulfillmentOption::rtbModuleFulfillmentOption(o) => o.usage_instructions = instructions,
+        FulfillmentOption::ecrPublicFulfillmentOption(o) => o.usage_instructions = instructions,
+        FulfillmentOption::dataAsAServiceFulfillmentOption(o) => {
+            o.usage_instructions = instructions;
+        }
+        FulfillmentOption::awsVpcSseConnectFulfillmentOption(o) => {
             o.usage_instructions = instructions;
         }
         FulfillmentOption::dataExchangeFulfillmentOption(_)
@@ -710,6 +750,22 @@ pub struct Offer {
     pub offer_set_id: Option<String>,
     pub agreement_proposal_id: String,
     pub replacement_agreement_id: Option<String>,
+    /// `GetOfferOutput$amendmentAgreementId`: "[t]he identifier of the existing agreement
+    /// that this offer would amend", and `None` for an offer that amends none. It is also
+    /// what the `AMENDMENT` badge of this offer restates
+    /// ([`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::offer_badges`]).
+    pub amendment_agreement_id: Option<String>,
+    /// The compliance documents the SELLER OF RECORD of this offer publishes, keyed by the
+    /// `CountryCode` whose regime requires them, as `GetOfferOutput$sellerComplianceDocuments`
+    /// ("[c]ompliance documents provided by the seller") reports them. Read off what that
+    /// seller publishes ([`seller_compliance_documents`]), so two offers of one seller can
+    /// never disagree about its documents, and EMPTY for a seller that publishes none — the
+    /// optional map is then absent rather than an empty object.
+    ///
+    /// Each document's `value` is the PATH of the page this emulator serves it at, stamped
+    /// with the answering request's own authority when it is read
+    /// ([`announced_compliance_documents`]), exactly as the document of a legal term is.
+    pub seller_compliance_documents: BTreeMap<String, Vec<SellerComplianceDocument>>,
     /// How buyers are charged for this offer, which is what `OfferInformation$pricingModel`
     /// reports and one of the models the listing it belongs to restates.
     pub pricing_model: PricingModel,
@@ -1133,6 +1189,10 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     ///   available to the buyer") is still ahead of `now_secs`.
     /// * `REPLACEMENT_OFFER` — the offer carries a `replacementAgreementId`, "the identifier
     ///   of the existing agreement that this offer would replace".
+    /// * `AMENDMENT` — the offer carries an `amendmentAgreementId`, "the identifier of the
+    ///   existing agreement that this offer would amend", which is what the badge type itself
+    ///   says of a purchase option: it "amends an existing agreement"
+    ///   (`smithy_query(query="doc",shape="PurchaseOptionBadgeType")`).
     /// * `AUTO_RENEW` — the offer carries a `renewalTerm`, which "enables automatic agreement
     ///   renewal" (`smithy_query(query="shape",shape="RenewalTerm")`).
     pub fn offer_badges(&self, offer: &Offer, now_secs: i64) -> Vec<PurchaseOptionBadge> {
@@ -1141,16 +1201,17 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
             future_dated(offer.available_from_time, now_secs),
             offer.replacement_agreement_id.is_some(),
             self.renews_automatically(&offer.offer_id),
+            offer.amendment_agreement_id.is_some(),
         )
     }
 
     /// The badges an OFFER SET reports, derived the same way as an offer's.
     ///
     /// The set's own record carries its visibility scope and availability date, so
-    /// `PRIVATE_PRICING` and `FUTURE_DATED` come from it. `REPLACEMENT_OFFER` and
-    /// `AUTO_RENEW` are properties of the offers it bundles, and a badge on the SET claims
+    /// `PRIVATE_PRICING` and `FUTURE_DATED` come from it. `REPLACEMENT_OFFER`, `AUTO_RENEW`
+    /// and `AMENDMENT` are properties of the offers it bundles, and a badge on the SET claims
     /// its attribute of the whole bundle — so each is reported only when every bundled offer
-    /// has it, and an empty set claims neither.
+    /// has it, and an empty set claims none.
     pub fn offer_set_badges(
         &self,
         offer_set: &OfferSet,
@@ -1169,6 +1230,7 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
             future_dated(offer_set.available_from_time, now_secs),
             every_offer(&|offer| offer.replacement_agreement_id.is_some()),
             every_offer(&|offer| self.renews_automatically(&offer.offer_id)),
+            every_offer(&|offer| offer.amendment_agreement_id.is_some()),
         )
     }
 
@@ -1385,6 +1447,7 @@ fn purchase_option_badges(
     future_dated: bool,
     replacement_offer: bool,
     auto_renew: bool,
+    amendment: bool,
 ) -> Vec<PurchaseOptionBadge> {
     PURCHASE_OPTION_BADGE_DISPLAY_NAMES
         .iter()
@@ -1393,6 +1456,7 @@ fn purchase_option_badges(
             "FUTURE_DATED" => future_dated,
             "REPLACEMENT_OFFER" => replacement_offer,
             "AUTO_RENEW" => auto_renew,
+            "AMENDMENT" => amendment,
             _ => false,
         })
         .map(|(badge_type, display_name)| purchase_option_badge(badge_type, display_name))
@@ -2395,6 +2459,76 @@ fn sagemaker_model_option(
     ))
 }
 
+/// An AWS RTB Fabric module fulfillment option: the buyer attaches the seller's module to
+/// its own AWS RTB Fabric links.
+///
+/// `fulfillmentUrl` ("The URL where you complete fulfillment of the product after you
+/// subscribe") is an address a BUYER follows rather than calls, and this catalog holds no
+/// such page for a module, so the member is not reported rather than being published at an
+/// address nothing answers at — exactly as a CloudFormation option's two document addresses
+/// are not ([`cloudformation_option`]).
+fn rtb_module_option(id: &str, usage_instructions: &str) -> FulfillmentOptionRecord {
+    FulfillmentOptionRecord::new(FulfillmentOption::rtbModuleFulfillmentOption(
+        RtbModuleFulfillmentOption {
+            fulfillment_option_id: id.to_string(),
+            fulfillment_option_type: "RTB_MODULE".to_string(),
+            fulfillment_option_display_name: fulfillment_option_display_name("RTB_MODULE"),
+            usage_instructions: Some(usage_instructions.to_string()),
+            fulfillment_url: None,
+        },
+    ))
+}
+
+/// An Amazon ECR Public fulfillment option: the buyer pulls the seller's container images
+/// from Amazon ECR Public.
+///
+/// The `fulfillmentUrl` is left unreported for the reason [`rtb_module_option`] gives.
+fn ecr_public_option(id: &str, usage_instructions: &str) -> FulfillmentOptionRecord {
+    FulfillmentOptionRecord::new(FulfillmentOption::ecrPublicFulfillmentOption(
+        EcrPublicFulfillmentOption {
+            fulfillment_option_id: id.to_string(),
+            fulfillment_option_type: "ECR_PUBLIC".to_string(),
+            fulfillment_option_display_name: fulfillment_option_display_name("ECR_PUBLIC"),
+            usage_instructions: Some(usage_instructions.to_string()),
+            fulfillment_url: None,
+        },
+    ))
+}
+
+/// A Data as a Service fulfillment option: the seller delivers the data to the buyer as a
+/// service.
+///
+/// The `fulfillmentUrl` is left unreported for the reason [`rtb_module_option`] gives.
+fn data_as_a_service_option(id: &str, usage_instructions: &str) -> FulfillmentOptionRecord {
+    FulfillmentOptionRecord::new(FulfillmentOption::dataAsAServiceFulfillmentOption(
+        DataAsAServiceFulfillmentOption {
+            fulfillment_option_id: id.to_string(),
+            fulfillment_option_type: "DATA_AS_A_SERVICE".to_string(),
+            fulfillment_option_display_name: fulfillment_option_display_name("DATA_AS_A_SERVICE"),
+            usage_instructions: Some(usage_instructions.to_string()),
+            fulfillment_url: None,
+        },
+    ))
+}
+
+/// An AWS VPC SSE Connect fulfillment option: the buyer reaches the seller's service from its
+/// own VPC.
+///
+/// The `fulfillmentUrl` is left unreported for the reason [`rtb_module_option`] gives.
+fn aws_vpc_sse_connect_option(id: &str, usage_instructions: &str) -> FulfillmentOptionRecord {
+    FulfillmentOptionRecord::new(FulfillmentOption::awsVpcSseConnectFulfillmentOption(
+        AwsVpcSseConnectFulfillmentOption {
+            fulfillment_option_id: id.to_string(),
+            fulfillment_option_type: "AWS_VPC_SSE_CONNECT".to_string(),
+            fulfillment_option_display_name: fulfillment_option_display_name(
+                "AWS_VPC_SSE_CONNECT",
+            ),
+            usage_instructions: Some(usage_instructions.to_string()),
+            fulfillment_url: None,
+        },
+    ))
+}
+
 /// The pricing model of type `model_type`, displayed by the one name the catalog displays
 /// that type by ([`PRICING_MODEL_DISPLAY_NAMES`]), so two records can never disagree about
 /// what a pricing model is called.
@@ -2842,6 +2976,8 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: Some("os-0001-analytics".to_string()),
             agreement_proposal_id: agreement_proposal_id(1, "analytics-annual"),
             replacement_agreement_id: None,
+            amendment_agreement_id: None,
+            seller_compliance_documents: seller_compliance_documents("sp-acme"),
             pricing_model: pricing_model("CONTRACT"),
             // The dimension the contract is sized in: its free-trial grant and its
             // recurring payment are both counted in active users.
@@ -2881,6 +3017,8 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: Some("os-0001-analytics".to_string()),
             agreement_proposal_id: agreement_proposal_id(2, "analytics-usage"),
             replacement_agreement_id: Some("ag-0001-analytics-legacy".to_string()),
+            amendment_agreement_id: None,
+            seller_compliance_documents: seller_compliance_documents("sp-acme"),
             pricing_model: pricing_model("USAGE"),
             // The dimension its rate card meters: active users.
             pricing_units: vec![pricing_unit("USERS")],
@@ -3031,6 +3169,8 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: None,
             agreement_proposal_id: agreement_proposal_id(3, "firewall-hourly"),
             replacement_agreement_id: None,
+            amendment_agreement_id: None,
+            seller_compliance_documents: seller_compliance_documents("sp-nimbus"),
             pricing_model: pricing_model("USAGE"),
             // The dimension its rate card meters: protected hosts.
             pricing_units: vec![pricing_unit("HOSTS")],
@@ -3128,6 +3268,11 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: None,
             agreement_proposal_id: agreement_proposal_id(4, "datafeed-contract"),
             replacement_agreement_id: None,
+            amendment_agreement_id: None,
+            // Its seller of record publishes the compliance documents its own tax regime
+            // requires, so this offer reports them and an offer of a seller that publishes
+            // none carries no such member at all.
+            seller_compliance_documents: seller_compliance_documents("sp-orion"),
             pricing_model: pricing_model("CONTRACT"),
             // A data subscription: the contract is sized by the data it covers.
             pricing_units: vec![pricing_unit("DATA")],
@@ -3295,6 +3440,8 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: None,
             agreement_proposal_id: agreement_proposal_id(5, "mlkit-usage"),
             replacement_agreement_id: None,
+            amendment_agreement_id: None,
+            seller_compliance_documents: seller_compliance_documents("sp-zephyr"),
             pricing_model: pricing_model("USAGE"),
             // The dimension its rate card meters: inference requests.
             pricing_units: vec![pricing_unit("REQUESTS")],
@@ -3408,6 +3555,8 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: None,
             agreement_proposal_id: agreement_proposal_id(6, "devtools-byol"),
             replacement_agreement_id: None,
+            amendment_agreement_id: None,
+            seller_compliance_documents: seller_compliance_documents("sp-helios"),
             pricing_model: pricing_model("BYOL"),
             // The buyer brings licences it already owns, counted in units of them.
             pricing_units: vec![pricing_unit("UNITS")],
@@ -3512,6 +3661,10 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             offer_set_id: None,
             agreement_proposal_id: agreement_proposal_id(7, "backup-contract"),
             replacement_agreement_id: None,
+            // The catalog's AMENDMENT purchase option: an offer the seller extended an
+            // existing agreement with, which is the agreement this offer would amend.
+            amendment_agreement_id: Some("ag-0007-backup-initial".to_string()),
+            seller_compliance_documents: seller_compliance_documents("sp-vertex"),
             pricing_model: pricing_model("CONTRACT"),
             // The dimension its free-trial grant and recurring payment are counted in:
             // protected tiers.
@@ -3547,775 +3700,6 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
 // The catalog's breadth: the listings that make paging, the whole fulfillment
 // union and the category taxonomy reachable.
 // ---------------------------------------------------------------------------
-
-/// One use case a catalog record states: the value the catalog holds it under, the name it
-/// is displayed by and the scenario it describes.
-///
-/// `UseCase` models all three as required members
-/// (`smithy_query(query="shape",shape="UseCase")`), and the description is the record's own
-/// prose about where its product applies — so a seeded tier states it beside the rest of the
-/// row rather than having [`seed_rows`] compose one.
-pub(crate) struct UseCaseSeed<'a> {
-    pub value: &'a str,
-    pub display_name: &'a str,
-    pub description: &'a str,
-}
-
-/// One promotional image a catalog record carries: what the image shows, as the creator of
-/// the product captions it.
-///
-/// `PromotionalMedia` is "[e]mbedded promotional media provided by the creator of the
-/// product" and `PromotionalEmbeddedImage` carries a `title` and an optional `description`
-/// (`smithy_query(query="shape",shape="PromotionalEmbeddedImage")`), so the caption is the
-/// creator's own text about that image rather than another member of the record repeated
-/// back.
-pub(crate) struct PromotionalImageSeed<'a> {
-    pub title: &'a str,
-    pub description: &'a str,
-}
-
-/// One row of the catalog's breadth: a single-product listing whose listing, product,
-/// offer, offer terms and (for every third row) offer set are all derived from this row.
-///
-/// Why the catalog holds more listings than the six written out above:
-///
-/// * `SearchListings` is `@paginated` with `maxResults` defaulting to **25** and returns
-///   `nextToken` "[i]f nextToken is returned, there are more results available"
-///   (`smithy_query(query="operation",operation="SearchListings")`), so a catalog of fewer
-///   than 26 listings can never truncate a default-sized page and a paginating client would
-///   never be handed the token that fetches a second page.
-/// * `FulfillmentOption` is a union with one member per `FulfillmentOptionType`, so every
-///   type the model declares has to be reachable from some product — otherwise a client
-///   following one fulfillment path finds no product that takes it.
-/// * The category taxonomy is a tree ([`CATEGORY_TAXONOMY`]), so listings have to sit at its
-///   subcategories — at every level of them — for a `CATEGORY` facet value to have a
-///   `parent` to report, and for a parent to have one of its own.
-struct BreadthRow {
-    /// The slug every id of this row's records is built from.
-    slug: &'static str,
-    name: &'static str,
-    short_description: &'static str,
-    /// The record's own detailed description, as `GetListingOutput$longDescription` ("A
-    /// detailed description of what the listing offers, in paragraph format") carries it.
-    long_description: &'static str,
-    /// The use cases the record states, which `GetListingOutput$useCases` carries, and NONE
-    /// for a record that states no use case: the required list is then empty rather than
-    /// carrying a scenario the record never stated.
-    use_cases: &'static [UseCaseSeed<'static>],
-    /// The promotional images the record carries, each with the creator's own caption.
-    promotional_media: &'static [PromotionalImageSeed<'static>],
-    /// The taxonomy categories the listing is classified under; each one's ancestors come
-    /// with it through [`classified_under`]. A record may sit at more than one category
-    /// (`CategoryList` holds up to 30), and then carries every one of their paths.
-    categories: &'static [&'static str],
-    /// The `FulfillmentOptionType`s its single product is fulfilled through — the options
-    /// the record itself offers, and what its `deployedOnAws` follows
-    /// ([`Product::deployed_on_aws`]). A record that is delivered one way names one type; one
-    /// a seller offers through two routes names both.
-    fulfillment: &'static [&'static str],
-    /// The key features this record offers customers, which is what `highlights` ("A list of
-    /// key features that the listing offers to customers") carries for both its listing and
-    /// its product. Stated per record, because a feature is something the product DOES — not
-    /// something derivable from how it is classified or delivered.
-    highlights: &'static [&'static str],
-    /// The `PricingModelType` its offer is sold under, read off what the record is and how it
-    /// is delivered rather than from the row's position in the model's enum.
-    pricing_model: &'static str,
-    /// The `PricingUnitType` its offer's pricing is expressed in: the billing dimension its
-    /// terms meter or size the entitlement by.
-    pricing_unit: &'static str,
-}
-
-/// The catalog's breadth rows, one listing each.
-///
-/// The set spans every top-level category of [`CATEGORY_TAXONOMY`], categories at each of
-/// its three levels, every `FulfillmentOptionType` the model declares, every
-/// `PricingModelType` and `PricingUnitType` and — through the deployment each fulfillment
-/// implies — all three `DeployedOnAwsStatus` values; the records themselves are this
-/// emulator's own seed data.
-const BREADTH_ROWS: &[BreadthRow] = &[
-    BreadthRow {
-        slug: "aurora-linux-hardened",
-        name: "Aurora Hardened Linux",
-        short_description: "Hardened Linux images with CIS benchmark profiles applied.",
-        long_description: "Every build applies the CIS Level 1 profile, enables the audit \
-                           daemon and carries a signed attestation of the controls it \
-                           remediated. Patches land monthly, and each release keeps its \
-                           predecessor available for thirty days so a rollback needs no \
-                           rebuild.",
-        use_cases: &[UseCaseSeed {
-            value: "regulated-workload-baseline",
-            display_name: "Regulated workload baseline",
-            description: "Start regulated workloads from a base whose controls are already \
-                          remediated and attested.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Benchmark report",
-            description: "The benchmark report a completed build publishes.",
-        }],
-        highlights: &[
-            "CIS Level 1 and Level 2 benchmark profiles",
-            "Unattended security patching on first boot",
-            "FIPS-validated cryptographic modules",
-        ],
-        // An image the buyer runs: charged for the hosts it runs on.
-        pricing_model: "USAGE",
-        pricing_unit: "HOSTS",
-        categories: &["operating-systems"],
-        // Two routes this record offers: the image itself, and the Image Builder component
-        // that bakes it into the buyer's own image.
-        fulfillment: &["AMAZON_MACHINE_IMAGE", "EC2_IMAGE_BUILDER_COMPONENT"],
-    },
-    BreadthRow {
-        slug: "borealis-market-data",
-        name: "Borealis Market Data Feed",
-        short_description: "End-of-day and intraday reference prices for listed equities.",
-        long_description: "Prices are consolidated from twelve venues onto one symbology, \
-                           adjusted for corporate actions and published with a per-symbol \
-                           audit trail. Intraday snapshots arrive every fifteen minutes; the \
-                           end-of-day file is final within ninety minutes of the closing \
-                           auction.",
-        use_cases: &[UseCaseSeed {
-            value: "portfolio-valuation",
-            display_name: "Portfolio valuation",
-            description: "Value a book of listed equities each evening from one consolidated, \
-                          adjusted price file.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Symbol coverage",
-            description: "The venues and symbols one daily file covers.",
-        }],
-        highlights: &[
-            "Corporate action adjusted price history",
-            "Intraday snapshots every five minutes",
-            "Cross-venue instrument identifiers",
-        ],
-        // A data subscription: the contract is sized by the data it covers.
-        pricing_model: "CONTRACT",
-        pricing_unit: "DATA",
-        // Two leaves of one subtree: the listing carries both paths, so its categories run
-        // three levels deep and name two sibling subcategories.
-        categories: &["market-data", "reference-data"],
-        fulfillment: &["DATA_EXCHANGE"],
-    },
-    BreadthRow {
-        slug: "cirrus-waf",
-        name: "Cirrus Web Application Firewall",
-        short_description: "Managed web application firewall rules for edge and VPC traffic.",
-        long_description: "The managed rule groups cover the OWASP top ten, credential \
-                           stuffing and known bad bots, and the research team updates them \
-                           without a redeploy. A rule can be run in count mode first, and \
-                           every decision is sampled to the buyer's own log bucket.",
-        use_cases: &[UseCaseSeed {
-            value: "edge-protection",
-            display_name: "Edge protection",
-            description: "Put maintained rules in front of a public web tier without writing \
-                          them.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Rule console",
-            description: "A rule group running in count mode before it blocks anything.",
-        }],
-        highlights: &[
-            "Managed rule groups updated daily",
-            "Bot and credential-stuffing detection",
-            "Per-rule request sampling and dashboards",
-        ],
-        // Inspection at the edge, charged for the traffic it inspects.
-        pricing_model: "USAGE",
-        pricing_unit: "BANDWIDTH",
-        categories: &["security"],
-        fulfillment: &["CLOUDFORMATION_TEMPLATE"],
-    },
-    BreadthRow {
-        slug: "delta-vision-labeler",
-        name: "Delta Vision Labeler",
-        short_description: "Image classification models for industrial inspection.",
-        long_description: "The model family is trained on sixty thousand annotated inspection \
-                           frames and separates surface defects from benign variation at a \
-                           published precision and recall per class. A calibration set ships \
-                           with it, so drift can be measured against the baseline rather than \
-                           guessed at.",
-        // A record whose creator states NO use case, so this row's listing serves
-        // `useCases` as the empty list: a use case is content the record states, and a
-        // catalog whose every record stated one would never serve the required list's empty
-        // form.
-        use_cases: &[],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Inspection review",
-            description: "A reviewer confirming a flagged frame against its score.",
-        }],
-        highlights: &[
-            "Defect classes trained on factory imagery",
-            "Batch and real-time inference endpoints",
-            "Confidence scores with bounding boxes",
-        ],
-        // Inference charged per request.
-        pricing_model: "USAGE",
-        pricing_unit: "REQUESTS",
-        categories: &["computer-vision"],
-        fulfillment: &["SAGEMAKER_MODEL"],
-    },
-    BreadthRow {
-        slug: "equinox-fleet-telemetry",
-        name: "Equinox Fleet Telemetry",
-        short_description: "Telemetry ingestion and alerting for connected equipment.",
-        long_description: "Equipment reports over MQTT or HTTPS, and every message is \
-                           validated against its own fleet's schema before it is stored. \
-                           Alert rules evaluate on a rolling window, and an engineer can \
-                           replay thirty days of one unit's history to confirm a rule before \
-                           it pages anyone.",
-        use_cases: &[UseCaseSeed {
-            value: "predictive-maintenance",
-            display_name: "Predictive maintenance",
-            description: "Raise a work order when one unit's readings drift away from its \
-                          peers.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Fleet overview",
-            description: "One fleet's units with the alerts raised against them.",
-        }],
-        highlights: &[
-            "Device shadows with offline buffering",
-            "Threshold and anomaly alert rules",
-            "Fleet-wide firmware rollout tracking",
-        ],
-        // A subscription sized by the number of connected devices it covers.
-        pricing_model: "CONTRACT",
-        pricing_unit: "UNITS",
-        categories: &["iot-analytics"],
-        // A hosted service the buyer subscribes to, reachable through its own API as well.
-        fulfillment: &["SAAS", "API"],
-    },
-    BreadthRow {
-        slug: "aurora-object-vault",
-        name: "Aurora Object Vault",
-        short_description: "Immutable object storage with compliance retention.",
-        long_description: "Objects are written once and sealed under a retention clock no \
-                           operator can shorten, and a background scrubber reports every \
-                           checksum mismatch it finds. Legal holds are independent of \
-                           retention, so a hold outlives the clock it was placed against.",
-        use_cases: &[UseCaseSeed {
-            value: "regulatory-archive",
-            display_name: "Regulatory archive",
-            description: "Keep records for a statutory period with evidence that nothing was \
-                          rewritten.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Retention view",
-            description: "A sealed object with its retention clock and any hold on it.",
-        }],
-        highlights: &[
-            "Write-once retention locks per bucket",
-            "Server-side encryption with your own keys",
-            "Legal hold and audit export",
-        ],
-        // Charged for the data it stores.
-        pricing_model: "USAGE",
-        pricing_unit: "DATA",
-        categories: &["storage"],
-        // A container image and the Helm chart that installs it.
-        fulfillment: &["CONTAINER", "HELM"],
-    },
-    BreadthRow {
-        slug: "borealis-health-atlas",
-        name: "Borealis Health Atlas",
-        short_description: "De-identified claims and prescription records for research.",
-        long_description: "The cohort follows eighteen million de-identified lives with \
-                           linked claims, prescriptions and outcomes, re-certified by an \
-                           external statistician each quarter. Small cells are suppressed \
-                           before publication, and every field carries its own provenance \
-                           note.",
-        use_cases: &[UseCaseSeed {
-            value: "comparative-effectiveness",
-            display_name: "Comparative effectiveness research",
-            description: "Compare treatment pathways across a longitudinal, de-identified \
-                          cohort.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Cohort explorer",
-            description: "Cohort counts as they read after small-cell suppression.",
-        }],
-        highlights: &[
-            "Longitudinal patient journeys over ten years",
-            "HIPAA de-identification certified annually",
-            "Claims joined to prescription fills",
-        ],
-        // A data subscription: the contract is sized by the data it covers.
-        pricing_model: "CONTRACT",
-        pricing_unit: "DATA",
-        categories: &["healthcare-life-sciences-data"],
-        fulfillment: &["DATA_EXCHANGE"],
-    },
-    BreadthRow {
-        slug: "cirrus-secrets-broker",
-        name: "Cirrus Secrets Broker",
-        short_description: "Short-lived credential brokering for cluster workloads.",
-        long_description: "A workload exchanges its own identity for a credential that \
-                           expires in minutes, so nothing long-lived is mounted beside it. \
-                           Every exchange is written to an append-only log with the identity \
-                           that asked, what it asked for and the lifetime it was granted.",
-        use_cases: &[UseCaseSeed {
-            value: "secret-free-workloads",
-            display_name: "Secret-free workloads",
-            description: "Take long-lived credentials out of running workloads without \
-                          changing their code.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Exchange log",
-            description: "The exchanges recorded for one namespace over an hour.",
-        }],
-        highlights: &[
-            "Credentials minted per workload identity",
-            "Automatic rotation without redeploys",
-            "Audit trail of every credential issued",
-        ],
-        // Charged for the hosts whose workloads it brokers for.
-        pricing_model: "USAGE",
-        pricing_unit: "HOSTS",
-        categories: &["security"],
-        fulfillment: &["HELM"],
-    },
-    BreadthRow {
-        slug: "delta-speech-studio",
-        name: "Delta Speech Studio",
-        short_description: "Speech transcription and diarisation for contact centres.",
-        long_description: "Transcription runs with speaker diarisation, a confidence figure \
-                           per word and a redaction pass that masks spoken card and account \
-                           numbers. A custom vocabulary can be supplied per queue, which \
-                           raises accuracy on product names without retraining.",
-        use_cases: &[UseCaseSeed {
-            value: "quality-monitoring",
-            display_name: "Contact centre quality monitoring",
-            description: "Score a sample of each day's calls against a scripted quality \
-                          rubric.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Transcript view",
-            description: "A diarised transcript with its redactions in place.",
-        }],
-        highlights: &[
-            "Speaker diarisation for multi-party calls",
-            "Custom vocabulary per queue",
-            "Word-level timestamps and confidence",
-        ],
-        // Training and inference charged per request.
-        pricing_model: "USAGE",
-        pricing_unit: "REQUESTS",
-        categories: &["speech-recognition"],
-        fulfillment: &["SAGEMAKER_ALGORITHM"],
-    },
-    BreadthRow {
-        slug: "equinox-grid-forecast",
-        name: "Equinox Grid Forecast",
-        short_description: "Load and generation forecasting for energy networks.",
-        long_description: "Forecasts are issued every half hour for horizons from one hour to \
-                           ten days, with a probabilistic band beside each central estimate. \
-                           Every issue is archived with the weather inputs it used, so a \
-                           settlement dispute can be re-run against what was known at the \
-                           time.",
-        use_cases: &[UseCaseSeed {
-            value: "day-ahead-bidding",
-            display_name: "Day-ahead bidding",
-            description: "Size a day-ahead position from a forecast whose uncertainty is \
-                          published with it.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Forecast bands",
-            description: "One issue's central estimate inside its uncertainty band.",
-        }],
-        highlights: &[
-            "Day-ahead and intraday forecast horizons",
-            "Weather-adjusted demand curves",
-            "Backtesting against metered history",
-        ],
-        // An API charged per call.
-        pricing_model: "USAGE",
-        pricing_unit: "REQUESTS",
-        categories: &["energy"],
-        fulfillment: &["API"],
-    },
-    BreadthRow {
-        slug: "aurora-build-cache",
-        name: "Aurora Build Cache",
-        short_description: "Distributed build caching for large monorepos.",
-        long_description: "Compiler and test outputs are addressed by the hash of their \
-                           inputs, so a second build of unchanged code fetches instead of \
-                           compiling. The store is tenant-scoped, and a poisoned entry can be \
-                           evicted by input hash without clearing everything else.",
-        use_cases: &[UseCaseSeed {
-            value: "monorepo-integration",
-            display_name: "Monorepo continuous integration",
-            description: "Cut the build time of a large monorepo by reusing unchanged \
-                          outputs.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Hit report",
-            description: "Which steps of a run were fetched rather than rebuilt.",
-        }],
-        highlights: &[
-            "Content-addressed artefact reuse across branches",
-            "Remote execution for cold caches",
-            "Cache hit reporting per pipeline",
-        ],
-        // Free to install: the buyer pays nothing for the add-on itself.
-        pricing_model: "FREE",
-        pricing_unit: "UNITS",
-        categories: &["application-development"],
-        fulfillment: &["EKS_ADD_ON"],
-    },
-    BreadthRow {
-        slug: "borealis-climate-grid",
-        name: "Borealis Climate Grid",
-        short_description: "Gridded climate observations and reanalysis series.",
-        long_description: "Observations and reanalysis are regridded onto one nine-kilometre \
-                           lattice, so a model reads them without resampling. The series runs \
-                           from 1979 to the current month and is versioned: a correction is \
-                           published as a new version rather than rewritten in place.",
-        use_cases: &[UseCaseSeed {
-            value: "physical-risk-scoring",
-            display_name: "Physical risk scoring",
-            description: "Score a portfolio of sites against one consistent gridded \
-                          history.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Grid viewer",
-            description: "One variable rendered on the published lattice.",
-        }],
-        highlights: &[
-            "Half-degree global grids since 1950",
-            "Reanalysis and observation series aligned",
-            "Zarr and NetCDF distributions",
-        ],
-        // Published at no charge, in the data it distributes.
-        pricing_model: "FREE",
-        pricing_unit: "DATA",
-        categories: &["environmental-data"],
-        fulfillment: &["DATA_EXCHANGE"],
-    },
-    BreadthRow {
-        slug: "cirrus-migration-studio",
-        name: "Cirrus Migration Studio",
-        short_description: "Assessment and replatforming services for legacy estates.",
-        long_description: "A four-week assessment inventories the estate, ranks its \
-                           applications by the effort each move takes and produces a wave plan \
-                           with named owners. The delivery team then moves the first wave \
-                           alongside the buyer's own engineers, who keep the runbooks that \
-                           come out of it.",
-        use_cases: &[UseCaseSeed {
-            value: "datacentre-exit",
-            display_name: "Datacentre exit",
-            description: "Plan and run the first waves of a datacentre exit from an \
-                          inventoried estate.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Wave plan",
-            description: "An inventoried estate ranked into waves with named owners.",
-        }],
-        highlights: &[
-            "Estate discovery and dependency mapping",
-            "Wave plan with cutover runbooks",
-            "Hypercare for the first month after cutover",
-        ],
-        // An engagement sold as a contract, in units of work.
-        pricing_model: "CONTRACT",
-        pricing_unit: "UNITS",
-        categories: &["migration"],
-        fulfillment: &["PROFESSIONAL_SERVICES"],
-    },
-    BreadthRow {
-        slug: "delta-forms-reader",
-        name: "Delta Forms Reader",
-        short_description: "Document understanding for structured and semi-structured forms.",
-        long_description: "The reader extracts key-value pairs, tables and checkboxes, and \
-                           returns the page coordinates of every value so a reviewer can see \
-                           where it came from. A field below a configurable confidence is \
-                           routed to a human queue instead of being accepted.",
-        use_cases: &[UseCaseSeed {
-            value: "invoice-intake",
-            display_name: "Invoice intake",
-            description: "Turn scanned supplier invoices into reviewed, structured records.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Extraction review",
-            description: "Extracted values highlighted on the page they came from.",
-        }],
-        highlights: &[
-            "Table and key-value extraction from scans",
-            "Handwriting recognition on form fields",
-            "Confidence thresholds per extracted field",
-        ],
-        // Inference charged per request.
-        pricing_model: "USAGE",
-        pricing_unit: "REQUESTS",
-        categories: &["natural-language-processing"],
-        fulfillment: &["SAGEMAKER_MODEL"],
-    },
-    BreadthRow {
-        slug: "equinox-retail-planner",
-        name: "Equinox Retail Planner",
-        short_description: "Assortment and replenishment planning for retailers.",
-        long_description: "Planners build assortments by store cluster, and the replenishment \
-                           engine proposes orders from the sell-through of comparable stores \
-                           rather than from a chain-wide average. Each proposal shows the \
-                           demand signal behind it, and a planner's override is kept with its \
-                           reason.",
-        use_cases: &[UseCaseSeed {
-            value: "seasonal-assortment",
-            display_name: "Seasonal assortment planning",
-            description: "Plan a season per store cluster and replenish it from local \
-                          sell-through.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Cluster plan",
-            description: "One store cluster's plan beside the signal behind it.",
-        }],
-        highlights: &[
-            "Store-level assortment recommendations",
-            "Replenishment plans from live sell-through",
-            "Promotion lift modelling",
-        ],
-        // Seller-hosted software licensed per planner using it.
-        pricing_model: "CONTRACT",
-        pricing_unit: "USERS",
-        categories: &["retail"],
-        fulfillment: &["SAAS"],
-    },
-    BreadthRow {
-        slug: "aurora-golden-images",
-        name: "Aurora Golden Images",
-        short_description: "Image pipeline components for compliant base images.",
-        long_description: "The components install the agent set, apply the hardening profile \
-                           and run a verification step that fails the pipeline when a control \
-                           is missing. Each component is versioned, so a pipeline pins the \
-                           exact revision it was tested against.",
-        use_cases: &[UseCaseSeed {
-            value: "compliant-base-images",
-            display_name: "Compliant base images",
-            description: "Bake a compliant base in your own pipeline and prove the controls \
-                          are present.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Pipeline run",
-            description: "A run whose verification step passed every control.",
-        }],
-        highlights: &[
-            "Hardening components for Image Builder recipes",
-            "Compliance evidence written to the build log",
-            "Versioned components pinned per recipe",
-        ],
-        // The buyer builds under licences it already owns.
-        pricing_model: "BYOL",
-        pricing_unit: "UNITS",
-        categories: &["infrastructure-as-code"],
-        fulfillment: &["EC2_IMAGE_BUILDER_COMPONENT"],
-    },
-    BreadthRow {
-        slug: "borealis-spectrum-usage",
-        name: "Borealis Spectrum Usage",
-        short_description: "Mobile network coverage and spectrum usage records.",
-        long_description: "Coverage and occupancy are published per cell and per band, \
-                           aggregated from drive tests and crowd-sourced measurements with \
-                           the sample count beside each figure. Deliveries are monthly, and \
-                           the prior twelve months stay addressable for comparison.",
-        use_cases: &[UseCaseSeed {
-            value: "network-planning",
-            display_name: "Network planning",
-            description: "Compare measured coverage against plan before committing a build \
-                          programme.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Coverage map",
-            description: "Measured coverage for one band with its sample counts.",
-        }],
-        highlights: &[
-            "Cell-level coverage polygons per operator",
-            "Spectrum assignments with licence expiry",
-            "Monthly refresh with change deltas",
-        ],
-        // A data subscription: the contract is sized by the data it covers.
-        pricing_model: "CONTRACT",
-        pricing_unit: "DATA",
-        categories: &["telecommunications-data"],
-        fulfillment: &["DATA_EXCHANGE"],
-    },
-    BreadthRow {
-        slug: "cirrus-observability",
-        name: "Cirrus Observability Stack",
-        short_description: "Metrics, traces and log correlation for microservices.",
-        long_description: "Metrics, traces and logs are correlated on one request identifier, \
-                           so a latency spike opens onto the traces and log lines behind it. \
-                           Retention is set per signal, and cardinality limits are enforced \
-                           at ingest rather than discovered on an invoice.",
-        use_cases: &[UseCaseSeed {
-            value: "latency-investigation",
-            display_name: "Latency investigation",
-            description: "Follow a latency regression from a dashboard to the request that \
-                          caused it.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Correlated view",
-            description: "A spike opened onto the requests behind it.",
-        }],
-        highlights: &[
-            "Trace-to-log correlation on one timeline",
-            "Service level objective burn-rate alerts",
-            "Cardinality guards on metric ingestion",
-        ],
-        // Charged for the hosts it observes.
-        pricing_model: "USAGE",
-        pricing_unit: "HOSTS",
-        categories: &["monitoring"],
-        fulfillment: &["HELM"],
-    },
-    BreadthRow {
-        slug: "delta-crm-sync",
-        name: "Delta CRM Sync",
-        short_description: "Two-way synchronisation between CRM and billing systems.",
-        long_description: "Records flow both ways on a field-level map, and a conflicting edit \
-                           is resolved by a rule the administrator chooses rather than by \
-                           whichever write arrived last. Each run keeps a result per record, \
-                           and a failed record can be replayed on its own.",
-        use_cases: &[UseCaseSeed {
-            value: "quote-to-cash",
-            display_name: "Quote to cash",
-            description: "Keep accounts, opportunities and invoices consistent across two \
-                          systems of record.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Field map",
-            description: "The field map between two systems, with its conflict rules.",
-        }],
-        highlights: &[
-            "Field-level mapping with conflict rules",
-            "Replay of failed synchronisations",
-            "Change history per synchronised record",
-        ],
-        // Seller-hosted software sold in capability tiers.
-        pricing_model: "CONTRACT",
-        pricing_unit: "TIERS",
-        categories: &["crm"],
-        fulfillment: &["SAAS"],
-    },
-    BreadthRow {
-        slug: "equinox-hpc-solver",
-        name: "Equinox HPC Solver",
-        short_description: "Finite element solver for structural simulation.",
-        long_description: "The solver spreads a model across nodes over the cluster's \
-                           high-speed interconnect and checkpoints each load step, so a long \
-                           run survives the loss of a node. Results are written in a \
-                           documented format other post-processors already read.",
-        use_cases: &[UseCaseSeed {
-            value: "certification-runs",
-            display_name: "Structural certification runs",
-            description: "Run certification load cases overnight and restart one without \
-                          losing finished steps.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Solver progress",
-            description: "A multi-node run with the load steps it has finished.",
-        }],
-        highlights: &[
-            "Implicit and explicit solvers in one image",
-            "MPI scaling across cluster placement groups",
-            "Checkpoint and restart of long runs",
-        ],
-        // Run under the licences the buyer already holds, per solver host.
-        pricing_model: "BYOL",
-        pricing_unit: "HOSTS",
-        categories: &["high-performance-computing"],
-        fulfillment: &["AMAZON_MACHINE_IMAGE"],
-    },
-    BreadthRow {
-        slug: "aurora-training-labs",
-        name: "Aurora Training Labs",
-        short_description: "Instructor-led enablement for platform engineering teams.",
-        long_description: "Each cohort of twelve engineers works through graded labs in a \
-                           sandbox of its own, with an instructor present at every session and \
-                           an assessment at the end. The labs stay open for four weeks \
-                           afterwards, so a team can repeat the exercises unaided.",
-        use_cases: &[UseCaseSeed {
-            value: "team-enablement",
-            display_name: "Platform team enablement",
-            description: "Bring a team to a measured baseline before it takes a system on.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Lab workspace",
-            description: "A graded lab as an engineer taking it sees it.",
-        }],
-        highlights: &[
-            "Hands-on labs in a sandbox account",
-            "Curriculum tailored to your platform",
-            "Knowledge check and completion report",
-        ],
-        // An engagement sold as a contract, in units of delivered training.
-        pricing_model: "CONTRACT",
-        pricing_unit: "UNITS",
-        categories: &["training"],
-        fulfillment: &["PROFESSIONAL_SERVICES"],
-    },
-    BreadthRow {
-        slug: "borealis-data-prep",
-        name: "Borealis Data Prep Studio",
-        short_description: "Profiling, cleansing and join authoring for analytics data sets.",
-        long_description: "An analyst profiles a source, authors cleansing and join steps as a \
-                           recipe, and publishes the recipe as a scheduled job once it has \
-                           been reviewed. Each run records the rows it rejected and the rule \
-                           that rejected them, so a report can show the quality of what it was \
-                           built from.",
-        use_cases: &[UseCaseSeed {
-            value: "analytics-onboarding",
-            display_name: "Analytics data onboarding",
-            description: "Prepare a new source for analysis with a reviewed, repeatable \
-                          recipe.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Recipe editor",
-            description: "A recipe under review before it is scheduled.",
-        }],
-        highlights: &[
-            "Column profiles with outlier detection",
-            "Join authoring against sampled data",
-            "Repeatable recipes promoted between environments",
-        ],
-        // Seller-hosted software charged for the analysts using it.
-        pricing_model: "USAGE",
-        pricing_unit: "USERS",
-        // Both sibling leaves of Data Analytics, so the listing carries the taxonomy's
-        // deepest path twice over: four categories across three levels.
-        categories: &["data-integration", "data-preparation"],
-        fulfillment: &["SAAS"],
-    },
-    BreadthRow {
-        slug: "cirrus-query-lens",
-        name: "Cirrus Query Lens",
-        short_description: "Interactive dashboards over warehouse and lakehouse tables.",
-        long_description: "Dashboards query the warehouse directly, and a result cache keyed by \
-                           the query and the table version keeps a shared dashboard from \
-                           re-scanning for every viewer. Row-level rules are evaluated in the \
-                           query itself rather than in the browser.",
-        use_cases: &[UseCaseSeed {
-            value: "self-service-reporting",
-            display_name: "Self-service reporting",
-            description: "Give analysts dashboards over governed tables without copying \
-                          data.",
-        }],
-        promotional_media: &[PromotionalImageSeed {
-            title: "Dashboard view",
-            description: "A shared dashboard answered from the result cache.",
-        }],
-        highlights: &[
-            "Push-down queries to the warehouse",
-            "Row-level access from your directory groups",
-            "Scheduled dashboard snapshots by email",
-        ],
-        // Licensed per dashboard author and viewer.
-        pricing_model: "CONTRACT",
-        pricing_unit: "USERS",
-        categories: &["data-visualization"],
-        fulfillment: &["CONTAINER"],
-    },
-];
 
 /// The sellers the breadth rows are published by, taken in turn.
 const BREADTH_SELLERS: &[(&str, &str)] = &[
@@ -4572,6 +3956,22 @@ fn fulfillment_option_for_type(
             &["application/json", "image/png"],
         ),
         "PROFESSIONAL_SERVICES" => professional_services_option(id),
+        "RTB_MODULE" => rtb_module_option(
+            id,
+            &format!("Attach the {name} module to your AWS RTB Fabric links."),
+        ),
+        "ECR_PUBLIC" => ecr_public_option(
+            id,
+            &format!("docker pull public.ecr.aws/{slug}/{slug}:1.0.0"),
+        ),
+        "DATA_AS_A_SERVICE" => data_as_a_service_option(
+            id,
+            &format!("Name the recipients of the {name} delivery after you subscribe."),
+        ),
+        "AWS_VPC_SSE_CONNECT" => aws_vpc_sse_connect_option(
+            id,
+            &format!("Connect your VPC to the {name} service edge, then route egress to it."),
+        ),
         // A `FulfillmentOptionType` the model GAINS later has no builder here, and seeding
         // it as another type's union member would make the catalog claim a fulfillment the
         // row does not have — so it fails loudly at seed time instead.
@@ -4852,6 +4252,11 @@ fn seed_rows(
                 offer_set_id: offer_set_id.clone(),
                 agreement_proposal_id: agreement_proposal_id(sequence, slug),
                 replacement_agreement_id: None,
+                amendment_agreement_id: None,
+                // The documents this row's seller of record publishes, which is what an
+                // offer reports: a seller that publishes none gives its offers no such
+                // member at all.
+                seller_compliance_documents: seller_compliance_documents(seller_profile_id),
                 pricing_model: pricing_model(model_type),
                 // The dimension this offer's pricing is expressed in, which the listing it
                 // belongs to restates as its `pricingUnits`.

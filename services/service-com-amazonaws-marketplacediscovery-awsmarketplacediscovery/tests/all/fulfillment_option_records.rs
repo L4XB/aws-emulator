@@ -76,6 +76,10 @@ const UNION_MEMBER_OF_TYPE: &[(&str, &str)] = &[
     ("SAAS", "saasFulfillmentOption"),
     ("SAGEMAKER_ALGORITHM", "sageMakerAlgorithmFulfillmentOption"),
     ("SAGEMAKER_MODEL", "sageMakerModelFulfillmentOption"),
+    ("RTB_MODULE", "rtbModuleFulfillmentOption"),
+    ("ECR_PUBLIC", "ecrPublicFulfillmentOption"),
+    ("DATA_AS_A_SERVICE", "dataAsAServiceFulfillmentOption"),
+    ("AWS_VPC_SSE_CONNECT", "awsVpcSseConnectFulfillmentOption"),
 ];
 
 /// Members only an `AmazonMachineImageFulfillmentOption` declares, which therefore may not

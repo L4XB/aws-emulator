@@ -52,6 +52,10 @@ const FULFILLMENT_OPTION_TYPES: &[(&str, &str)] = &[
     ("SAAS", "saasFulfillmentOption"),
     ("SAGEMAKER_ALGORITHM", "sageMakerAlgorithmFulfillmentOption"),
     ("SAGEMAKER_MODEL", "sageMakerModelFulfillmentOption"),
+    ("RTB_MODULE", "rtbModuleFulfillmentOption"),
+    ("ECR_PUBLIC", "ecrPublicFulfillmentOption"),
+    ("DATA_AS_A_SERVICE", "dataAsAServiceFulfillmentOption"),
+    ("AWS_VPC_SSE_CONNECT", "awsVpcSseConnectFulfillmentOption"),
 ];
 
 fn router() -> MultiServiceRouter {

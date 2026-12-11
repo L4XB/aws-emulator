@@ -178,7 +178,7 @@ pub const DIMENSION_LABEL_TYPE_VALUES: &[&str] = &["Region", "SagemakerOption"];
 
 
 /// The values `FulfillmentOptionType` accepts on the wire.
-pub const FULFILLMENT_OPTION_TYPE_VALUES: &[&str] = &["AMAZON_MACHINE_IMAGE", "API", "CLOUDFORMATION_TEMPLATE", "CONTAINER", "DATA_EXCHANGE", "EC2_IMAGE_BUILDER_COMPONENT", "EKS_ADD_ON", "HELM", "PROFESSIONAL_SERVICES", "SAAS", "SAGEMAKER_ALGORITHM", "SAGEMAKER_MODEL"];
+pub const FULFILLMENT_OPTION_TYPE_VALUES: &[&str] = &["AMAZON_MACHINE_IMAGE", "API", "AWS_VPC_SSE_CONNECT", "CLOUDFORMATION_TEMPLATE", "CONTAINER", "DATA_AS_A_SERVICE", "DATA_EXCHANGE", "EC2_IMAGE_BUILDER_COMPONENT", "ECR_PUBLIC", "EKS_ADD_ON", "HELM", "PROFESSIONAL_SERVICES", "RTB_MODULE", "SAAS", "SAGEMAKER_ALGORITHM", "SAGEMAKER_MODEL"];
 
 
 /// The values `LegalDocumentType` accepts on the wire.
@@ -206,7 +206,7 @@ pub const PURCHASE_INDICATOR_TYPE_VALUES: &[&str] = &["AVAILABLE_FOR_USE_WITHOUT
 
 
 /// The values `PurchaseOptionBadgeType` accepts on the wire.
-pub const PURCHASE_OPTION_BADGE_TYPE_VALUES: &[&str] = &["AUTO_RENEW", "FUTURE_DATED", "PRIVATE_PRICING", "REPLACEMENT_OFFER"];
+pub const PURCHASE_OPTION_BADGE_TYPE_VALUES: &[&str] = &["AMENDMENT", "AUTO_RENEW", "FUTURE_DATED", "PRIVATE_PRICING", "REPLACEMENT_OFFER"];
 
 
 /// The values `PurchaseOptionFilterType` accepts on the wire.
@@ -257,6 +257,10 @@ pub const SEARCH_LISTINGS_SORT_ORDER_VALUES: &[&str] = &["ASCENDING", "DESCENDIN
 pub const SELECTOR_TYPE_VALUES: &[&str] = &["Duration"];
 
 
+/// The values `SellerComplianceDocumentType` accepts on the wire.
+pub const SELLER_COMPLIANCE_DOCUMENT_TYPE_VALUES: &[&str] = &["IN_FORM_41", "IN_NO_PERMANENT_ESTABLISHMENT_DECLARATION", "IN_TAX_RESIDENCY_CERTIFICATE"];
+
+
 /// The values `SellerEngagementContentType` accepts on the wire.
 pub const SELLER_ENGAGEMENT_CONTENT_TYPE_VALUES: &[&str] = &["LINK"];
 
@@ -283,5 +287,9 @@ pub const TRUST_CENTER_DOCUMENT_ACCESS_TYPE_VALUES: &[&str] = &["DOWNLOAD", "REQ
 
 /// The values `TrustCenterProvider` accepts on the wire.
 pub const TRUST_CENTER_PROVIDER_VALUES: &[&str] = &["DRATA", "OTHER", "VANTA"];
+
+
+/// The values `VariablePaymentRequestApprovalStrategy` accepts on the wire.
+pub const VARIABLE_PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES: &[&str] = &["AUTO_APPROVE_ON_CREATION", "AUTO_APPROVE_ON_EXPIRATION", "WAIT_FOR_APPROVAL"];
 
 

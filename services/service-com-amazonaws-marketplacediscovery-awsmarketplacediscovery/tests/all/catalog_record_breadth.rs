@@ -58,20 +58,29 @@ use crate::catalog_drilldown::{array, ok, products_of, router, text};
 /// AWS infrastructure" (`smithy_query(query="shape",shape="GetProductOutput")`) — read
 /// against what each `FulfillmentOption` union member delivers: an artifact that RUNS on AWS
 /// once fulfilled is `DEPLOYED`; software the buyer only accesses, hosted by its seller, is
-/// `NOT_DEPLOYED`; and a delivery that is not deployable software at all (a data set, a
-/// services engagement) is `NOT_APPLICABLE`. `the_deployment_table_covers_the_model` below
+/// `NOT_DEPLOYED`; and a delivery that is not deployable software at all (a data set, data
+/// delivered as a service, a services engagement) is `NOT_APPLICABLE`.
+/// `the_deployment_table_covers_the_model` below
 /// checks this table against the model's `FulfillmentOptionType` and `DeployedOnAwsStatus`
 /// enums, so it cannot fall behind either.
 const DEPLOYMENT_BY_FULFILLMENT: &[(&str, &str)] = &[
     ("AMAZON_MACHINE_IMAGE", "DEPLOYED"),
     ("API", "NOT_DEPLOYED"),
+    // A service edge the seller hosts and the buyer reaches from its own VPC.
+    ("AWS_VPC_SSE_CONNECT", "NOT_DEPLOYED"),
     ("CLOUDFORMATION_TEMPLATE", "DEPLOYED"),
     ("CONTAINER", "DEPLOYED"),
+    // Data the seller delivers as a service: nothing deployable.
+    ("DATA_AS_A_SERVICE", "NOT_APPLICABLE"),
     ("DATA_EXCHANGE", "NOT_APPLICABLE"),
     ("EC2_IMAGE_BUILDER_COMPONENT", "DEPLOYED"),
+    // A container image the buyer pulls from Amazon ECR Public and runs itself.
+    ("ECR_PUBLIC", "DEPLOYED"),
     ("EKS_ADD_ON", "DEPLOYED"),
     ("HELM", "DEPLOYED"),
     ("PROFESSIONAL_SERVICES", "NOT_APPLICABLE"),
+    // A module the buyer attaches to its own AWS RTB Fabric links.
+    ("RTB_MODULE", "DEPLOYED"),
     ("SAAS", "NOT_DEPLOYED"),
     ("SAGEMAKER_ALGORITHM", "DEPLOYED"),
     ("SAGEMAKER_MODEL", "DEPLOYED"),

@@ -107,6 +107,8 @@ pub enum CatalogPageKind {
     TrustCenterDocument,
     /// The mark of a certification a trust center names.
     CertificationMark,
+    /// One compliance document the seller of record of an offer publishes.
+    ComplianceDocument,
 }
 
 impl CatalogPageKind {
@@ -127,6 +129,7 @@ impl CatalogPageKind {
         Self::TrustCenter,
         Self::TrustCenterDocument,
         Self::CertificationMark,
+        Self::ComplianceDocument,
     ];
 
     /// The path segment that names this kind.
@@ -146,6 +149,7 @@ impl CatalogPageKind {
             Self::TrustCenter => "trust-center",
             Self::TrustCenterDocument => "trust-center-document",
             Self::CertificationMark => "certification-mark",
+            Self::ComplianceDocument => "compliance-document",
         }
     }
 
@@ -188,6 +192,7 @@ impl CatalogPageKind {
             Self::CaseStudy => "Customer case study",
             Self::TrustCenter => "Trust center",
             Self::TrustCenterDocument => "Trust center document",
+            Self::ComplianceDocument => "Seller compliance document",
             // The three image kinds are served as a picture and head no document.
             Self::PromotionalImage | Self::PromotionalVideoStill | Self::CertificationMark => {
                 "Catalog media"
@@ -421,6 +426,40 @@ pub fn announced_offer_terms(terms: &[OfferTerm], endpoint_base: &str) -> Vec<Of
         .collect()
 }
 
+/// The compliance documents of one offer as they are ANNOUNCED on `endpoint_base`: each
+/// document at the address this emulator serves it at, keyed by the country code its seller
+/// published it under.
+///
+/// `None` for an offer whose seller of record publishes none, because
+/// `sellerComplianceDocuments` is optional and an ABSENT map is what tells a client the seller
+/// filed no compliance document — an empty object would claim a map the record does not have.
+#[must_use]
+pub fn announced_compliance_documents(
+    documents: &BTreeMap<String, Vec<SellerComplianceDocument>>,
+    endpoint_base: &str,
+) -> Option<::std::collections::HashMap<String, Vec<SellerComplianceDocument>>> {
+    if documents.is_empty() {
+        return None;
+    }
+    Some(
+        documents
+            .iter()
+            .map(|(country_code, published)| {
+                (
+                    country_code.clone(),
+                    published
+                        .iter()
+                        .map(|document| SellerComplianceDocument {
+                            value: announced_page(&document.value, endpoint_base),
+                            ..document.clone()
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
 /// Every page one record publishes: the links of its resources, the forms of its seller
 /// engagements and its promotional media.
 fn record_pages(
@@ -534,6 +573,24 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                         offer_id,
                         &name,
                         &document.r#type,
+                    ));
+                }
+            }
+        }
+        // The compliance documents an offer reports are its SELLER's, so each page is
+        // published for that seller: two offers of one seller report one address for one
+        // document, and the page served there names the seller that filed it.
+        for offer in self.offers.values() {
+            for published in offer.seller_compliance_documents.values() {
+                for document in published {
+                    pages.extend(PublishedPage::of_value(
+                        &document.value,
+                        &offer.seller_of_record.seller_profile_id,
+                        &offer.seller_of_record.display_name,
+                        document
+                            .display_name
+                            .as_deref()
+                            .unwrap_or(&document.document_type),
                     ));
                 }
             }

@@ -216,7 +216,11 @@ async fn a_detail_view_restates_the_record_the_requested_id_names() {
 
         // The product the listing associates is the record that product id names, and it
         // points back at this listing.
-        for entity in array(&listing, "associatedEntities") {
+        let associated = array(&listing, "associatedEntities");
+        // The key features each product of this listing states, so a listing of several
+        // products can be checked for each product stating its own.
+        let mut features_per_product: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entity in &associated {
             let Some(product) = entity.get("product") else {
                 continue;
             };
@@ -251,11 +255,31 @@ async fn a_detail_view_restates_the_record_the_requested_id_names() {
                 "case {product_id}: the detail view and the listing's association must report \
                  one seller, got {detail}"
             );
+            let features = key_features(&detail);
+            assert!(
+                !features.is_empty(),
+                "case {product_id}: a product states the key features it offers, got {detail}"
+            );
+            // A listing of ONE product is one record seen two ways, so both views state one
+            // feature list. A listing of SEVERAL is not: each product states the features IT
+            // offers, which is what the assertion after this loop holds them to.
+            if associated.len() == 1 {
+                assert_eq!(
+                    features,
+                    key_features(&listing),
+                    "case {product_id}: the product of a single-record listing states that \
+                     record's features, got {detail}"
+                );
+            }
+            features_per_product.insert(product_id, features);
+        }
+        if features_per_product.len() > 1 {
+            let distinct: BTreeSet<&Vec<String>> = features_per_product.values().collect();
             assert_eq!(
-                key_features(&detail),
-                key_features(&listing),
-                "case {product_id}: the product of a single-record listing states that \
-                 record's features, got {detail}"
+                distinct.len(),
+                features_per_product.len(),
+                "case {listing_id}: each product of a listing states the features it offers, \
+                 got {features_per_product:?}"
             );
         }
         read.push((listing_id, listing));

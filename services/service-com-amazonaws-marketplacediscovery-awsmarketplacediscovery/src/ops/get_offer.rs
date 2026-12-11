@@ -78,9 +78,13 @@
 //!   free-form text provided by the seller.
 //! * `pricingModel` (PricingModel) **required** — The pricing model that determines how
 //!   buyers are charged, such as usage-based, contract, BYOL, or free.
+//! * `amendmentAgreementId` (AgreementResourceId, len 1..64, pattern ^[A-Za-z0-9_/-]+$) — The
+//!   identifier of the existing agreement that this offer would amend.
 //! * `replacementAgreementId` (AgreementResourceId, len 1..64, pattern ^[A-Za-z0-9_/-]+$) —
 //!   The identifier of the existing agreement that this offer would replace. Enables
 //!   agreement-based offer functionality.
+//! * `sellerComplianceDocuments` (SellerComplianceDocumentMap, len ..10) — Compliance
+//!   documents provided by the seller, keyed by country code.
 //! * `sellerOfRecord` (SellerInformation) **required** — The entity responsible for selling
 //!   the product under this offer.
 //!
@@ -229,10 +233,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             associated_entities,
             agreement_proposal_id: offer.agreement_proposal_id.clone(),
             replacement_agreement_id: offer.replacement_agreement_id.clone(),
+            amendment_agreement_id: offer.amendment_agreement_id.clone(),
             pricing_model: offer.pricing_model.clone(),
             // Each badge restates an attribute the stored offer already has, so the detail
             // read and `ListPurchaseOptions` report the same badges for the same offer.
             badges: state.offer_badges(offer, crate::state::now_secs()),
+            // The compliance documents this offer's SELLER OF RECORD publishes, each at the
+            // address this emulator serves that document at, announced on the address this
+            // request arrived on (`crate::state::catalog_pages`). An offer whose seller
+            // publishes none carries no map at all.
+            seller_compliance_documents: crate::state::announced_compliance_documents(
+                &offer.seller_compliance_documents,
+                &crate::state::announced_page_base(ctx),
+            ),
         })
     }
 }

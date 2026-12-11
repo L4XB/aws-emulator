@@ -281,6 +281,7 @@ pub struct VariablePaymentTerm {
     pub r#type: String,
     pub currency_code: String,
     pub max_total_charge_amount: String,
+    pub payment_request_approval_strategies: Vec<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#NetPaymentTerm")]

@@ -44,6 +44,10 @@ pub enum FulfillmentOption {
     saasFulfillmentOption(SaasFulfillmentOption),
     sageMakerAlgorithmFulfillmentOption(SageMakerAlgorithmFulfillmentOption),
     sageMakerModelFulfillmentOption(SageMakerModelFulfillmentOption),
+    rtbModuleFulfillmentOption(RtbModuleFulfillmentOption),
+    ecrPublicFulfillmentOption(EcrPublicFulfillmentOption),
+    dataAsAServiceFulfillmentOption(DataAsAServiceFulfillmentOption),
+    awsVpcSseConnectFulfillmentOption(AwsVpcSseConnectFulfillmentOption),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#AmazonMachineImageFulfillmentOption")]
@@ -305,5 +309,45 @@ pub struct SageMakerModelFulfillmentOption {
 pub struct SageMakerModelRecommendation {
     pub recommended_batch_transform_instance_type: String,
     pub recommended_realtime_inference_instance_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#RtbModuleFulfillmentOption")]
+#[derive(Debug, Clone, Default)]
+pub struct RtbModuleFulfillmentOption {
+    pub fulfillment_option_id: String,
+    pub fulfillment_option_type: String,
+    pub fulfillment_option_display_name: String,
+    pub usage_instructions: Option<String>,
+    pub fulfillment_url: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#EcrPublicFulfillmentOption")]
+#[derive(Debug, Clone, Default)]
+pub struct EcrPublicFulfillmentOption {
+    pub fulfillment_option_id: String,
+    pub fulfillment_option_type: String,
+    pub fulfillment_option_display_name: String,
+    pub usage_instructions: Option<String>,
+    pub fulfillment_url: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#DataAsAServiceFulfillmentOption")]
+#[derive(Debug, Clone, Default)]
+pub struct DataAsAServiceFulfillmentOption {
+    pub fulfillment_option_id: String,
+    pub fulfillment_option_type: String,
+    pub fulfillment_option_display_name: String,
+    pub usage_instructions: Option<String>,
+    pub fulfillment_url: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#AwsVpcSseConnectFulfillmentOption")]
+#[derive(Debug, Clone, Default)]
+pub struct AwsVpcSseConnectFulfillmentOption {
+    pub fulfillment_option_id: String,
+    pub fulfillment_option_type: String,
+    pub fulfillment_option_display_name: String,
+    pub usage_instructions: Option<String>,
+    pub fulfillment_url: Option<String>,
 }
 

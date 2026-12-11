@@ -8,12 +8,14 @@
 //!
 //! 1. a purchase-option badge RESTATES an attribute the stored offer or offer-set record
 //!    already has — `PRIVATE_PRICING` its visibility scope, `FUTURE_DATED` an availability
-//!    date still ahead of now, `REPLACEMENT_OFFER` a replaced agreement, `AUTO_RENEW` a
-//!    renewal term — so no read claims a badge no record supports or omits one a record
+//!    date still ahead of now, `REPLACEMENT_OFFER` a replaced agreement, `AMENDMENT` an
+//!    amended one, `AUTO_RENEW` a renewal term — so no read claims a badge no record supports
+//!    or omits one a record
 //!    does, and the detail read and `ListPurchaseOptions` never disagree
 //!    (`PurchaseOptionSummary$badges` / `GetOfferOutput$badges`: "Badges indicating special
 //!    attributes … such as private pricing, future dated, or replacement offer";
-//!    `RenewalTerm`: "enables automatic agreement renewal");
+//!    `RenewalTerm`: "enables automatic agreement renewal"; `PurchaseOptionBadgeType`'s
+//!    `AMENDMENT`: "the purchase option amends an existing agreement");
 //! 2. `GetOfferSet` answers the stored record for `offerSetId` — its name, seller, dates,
 //!    buyer notes and the (product, offer) pairs of the offers it bundles — and
 //!    `ResourceNotFoundException` for an id the catalog does not hold;
@@ -165,29 +167,33 @@ async fn a_purchase_options_badges_are_the_attributes_its_own_records_have() {
         let case = format!("{option_type} {id}");
 
         // The detail read of the same record, and the attributes that decide its badges.
-        let (detail, expected_auto_renew, expected_replacement) = match option_type.as_str() {
-            "OFFER" => {
-                let detail = ok(&router, "getOffer", &json!({ "offerId": &id })).await;
-                let auto_renew = renews_automatically(&router, &id).await;
-                let replacement = detail.get("replacementAgreementId").is_some();
-                (detail, auto_renew, replacement)
-            }
-            "OFFERSET" => {
-                let detail = ok(&router, "getOfferSet", &json!({ "offerSetId": &id })).await;
-                // A badge on the SET claims its attribute of the whole bundle, so each is
-                // expected only when every bundled offer has it.
-                let bundled = associated_offers(&detail);
-                let mut auto_renew = !bundled.is_empty();
-                let mut replacement = !bundled.is_empty();
-                for offer_id in &bundled {
-                    let offer = ok(&router, "getOffer", &json!({ "offerId": offer_id })).await;
-                    auto_renew &= renews_automatically(&router, offer_id).await;
-                    replacement &= offer.get("replacementAgreementId").is_some();
+        let (detail, expected_auto_renew, expected_replacement, expected_amendment) =
+            match option_type.as_str() {
+                "OFFER" => {
+                    let detail = ok(&router, "getOffer", &json!({ "offerId": &id })).await;
+                    let auto_renew = renews_automatically(&router, &id).await;
+                    let replacement = detail.get("replacementAgreementId").is_some();
+                    let amendment = detail.get("amendmentAgreementId").is_some();
+                    (detail, auto_renew, replacement, amendment)
                 }
-                (detail, auto_renew, replacement)
-            }
-            other => panic!("case {case}: unexpected purchaseOptionType {other}"),
-        };
+                "OFFERSET" => {
+                    let detail = ok(&router, "getOfferSet", &json!({ "offerSetId": &id })).await;
+                    // A badge on the SET claims its attribute of the whole bundle, so each is
+                    // expected only when every bundled offer has it.
+                    let bundled = associated_offers(&detail);
+                    let mut auto_renew = !bundled.is_empty();
+                    let mut replacement = !bundled.is_empty();
+                    let mut amendment = !bundled.is_empty();
+                    for offer_id in &bundled {
+                        let offer = ok(&router, "getOffer", &json!({ "offerId": offer_id })).await;
+                        auto_renew &= renews_automatically(&router, offer_id).await;
+                        replacement &= offer.get("replacementAgreementId").is_some();
+                        amendment &= offer.get("amendmentAgreementId").is_some();
+                    }
+                    (detail, auto_renew, replacement, amendment)
+                }
+                other => panic!("case {case}: unexpected purchaseOptionType {other}"),
+            };
 
         let mut expected: BTreeSet<String> = BTreeSet::new();
         if private.contains(&id) {
@@ -201,6 +207,9 @@ async fn a_purchase_options_badges_are_the_attributes_its_own_records_have() {
         }
         if expected_auto_renew {
             expected.insert("AUTO_RENEW".to_string());
+        }
+        if expected_amendment {
+            expected.insert("AMENDMENT".to_string());
         }
 
         let actual = badge_types(row);

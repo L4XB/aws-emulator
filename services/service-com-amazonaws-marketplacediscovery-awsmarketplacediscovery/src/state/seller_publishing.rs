@@ -23,6 +23,12 @@
 //! The same holds for an engagement: a seller that takes no engagement request through the
 //! marketplace publishes none, and the record's `sellerEngagements` — required, `@length ..100`
 //! — is then the empty list rather than a form nothing stands behind.
+//!
+//! A seller's COMPLIANCE DOCUMENTS belong here for the same reason: `sellerComplianceDocuments`
+//! is "[c]ompliance documents provided by the seller"
+//! (`smithy_query(query="shape",shape="GetOfferOutput")`), so the catalog holds them once per
+//! seller profile and every offer whose seller of record published them reports the same set,
+//! while an offer of a seller that publishes none reports no map at all.
 
 use super::*;
 
@@ -214,6 +220,55 @@ const DOCUMENTATION_ONLY: &[ResourceSeed] = &[ResourceSeed {
     display_name: "Documentation",
 }];
 
+/// One compliance document a seller publishes, and the country whose regime requires it.
+///
+/// `SellerComplianceDocument` is "[a] tax or regulatory compliance document that the seller
+/// provides", keyed in `SellerComplianceDocumentMap` by a `CountryCode`
+/// (`smithy_query(query="shape",shape="SellerComplianceDocument,SellerComplianceDocumentMap")`),
+/// so the country is part of what the seller publishes rather than a property of the read.
+pub(crate) struct ComplianceDocumentSeed {
+    /// The `CountryCode` the document is published under: the two-letter code of the country
+    /// whose regime requires it.
+    country_code: &'static str,
+    /// `SellerComplianceDocument$documentType`, a `SellerComplianceDocumentType` value.
+    document_type: &'static str,
+    /// `SellerComplianceDocument$displayName`, "[t]he document name": the label the seller
+    /// publishes the document under.
+    display_name: &'static str,
+}
+
+/// The documents a seller established in India publishes for a buyer's tax team: every
+/// `SellerComplianceDocumentType` the model declares, each named as the Indian regime names it.
+///
+/// Source: the `SellerComplianceDocumentType` enum
+/// (`smithy_query(query="shape",shape="SellerComplianceDocumentType")`, generated as
+/// `SELLER_COMPLIANCE_DOCUMENT_TYPE_VALUES`).
+const INDIAN_TAX_DOCUMENTS: &[ComplianceDocumentSeed] = &[
+    ComplianceDocumentSeed {
+        country_code: "IN",
+        document_type: "IN_TAX_RESIDENCY_CERTIFICATE",
+        display_name: "Tax residency certificate",
+    },
+    ComplianceDocumentSeed {
+        country_code: "IN",
+        document_type: "IN_NO_PERMANENT_ESTABLISHMENT_DECLARATION",
+        display_name: "No permanent establishment declaration",
+    },
+    ComplianceDocumentSeed {
+        country_code: "IN",
+        document_type: "IN_FORM_41",
+        display_name: "Form 41",
+    },
+];
+
+/// What a seller publishes that files only the certificate of its tax residency, so the
+/// catalog holds a one-document country list beside a longer one.
+const TAX_RESIDENCY_ONLY: &[ComplianceDocumentSeed] = &[ComplianceDocumentSeed {
+    country_code: "IN",
+    document_type: "IN_TAX_RESIDENCY_CERTIFICATE",
+    display_name: "Tax residency certificate",
+}];
+
 /// What one seller of this catalog publishes for the records it published.
 pub(crate) struct SellerPublishing {
     /// The `sellerProfileId` of the seller, which is how a record names it.
@@ -232,6 +287,10 @@ pub(crate) struct SellerPublishing {
     /// and some publish none, and `promotionalMedia` is then the empty list rather than an
     /// image this catalog made up for a record whose creator provided none.
     promotional_media: bool,
+    /// The compliance documents this seller publishes, which every offer whose seller of
+    /// record it is reports ([`seller_compliance_documents`]). A seller that publishes none
+    /// names none, and its offers then carry no `sellerComplianceDocuments` member at all.
+    compliance_documents: &'static [ComplianceDocumentSeed],
 }
 
 /// What each seller of this catalog publishes.
@@ -245,24 +304,30 @@ const SELLER_PUBLISHING: &[SellerPublishing] = &[
         resources: PORTAL_AND_MAILBOX,
         engagements: &["REQUEST_FOR_PRIVATE_OFFER", "REQUEST_FOR_DEMO"],
         promotional_media: true,
+        compliance_documents: &[],
     },
     SellerPublishing {
         seller_profile_id: "sp-nimbus",
         resources: MAILBOX_AND_LINE,
         engagements: &["REQUEST_FOR_DEMO"],
         promotional_media: false,
+        compliance_documents: &[],
     },
+    // A seller that files the certificate of its tax residency and nothing else, so an offer
+    // of its own reports a country list of one document.
     SellerPublishing {
         seller_profile_id: "sp-orion",
         resources: LINE_AND_HOURS,
         engagements: &["REQUEST_FOR_PRIVATE_OFFER", "EXPRESS_PRIVATE_OFFER"],
         promotional_media: false,
+        compliance_documents: TAX_RESIDENCY_ONLY,
     },
     SellerPublishing {
         seller_profile_id: "sp-zephyr",
         resources: MAILBOX_AND_LINE,
         engagements: &["REQUEST_FOR_PRIVATE_OFFER", "REQUEST_FOR_DEMO"],
         promotional_media: true,
+        compliance_documents: &[],
     },
     // A seller that publishes its documentation and takes no engagement request at all, so a
     // record of its own carries one resource and an empty engagement list.
@@ -271,18 +336,23 @@ const SELLER_PUBLISHING: &[SellerPublishing] = &[
         resources: DOCUMENTATION_ONLY,
         engagements: &[],
         promotional_media: false,
+        compliance_documents: &[],
     },
+    // A seller established in India, which publishes every compliance document that regime
+    // requires: the offers it is the seller of record of report all three.
     SellerPublishing {
         seller_profile_id: "sp-vertex",
         resources: SUPPORT_PORTAL,
         engagements: &["REQUEST_FOR_DEMO"],
         promotional_media: false,
+        compliance_documents: INDIAN_TAX_DOCUMENTS,
     },
     SellerPublishing {
         seller_profile_id: "sp-aurora",
         resources: MAILBOX_AND_LINE,
         engagements: &["REQUEST_FOR_PRIVATE_OFFER", "REQUEST_FOR_DEMO"],
         promotional_media: true,
+        compliance_documents: &[],
     },
     // A second seller that takes no engagement request, publishing support through its portal
     // and no promotional media of its own.
@@ -291,24 +361,30 @@ const SELLER_PUBLISHING: &[SellerPublishing] = &[
         resources: SUPPORT_PORTAL,
         engagements: &[],
         promotional_media: false,
+        compliance_documents: &[],
     },
     SellerPublishing {
         seller_profile_id: "sp-cirrus",
         resources: SUPPORT_CHANNELS_ONLY,
         engagements: &["REQUEST_FOR_DEMO", "EXPRESS_PRIVATE_OFFER"],
         promotional_media: true,
+        compliance_documents: &[],
     },
+    // A second seller established in India, so the documents an offer reports follow its own
+    // seller of record rather than one seller of the catalog.
     SellerPublishing {
         seller_profile_id: "sp-delta-labs",
         resources: LINE_AND_HOURS,
         engagements: &["REQUEST_FOR_PRIVATE_OFFER"],
         promotional_media: true,
+        compliance_documents: INDIAN_TAX_DOCUMENTS,
     },
     SellerPublishing {
         seller_profile_id: "sp-equinox",
         resources: DOCUMENTATION_ONLY,
         engagements: &[],
         promotional_media: false,
+        compliance_documents: &[],
     },
 ];
 
@@ -324,6 +400,7 @@ const PUBLISHES_NOTHING: SellerPublishing = SellerPublishing {
     resources: &[],
     engagements: &[],
     promotional_media: false,
+    compliance_documents: &[],
 };
 
 /// What the seller `seller_profile_id` publishes, per [`SELLER_PUBLISHING`].
@@ -398,6 +475,40 @@ pub(crate) fn seller_engagements(seller_profile_id: &str, record: &str) -> Vec<S
             })
         })
         .collect()
+}
+
+/// The compliance documents the seller `seller_profile_id` publishes, keyed by the
+/// `CountryCode` whose regime requires them, in document-type order within each country.
+///
+/// Each document is stored as the PATH of the page this emulator serves it at
+/// ([`catalog_pages`]), because `contentType` `LINK` is an address a client DEREFERENCES: the
+/// authority is stamped on by the read that reports it
+/// ([`announced_compliance_documents`]). The subject of the page is the seller and the
+/// document type, so one document of one seller is one address however many offers report it.
+///
+/// EMPTY for a seller that publishes none, which is what makes the optional map absent on
+/// that seller's offers rather than an empty object.
+pub(crate) fn seller_compliance_documents(
+    seller_profile_id: &str,
+) -> BTreeMap<String, Vec<SellerComplianceDocument>> {
+    let mut documents: BTreeMap<String, Vec<SellerComplianceDocument>> = BTreeMap::new();
+    for seed in publishing(seller_profile_id).compliance_documents {
+        documents
+            .entry(seed.country_code.to_string())
+            .or_default()
+            .push(SellerComplianceDocument {
+                // `ResourceContentType` `LINK` is the format of a value a client follows,
+                // which is what a document published as a page is.
+                content_type: "LINK".to_string(),
+                value: catalog_page_path(
+                    CatalogPageKind::ComplianceDocument,
+                    &format!("{seller_profile_id}/{}", seed.document_type),
+                ),
+                display_name: Some(seed.display_name.to_string()),
+                document_type: seed.document_type.to_string(),
+            });
+    }
+    documents
 }
 
 #[cfg(test)]

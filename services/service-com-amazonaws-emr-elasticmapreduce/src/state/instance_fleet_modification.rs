@@ -40,6 +40,22 @@ pub fn unknown_instance_fleet_message(instance_fleet_id: &str) -> String {
     format!("Instance fleet id {}", not_valid_message(instance_fleet_id))
 }
 
+/// The refusal an instance-fleet-scoped operation answers an `InstanceFleetId` the named
+/// cluster carries no fleet under with: that sentence and, beside it, the discriminator the
+/// fleet surface publishes for the class ([`error_code::MALFORMED_INSTANCE_FLEET_ID`]).
+///
+/// The code is paired with the wording HERE, in the one place the class is built, so no
+/// operation that answers this refusal can answer the fleet sentence without the fleet
+/// code, exactly as the cluster surface pairs its own ([`unknown_cluster`]). A refusal of
+/// another class of the same operation — a capacity the fleet cannot hold, a cluster on its
+/// way out — carries no code, which is what gives this one its meaning.
+pub fn unknown_instance_fleet(instance_fleet_id: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        error_code: Some(error_code::MALFORMED_INSTANCE_FLEET_ID.to_string()),
+        message: Some(unknown_instance_fleet_message(instance_fleet_id)),
+    }
+}
+
 /// How Amazon EMR refuses a target capacity no fleet could be asked for: the value the
 /// request sent, the fleet it named, and the rule the value broke.
 ///

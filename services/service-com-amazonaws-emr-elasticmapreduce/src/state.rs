@@ -715,6 +715,20 @@ pub mod error_code {
     /// the code learns which surface refused it.
     pub const INVALID_JOB_ID_MALFORMED: &str = "INVALID_JOB_ID_MALFORMED";
 
+    /// The code the SESSION surface publishes for a `SessionId` the named cluster carries
+    /// no session under ([`super::unknown_session`]) — the same class, worded for the
+    /// session rather than the cluster, that [`MALFORMED_CLUSTER_ID`] is on the cluster
+    /// surface.
+    ///
+    /// Recorded behavior for the value, on the session read.
+    pub const MALFORMED_SESSION_ID: &str = "MalformedSessionId";
+
+    /// The code the INSTANCE FLEET surface publishes for an `InstanceFleetId` the named
+    /// cluster carries no fleet under ([`super::unknown_instance_fleet`]).
+    ///
+    /// Recorded behavior for the value, on the fleet resize.
+    pub const MALFORMED_INSTANCE_FLEET_ID: &str = "MalformedInstanceFleetId";
+
     /// The code for a `Marker` a listing did not mint — the continuation token class
     /// ([`super::malformed_marker_message`]). It is what lets a paginating client tell a
     /// stale or tampered page token from any other refusal of the same listing, instead
@@ -986,6 +1000,22 @@ pub fn invalid_release_label(release_label: &str) -> InvalidRequestException {
 /// ([`invalid_release_label_message`]), so the two sentences are not interchangeable.
 pub const RELEASE_LABEL_NOT_VALID_MESSAGE: &str = "The release label isn't valid.";
 
+/// The refusal an operation answers an input PARAMETER it will not accept with: that
+/// sentence under the generic input-parameter discriminator
+/// ([`error_code::INVALID_INPUT_PARAMETER`]).
+///
+/// The class is a verdict on a VALUE the request carried — one outside the band its member
+/// documents, or one the service can make nothing of — rather than on an identifier it
+/// could not resolve, which carries the refusing surface's own malformed-identifier code
+/// ([`unknown_cluster`], [`unknown_session`], [`unknown_instance_fleet`]). Every operation
+/// that answers the class answers it through here, so one code serves every sentence of it.
+pub fn invalid_input_parameter(message: String) -> InvalidRequestException {
+    InvalidRequestException {
+        error_code: Some(error_code::INVALID_INPUT_PARAMETER.to_string()),
+        message: Some(message),
+    }
+}
+
 /// The refusal the release DESCRIBE answers an unoffered label with: that constant
 /// sentence under the discriminator it publishes for the class
 /// ([`error_code::INVALID_INPUT_PARAMETER`]).
@@ -993,10 +1023,7 @@ pub const RELEASE_LABEL_NOT_VALID_MESSAGE: &str = "The release label isn't valid
 /// The code is paired with the wording HERE, in the one place that wording is built, so
 /// neither release-label surface can answer its sentence under the other's code.
 pub fn release_label_not_valid() -> InvalidRequestException {
-    InvalidRequestException {
-        error_code: Some(error_code::INVALID_INPUT_PARAMETER.to_string()),
-        message: Some(RELEASE_LABEL_NOT_VALID_MESSAGE.to_string()),
-    }
+    invalid_input_parameter(RELEASE_LABEL_NOT_VALID_MESSAGE.to_string())
 }
 
 /// How the operation that DESCRIBES a release refuses a request that supplies NO release
@@ -1018,10 +1045,7 @@ pub const RELEASE_LABEL_EMPTY_MESSAGE: &str = "The release label can't be empty.
 /// The code is paired with the wording HERE, in the one place that wording is built, so
 /// no branch of this read's input validation can answer the class without its code.
 pub fn release_label_empty() -> InvalidRequestException {
-    InvalidRequestException {
-        error_code: Some(error_code::INVALID_INPUT_PARAMETER.to_string()),
-        message: Some(RELEASE_LABEL_EMPTY_MESSAGE.to_string()),
-    }
+    invalid_input_parameter(RELEASE_LABEL_EMPTY_MESSAGE.to_string())
 }
 
 /// How a listing bounded by a CREATION-DATE window refuses a window whose beginning is
@@ -1682,10 +1706,10 @@ pub enum TagTargetRefusal {
     /// refuses under its own discriminator ([`unknown_cluster`]) whichever operation
     /// asked.
     MalformedClusterId(String),
-    /// A value naming no resource this service holds, worded the way the surface that
-    /// owns an id of that form words it: a rejected identifier, which carries no
-    /// discriminator.
-    NotValid(String),
+    /// A session id the scoping cluster carries no session under, which the session
+    /// surface refuses under its own discriminator ([`unknown_session`]) whichever
+    /// operation asked.
+    MalformedSessionId(String),
     /// A named resource the service holds none of, which carries the absent-resource
     /// discriminator ([`resource_not_found`]).
     Absent(String),
@@ -1696,10 +1720,7 @@ impl TagTargetRefusal {
     pub fn into_invalid_request(self) -> InvalidRequestException {
         match self {
             Self::MalformedClusterId(cluster_id) => unknown_cluster(&cluster_id),
-            Self::NotValid(message) => InvalidRequestException {
-                error_code: None,
-                message: Some(message),
-            },
+            Self::MalformedSessionId(session_id) => unknown_session(&session_id),
             Self::Absent(message) => resource_not_found(message),
         }
     }
@@ -1962,14 +1983,21 @@ pub fn launch_step_concurrency_level_violation(level: i32) -> Option<String> {
 /// could still run is told the band it may use ([`step_concurrency_level_band_message`]); a
 /// level no mode could run is refused with the bare sentence, which states no band at all
 /// ([`invalid_step_concurrency_level_message`]).
-pub fn modify_step_concurrency_level_violation(level: i32) -> Option<String> {
+///
+/// That one error code is the generic input-parameter discriminator
+/// ([`invalid_input_parameter`]): the verdict is on the VALUE the member carried, so both
+/// sentences travel under it and a client branching on the code reads one class whichever
+/// of the two it is told.
+pub fn modify_step_concurrency_level_violation(level: i32) -> Option<InvalidRequestException> {
     if step_concurrency_level_is_in_band(level) {
         return None;
     }
     if step_concurrency_level_is_above_band(level) {
-        return Some(step_concurrency_level_band_message());
+        return Some(invalid_input_parameter(step_concurrency_level_band_message()));
     }
-    Some(invalid_step_concurrency_level_message())
+    Some(invalid_input_parameter(
+        invalid_step_concurrency_level_message(),
+    ))
 }
 
 /// "A maximum of 256 steps are allowed in each CancelSteps request." (`CancelSteps`
@@ -2540,9 +2568,9 @@ impl ComAmazonawsEmrElasticmapreduceState {
             }
             return match cluster.session_mut(resource_id) {
                 Some(session) => Ok(TagSetMut::Optional(&mut session.session.tags)),
-                None => Err(TagTargetRefusal::NotValid(unknown_session_message(
-                    resource_id,
-                ))),
+                None => Err(TagTargetRefusal::MalformedSessionId(
+                    resource_id.to_string(),
+                )),
             };
         }
 

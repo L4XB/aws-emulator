@@ -18,8 +18,10 @@
 //! a job flow and words its refusal that way — answers `INVALID_JOB_ID_MALFORMED`, and
 //! the session-credentials read — the one that states the cluster-id sentence without the
 //! id — answers `InvalidClusterId`.
-//! A refusal of any OTHER class on the same operations carries no code at all, which is
-//! what gives either discriminator its meaning.
+//! A refusal of a class Amazon EMR publishes no code of its own for carries no
+//! discriminator at all, which is what gives either discriminator its meaning; the classes
+//! it does publish one for are asserted beside their own surfaces
+//! (`tests/all/invalid_request_error_codes.rs`).
 
 use serde_json::{json, Value};
 
@@ -226,9 +228,13 @@ async fn every_unresolvable_cluster_id_is_refused_with_its_surfaces_code() {
 /// THE OTHER HALF of the rule: on the SAME operations, a refusal that is not about an
 /// unresolvable cluster id, and whose class Amazon EMR publishes no code for, carries no
 /// discriminator at all. Rows span those classes — a step id the cluster carries none of,
-/// a member outside its documented range, a session the cluster has none of, a tag the
-/// service will not hold, and a fleet add to a cluster built from instance groups — so
-/// `MalformedClusterId` and `INVALID_JOB_ID_MALFORMED` each mean exactly one thing.
+/// a tag the service will not hold, and a fleet add to a cluster built from instance
+/// groups — so `MalformedClusterId` and `INVALID_JOB_ID_MALFORMED` each mean exactly one
+/// thing.
+///
+/// Two classes of these operations are NOT rows, because Amazon EMR publishes its own code
+/// for each: a session the cluster carries none of, and a step concurrency level outside
+/// the band its member documents (`tests/all/invalid_request_error_codes.rs`).
 #[tokio::test]
 async fn a_refusal_of_another_class_on_the_same_operations_carries_no_code() {
     let emr = Emr::new();
@@ -239,16 +245,6 @@ async fn a_refusal_of_another_class_on_the_same_operations_carries_no_code() {
             "a step id the cluster carries none of",
             "DescribeStep",
             json!({ "ClusterId": &live, "StepId": "s-ZZZZZZZZZZZZZ" }),
-        ),
-        (
-            "a step concurrency level outside its documented range",
-            "ModifyCluster",
-            json!({ "ClusterId": &live, "StepConcurrencyLevel": 0 }),
-        ),
-        (
-            "a session the cluster has none of",
-            "GetSession",
-            json!({ "ClusterId": &live, "SessionId": "is-ZZZZZZZZZZZZZ" }),
         ),
         (
             "a tag key outside the class a tag is drawn from",

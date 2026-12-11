@@ -239,12 +239,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // An `InstanceFleetId` this cluster carries no fleet under is the fleet surface's
+        // own refusal class, so it travels under that surface's discriminator beside its
+        // sentence ([`crate::state::unknown_instance_fleet`]).
         let Some(fleet) = cluster.fleet_mut(&fleet_id) else {
             return Err(ModifyInstanceFleetErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    error_code: None,
-                    message: Some(crate::state::unknown_instance_fleet_message(&fleet_id)),
-                },
+                crate::state::unknown_instance_fleet(&fleet_id),
             )
             .into());
         };

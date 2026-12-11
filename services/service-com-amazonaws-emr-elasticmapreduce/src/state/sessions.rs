@@ -186,6 +186,23 @@ pub fn accepts_sessions_in_state(state: &str) -> bool {
     state == cluster_state::RUNNING || state == cluster_state::WAITING
 }
 
+/// The refusal a session-scoped operation answers a `SessionId` the named cluster carries
+/// no session under with: that surface's sentence ([`unknown_session_message`]) and, beside
+/// it, the discriminator the session surface publishes for the class
+/// ([`error_code::MALFORMED_SESSION_ID`]).
+///
+/// The code is paired with the wording HERE, in the one place the class is built, so no
+/// operation that answers this refusal — the session read, the endpoint read, and the tag
+/// operations that resolve a session under the cluster that scopes them — can answer the
+/// session sentence without the session code, exactly as the cluster surface pairs its own
+/// ([`unknown_cluster`]).
+pub fn unknown_session(session_id: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        error_code: Some(error_code::MALFORMED_SESSION_ID.to_string()),
+        message: Some(unknown_session_message(session_id)),
+    }
+}
+
 /// How `ListSessions` refuses a `NextToken` it did not mint: the member, the value the
 /// request sent and that it is not valid — the shape every continuation-token refusal of
 /// this service takes ([`malformed_marker_message`]), under the member this listing pages

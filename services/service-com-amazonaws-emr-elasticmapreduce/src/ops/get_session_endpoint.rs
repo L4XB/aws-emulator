@@ -202,12 +202,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same session-surface refusal the session read answers, under the same
+        // discriminator: one class, one code, whichever operation looked the session up.
         let Some(session) = cluster.session(&input.session_id) else {
             return Err(GetSessionEndpointErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    error_code: None,
-                    message: Some(crate::state::unknown_session_message(&input.session_id)),
-                },
+                crate::state::unknown_session(&input.session_id),
             )
             .into());
         };

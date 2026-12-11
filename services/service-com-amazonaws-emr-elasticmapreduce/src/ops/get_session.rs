@@ -189,12 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A well-formed session id the cluster carries no session under is the session
+        // surface's own refusal class, so it travels under that surface's discriminator
+        // beside its sentence ([`crate::state::unknown_session`]) — the way the cluster
+        // surface answers a cluster id it resolves nothing for.
         let Some(session) = cluster.session(&input.session_id) else {
             return Err(GetSessionErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    error_code: None,
-                    message: Some(crate::state::unknown_session_message(&input.session_id)),
-                },
+                crate::state::unknown_session(&input.session_id),
             )
             .into());
         };

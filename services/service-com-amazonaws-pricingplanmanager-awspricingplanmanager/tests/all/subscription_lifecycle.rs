@@ -33,6 +33,10 @@ use super::scheduled_change_confirmation::make_confirmation_due;
 // The sentence a subscription that is not in the state an approval requires is refused
 // with belongs to the suite that owns that rule, so this one asserts the same text.
 use super::approve_status_admission::expected_approval_refusal;
+// The sentence an `If-Match` the service issued for no current version of the record is
+// refused with belongs to the suite that owns that mapping, so this one asserts the same
+// text.
+use super::precondition_failure_is_one_mapping::stale_tag_message;
 // The sentence AWS states a plan-tier incompatibility with is the suite that owns that
 // wording's, so this one asserts against the same expected text.
 use super::plan_tier_incompatibility_refusal::incompatible_with_tier;
@@ -286,7 +290,7 @@ async fn a_repeated_client_token_returns_the_original_subscription() {
 // If-Match
 // ---------------------------------------------------------------------------
 
-/// Every mutating operation refuses a stale `If-Match` with a 409 `ConflictException`
+/// Every mutating operation refuses a stale `If-Match` with a 400 `ValidationException`
 /// and leaves the subscription untouched, then accepts the current one.
 #[tokio::test]
 async fn if_match_is_enforced_by_every_mutating_operation() {
@@ -347,13 +351,13 @@ async fn if_match_is_enforced_by_every_mutating_operation() {
 
             let refused = call(&router, case.operation, body.clone(), Some(stale)).await;
             assert_eq!(
-                refused.status, 409,
-                "case {}/{stale:?}: a stale If-Match must be a conflict, got {} {:?}",
+                refused.status, 400,
+                "case {}/{stale:?}: a stale If-Match must be refused 400, got {} {:?}",
                 case.operation, refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ConflictException"),
+                Some("ValidationException"),
                 "case {}/{stale:?}: unexpected error code for {:?}",
                 case.operation,
                 refused.body
@@ -2859,11 +2863,9 @@ async fn disassociate_shares_the_arn_and_if_match_refusals() {
             "a stale If-Match",
             arn.clone(),
             "stale-etag".to_string(),
-            409,
-            "ConflictException",
-            "The ETag value 'stale-etag' in the If-Match header does not match the current \
-             version of the subscription. Retrieve the latest version and retry."
-                .to_string(),
+            400,
+            "ValidationException",
+            stale_tag_message("stale-etag"),
         ),
     ];
 
@@ -3271,8 +3273,8 @@ async fn a_pending_change_is_cancelled_and_the_subscription_is_as_it_was() {
 /// refused as a business-rule validation failure — HTTP 400 `ValidationException`, the
 /// error whose modelled meaning is that "the subscription might not be in the required
 /// state for this operation" — and never as the HTTP 409 conflict, which answers a request
-/// weighed against the record's current revision or against a change already in flight on
-/// it. The refusal is inert: the record and its entity tag are exactly what they were.
+/// that carries the record's current revision and is refused by a change already in flight
+/// on it. The refusal is inert: the record and its entity tag are exactly what they were.
 ///
 /// The rows differ along the subject (tier, resource count, approval mode and so status)
 /// and along WHY it has no change this call can cancel: three were never given one, one

@@ -10,9 +10,9 @@
 //! modelled class each is answered with does not depend on which operation asked —
 //! an ARN the store does not hold is HTTP 404 `ResourceNotFoundException` with
 //! `Subscription not found: <arn>. Verify the ARN is correct and the subscription exists
-//! in your account.`, and a tag that is not the record's current version is HTTP 409
-//! `ConflictException` with `The ETag value '<tag>' in the If-Match header does not match
-//! the current version of the subscription. Retrieve the latest version and retry.`
+//! in your account.`, and a tag that is not the record's current version is HTTP 400
+//! `ValidationException` with `Invalid or outdated ETag '<tag>': retrieve current ETag and
+//! retry.`
 //!
 //! The rows are the six mutating operations that resolve an ARN under `If-Match`, so the
 //! single mapping is driven through each of them, on both of its arms, and past it: a
@@ -103,11 +103,8 @@ fn not_found_message(arn: &str) -> String {
 }
 
 /// The sentence the mapping states for a tag that is not the record's current version.
-fn stale_tag_message(tag: &str) -> String {
-    format!(
-        "The ETag value '{tag}' in the If-Match header does not match the current version \
-         of the subscription. Retrieve the latest version and retry."
-    )
+pub(crate) fn stale_tag_message(tag: &str) -> String {
+    format!("Invalid or outdated ETag '{tag}': retrieve current ETag and retry.")
 }
 
 /// Call `operation` against `arn` under `if_match`, with whatever else it requires.
@@ -200,9 +197,9 @@ async fn an_absent_subscription_is_the_not_found_class_for_every_mutator() {
 }
 
 /// Arm two, through every operation: a tag that is not the record's current version is
-/// the conflict class, echoing the rejected tag and naming the subscription.
+/// the business-rule class, echoing the rejected tag.
 #[tokio::test]
-async fn a_tag_the_service_did_not_issue_is_the_conflict_class_for_every_mutator() {
+async fn a_tag_the_service_did_not_issue_is_the_validation_class_for_every_mutator() {
     // Values this service never issued for a record whose tag is a small decimal revision.
     let long_tag = "f".repeat(64);
     let stale_tags = ["", "0", "9999", "not-a-revision", long_tag.as_str()];
@@ -219,14 +216,14 @@ async fn a_tag_the_service_did_not_issue_is_the_conflict_class_for_every_mutator
 
             let refused = call_against(&router, operation, &arn, stale).await;
             assert_eq!(
-                refused.status, 409,
-                "case {case}: a tag that is not the current version must be refused 409, got \
+                refused.status, 400,
+                "case {case}: a tag that is not the current version must be refused 400, got \
                  {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ConflictException"),
+                Some("ValidationException"),
                 "case {case}: unexpected error code for {:?}",
                 refused.body
             );
@@ -238,8 +235,9 @@ async fn a_tag_the_service_did_not_issue_is_the_conflict_class_for_every_mutator
             );
             assert_eq!(
                 refused.body.get("resourceId").and_then(Value::as_str),
-                Some(arn.as_str()),
-                "case {case}: resourceId must name the subscription, got {:?}",
+                None,
+                "case {case}: the value that failed validation is a request header, which \
+                 identifies no resource, got {:?}",
                 refused.body
             );
         }

@@ -33,9 +33,9 @@
 //! assertions and the instant writer are the sibling suites' own, so this file adds no
 //! second copy of any of them: where a row needs the published form, it CALLS
 //! `check_published_subscription`/`check_published_summary`, and where it needs the wording
-//! of the outdated-tag refusal it states the one sentence `subscription_refusal_surface`
-//! pins, with the tag this suite's listing published. What is written here is only the
-//! composition those suites do not make.
+//! of the outdated-tag refusal it CALLS the helper `precondition_failure_is_one_mapping`
+//! states that one sentence in, with the tag this suite's listing published. What is
+//! written here is only the composition those suites do not make.
 
 use std::sync::Arc;
 
@@ -46,6 +46,7 @@ use service_com_amazonaws_pricingplanmanager_awspricingplanmanager::state::{
     FIRST_REVISION, FREE_PLAN_TIER,
 };
 
+use super::precondition_failure_is_one_mapping::stale_tag_message;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, move_change_instants,
     poll_until_active, web_acl,
@@ -354,15 +355,15 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
         )
         .await;
         assert_eq!(
-            stale.status, 409,
-            "case {label}: the token the write consumed must be refused 409, got {} {:?}",
+            stale.status, 400,
+            "case {label}: the token the write consumed must be refused 400, got {} {:?}",
             stale.status, stale.body
         );
         assert_eq!(
             stale.error_code.as_deref(),
-            Some("ConflictException"),
-            "case {label}: an outdated entity tag is a conflict with the record's current \
-             version, got {:?}",
+            Some("ValidationException"),
+            "case {label}: an outdated entity tag is a value the caller must correct, got \
+             {:?}",
             stale.error_code
         );
         // The whole sentence, not a substring: this service's tokens are small decimals, so
@@ -371,10 +372,7 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
         // varies, and here it is the one the listing published.
         assert_eq!(
             stale.message(label),
-            format!(
-                "The ETag value '{listed_token}' in the If-Match header does not match the \
-                 current version of the subscription. Retrieve the latest version and retry."
-            ),
+            stale_tag_message(&listed_token),
             "case {label}: the refusal must quote the tag it was given {listed_token:?}, got \
              {:?}",
             stale.body

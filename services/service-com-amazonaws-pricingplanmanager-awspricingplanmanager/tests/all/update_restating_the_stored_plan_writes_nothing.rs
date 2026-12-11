@@ -215,15 +215,15 @@ async fn restating_the_stored_tier_and_usage_level_writes_nothing() {
         // is outdated only now.
         let stale = update(&router, &arn, row.tier, row.usage_level, &token).await;
         assert_eq!(
-            stale.status, 409,
-            "case {label:?}: the tag the write consumed must be refused 409, got {} {:?}",
+            stale.status, 400,
+            "case {label:?}: the tag the write consumed must be refused 400, got {} {:?}",
             stale.status, stale.body
         );
         assert_eq!(
             stale.error_code.as_deref(),
-            Some("ConflictException"),
-            "case {label:?}: an outdated entity tag is a conflict with the record's current \
-             version, got {:?}",
+            Some("ValidationException"),
+            "case {label:?}: an outdated entity tag is a value the caller must correct, got \
+             {:?}",
             stale.body
         );
     }
@@ -389,8 +389,8 @@ async fn a_request_that_resolves_to_another_plan_is_one_write() {
         // The write consumed the caller's token, so the tag it held is outdated now.
         let stale = update(&router, &arn, row.to_tier, row.to_usage_level, &token).await;
         assert_eq!(
-            stale.status, 409,
-            "case {label:?}: the consumed tag must be refused 409, got {} {:?}",
+            stale.status, 400,
+            "case {label:?}: the consumed tag must be refused 400, got {} {:?}",
             stale.status, stale.body
         );
     }

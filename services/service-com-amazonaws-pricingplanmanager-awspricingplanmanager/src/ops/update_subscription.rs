@@ -202,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let now = crate::state::now();
         store.apply_due_changes(now);
-        // 404 for an ARN the store does not hold, 409 for a request weighed against a
+        // 404 for an ARN the store does not hold, 400 for a request weighed against a
         // version of the record that is no longer the current one: the same two classes
         // every mutator of a subscription answers a precondition failure with, so the
         // choice between them is the one
@@ -215,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &arn,
                     &if_match,
                     UpdateSubscriptionErrorModeled::ResourceNotFoundException,
-                    UpdateSubscriptionErrorModeled::ConflictException,
+                    UpdateSubscriptionErrorModeled::ValidationException,
                 )
             })?;
 

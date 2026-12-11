@@ -315,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The subscription `arn` names, for a caller holding `if_match`, or this operation's
-/// modelled refusal: 404 for an ARN the store does not hold, 409 for a request weighed
+/// modelled refusal: 404 for an ARN the store does not hold, 400 for a request weighed
 /// against a version of the record that is no longer the current one — the same classes
 /// every mutator of a subscription answers a precondition failure with, because it is the
 /// same rule, which is why the choice between them is the one
@@ -332,7 +332,7 @@ fn resolve<'store>(
                 arn,
                 if_match,
                 AssociateResourcesToSubscriptionErrorModeled::ResourceNotFoundException,
-                AssociateResourcesToSubscriptionErrorModeled::ConflictException,
+                AssociateResourcesToSubscriptionErrorModeled::ValidationException,
             )
             .into()
     })

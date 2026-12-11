@@ -524,8 +524,8 @@ pub enum PreconditionFailure {
 
 impl PreconditionFailure {
     /// This failure as the error channel of the operation that asked: `not_found` and
-    /// `conflict` are that operation's own `ResourceNotFoundException` and
-    /// `ConflictException` constructors, handed the refusal the arm states about the `arn`
+    /// `validation` are that operation's own `ResourceNotFoundException` and
+    /// `ValidationException` constructors, handed the refusal the arm states about the `arn`
     /// and the `if_match` the request carried ([`subscription_not_found`], [`stale_etag`]),
     /// and the one the arm names is handed back.
     ///
@@ -540,11 +540,11 @@ impl PreconditionFailure {
         arn: &str,
         if_match: &str,
         not_found: impl FnOnce(ResourceNotFoundException) -> Error,
-        conflict: impl FnOnce(ConflictException) -> Error,
+        validation: impl FnOnce(ValidationException) -> Error,
     ) -> Error {
         match self {
             Self::NotFound => not_found(subscription_not_found(arn)),
-            Self::ETagMismatch => conflict(stale_etag(arn, if_match)),
+            Self::ETagMismatch => validation(stale_etag(if_match)),
         }
     }
 }
@@ -603,23 +603,19 @@ pub fn scheduled_change_pending(arn: &str) -> ConflictException {
 /// How every `If-Match`-bearing operation refuses a tag that is not the subscription's
 /// current one.
 ///
-/// A request weighed against a version of the record that is no longer the current one is
-/// the modelled `ConflictException` (HTTP 409), which is the class the model names this
-/// very case for: "The request conflicts with the current state of the resource. This
-/// typically occurs when the `ETag` value in the `If-Match` header does not match the
-/// current version of the subscription. Retrieve the latest version and retry."
-/// (`smithy_query(query="shape", shape="ConflictException")`). So a caller doing optimistic
-/// concurrency reads the retryable answer it is: re-read the subscription for its current
-/// tag and ask again. `resourceId` is `@required` on the shape and names the subscription
-/// whose version the request lost to; the rejected tag is echoed in the sentence so a client
-/// or a log names the value that was refused.
-pub fn stale_etag(arn: &str, if_match: &str) -> ConflictException {
-    ConflictException {
-        message: format!(
-            "The ETag value '{if_match}' in the If-Match header does not match the current \
-             version of the subscription. Retrieve the latest version and retry."
-        ),
-        resource_id: arn.to_string(),
+/// An `If-Match` value the service issued for no current version of the record is a value
+/// the caller must correct, so it is the modelled `ValidationException` (HTTP 400, "The
+/// request failed a business rule validation"), not the conflict class: the conflict is
+/// reserved for a request that carries the record's current version and is refused by the
+/// record's own state (a change already pending, say), which is the case a caller may not
+/// make succeed by re-reading. The rejected tag is echoed in the sentence so a client or a
+/// log names the value that was refused, and nothing else in the sentence varies.
+/// `resourceId` is optional on the shape and is left out: the value that failed validation
+/// is a request header, which identifies no resource.
+pub fn stale_etag(if_match: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Invalid or outdated ETag '{if_match}': retrieve current ETag and retry."),
+        resource_id: None,
     }
 }
 

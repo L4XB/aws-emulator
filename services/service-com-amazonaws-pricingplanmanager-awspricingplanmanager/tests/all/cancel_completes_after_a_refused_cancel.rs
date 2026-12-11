@@ -36,6 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // this crate's integration tests — and the wait for a cancelled subscription to be gone is
 // the lifecycle suite's, so this suite adds no second copy of either.
 use super::subscription_lifecycle::poll_until_absent;
+use super::precondition_failure_is_one_mapping::stale_tag_message;
 use super::subscription_wire_form::{call, create, create_body, pages, router};
 
 /// One subscription to cancel, and the shape of the cancellation it answers.
@@ -126,23 +127,19 @@ async fn a_cancel_refused_on_its_if_match_still_leaves_the_next_one_able_to_comp
             )
             .await;
             assert_eq!(
-                refused.status, 409,
-                "case {refused_label}: a stale If-Match must be refused 409, got {} {:?}",
+                refused.status, 400,
+                "case {refused_label}: a stale If-Match must be refused 400, got {} {:?}",
                 refused.status, refused.body
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some("ConflictException"),
+                Some("ValidationException"),
                 "case {refused_label}: unexpected error code for {:?}",
                 refused.body
             );
             assert_eq!(
                 refused.message(&refused_label),
-                format!(
-                    "The ETag value '{stale}' in the If-Match header does not match the \
-                     current version of the subscription. Retrieve the latest version and \
-                     retry."
-                ),
+                stale_tag_message(&stale),
                 "case {refused_label}: unexpected message for {:?}",
                 refused.body
             );

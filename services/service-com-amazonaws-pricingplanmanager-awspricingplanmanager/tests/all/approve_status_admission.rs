@@ -11,14 +11,11 @@
 //! other status is one this operation requires a state change of first, which is the
 //! modelled business-rule refusal (`ValidationException`, HTTP 400 — "The request failed a
 //! business rule validation … or the subscription might not be in the required state for
-//! this operation") and never the HTTP 409 conflict, which the model documents for the
-//! request weighed against the record's current version ("This typically occurs when the
-//! `ETag` value in the `If-Match` header does not match the current version of the
-//! subscription. Retrieve the latest version and retry.",
-//! `smithy_query(query="shape", shape="ConflictException")`) and which this service answers
-//! for that case. The refusal writes nothing, and it names the status the record
-//! stands in and the status the approval is admitted in, in the one sentence every mutator
-//! of a subscription refuses a wrong state with.
+//! this operation") and never the HTTP 409 conflict, which this service reserves for a
+//! request that carries the record's CURRENT version and is refused by the record's own
+//! state — a change already pending on it. The refusal writes nothing, and it names the
+//! status the record stands in and the status the approval is admitted in, in the one
+//! sentence every mutator of a subscription refuses a wrong state with.
 //!
 //! The rows differ along what the rule generalises over: which status the record stands in
 //! (the one the model names a branch for, and the two others a caller can reach), how the
@@ -31,6 +28,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The HTTP harness, the body builder and the ARN builders are the sibling suites' — the ONE
 // harness of this crate's integration tests — so this suite adds no second copy of them.
+use super::precondition_failure_is_one_mapping::stale_tag_message;
 use super::subscription_lifecycle::{
     create_body_naming, distribution, hosted_zone, key_value_store, web_acl,
 };
@@ -291,7 +289,7 @@ fn cases() -> Vec<Case> {
 /// `ApprovePaidSubscription` acts on the one status the model names a branch for and refuses
 /// every other with the modelled business-rule failure naming that status — inertly, and in
 /// the sentence this service refuses a wrong record state with, never as the HTTP 409
-/// conflict the model documents for the `If-Match` case.
+/// conflict this service reserves for a change already pending on the record.
 #[tokio::test]
 async fn approval_is_admitted_only_in_the_status_the_model_acts_on() {
     for case in cases() {
@@ -384,10 +382,9 @@ async fn approval_is_admitted_only_in_the_status_the_model_acts_on() {
 
 /// A record's STATE and the VERSION a request was sent against are two different reasons to
 /// refuse an approval: the same record, at the same instant, states each in its own
-/// sentence and in its own modelled class — the state refusal is the business-rule failure
-/// (HTTP 400), the version refusal is the conflict the model documents for the `If-Match`
-/// case (HTTP 409) — so a client reading the refusal is told to re-read the record and
-/// retry exactly when a fresh tag can make the call succeed, and not otherwise.
+/// sentence — the state refusal names the statuses the approval is admitted in, the version
+/// refusal quotes the tag it was handed and tells the caller to retrieve the current one —
+/// so a client reading the refusal can tell a tag it can refresh from a state it cannot.
 ///
 /// The rows differ along the status the record stands in, so the rule holds wherever the
 /// approval is refused on state rather than on the version it was sent against.
@@ -400,13 +397,13 @@ async fn a_wrong_state_and_a_wrong_token_are_different_refusals() {
         let label = case.label;
         let subject = stand_up(&case).await;
 
-        // A token this service never issued for this record: the model's conflict case is
-        // about exactly this.
+        // A token this service never issued for this record.
+        let rejected = "0";
         let stale = call(
             &subject.router,
             "ApprovePaidSubscription",
             json!({"arn": subject.arn.clone()}),
-            Some("0"),
+            Some(rejected),
         )
         .await;
         let state = approve(&subject).await;
@@ -426,9 +423,15 @@ async fn a_wrong_state_and_a_wrong_token_are_different_refusals() {
             state.message(label)
         );
         assert_eq!(
+            stale.message(label),
+            stale_tag_message(rejected),
+            "case {label:?}: the version refusal quotes the tag it was handed, got {:?}",
+            stale.body
+        );
+        assert_eq!(
             (stale.status, stale.error_code.as_deref()),
-            (409, Some("ConflictException")),
-            "case {label:?}/a stale token: expected 409 ConflictException, got {} {:?}",
+            (400, Some("ValidationException")),
+            "case {label:?}/a stale token: expected 400 ValidationException, got {} {:?}",
             stale.status,
             stale.body
         );

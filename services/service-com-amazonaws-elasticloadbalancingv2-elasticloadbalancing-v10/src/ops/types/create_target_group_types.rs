@@ -32,6 +32,7 @@ pub struct CreateTargetGroupInput {
     pub tags: Option<Vec<Tag>>,
     pub ip_address_type: Option<String>,
     pub target_control_port: Option<i32>,
+    pub quic_cid_encryption_enabled: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#CreateTargetGroupOutput")]

@@ -330,6 +330,22 @@ pub use lambda_target_group_members::{
     stated_member_name,
 };
 
+/// Which target groups may have QUIC connection ID encryption, and the Secrets Manager
+/// secret this service manages the keys of one that does in.
+pub mod quic_cid_encryption;
+
+pub use quic_cid_encryption::{
+    check_quic_cid_encryption, mint_quic_cid_encryption_secret, quic_cid_encryption_secret_name,
+    release_orphaned_quic_cid_encryption_secret, release_quic_cid_encryption_secret,
+    QuicCidEncryptionRecord, MANAGED_SECRET_NAME_PREFIX, QUIC_PROTOCOLS, SECRET_STATUS_ACTIVE,
+};
+
+/// The identity a call this service makes OF ITS OWN presents to the service serving it,
+/// for the secret it manages for a target group of its own.
+mod service_principal_call;
+
+pub use service_principal_call::ServicePrincipalCall;
+
 /// The ADDRESS a load balancer publishes as its `DNSName`, and the socket of this
 /// emulator's own that answers there.
 pub mod load_balancer_endpoint;
@@ -3121,6 +3137,13 @@ pub struct TargetGroupRecord {
     pub target_type: String,
     pub ip_address_type: Option<String>,
     pub target_control_port: Option<i32>,
+    /// The QUIC connection ID encryption of this target group, for one created with it
+    /// enabled: the secret this service manages the keys in, as Secrets Manager allocated it
+    /// ([`quic_cid_encryption`]). `None` for every other target group — "this appears only if
+    /// QUIC connection ID encryption is enabled for the target group"
+    /// (`TargetGroup$QuicCidEncryption`) — and it never moves, because "you can't enable or
+    /// disable QUIC connection ID encryption after you create the target group".
+    pub quic_cid_encryption: Option<QuicCidEncryptionRecord>,
     pub health_check: HealthCheckConfig,
     /// The load balancers whose listeners (or rules) forward to this target group.
     pub load_balancer_arns: Vec<String>,
@@ -3293,6 +3316,10 @@ impl TargetGroupRecord {
             && self.target_type == other.target_type
             && self.ip_address_type == other.ip_address_type
             && self.target_control_port == other.target_control_port
+            // WHETHER the group has QUIC connection ID encryption, which is a setting a read
+            // of it reports; the secret it is held in is this service's own and is minted per
+            // target group, so it is no part of what two creates ask for.
+            && self.quic_cid_encryption.is_some() == other.quic_cid_encryption.is_some()
             && self.health_check.reported_settings() == other.health_check.reported_settings()
     }
 
@@ -3317,6 +3344,10 @@ impl TargetGroupRecord {
             protocol_version: self.protocol_version.clone(),
             ip_address_type: self.ip_address_type.clone(),
             target_control_port: self.target_control_port,
+            quic_cid_encryption: self
+                .quic_cid_encryption
+                .as_ref()
+                .map(QuicCidEncryptionRecord::to_shape),
         }
     }
 

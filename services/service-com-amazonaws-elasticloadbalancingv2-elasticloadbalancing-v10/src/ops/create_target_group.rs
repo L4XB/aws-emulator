@@ -5,6 +5,9 @@
 //! Mints and persists a target group in [`crate::state`], with every default the model
 //! documents materialized — the health-check settings, the protocol version and the IP
 //! address type — and answers with the stored record.
+//! A create that asks for QUIC connection ID encryption also mints the Secrets Manager
+//! secret this service manages those keys in, which is what the stored target group then
+//! reports as its `QuicCidEncryption` ([`crate::state::quic_cid_encryption`]).
 //! The model documents the operation as idempotent — "if you attempt to create
 //! multiple target groups with the same settings, each call succeeds" — so a repeat
 //! of the same name with the same settings returns the stored target group, and only
@@ -395,6 +398,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         }
+        // "The IP address type. The default value is ipv4."
+        let ip_address_type = input
+            .ip_address_type
+            .clone()
+            .unwrap_or_else(|| crate::state::IPV4_ADDRESS_TYPE.to_string());
+        // WHICH target groups may hand their targets encrypted connection IDs: "you can
+        // enable it only if the protocol is QUIC or TCP_QUIC and the IP address type is
+        // ipv4" ([`crate::state::check_quic_cid_encryption`]). Judged on the EFFECTIVE
+        // values of the target group this create asks for — the protocol it stores, and the
+        // IP address type it states or defaults to — and before anything is minted, so a
+        // create the pairing refuses mints neither a target group nor a secret.
+        let quic_cid_encryption_enabled = input.quic_cid_encryption_enabled.unwrap_or(false);
+        crate::state::check_quic_cid_encryption(
+            quic_cid_encryption_enabled,
+            protocol.as_deref(),
+            Some(&ip_address_type),
+        )
+        .map_err(refuse)?;
         let mut candidate = TargetGroupRecord {
             arn: String::new(),
             name: input.name.clone(),
@@ -404,14 +425,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_id: input.vpc_id.clone().filter(|_| !lambda),
             health_check,
             target_type,
-            // "The IP address type. The default value is ipv4."
-            ip_address_type: Some(
-                input
-                    .ip_address_type
-                    .clone()
-                    .unwrap_or_else(|| "ipv4".to_string()),
-            ),
+            ip_address_type: Some(ip_address_type),
             target_control_port: input.target_control_port,
+            // Filled below, once the secret the keys live in has been minted: a target group
+            // reports the encryption only with the handle of a secret that really holds
+            // them.
+            quic_cid_encryption: None,
             load_balancer_arns: Vec::new(),
             attributes: std::collections::HashMap::new(),
             tags: tag_map(input.tags.as_deref()),
@@ -422,21 +441,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             distribution: crate::state::TargetDistribution::default(),
         };
 
-        let mut guard = state.lock();
-
-        if let Some(existing) = guard
-            .name_to_tg_arn
-            .get(&candidate.name)
-            .and_then(|arn| guard.target_groups.get(arn))
-        {
-            if existing.has_settings_of(&candidate) {
-                // The idempotent repeat the model documents: answer with the stored
-                // target group and mint nothing.
-                return Ok(CreateTargetGroupOutput {
-                    target_groups: Some(vec![existing.to_shape()]),
-                });
+        // A create that asks for nothing of another service's is judged against the store and
+        // admitted to it in ONE critical section, which is what keeps two creates of one name
+        // from both passing that judgment ([`stored_answer`], [`admit`]).
+        //
+        // A create that asks for QUIC connection ID encryption cannot be: the target group it
+        // would store reports a secret ANOTHER service of this emulator holds, so that secret
+        // has to exist before the record does — and it is what the judgment COMPARES, because
+        // whether a target group has the encryption is a setting a read of it reports. So the
+        // target group's identity is minted here (the secret is named after it), the guard is
+        // released for the call that creates the secret — nothing holds this store while
+        // another service is serving a request — and the store is judged with the record
+        // complete. A secret the judgment then leaves no target group reporting is released
+        // rather than left behind holding keys nothing can reach.
+        let minted_arn = {
+            let mut guard = state.lock();
+            if !quic_cid_encryption_enabled {
+                if let Some(answer) = stored_answer(&guard, &candidate) {
+                    return answer;
+                }
+                return Ok(admit(&mut guard, candidate, &region));
             }
-            return Err(CreateTargetGroupErrorModeled::DuplicateTargetGroupNameException(
+            target_group_arn(&mut guard, &candidate.name, &region)
+        };
+        candidate.arn = minted_arn;
+
+        let target_group_arn = candidate.arn.clone();
+        let secret_arn = crate::state::mint_quic_cid_encryption_secret(
+            &*self.engine,
+            ctx,
+            &region,
+            &target_group_arn,
+        )
+        .await
+        .map_err(unservable)?;
+        candidate.quic_cid_encryption = Some(crate::state::QuicCidEncryptionRecord {
+            secret_arn: secret_arn.clone(),
+        });
+
+        // The store as it is now decides the create. A secret no target group ends up
+        // reporting is released rather than left behind holding keys nothing can reach.
+        let orphaned = {
+            let mut guard = state.lock();
+            match stored_answer(&guard, &candidate) {
+                Some(answer) => answer,
+                None => return Ok(admit(&mut guard, candidate, &region)),
+            }
+        };
+        crate::state::release_orphaned_quic_cid_encryption_secret(
+            &*self.engine,
+            ctx,
+            &region,
+            &target_group_arn,
+            &secret_arn,
+        )
+        .await;
+        orphaned
+    }
+}
+
+/// Admit `candidate` to the store and answer with the record it was stored as — the one
+/// place a target group is inserted, so what the create answers is what a later read of it
+/// reports.
+///
+/// A candidate that carries no ARN yet is given one here ([`target_group_arn`]); one minted
+/// before a secret of another service's was created for it keeps the ARN that secret belongs
+/// to.
+fn admit(
+    store: &mut crate::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State,
+    mut candidate: TargetGroupRecord,
+    region: &str,
+) -> CreateTargetGroupOutput {
+    if candidate.arn.is_empty() {
+        candidate.arn = target_group_arn(store, &candidate.name, region);
+    }
+    store
+        .name_to_tg_arn
+        .insert(candidate.name.clone(), candidate.arn.clone());
+    let arn = candidate.arn.clone();
+    store.target_groups.insert(arn.clone(), candidate);
+    let stored = store
+        .target_groups
+        .get(&arn)
+        .expect("the target group just inserted");
+    CreateTargetGroupOutput {
+        target_groups: Some(vec![stored.to_shape()]),
+    }
+}
+
+/// The ARN for a target group named `name` in `region`: this service's own namespace, the
+/// name the caller gave and a resource id this store carries for nothing else.
+fn target_group_arn(
+    store: &mut crate::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State,
+    name: &str,
+    region: &str,
+) -> String {
+    let id = store.mint_id();
+    emulator_server::emulator_arn(
+        crate::state::SERVICE_NAMESPACE,
+        region,
+        &format!("targetgroup/{name}/{id}"),
+    )
+}
+
+/// The answer the STORE decides for a create; `None` when the create is one this store takes.
+///
+/// Three answers live here rather than at the one place the record is inserted, because a
+/// create that asks for QUIC connection ID encryption is judged on a record completed by a
+/// call to another service, with the store's guard taken again afterwards — so the judgment
+/// is made at two places in this handler and must be the same judgment at both.
+///
+/// * the idempotent repeat the model documents — "if you attempt to create multiple target
+///   groups with the same settings, each call succeeds" — which answers with the stored
+///   target group and mints nothing;
+/// * a repeat of the NAME with other settings, which is the modelled
+///   `DuplicateTargetGroupNameException`;
+/// * a store already holding as many target groups as it records, which is the modelled
+///   `TooManyTargetGroupsException` — the emulator's own bound, enforced before the insert
+///   so the store cannot grow without end.
+fn stored_answer(
+    store: &crate::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State,
+    candidate: &TargetGroupRecord,
+) -> Option<Result<CreateTargetGroupOutput, CreateTargetGroupError>> {
+    if let Some(existing) = store
+        .name_to_tg_arn
+        .get(&candidate.name)
+        .and_then(|arn| store.target_groups.get(arn))
+    {
+        if existing.has_settings_of(candidate) {
+            return Some(Ok(CreateTargetGroupOutput {
+                target_groups: Some(vec![existing.to_shape()]),
+            }));
+        }
+        return Some(Err(
+            CreateTargetGroupErrorModeled::DuplicateTargetGroupNameException(
                 DuplicateTargetGroupNameException {
                     message: Some(format!(
                         "A target group with the same name '{}' exists, but with different \
@@ -445,13 +583,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )),
                 },
             )
-            .into());
-        }
-
-        // The store's own bound, enforced before the insert: past it the emulator
-        // answers the modelled quota error instead of growing without end.
-        if guard.target_groups.len() >= crate::state::TARGET_GROUP_QUOTA {
-            return Err(CreateTargetGroupErrorModeled::TooManyTargetGroupsException(
+            .into(),
+        ));
+    }
+    if store.target_groups.len() >= crate::state::TARGET_GROUP_QUOTA {
+        return Some(Err(
+            CreateTargetGroupErrorModeled::TooManyTargetGroupsException(
                 TooManyTargetGroupsException {
                     message: Some(format!(
                         "This emulator holds at most {} target groups",
@@ -459,29 +596,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )),
                 },
             )
-            .into());
-        }
-
-        let id = guard.mint_id();
-        candidate.arn = emulator_server::emulator_arn(
-            crate::state::SERVICE_NAMESPACE,
-            &region,
-            &format!("targetgroup/{}/{id}", candidate.name),
-        );
-
-        guard
-            .name_to_tg_arn
-            .insert(candidate.name.clone(), candidate.arn.clone());
-        let arn = candidate.arn.clone();
-        guard.target_groups.insert(arn.clone(), candidate);
-        let stored = guard
-            .target_groups
-            .get(&arn)
-            .expect("the target group just inserted");
-        Ok(CreateTargetGroupOutput {
-            target_groups: Some(vec![stored.to_shape()]),
-        })
+            .into(),
+        ));
     }
+    None
+}
+
+/// The answer a create that asked for QUIC connection ID encryption gets when this emulator
+/// could not create the secret those keys live in ([`crate::state::quic_cid_encryption`]).
+///
+/// Elastic Load Balancing "creates a secret in your Amazon Web Services account that it
+/// manages for you in Amazon Web Services Secrets Manager", so a target group reporting the
+/// encryption without one would report a handle nothing holds. This emulator cannot create
+/// that secret where the service that owns it is not mounted beside this one, and no later
+/// attempt at the same request can change that — so the create reports that it cannot serve
+/// it, carrying what went wrong, rather than a server fault a client would retry or a
+/// success nothing backs.
+fn unservable(message: String) -> CreateTargetGroupError {
+    crate::scaffolded::Scaffolded::NotImplemented(crate::scaffolded::NotImplemented { message })
 }
 
 /// Refuse a `Name` the service does not accept, with the awsQuery `ValidationError`

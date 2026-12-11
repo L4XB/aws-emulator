@@ -543,6 +543,15 @@ pub struct TargetGroup {
     pub protocol_version: Option<String>,
     pub ip_address_type: Option<String>,
     pub target_control_port: Option<i32>,
+    pub quic_cid_encryption: Option<QuicCidEncryption>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#QuicCidEncryption")]
+#[derive(Debug, Clone, Default)]
+pub struct QuicCidEncryption {
+    pub secret_arn: Option<String>,
+    pub secret_status: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elasticloadbalancingv2#TrustStore")]
@@ -710,6 +719,14 @@ pub const MITIGATION_IN_EFFECT_ENUM_VALUES: &[&str] = &["no", "yes"];
 
 /// The values `ProtocolEnum` accepts on the wire.
 pub const PROTOCOL_ENUM_VALUES: &[&str] = &["GENEVE", "HTTP", "HTTPS", "QUIC", "TCP", "TCP_QUIC", "TCP_UDP", "TLS", "UDP"];
+
+
+/// The values `QuicCidEncryptionSecretReasonEnum` accepts on the wire.
+pub const QUIC_CID_ENCRYPTION_SECRET_REASON_ENUM_VALUES: &[&str] = &["Secret.AccessDenied", "Secret.Deleted"];
+
+
+/// The values `QuicCidEncryptionSecretStatusEnum` accepts on the wire.
+pub const QUIC_CID_ENCRYPTION_SECRET_STATUS_ENUM_VALUES: &[&str] = &["active", "impaired"];
 
 
 /// The values `RedirectActionStatusCodeEnum` accepts on the wire.

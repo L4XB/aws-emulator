@@ -109,7 +109,10 @@ pub(super) const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 /// one: "for Amazon Web Services services, the principal is a domain-style identifier that
 /// the service defines" (`AddPermission$Principal`). It is the `cloudTrailEventSource` /
 /// service identifier of Elastic Load Balancing, the one this service's own events carry.
-const SERVICE_PRINCIPAL: &str = "elasticloadbalancing.amazonaws.com";
+/// `pub(crate)` because the secret this service MANAGES for a target group with QUIC
+/// connection ID encryption is created as this same principal, acting for that target group
+/// ([`crate::state::quic_cid_encryption`]).
+pub(crate) const SERVICE_PRINCIPAL: &str = "elasticloadbalancing.amazonaws.com";
 
 /// The IAM action an invocation of a function performs, which is not the operation's own
 /// name: `Invoke` "requires permission for the `lambda:InvokeFunction` action".

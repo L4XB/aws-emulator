@@ -76,6 +76,12 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # (`src/state/certificate_resolution.rs`) rather than assuming a well-formed ARN names one.
 # Only the generated client is needed — the emulator supplies the transport.
 aws-sdk-acm = { version = "1", default-features = false }
+# The AWS SDK for Secrets Manager, driven over the same in-process callback: the keys a
+# target group with QUIC connection ID encryption hands its targets live in a secret that
+# service holds, and the `SecretArn` a read of the target group reports is the one it
+# allocated (`src/state/quic_cid_encryption.rs`). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-secretsmanager = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The ENGINE a rule condition's `RegexValues` are compiled and matched by: those values are
 # regular expressions the service compiles ("the regular expressions to compare against the
 # request URL"), so the control plane refuses one that compiles nowhere and the data plane
@@ -207,6 +213,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # names is staged through Amazon S3's own `PutObject` — the very seam the handler reads it
 # over (`tests/all/trust_store_lifecycle.rs`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Amazon Web Services Secrets Manager, so the suite that drives QUIC connection ID encryption
+# mounts the service that HOLDS the keys beside this one and reads the secret back through its
+# own API — the very seam the handler creates it over
+# (`tests/all/quic_cid_encryption.rs`).
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # The client that staging goes through, built by the one shared constructor
 # (`service_common::s3_client`): only the generated client is needed, the emulator supplies
 # the transport.

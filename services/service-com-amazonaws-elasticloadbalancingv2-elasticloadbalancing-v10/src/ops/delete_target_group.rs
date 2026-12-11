@@ -10,6 +10,10 @@
 //! nothing: the operation models no not-found error, exactly as `DeleteLoadBalancer`
 //! does.
 //!
+//! A target group with QUIC connection ID encryption also releases the Secrets Manager
+//! secret this service managed its keys in ([`crate::state::quic_cid_encryption`]): the
+//! target group is gone, so nothing is left behind holding keys nothing can reach.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -162,37 +166,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
 
-        let mut guard = state.lock();
-        // "You can delete a target group if it is not referenced by any actions": a
-        // listener that forwards to it — through its default actions or through one of
-        // its rules — still needs it, so the delete is refused before anything is
-        // removed.
-        let referenced = guard.listeners_in_order().iter().any(|listener| {
-            listener
-                .forwarded_target_group_arns()
-                .contains(&input.target_group_arn)
-        });
-        if referenced {
-            // The refusal is a function of the REQUEST alone: the constant text and the
-            // target group ARN the caller sent. Which reference holds the group — a
-            // listener's default actions or one of its rules — is not named, so no
-            // server-generated id of the holder reaches the caller.
-            return Err(DeleteTargetGroupErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    message: Some(format!(
-                        "Target group '{}' is currently in use by a listener or a rule",
-                        input.target_group_arn
-                    )),
-                },
-            )
-            .into());
-        }
+        // The record is removed, and the secret of a target group that had QUIC connection ID
+        // encryption released afterwards, with the store's guard taken for the removal ALONE:
+        // releasing that secret is a call to another service of this emulator, and nothing
+        // holds this store while another service is serving a request.
+        let removed = {
+            let mut guard = state.lock();
+            // "You can delete a target group if it is not referenced by any actions": a
+            // listener that forwards to it — through its default actions or through one of
+            // its rules — still needs it, so the delete is refused before anything is
+            // removed.
+            let referenced = guard.listeners_in_order().iter().any(|listener| {
+                listener
+                    .forwarded_target_group_arns()
+                    .contains(&input.target_group_arn)
+            });
+            if referenced {
+                // The refusal is a function of the REQUEST alone: the constant text and the
+                // target group ARN the caller sent. Which reference holds the group — a
+                // listener's default actions or one of its rules — is not named, so no
+                // server-generated id of the holder reaches the caller.
+                return Err(DeleteTargetGroupErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(format!(
+                            "Target group '{}' is currently in use by a listener or a rule",
+                            input.target_group_arn
+                        )),
+                    },
+                )
+                .into());
+            }
 
-        // The registrations and the health check live on the record, so removing it
-        // removes them with it. A target group this store does not hold is a success
-        // that removes nothing: the operation models no not-found error.
-        if let Some(removed) = guard.target_groups.remove(&input.target_group_arn) {
-            guard.name_to_tg_arn.remove(&removed.name);
+            // The registrations and the health check live on the record, so removing it
+            // removes them with it. A target group this store does not hold is a success
+            // that removes nothing: the operation models no not-found error.
+            let removed = guard.target_groups.remove(&input.target_group_arn);
+            if let Some(removed) = removed.as_ref() {
+                guard.name_to_tg_arn.remove(&removed.name);
+            }
+            removed
+        };
+
+        // Best effort: the target group is gone and the delete has already succeeded, so a
+        // call that fails here cannot change the answer
+        // ([`crate::state::release_orphaned_quic_cid_encryption_secret`]).
+        if let Some(held) = removed
+            .as_ref()
+            .and_then(|removed| removed.quic_cid_encryption.as_ref())
+        {
+            crate::state::release_orphaned_quic_cid_encryption_secret(
+                &*self.engine,
+                ctx,
+                &crate::state::request_region(ctx),
+                &input.target_group_arn,
+                &held.secret_arn,
+            )
+            .await;
         }
 
         Ok(DeleteTargetGroupOutput {})

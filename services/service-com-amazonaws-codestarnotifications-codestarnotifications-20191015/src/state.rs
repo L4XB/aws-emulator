@@ -933,26 +933,59 @@ fn sha256_hex(input: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Encode the position a page ended at into an opaque `NextToken`, scoped to the LISTING
-/// that minted it (`listing` is the operation's own name).
+/// The SCOPE a `NextToken` belongs to: the total order the position it carries is a place
+/// in.
 ///
-/// Hex keeps the token inside `NextToken`'s `^[\w/+=]+$` pattern, the version prefix is
-/// what makes a token from anywhere else fail to decode, and the listing name is what
-/// makes a token one listing minted fail to decode for another: the position a token
-/// carries only means anything in the total order its own listing pages over.
-pub fn encode_page_token(listing: &str, next_position: u64) -> String {
-    hex::encode(format!("v1:{listing}:{next_position}"))
+/// A position means nothing outside the order it was counted in, so the whole scope of
+/// that order goes into the token and a token decodes in no other scope: the LISTING that
+/// minted it, and — for a listing whose order one regional endpoint holds — the REGION
+/// that endpoint serves. A listing whose order is the account's (or a static catalog's) is
+/// the same order at every regional endpoint, so its scope is the listing alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageScope(String);
+
+impl PageScope {
+    /// The scope of a listing whose total order is held by ONE REGION: the same listing at
+    /// another regional endpoint pages over a different order, in which this token's
+    /// position marks a different place (or no place at all), so the region is part of the
+    /// scope and a token minted here does not decode there.
+    pub fn regional(listing: &str, region: &str) -> Self {
+        Self(format!("{listing}@{region}"))
+    }
+
+    /// The scope of a listing whose total order spans the whole ACCOUNT, or is a static
+    /// catalog: every regional endpoint pages over that one order, so a token means the
+    /// same position at each of them and the listing alone scopes it.
+    pub fn account_wide(listing: &str) -> Self {
+        Self(listing.to_string())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// Decode a `NextToken` back into the position it marks within `listing`'s own order.
-/// `None` for anything this listing did not mint — a token this service never issued, and
-/// a token another of its listings issued — and the caller gets
+/// Encode the position a page ended at into an opaque `NextToken`, scoped to the order it
+/// counts in ([`PageScope`]).
+///
+/// Hex keeps the token inside `NextToken`'s `^[\w/+=]+$` pattern, the version prefix is
+/// what makes a token from anywhere else fail to decode, and the scope is what makes a
+/// token minted against one order fail to decode against another: the position a token
+/// carries only means anything in the order its own scope names.
+pub fn encode_page_token(scope: &PageScope, next_position: u64) -> String {
+    hex::encode(format!("v1:{}:{next_position}", scope.as_str()))
+}
+
+/// Decode a `NextToken` back into the position it marks within `scope`'s own order.
+/// `None` for anything that scope did not mint — a token this service never issued, one
+/// another of its listings issued, and one the same listing minted at another regional
+/// endpoint, whose order this scope does not page over — and the caller gets
 /// `InvalidNextTokenException`.
-pub fn decode_page_token(listing: &str, token: &str) -> Option<u64> {
+pub fn decode_page_token(scope: &PageScope, token: &str) -> Option<u64> {
     let decoded = hex::decode(token).ok()?;
     let text = String::from_utf8(decoded).ok()?;
     let (minted_by, position) = text.strip_prefix("v1:")?.rsplit_once(':')?;
-    if minted_by != listing {
+    if minted_by != scope.as_str() {
         return None;
     }
     position.parse::<u64>().ok()
@@ -975,18 +1008,19 @@ pub fn invalid_next_token(token: &str) -> String {
 }
 
 /// Where a listing resumes: the position the request's `NextToken` marks, or the start of
-/// the order when the request carries none. `listing` is the operation's own name, the
-/// scope a token is only valid within.
+/// the order when the request carries none. `scope` names the order this request pages
+/// over, the only scope a token is valid within.
 ///
-/// `Err` carries [`invalid_next_token`]'s text for a token this listing did not mint — one
-/// this service never issued, or one another of its listings issued, whose position names
-/// a place in an order this listing does not page over — which each listing answers with
-/// its own modelled `InvalidNextTokenException`. ONE decode for every paginated operation,
-/// so no listing can resume a token another one minted.
-pub fn page_start(listing: &str, next_token: Option<&str>) -> Result<u64, String> {
+/// `Err` carries [`invalid_next_token`]'s text for a token this scope did not mint — one
+/// this service never issued, one another of its listings issued, or one the same listing
+/// minted at another regional endpoint, whose position names a place in an order this
+/// request does not page over — which each listing answers with its own modelled
+/// `InvalidNextTokenException`. ONE decode for every paginated operation, so no request can
+/// resume a token minted against a different order.
+pub fn page_start(scope: &PageScope, next_token: Option<&str>) -> Result<u64, String> {
     match next_token {
         None => Ok(0),
-        Some(token) => decode_page_token(listing, token).ok_or_else(|| invalid_next_token(token)),
+        Some(token) => decode_page_token(scope, token).ok_or_else(|| invalid_next_token(token)),
     }
 }
 
@@ -994,22 +1028,23 @@ pub fn page_start(listing: &str, next_token: Option<&str>) -> Result<u64, String
 ///
 /// `matching` is every item the request matched, each beside its POSITION in the stable
 /// total order the listing pages over, from the position the request resumed at; holding
-/// more than `page_size` of them is what says something was left over. `listing` is the
-/// operation's own name, which the minted token carries so only this listing resumes it.
+/// more than `page_size` of them is what says something was left over. `scope` names that
+/// order, which the minted token carries so only a request paging over the same order
+/// resumes it.
 ///
 /// The token resumes one position past the item the page ended on, so the next page starts
 /// exactly where this one stopped, and it is minted only when something was left over, so
 /// the walk ends on the page that empties the order. ONE computation for every paginated
 /// operation, whatever each one pages over.
 pub fn take_page<T>(
-    listing: &str,
+    scope: &PageScope,
     matching: Vec<(u64, T)>,
     page_size: usize,
 ) -> (Vec<T>, Option<String>) {
     let has_more = matching.len() > page_size;
     let page: Vec<(u64, T)> = matching.into_iter().take(page_size).collect();
     let next_token = match (has_more, page.last()) {
-        (true, Some((position, _))) => Some(encode_page_token(listing, position + 1)),
+        (true, Some((position, _))) => Some(encode_page_token(scope, position + 1)),
         _ => None,
     };
     (page.into_iter().map(|(_, item)| item).collect(), next_token)
@@ -1465,24 +1500,96 @@ mod tests {
 
     #[test]
     fn a_page_token_round_trips_and_a_foreign_one_does_not_decode() {
+        let targets = PageScope::account_wide("ListTargets");
+        let event_types = PageScope::account_wide("ListEventTypes");
+
         assert_eq!(
-            decode_page_token("ListTargets", &encode_page_token("ListTargets", 7)),
+            decode_page_token(&targets, &encode_page_token(&targets, 7)),
             Some(7)
         );
-        assert_eq!(decode_page_token("ListTargets", "not-a-token"), None);
+        assert_eq!(decode_page_token(&targets, "not-a-token"), None);
         // Valid hex, but not a token this service minted.
-        assert_eq!(decode_page_token("ListTargets", &hex::encode("v9:3")), None);
+        assert_eq!(decode_page_token(&targets, &hex::encode("v9:3")), None);
         // A token of this service's OTHER listing: its position names a place in an order
         // this listing does not page over, so it does not decode here.
         assert_eq!(
-            decode_page_token("ListTargets", &encode_page_token("ListEventTypes", 7)),
+            decode_page_token(&targets, &encode_page_token(&event_types, 7)),
             None
         );
         // A listing resuming its own token is unaffected by another listing minting one
         // at the same position.
         assert_eq!(
-            decode_page_token("ListEventTypes", &encode_page_token("ListEventTypes", 7)),
+            decode_page_token(&event_types, &encode_page_token(&event_types, 7)),
             Some(7)
+        );
+    }
+
+    /// A token carries the whole scope of the order its position counts in, so a position
+    /// minted against one region's order decodes only against that region's order.
+    ///
+    /// The rows differ along what the rule generalises over: the region pair (partitions,
+    /// a region whose name is a prefix of the other's) and the position the token marks
+    /// (the first position past an empty page, and a deep one).
+    #[test]
+    fn a_regional_page_token_decodes_only_in_the_region_that_minted_it() {
+        let regions = [
+            ("us-east-1", "eu-west-1"),
+            ("eu-west-1", "us-east-1"),
+            ("us-east-1", "us-east-2"),
+            ("ap-south-1", "ap-southeast-1"),
+            ("us-gov-west-1", "us-west-1"),
+        ];
+        for (minted_in, resumed_in) in regions {
+            let minter = PageScope::regional("ListNotificationRules", minted_in);
+            let other = PageScope::regional("ListNotificationRules", resumed_in);
+            for position in [1_u64, 5, 4_096] {
+                let token = encode_page_token(&minter, position);
+                let case = format!("{minted_in} token at {position} resumed in {resumed_in}");
+                assert_eq!(
+                    decode_page_token(&minter, &token),
+                    Some(position),
+                    "case {case:?}: the minting region resumes its own token, got {:?}",
+                    decode_page_token(&minter, &token)
+                );
+                assert_eq!(
+                    decode_page_token(&other, &token),
+                    None,
+                    "case {case:?}: another region must not decode it, got {:?}",
+                    decode_page_token(&other, &token)
+                );
+                assert_eq!(
+                    page_start(&other, Some(token.as_str())),
+                    Err(invalid_next_token(&token)),
+                    "case {case:?}: another region refuses it rather than resuming at a \
+                     position in its own order"
+                );
+            }
+        }
+
+        // A listing whose order spans the account is one order at every endpoint, so its
+        // token carries no region and keeps decoding wherever it is presented.
+        let account_wide = PageScope::account_wide("ListTargets");
+        let token = encode_page_token(&account_wide, 3);
+        assert_eq!(
+            decode_page_token(&account_wide, &token),
+            Some(3),
+            "case \"account-wide listing\": its token decodes at every endpoint, got {:?}",
+            decode_page_token(&account_wide, &token)
+        );
+        // And a region-scoped listing cannot read an account-wide listing's token, nor the
+        // reverse: the two name different orders.
+        let regional = PageScope::regional("ListTargets", "us-east-1");
+        assert_eq!(
+            decode_page_token(&regional, &token),
+            None,
+            "case \"account-wide token in a regional scope\": expected no decode, got {:?}",
+            decode_page_token(&regional, &token)
+        );
+        assert_eq!(
+            decode_page_token(&account_wide, &encode_page_token(&regional, 3)),
+            None,
+            "case \"regional token in an account-wide scope\": expected no decode, got {:?}",
+            decode_page_token(&account_wide, &encode_page_token(&regional, 3))
         );
     }
 

@@ -10,7 +10,9 @@
 //!   and echoing the token the request submitted, identically on every paginated
 //!   operation, while a token a page really issued keeps paging — and a token is decodable
 //!   only by the listing that minted it, so one listing's token is refused by the others
-//!   rather than read as a position in an order it never paged over.
+//!   rather than read as a position in an order it never paged over, and — for the listing
+//!   whose order one regional endpoint holds — by that endpoint only, while an
+//!   account-wide listing's token keeps resuming at every endpoint.
 //!
 //! The harness (`Emulator`, `error_code`, `message`, …) is the one
 //! `notification_rule_lifecycle` builds: one shared engine behind the same
@@ -615,4 +617,211 @@ async fn a_foreign_token_never_truncates_a_listings_own_order() {
         expected,
         "case \"store token on /listEventTypes\": expected {expected:?}, got {body}"
     );
+}
+
+/// POST a request that must succeed, signed for `region`.
+async fn ok_in(emulator: &Emulator, case: &str, region: &str, path: &str, body: &Value) -> Value {
+    let (status, parsed) = emulator.post_in(region, path, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from {path} in {region}, got {status} with {parsed}"
+    );
+    parsed
+}
+
+/// Create `count` rules at `region`'s endpoint, each with a name and a target address of
+/// its own (a rule name identifies the rule within the whole ACCOUNT, so the prefix keeps
+/// two seedings apart).
+async fn seed_rules_in(emulator: &Emulator, region: &str, prefix: &str, count: usize) {
+    for index in 0..count {
+        ok_in(
+            emulator,
+            prefix,
+            region,
+            "/createNotificationRule",
+            &json!({
+                "Name": format!("{prefix}-{region}-rule-{index}"),
+                "Resource": format!("arn:aws:codecommit:{region}:123456789012:MyRepo"),
+                "DetailType": "BASIC",
+                "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+                "Targets": [{
+                    "TargetType": "SNS",
+                    "TargetAddress":
+                        format!("arn:aws:sns:{region}:123456789012:{prefix}-{region}-{index}"),
+                }],
+            }),
+        )
+        .await;
+    }
+}
+
+/// Region pairs the cross-region cases mint a token at and try to resume it at. The rows
+/// differ along what the rule generalises over: the geography (two different continents,
+/// two regions of one continent), the direction the pair is used in, a region whose name
+/// is a PREFIX of the other's, and a pair spanning two partitions.
+const REGION_PAIRS: &[(&str, &str)] = &[
+    ("us-east-1", "eu-west-1"),
+    ("eu-west-1", "us-east-1"),
+    ("us-east-1", "us-east-2"),
+    ("ap-south-1", "ap-southeast-1"),
+    ("us-gov-west-1", "us-west-1"),
+];
+
+/// RULE: a `NextToken` marks a position in ONE total order, so it is resumable only where
+/// that order is paged over — for a listing whose order a single regional endpoint holds,
+/// only at that endpoint. Another regional endpoint pages over its own order, in which the
+/// position means something else, so it refuses the token (HTTP 400
+/// `InvalidNextTokenException`) instead of answering a truncated or empty page while it
+/// holds entries of its own.
+///
+/// The rows cross [`REGION_PAIRS`] with page sizes that make the minted token mark a
+/// different position each time; both endpoints hold rules, and the resuming endpoint's
+/// rules are created FIRST so every one of them sits below the position the token carries —
+/// the arrangement a position read in the wrong order silently empties.
+#[tokio::test]
+async fn a_rule_listing_token_is_refused_at_another_regional_endpoint() {
+    for (minted_in, resumed_in) in REGION_PAIRS {
+        for page_size in [1_usize, 2] {
+            let case = format!("{minted_in} token at page size {page_size} used in {resumed_in}");
+            let emulator = Emulator::new();
+            seed_rules_in(&emulator, resumed_in, "resumer", 2).await;
+            seed_rules_in(&emulator, minted_in, "minter", 3).await;
+
+            let first = ok_in(
+                &emulator,
+                &case,
+                minted_in,
+                "/listNotificationRules",
+                &json!({ "MaxResults": page_size }),
+            )
+            .await;
+            let token = first
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let Some(token) = token else {
+                panic!("case {case:?}: expected a NextToken after a short page, got {first}");
+            };
+
+            // What the other endpoint really holds, so the refusal below is the token's and
+            // not an empty order's.
+            let untokened = ok_in(
+                &emulator,
+                &case,
+                resumed_in,
+                "/listNotificationRules",
+                &json!({}),
+            )
+            .await;
+            let held = page_rows(&untokened, "NotificationRules");
+            assert_eq!(
+                held.len(),
+                2,
+                "case {case:?}: the resuming endpoint must hold its own rules, got {untokened}"
+            );
+
+            let (status, body) = emulator
+                .post_in(
+                    resumed_in,
+                    "/listNotificationRules",
+                    &json!({ "NextToken": token }),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the token refused while this endpoint holds {} \
+                 rules, got {status} with {body}",
+                held.len()
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidNextTokenException",
+                "case {case:?}: expected InvalidNextTokenException, got {body}"
+            );
+            let expected = format!("Invalid nextToken parameter {token}.");
+            assert_eq!(
+                message(&body),
+                expected,
+                "case {case:?}: expected {expected:?}, got {body}"
+            );
+
+            // The endpoint that minted it still resumes it, past the page it ended.
+            let resumed = ok_in(
+                &emulator,
+                &case,
+                minted_in,
+                "/listNotificationRules",
+                &json!({ "MaxResults": page_size, "NextToken": token }),
+            )
+            .await;
+            let rows = page_rows(&resumed, "NotificationRules");
+            let walked = page_rows(&first, "NotificationRules");
+            assert!(
+                !rows.is_empty(),
+                "case {case:?}: the minting endpoint resumes its own token, got {resumed}"
+            );
+            assert!(
+                rows.iter().all(|row| !walked.contains(row)),
+                "case {case:?}: the resumed page must sit past the first ({walked:?}), got \
+                 {rows:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the scope a token is valid in is the scope of the ORDER it counts in, no wider —
+/// so a listing whose total order spans the whole account (or is the published catalog)
+/// pages over that one order at every regional endpoint and keeps resuming its own token
+/// there, answering the same page it answers where the token was minted.
+///
+/// The rows are this service's two account-wide listings crossed with [`REGION_PAIRS`]:
+/// the registry listing, whose order is the account's registration order, and the catalog
+/// listing, whose order is the published catalog.
+#[tokio::test]
+async fn an_account_wide_listing_resumes_its_token_at_every_regional_endpoint() {
+    for (minted_in, resumed_in) in REGION_PAIRS {
+        let emulator = Emulator::new();
+        seed_rules_in(&emulator, minted_in, "account", 2).await;
+        seed_rules_in(&emulator, resumed_in, "account", 2).await;
+
+        for (path, member) in [("/listTargets", "Targets"), ("/listEventTypes", "EventTypes")] {
+            let case = format!("{path} token minted in {minted_in}, resumed in {resumed_in}");
+            let first = ok_in(&emulator, &case, minted_in, path, &json!({ "MaxResults": 2 })).await;
+            let token = first
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let Some(token) = token else {
+                panic!("case {case:?}: expected a NextToken after a two-entry page, got {first}");
+            };
+
+            let here = ok_in(
+                &emulator,
+                &case,
+                minted_in,
+                path,
+                &json!({ "MaxResults": 2, "NextToken": token }),
+            )
+            .await;
+            let there = ok_in(
+                &emulator,
+                &case,
+                resumed_in,
+                path,
+                &json!({ "MaxResults": 2, "NextToken": token }),
+            )
+            .await;
+            let here_rows = page_rows(&here, member);
+            let there_rows = page_rows(&there, member);
+            assert!(
+                !here_rows.is_empty(),
+                "case {case:?}: expected a resumed page, got {here}"
+            );
+            assert_eq!(
+                there_rows, here_rows,
+                "case {case:?}: an account-wide order is the same order at every endpoint, so \
+                 the token must answer the same page; expected {here_rows:?}, got {there_rows:?}"
+            );
+        }
+    }
 }

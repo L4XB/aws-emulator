@@ -160,12 +160,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // Where this page resumes, and how a token THIS listing did not mint is refused —
-        // one this service never issued, and one another of its listings issued, whose
-        // position marks a place in an order this listing does not page over. The rule is
-        // the same for every paginated operation, so it lives in `crate::state`, scoped by
-        // this operation's own name, and this handler only words its own modelled error.
-        let start = st::page_start(Self::NAME, input.next_token.as_deref()).map_err(|reason| {
+        // Where this page resumes, and how a token minted against a DIFFERENT order is
+        // refused — one this service never issued, and one another of its listings issued —
+        // whose position marks a place in an order this listing does not page over. The rule
+        // is the same for every paginated operation, so it lives in `crate::state`; the
+        // scope this operation passes it is the operation name alone, because the order it
+        // pages over spans the whole ACCOUNT (`targets_in_account_order`) and so is the same
+        // order at every regional endpoint, and this handler only words its own modelled
+        // error.
+        let scope = st::PageScope::account_wide(Self::NAME);
+        let start = st::page_start(&scope, input.next_token.as_deref()).map_err(|reason| {
             ListTargetsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
                 message: Some(reason),
             })
@@ -208,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page this request answers with, and the token it ends on: the shared
         // computation every listing of this service pages with.
-        let (targets, next_token) = st::take_page(Self::NAME, matching, page_size);
+        let (targets, next_token) = st::take_page(&scope, matching, page_size);
 
         Ok(ListTargetsOutput {
             next_token,

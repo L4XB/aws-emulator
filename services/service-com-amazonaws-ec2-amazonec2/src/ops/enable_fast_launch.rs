@@ -178,9 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolve_launch_template_version, system_time_to_date_time,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         // "The type of resource to use for pre-provisioning the AMI for Windows fast
         // launch. Supported values include: snapshot, which is the default value"
@@ -275,6 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         require_windows_image(
             &store,
             &input.image_id,
+            &region,
             ENABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
         )?;
 

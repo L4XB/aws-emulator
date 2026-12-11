@@ -475,7 +475,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      spotFleetRequestConfig.launchSpecifications.{position}.imageId"
                 )));
             };
-            require_visible_image(&store, image_id)?;
+            require_visible_image(&store, image_id, &region)?;
             // "If you specify `InstanceRequirements`, you can't specify `InstanceType`"
             // (`SpotFleetLaunchSpecification$InstanceRequirements`): the two members are two
             // ways of saying which instance type the pool launches, so a specification that

@@ -347,7 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The restore source, resolved against what the account actually holds, so a task
         // is never stored naming a resource that does not exist.
         if let Some(image_id) = input.image_id.as_deref() {
-            require_visible_image(&store, image_id)?;
+            require_visible_image(&store, image_id, &region)?;
         }
         if let Some(snapshot_id) = input.snapshot_id.as_deref() {
             // "The specified snapshot must be a snapshot that you previously created"

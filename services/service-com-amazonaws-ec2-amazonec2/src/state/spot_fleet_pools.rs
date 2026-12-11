@@ -107,7 +107,7 @@ pub fn spot_fleet_template_pools<E>(
                  request has no AMI to launch from"
             )));
         };
-        require_visible_image(store, &image_id)?;
+        require_visible_image(store, &image_id, region)?;
         // A configuration with no overrides is ONE pool: the template as it stands.
         let overrides: Vec<Option<&LaunchTemplateOverrides>> = match entry.overrides.as_deref() {
             None | Some([]) => vec![None],

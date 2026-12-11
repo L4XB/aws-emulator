@@ -274,7 +274,7 @@ pub fn fleet_template_pools<E>(
                      no AMI to launch from"
                 )));
             };
-            require_visible_image(store, &image_id)?;
+            require_visible_image(store, &image_id, region)?;
 
             // "If this value is not specified, the default is 1" (`$WeightedCapacity`). A
             // weight of zero or less would make a pool provide nothing however many

@@ -2203,11 +2203,12 @@ pub fn account_can_see_image(store: &ComAmazonawsEc2Amazonec2State, image_id: &s
 pub fn require_visible_image<E>(
     store: &ComAmazonawsEc2Amazonec2State,
     image_id: &str,
+    region: &str,
 ) -> Result<(), Scaffolded<E>> {
     if !image_id_is_well_formed(image_id) {
         return Err(invalid_ami_id_malformed(image_id));
     }
-    if !account_can_see_image(store, image_id) {
+    if !store.image_is_in_region(image_id, region) || !account_can_see_image(store, image_id) {
         return Err(invalid_ami_id_not_found(image_id));
     }
     Ok(())
@@ -2261,8 +2262,9 @@ pub fn unresolvable_image_id<E>(image_id: &str) -> Scaffolded<E> {
 pub fn require_resolvable_image<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     image_id: &str,
+    region: &str,
 ) -> Result<&'store Image, Scaffolded<E>> {
-    require_resolvable_image_by(store, image_id, unresolvable_image_id)
+    require_resolvable_image_by(store, image_id, region, unresolvable_image_id)
 }
 
 /// [`require_resolvable_image`] for an operation whose recorded refusal of a value it cannot
@@ -2279,10 +2281,14 @@ pub fn require_resolvable_image<'store, E>(
 pub fn require_resolvable_image_by<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     image_id: &str,
+    region: &str,
     malformed: fn(&str) -> Scaffolded<E>,
 ) -> Result<&'store Image, Scaffolded<E>> {
     if !image_id_is_readable(store, image_id) {
         return Err(malformed(image_id));
+    }
+    if !store.image_is_in_region(image_id, region) {
+        return Err(invalid_ami_id_not_found(image_id));
     }
     store
         .images
@@ -2335,9 +2341,10 @@ pub const DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE: &str =
 pub fn require_windows_image<E>(
     store: &ComAmazonawsEc2Amazonec2State,
     image_id: &str,
+    region: &str,
     unsupported_platform: &str,
 ) -> Result<(), Scaffolded<E>> {
-    require_visible_image(store, image_id)?;
+    require_visible_image(store, image_id, region)?;
     let is_windows = store
         .images
         .get(image_id)

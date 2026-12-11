@@ -1460,3 +1460,44 @@ async fn a_copy_that_was_deregistered_is_reported_absent_and_keeps_its_owed_move
         "case {case:?}: the restored copy is the one the token minted"
     );
 }
+
+#[tokio::test]
+async fn canonical_noble_copy_resolves_the_source_in_its_declared_region() {
+    let (router, engine) = emulator();
+    let source_region = "us-west-2";
+    let parameter = "/aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id";
+    let source_id = engine
+        .state::<Ec2State>()
+        .lock()
+        .public_ssm_parameter_image_ids_in_region(::engine::emulator_account_id(), source_region)
+        .remove(parameter)
+        .expect("published Canonical AMI");
+
+    let (status, body) = op(
+        &router,
+        "CopyImage",
+        &[
+            p("Name", "noble-copy"),
+            p("SourceImageId", &source_id),
+            p("SourceRegion", OTHER_REGION),
+            p("DryRun", "true"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(error_code(&body), "InvalidAMIID.NotFound");
+
+    let (status, body) = op(
+        &router,
+        "CopyImage",
+        &[
+            p("Name", "noble-copy"),
+            p("SourceImageId", &source_id),
+            p("SourceRegion", source_region),
+            p("DryRun", "true"),
+        ],
+    )
+    .await;
+    assert_eq!(status, DRY_RUN_STATUS, "{body}");
+    assert_eq!(error_code(&body), "DryRunOperation");
+}

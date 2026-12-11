@@ -479,6 +479,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source = require_resolvable_image_by(
             &store,
             &input.source_image_id,
+            &source_region,
             invalid_ami_id_malformed,
         )?
         .clone();

@@ -170,9 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             require_windows_image, system_time_to_date_time,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         // "Forces the image settings to turn off Windows fast launch for your Windows AMI.
         // This parameter overrides any errors that are encountered while cleaning up
@@ -213,6 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         require_windows_image(
             &store,
             &input.image_id,
+            &region,
             DISABLE_FAST_LAUNCH_UNSUPPORTED_PLATFORM_MESSAGE,
         )?;
 

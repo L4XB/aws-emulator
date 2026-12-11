@@ -196,9 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         let state = require_service_state(&*self.engine)?;
         // A read, and only a read: the guard is taken to report what the store holds, an
@@ -209,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Describes the specified attribute of the specified AMI": the image first, since
         // every member of the response is a fact of it, through this operation's own
         // validator.
-        let image = require_resolvable_image(&store, &input.image_id)?;
+        let image = require_resolvable_image(&store, &input.image_id, &region)?;
 
         // "You can specify only one attribute at a time" — `Attribute` is one
         // `ImageAttributeName`, and the response carries only the member it names. The

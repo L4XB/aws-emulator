@@ -160,10 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             require_resolvable_image, require_service_state,
         };
 
-        // `ctx` carries request metadata only; nothing about this cancellation depends on it —
-        // the image is named in the request and the account whose permission comes off is the
-        // one this emulator serves. The store is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
@@ -178,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operations of an AMI share — a value that is no AMI id this service could have
         // issued is malformed, and a readable id the account can see no image for does not
         // exist.
-        require_resolvable_image(&store, &input.image_id)?;
+        require_resolvable_image(&store, &input.image_id, &region)?;
 
         // The permission question, answered once everything that would have refused this
         // request has had its say and before the one write, so a dry run of a call that would

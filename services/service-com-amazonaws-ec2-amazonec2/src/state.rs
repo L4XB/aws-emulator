@@ -3475,12 +3475,13 @@ mod byoip_and_capacity_reservations;
 mod resource_dependencies_and_conversion_tasks;
 mod security_group_rules_and_page_tokens;
 mod images_and_zone_facts;
+/// Canonical Ubuntu Noble AMIs and public Systems Manager aliases by Region.
+mod published_canonical_noble;
+use published_canonical_noble::{CANONICAL_NOBLE_ALIASES, canonical_noble_specs};
 /// The Amazon Linux images Amazon publishes and the public Systems Manager parameter name
 /// each one's id is published under — the POPULATION of the public AMI alias namespace, in a
 /// file of its own rather than as more rows of `images_and_zone_facts`. Everything it
 /// declares is re-exported below.
-mod published_canonical_noble;
-use published_canonical_noble::{CANONICAL_NOBLE_ALIASES, canonical_noble_specs};
 mod published_amazon_linux;
 pub use published_amazon_linux::*;
 /// The Windows Server images Amazon publishes and the public Systems Manager parameter name

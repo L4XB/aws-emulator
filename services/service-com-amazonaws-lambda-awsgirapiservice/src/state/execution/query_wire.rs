@@ -174,8 +174,9 @@ fn model(token: &str) -> Option<&'static Model> {
     Some(cell.get_or_init(|| Model::parse_in_its_own_namespace(source)))
 }
 
-/// The name a value travels under on this wire: `@xmlName` where the member carries one, and
-/// the name the caller holds for it otherwise.
+/// The name a value travels under in an ANSWER of either wire, and in a request of the
+/// `awsQuery` one: `@xmlName` where the member carries one, and the name the caller holds for it
+/// otherwise.
 fn wire_name<'a>(name: &'a str, member: &'a Value) -> &'a str {
     member_trait(member, XML_NAME)
         .and_then(Value::as_str)
@@ -395,8 +396,10 @@ fn scalar_text(kind: &str, value: &Value, key: &str) -> Result<String, String> {
 /// the same document the JSON wire of the same API hands the guest, so what an SDK reads back
 /// does not depend on the wire its call travelled.
 ///
+/// WHERE those members sit is the dialect's own envelope's ([`carried`]).
+///
 /// An answer this walk cannot read — an operation the model does not hold, a document that is
-/// not this wire's envelope — is answered as the empty document rather than as text no SDK can
+/// not either envelope — is answered as the empty document rather than as text no SDK can
 /// read: the call WAS served, and nothing of the answer is invented for it.
 pub fn read(token: &str, operation: &str, body: &str, dialect: Dialect) -> String {
     let empty = || "{}".to_string();
@@ -441,12 +444,13 @@ fn carried<'a>(root: &'a Element, operation: &str, dialect: Dialect) -> &'a Elem
     }
 }
 
-/// What a REFUSAL this wire carries states: the error CODE it names the class by, and the
+/// What a REFUSAL of either wire carries states: the error CODE it names the class by, and the
 /// message it words it with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
-    /// The `<Code>` element: the LEGACY code of the query protocol, which is the code an SDK
-    /// of this generation reports a refusal under.
+    /// The `<Code>` element: the code an SDK of this wire reports a refusal under — the LEGACY
+    /// code for a service that moved off the query protocol, and the service's own for one
+    /// whose only wire this is.
     pub code: String,
     /// The `<Message>` element, as the service worded it.
     pub message: String,
@@ -455,7 +459,7 @@ pub struct Refused {
     pub members: BTreeMap<String, String>,
 }
 
-/// The refusal an answer of this wire carries, or `None` for a body that is not one.
+/// The refusal an answer of `dialect` carries, or `None` for a body that is not one.
 ///
 /// The `awsQuery` envelope is `<ErrorResponse><Error>…</Error>…`, so the error is the root's own
 /// `Error` element; the `ec2Query` one is `<Response><Errors><Error>…`, one element deeper. A

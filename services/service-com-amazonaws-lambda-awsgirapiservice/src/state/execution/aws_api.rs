@@ -3132,6 +3132,9 @@ async fn built(
                 );
             laid_out
         }
+        // The protocol the service's own model declares, for a call that travels no
+        // form-encoded wire: an AWS JSON one names the operation in a header and carries the
+        // input document as the body.
         (
             None,
             Wire::AsTheModelDeclares,

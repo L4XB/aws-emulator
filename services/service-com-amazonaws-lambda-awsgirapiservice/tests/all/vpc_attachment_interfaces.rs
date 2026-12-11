@@ -143,6 +143,13 @@ pub(crate) struct Network {
     pub(crate) group_id: String,
 }
 
+/// The `Description` the group [`network`] creates is given, which `DescribeSecurityGroups`
+/// reports back.
+///
+/// `pub(crate)` so a suite asserting what that read reports names this one text rather than a
+/// copy of it (`tests/all/handler_describes_its_own_network_sdk.rs`).
+pub(crate) const GROUP_DESCRIPTION: &str = "the group a VPC-attached function carries";
+
 pub(crate) async fn network(
     ec2: &aws_sdk_ec2::Client,
     case: &str,
@@ -187,7 +194,7 @@ pub(crate) async fn network(
         .create_security_group()
         .vpc_id(&vpc_id)
         .group_name(format!("fn-access-{prefix}"))
-        .description("the group a VPC-attached function carries")
+        .description(GROUP_DESCRIPTION)
         .send()
         .await
         .unwrap_or_else(|error| panic!("case {case:?}: EC2 must create the group: {error:?}"));

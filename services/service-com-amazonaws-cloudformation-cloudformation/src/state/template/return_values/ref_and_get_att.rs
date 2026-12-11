@@ -1253,13 +1253,28 @@ pub(crate) fn return_values(
         // "Ref returns the endpoint name"; Fn::GetAtt: Arn, EndpointId, EndpointUrl, State
         // ([`EVENTS_ENDPOINT_ATTRIBUTES`]).
         EVENTS_ENDPOINT => (name.to_string(), endpoint_attributes(region, name)),
-        // "Ref returns the name of the parameter"; Fn::GetAtt: Type, Value — the two properties
-        // of a parameter a read of it answers. The others the declaration may carry are
-        // members the type's schema marks WRITE-ONLY
+        // "Ref returns the name of the parameter"; Fn::GetAtt: Arn, Type, Value. The ARN is the
+        // one Parameter Store itself builds for a parameter of this name — the same ARN its own
+        // read answers (`parameter_arn` in that service's state module): the account and Region
+        // this emulator mints under, and the name after the `parameter/` path, which a
+        // hierarchical name keeps in full without the leading separator it is written with. The
+        // other two are the properties of a parameter a read answers; the rest a declaration may
+        // carry are members the type's schema marks WRITE-ONLY
         // ([`crate::state::template::write_only_properties`]): its description, its allowed
         // pattern and its tier each travel to `PutParameter` and are an attribute of nothing,
         // so a read of one can never resolve.
         SSM_PARAMETER => {
+            attributes.insert(
+                "Arn".to_string(),
+                ::emulator_server::emulator_arn(
+                    SSM_ARN_NAMESPACE,
+                    region,
+                    &format!(
+                        "{SSM_PARAMETER_ARN_PATH}{}",
+                        name.strip_prefix('/').unwrap_or(name)
+                    ),
+                ),
+            );
             for attribute in ["Type", "Value"] {
                 if let Some(declared) = properties
                     .get(attribute)

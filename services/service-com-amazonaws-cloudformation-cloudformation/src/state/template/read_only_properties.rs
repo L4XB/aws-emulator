@@ -210,6 +210,18 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: super::SQS_QUEUE,
         read_only: &[SQS_QUEUE_ARN, SQS_QUEUE_URL],
     },
+    // `AWS::SSM::Parameter`: the `Arn` AWS Systems Manager builds for a parameter from the
+    // account, the Region and the parameter's own name, which is the one value of a parameter
+    // that is not an input — `PutParameter` has no member for it, and a read of the parameter
+    // ANSWERS it (`Parameter$ARN`, "the Amazon Resource Name (ARN) of the parameter"). So a
+    // declaration stating it is deployed as though it had not, and the ARN every reader reports
+    // is the one Parameter Store minted ([`super::published_attribute_names`] publishes it as
+    // this type's `Fn::GetAtt` attribute). This type's handler IGNORES it, so it carries no row
+    // in [`REFUSED_READ_ONLY_PROPERTIES`].
+    ReadOnlyProperties {
+        resource_type: super::SSM_PARAMETER,
+        read_only: &["Arn"],
+    },
     // `AWS::SecretsManager::Secret`, `AWS::SecretsManager::ResourcePolicy` and
     // `AWS::SecretsManager::RotationSchedule` each publish ONE read-only property, `Id`: the
     // ARN Secrets Manager assigns the secret, which the type's own "Return values" section
@@ -405,6 +417,25 @@ mod tests {
                 super::super::APIGATEWAYV2_API,
                 Value::Null,
                 Value::Null,
+            ),
+            (
+                "a parameter carrying the ARN its own service mints, beside its own members",
+                super::super::SSM_PARAMETER,
+                json!({"Name": "/a/parameter", "Type": "String", "Value": "v",
+                       "Arn": "arn:aws:ssm:us-west-2:111122223333:parameter/not-the-real-one"}),
+                json!({"Name": "/a/parameter", "Type": "String", "Value": "v"}),
+            ),
+            (
+                "a parameter carrying that ARN as the only member it states",
+                super::super::SSM_PARAMETER,
+                json!({"Arn": {"Fn::GetAtt": ["Other", "Arn"]}}),
+                json!({}),
+            ),
+            (
+                "a parameter carrying none of them",
+                super::super::SSM_PARAMETER,
+                json!({"Type": "SecureString", "Value": "v", "Tier": "Advanced"}),
+                json!({"Type": "SecureString", "Value": "v", "Tier": "Advanced"}),
             ),
             (
                 "a type the catalogue holds no row for, whose own properties include a \

@@ -40,12 +40,15 @@ pub struct DeclaredProperties {
 /// row would be reported as one the type does not have.
 pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
     // `AWS::SSM::Parameter`: the `PutParameter` members the type passes straight through
-    // ([`crate::state::provisioner`] maps them), plus the `Name` CloudFormation may generate
-    // and the `Tags` the type publishes as a map.
+    // ([`crate::state::provisioner`] maps them), plus the `Name` CloudFormation may generate,
+    // the `Tags` the type publishes as a map, and the read-only `Arn` — the ARN Systems Manager
+    // builds for the parameter, which a declaration may carry and a deployment ignores
+    // ([`crate::state::template::READ_ONLY_PROPERTIES`]).
     DeclaredProperties {
         resource_type: "AWS::SSM::Parameter",
         declared: &[
             "AllowedPattern",
+            "Arn",
             "DataType",
             "Description",
             "Name",
@@ -309,6 +312,13 @@ mod tests {
                     "AllowedPattern": "^.*$", "Tier": "Standard", "DataType": "text",
                     "Policies": "[]", "Tags": {"team": "ops"},
                 }),
+                None,
+            ),
+            (
+                "a parameter carrying the read-only ARN its own service mints",
+                "AWS::SSM::Parameter",
+                json!({"Type": "String", "Value": "v",
+                       "Arn": "arn:aws:ssm:us-west-2:111122223333:parameter/not-the-real-one"}),
                 None,
             ),
             (

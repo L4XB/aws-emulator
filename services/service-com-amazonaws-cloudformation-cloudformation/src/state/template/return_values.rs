@@ -1097,12 +1097,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         EVENTS_API_DESTINATION => EVENTS_API_DESTINATION_ATTRIBUTES,
         EVENTS_ARCHIVE => EVENTS_ARCHIVE_ATTRIBUTES,
         EVENTS_ENDPOINT => EVENTS_ENDPOINT_ATTRIBUTES,
-        // A parameter publishes the two properties of it a read answers: its `Type` and its
-        // `Value`. The others are ones its schema marks write-only
+        // A parameter publishes the `Arn` Systems Manager builds for it from the account, the
+        // Region and its own name — the one property of a parameter no call of that service
+        // takes and a read of it answers (`Parameter$ARN`), which is why its schema marks it
+        // READ-ONLY ([`read_only_properties`]) — beside the two properties of it a read
+        // answers: its `Type` and its `Value`. The others are ones its schema marks write-only
         // ([`write_only_properties`]) — the description, the pattern a value must match and the
         // tier it is stored in all travel to `PutParameter` and are answered by no attribute —
         // so a read naming one of them is a read of an attribute the type does not have.
-        SSM_PARAMETER => &["Type", "Value"],
+        SSM_PARAMETER => &["Arn", "Type", "Value"],
         STEP_FUNCTIONS_ACTIVITY => &["Arn", "Name"],
         STEP_FUNCTIONS_STATE_MACHINE => &["Arn", "Name"],
         SCHEDULER_SCHEDULE_GROUP | SCHEDULER_SCHEDULE => &["Arn"],
@@ -3415,6 +3418,16 @@ pub const SECRETSMANAGER_RESOURCE_POLICY: &str = "AWS::SecretsManager::ResourceP
 /// Manager itself, and "Ref returns the name of the parameter", so the parameter a stack
 /// declares is the one `ssm GetParameter` answers with.
 pub const SSM_PARAMETER: &str = "AWS::SSM::Parameter";
+
+/// The ARN namespace AWS Systems Manager mints its resources under (that model's
+/// `awsService.arnNamespace`), which a parameter's own ARN carries.
+pub const SSM_ARN_NAMESPACE: &str = "ssm";
+
+/// The resource path a parameter's ARN carries before the parameter's own name:
+/// `arn:aws:ssm:<region>:<account>:parameter/<name>`, as Parameter Store itself reports it
+/// (`Parameter$ARN`). A hierarchical name keeps its whole path after this prefix, without the
+/// leading separator the name is written with.
+pub const SSM_PARAMETER_ARN_PATH: &str = "parameter/";
 
 /// A State Manager association's resource type. This is a type `super::provisioning` creates
 /// in Systems Manager itself, and "Ref returns the association ID" — the identifier that

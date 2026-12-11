@@ -18,8 +18,8 @@ use ec2::ops::types::{
     ImageWatermark, InstanceTypeItem, InstanceTypeSpecification, ProductCode, StateReason, Tag,
 };
 use ec2::state::{
-    AMAZON_IMAGE_OWNER_ID, ComAmazonawsEc2Amazonec2State as Ec2State, IMAGE_PLATFORM_WINDOWS,
-    IMAGE_STATE_DISABLED, ImageSpec, image_is_free_tier_eligible, published_image_specs_in_region,
+    ComAmazonawsEc2Amazonec2State as Ec2State, IMAGE_PLATFORM_WINDOWS, IMAGE_STATE_DISABLED,
+    ImageSpec, image_is_free_tier_eligible, published_image_specs_in_region,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -652,7 +652,7 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
     let account = engine::emulator_account_id().to_string();
-    let catalog = catalog_names();
+    let amazon_catalog = catalog_names_where(|spec| spec.owner_alias.as_deref() == Some("amazon"));
     let free_tier = free_tier_names(&account);
     // The catalog images each attribute-bound row selects, read off the catalog itself.
     let arm64_catalog = catalog_names_where(|spec| spec.architecture == "arm64");
@@ -877,7 +877,7 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
         ),
         // "Filter values are case-sensitive" (`Filter$Values`).
         ("name", vec!["APP-GOLDEN-2026-01-ARM64".into()], vec![]),
-        ("owner-alias", vec!["amazon".into()], borrowed(&catalog)),
+        ("owner-alias", vec!["amazon".into()], borrowed(&amazon_catalog)),
         (
             "owner-alias",
             vec!["aws-marketplace".into()],
@@ -1109,7 +1109,7 @@ async fn owners_scope_the_report_to_the_images_those_owners_published() {
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
     let account = engine::emulator_account_id().to_string();
-    let catalog = catalog_names();
+    let amazon_catalog = catalog_names_where(|spec| spec.owner_alias.as_deref() == Some("amazon"));
 
     // The account's own images, which `self` and its own account id both name.
     let own = vec![
@@ -1121,11 +1121,11 @@ async fn owners_scope_the_report_to_the_images_those_owners_published() {
         "app-sunsetting-image",
         "app-windows-image",
     ];
-    let mut amazon_and_own: Vec<&str> = borrowed(&catalog);
+    let mut amazon_and_own: Vec<&str> = borrowed(&amazon_catalog);
     amazon_and_own.extend(own.iter().copied());
 
     let cases: Vec<(Vec<String>, Vec<&str>)> = vec![
-        (vec!["amazon".into()], borrowed(&catalog)),
+        (vec!["amazon".into()], borrowed(&amazon_catalog)),
         (vec!["self".into()], own.clone()),
         (vec![account.clone()], own.clone()),
         (vec![PARTNER_ACCOUNT.into()], vec!["partner-public-image"]),
@@ -1801,7 +1801,6 @@ async fn a_published_build_of_a_supported_family_reports_when_it_is_deprecated()
         );
     }
 }
-
 
 #[tokio::test]
 async fn canonical_noble_owner_filters_and_by_id_are_regional() {

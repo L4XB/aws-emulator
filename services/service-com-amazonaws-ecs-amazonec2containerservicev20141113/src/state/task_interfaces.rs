@@ -34,7 +34,10 @@
 //! documented progression ([`INTERFACE_DETACH_LIFECYCLE`]) one step at a time while the task
 //! is on its way out, the task's own `STOPPED` falls due at the instant that release finishes
 //! ([`TaskRecord::interfaces_release_due_at`]), and the Amazon VPC record is torn down with
-//! it ([`super::awsvpc_interfaces`]).
+//! it ([`super::awsvpc_interfaces`]). The four details above are what the task HELD and stay
+//! on the record; the hostname Amazon EC2 resolved that address by is a REGISTRATION rather
+//! than one of them, so it is reported only for an interface that has one and only while
+//! that interface is there to resolve ([`AttachmentRecord::reports_private_dns_name`]).
 
 use super::*;
 
@@ -221,10 +224,13 @@ pub const ATTACHMENT_DETAIL_NETWORK_INTERFACE_ID: &str = "networkInterfaceId";
 pub const ATTACHMENT_DETAIL_MAC_ADDRESS: &str = "macAddress";
 
 /// The `Attachment$details` key the private DNS hostname of the interface's address is
-/// reported under. Amazon ECS reports the name beside the address itself: `Attachment$details`
+/// reported under. It is BESIDE the four details the member documents (`Attachment$details`
 /// "for elastic network interfaces ... includes the network interface ID, the MAC address, the
-/// subnet ID, and the private IPv4 address", and the name Amazon EC2 resolves that address by
-/// is what a client reaches the task at by DNS.
+/// subnet ID, and the private IPv4 address"): a name Amazon EC2 resolves the interface's
+/// address by, which a client reaches the task at by DNS — so it is reported only for an
+/// interface that HAS such a name and only while that interface is there to resolve
+/// ([`AttachmentRecord::reports_private_dns_name`]), unlike the documented four, which are
+/// what the task HELD and stay on the record.
 pub const ATTACHMENT_DETAIL_PRIVATE_DNS_NAME: &str = "privateDnsName";
 
 /// The `Attachment$details` key the interface's private IPv4 address is reported under.
@@ -262,6 +268,10 @@ impl AttachmentRecord {
     /// Each is written once — a detail already reported is left as it is — and nothing but
     /// an elastic network interface gets any of them.
     ///
+    /// The private DNS hostname is reported only where there is one to resolve
+    /// ([`Self::reports_private_dns_name`]); the three the member documents are reported for
+    /// every interface that was created.
+    ///
     /// Answers whether anything changed.
     pub fn report_allocated_interface(&mut self) -> bool {
         if self.attachment_type != ATTACHMENT_TYPE_ELASTIC_NETWORK_INTERFACE {
@@ -270,6 +280,7 @@ impl AttachmentRecord {
         let Some(allocated) = self.allocated.clone() else {
             return false;
         };
+        let reports_private_dns_name = self.reports_private_dns_name();
         let mut changed = false;
         // In the order Amazon ECS reports them: the interface's identity, then the name its
         // address resolves by, then the address — so a client reading `details` by position
@@ -277,18 +288,21 @@ impl AttachmentRecord {
         for (name, value) in [
             (
                 ATTACHMENT_DETAIL_NETWORK_INTERFACE_ID,
-                allocated.network_interface_id,
+                Some(allocated.network_interface_id),
             ),
-            (ATTACHMENT_DETAIL_MAC_ADDRESS, allocated.mac_address),
+            (ATTACHMENT_DETAIL_MAC_ADDRESS, Some(allocated.mac_address)),
             (
                 ATTACHMENT_DETAIL_PRIVATE_DNS_NAME,
-                allocated.private_dns_name,
+                reports_private_dns_name.then_some(allocated.private_dns_name),
             ),
             (
                 ATTACHMENT_DETAIL_PRIVATE_IPV4_ADDRESS,
-                allocated.private_ipv4_address,
+                Some(allocated.private_ipv4_address),
             ),
         ] {
+            let Some(value) = value else {
+                continue;
+            };
             if self
                 .details
                 .iter()
@@ -303,6 +317,39 @@ impl AttachmentRecord {
             changed = true;
         }
         changed
+    }
+
+    /// Whether this attachment has a private DNS hostname to report
+    /// ([`ATTACHMENT_DETAIL_PRIVATE_DNS_NAME`]): the interface Amazon VPC created for it was
+    /// given one, and that interface is still there for the name to resolve to.
+    ///
+    /// A name is a DNS REGISTRATION of the address an interface holds, not a property of the
+    /// task's record: an interface in a subnet whose addresses Amazon EC2 publishes no
+    /// hostnames for has none at all, and the interface Amazon ECS deletes when the task stops
+    /// takes the name it published with it — so a client given one could resolve it, which is
+    /// the whole use of the detail. The interface's id, its MAC address and the address it
+    /// held are the details the member documents and are reported either way
+    /// ([`Self::report_allocated_interface`]), because they are what the task HELD and what a
+    /// client reading a stopped task correlates it by.
+    pub fn reports_private_dns_name(&self) -> bool {
+        self.status != ATTACHMENT_STATUS_DELETED
+            && self
+                .allocated
+                .as_ref()
+                .is_some_and(|allocated| !allocated.private_dns_name.is_empty())
+    }
+
+    /// Stop reporting the private DNS hostname of an interface that is GONE, leaving the
+    /// details the member documents where they are — what the deletion of the interface does
+    /// to the detail set ([`Self::reports_private_dns_name`]).
+    ///
+    /// Answers whether anything a caller reads changed.
+    fn stop_reporting_private_dns_name(&mut self) -> bool {
+        let reported = self.details.len();
+        self.details.retain(|detail| {
+            detail.name.as_deref() != Some(ATTACHMENT_DETAIL_PRIVATE_DNS_NAME)
+        });
+        self.details.len() != reported
     }
 
     /// Report the interface Amazon ECS allocated for this attachment as in place: the end
@@ -379,6 +426,9 @@ impl AttachmentRecord {
         }
         self.status = ATTACHMENT_STATUS_DELETED.to_string();
         self.next_status_due_at = None;
+        // The interface is gone, so there is no hostname resolving to the address it held
+        // ([`Self::reports_private_dns_name`]).
+        self.stop_reporting_private_dns_name();
         true
     }
 
@@ -396,8 +446,9 @@ impl AttachmentRecord {
     /// statuses in between are ones a caller can really observe — and the task is not STOPPED
     /// before the last of them ([`TaskRecord::interfaces_release_due_at`]), so a client
     /// reading a stopped task finds the interface it held already gone. The interface that WAS
-    /// in place keeps the details it reported throughout: they are what a client reading a
-    /// stopped task resolves the interface it HELD by.
+    /// in place keeps the details the member documents throughout: they are what a client
+    /// reading a stopped task resolves the interface it HELD by. The private DNS hostname is
+    /// not one of them and goes with the interface ([`Self::reports_private_dns_name`]).
     ///
     /// An attachment Amazon ECS had not attached yet has nothing to detach from, so it is
     /// simply gone ([`Self::delete_allocated_interface`]) and holds the stop open for
@@ -470,6 +521,9 @@ impl AttachmentRecord {
     /// due as of `now`, and answer whether any of them moved the status — the progression
     /// [`Self::begin_release`] put on the record, and nothing else: an attachment of another
     /// kind, or one still being attached, is left where it is.
+    ///
+    /// The last step of it is the interface being DELETED, which takes the hostname that
+    /// resolved to its address with it ([`Self::reports_private_dns_name`]).
     pub fn advance_release(&mut self, now: SystemTime) -> bool {
         if !self.is_elastic_network_interface() {
             return false;
@@ -483,6 +537,9 @@ impl AttachmentRecord {
                     self.next_status_due_at = self
                         .next_release_status()
                         .map(|_| due + INTERFACE_RELEASE_STEP_SPAN);
+                    if self.status == ATTACHMENT_STATUS_DELETED {
+                        self.stop_reporting_private_dns_name();
+                    }
                 }
                 // Nothing further is owed: the release is over.
                 None => self.next_status_due_at = None,

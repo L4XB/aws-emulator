@@ -7,8 +7,8 @@
 //! code interpreter is registered by the first session started on it. The record a start
 //! writes ([`BrowserSessionRecord`]) is exactly what `GetBrowserSession` reports back:
 //! its streams ([`BrowserSessionStreamRecord`]) are materialised by the start, on the
-//! authority this emulator is SERVED at — the address a client dials a stream at
-//! ([`crate::state::dialled_stream_host`]) — and its
+//! authority this emulator ANNOUNCES an address of its own at — the address a client dials a
+//! stream at ([`crate::state::dialled_stream_host`]) — and its
 //! status is read off the stop that terminated it or off the clock against the session's
 //! effective time-to-live ([`BrowserSessionRecord::status_as_of`]), so no call is needed
 //! to make a termination that is already due visible.
@@ -101,9 +101,9 @@ pub fn effective_session_timeout_seconds(requested: i32) -> i32 {
 /// AWS documents that "if not specified, Amazon Bedrock AgentCore uses a default viewport
 /// size": a session always runs with a viewport, so one started without a requested size
 /// runs with the service's own, and that is the size every read of the session reports.
-/// The size is this emulator's ([`super::DEFAULT_SURFACE_WIDTH`], inside `ViewPort`'s
-/// modelled ranges), because AWS publishes no dimensions for its default; what follows the
-/// rule is that the session HAS one, and that the surface its actions are performed
+/// The size is the service's own fixed default ([`super::DEFAULT_SURFACE_WIDTH`] by
+/// [`super::DEFAULT_SURFACE_HEIGHT`], inside `ViewPort`'s modelled ranges) — the same pair
+/// for every session started without one — and the surface its actions are performed
 /// against is the same viewport the read reports.
 pub fn effective_view_port(requested: Option<&ViewPort>) -> ViewPort {
     match requested {
@@ -158,9 +158,10 @@ pub struct BrowserSessionStreamRecord {
 
 impl BrowserSessionStreamRecord {
     /// The streams a session gets when it is started: an endpoint per stream on
-    /// `endpoint_host` — the authority this emulator is served at, which is where a client
-    /// dials a stream of one of its sessions ([`crate::state::dialled_stream_host`]) — and an
-    /// automation stream the started session can be driven over.
+    /// `endpoint_host` — the authority this emulator announces an address of its own at,
+    /// which is where a client dials a stream of one of its sessions
+    /// ([`crate::state::dialled_stream_host`]) — and an automation stream the started
+    /// session can be driven over.
     ///
     /// The host of an endpoint is the endpoint's; its scheme, its layout and the session
     /// it addresses are the session's.

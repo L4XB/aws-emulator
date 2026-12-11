@@ -41,15 +41,18 @@ pub const BROWSER_ACTION_FAILED: &str = "FAILED";
 /// no viewport, which is also the viewport such a session RUNS with and reports.
 ///
 /// AWS documents that "if not specified, Amazon Bedrock AgentCore uses a default viewport
-/// size" without publishing that size, so these dimensions are this process's own choice,
-/// in the same spirit as the ceilings this plane declares. They are the session's
-/// EFFECTIVE viewport ([`super::effective_view_port`]), the one a read of the session
-/// reports, so the screen its actions happen on and the viewport it reports are one value.
-/// Both lie inside `ViewPort`'s modelled ranges (width 320..3840, height 240..2160).
-pub const DEFAULT_SURFACE_WIDTH: u32 = 1280;
+/// size" without spelling the size out in prose, so the size is the SERVICE's own fixed
+/// default rather than anything this process chooses: every session started without a
+/// `viewPort` runs with the same pair, 1456 by 819 pixels, which is what a read of such a
+/// session reports. It is the session's EFFECTIVE viewport
+/// ([`super::effective_view_port`]), so the screen its actions happen on and the viewport
+/// it reports are one value. Both dimensions lie inside `ViewPort`'s modelled ranges
+/// (source: smithy_query query="shape" shape="ViewPort", width 320..3840, height
+/// 240..2160).
+pub const DEFAULT_SURFACE_WIDTH: u32 = 1_456;
 
-/// The height of that same surface, chosen for the same reason.
-pub const DEFAULT_SURFACE_HEIGHT: u32 = 720;
+/// The height of that same default viewport, from the same pair.
+pub const DEFAULT_SURFACE_HEIGHT: u32 = 819;
 
 /// The widest surface this emulator renders, and the tallest: `ViewPort`'s own published
 /// maxima (source: smithy_query query="shape" shape="ViewPort", width 320..3840, height

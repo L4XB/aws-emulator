@@ -891,20 +891,63 @@ pub const IMPLICIT_HTTPS_PORT: u16 = 443;
 ///
 /// [`reached_emulator_host_and_port`] is the same reading for a resource that publishes the
 /// host and the port as SEPARATE members; this one is for a value that carries the authority
-/// whole — a bare `host[:port]` member, or the authority of a URL a client fetches.
+/// whole — a bare `host[:port]` member, or the authority of a URL a client fetches. For an
+/// address that is STORED and read back by later callers,
+/// [`announced_bound_emulator_authority`] is the reading: there a stated endpoint is taken only
+/// where this process answers on it.
 ///
 /// Services still carrying their own copy of this composition, to be MIGRATED onto it (they
 /// predate it):
-/// `services/service-com-amazonaws-grafana-awsgrafanacontrolplane/src/state/announced_endpoint.rs`,
-/// `services/service-com-amazonaws-ivsrealtime-amazoninteractivevideoservicerealtime/src/state/stage_endpoints.rs`
-/// and `services/service-com-amazonaws-kinesisvideo-kinesisvideo-20170930/src/state/announced_channel_endpoint.rs`.
+/// `services/service-com-amazonaws-grafana-awsgrafanacontrolplane/src/state/announced_endpoint.rs`
+/// and
+/// `services/service-com-amazonaws-ivsrealtime-amazoninteractivevideoservicerealtime/src/state/stage_endpoints.rs`.
 /// Nothing new inlines it again — call this module.
 #[must_use]
 pub fn announced_emulator_authority(
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> String {
-    reached_emulator_endpoint_of_parts(parts)
+    announced_authority_over(reached_emulator_endpoint_of_parts(parts), served_base)
+}
+
+/// [`announced_emulator_authority`] for an address that is PERSISTED and handed to LATER
+/// callers — a resource's stored endpoint, read back by callers that did not create it — where
+/// the endpoint the request STATED is taken only when its host names the interface this
+/// emulator's listeners are bound on ([`host_names_the_bound_interface`]).
+///
+/// The same composition, over a narrower reading of its first leg. A stated endpoint is the
+/// caller's own claim about where it dialled, and an address that OUTLIVES the request it was
+/// minted by is dialled by somebody else: a host this process does not answer on would send that
+/// later caller somewhere this emulator is not, carrying the credential it holds. So a stored
+/// address takes a stated host only where this process answers on it — the loopback interface,
+/// the address an operator bound, or any host under the wildcard bind an operator sets
+/// deliberately — and otherwise leaves the address this process is SERVED at standing.
+///
+/// [`announced_emulator_authority`] is the reading for an address composed FOR the request being
+/// served and not stored, where the caller is the one that dials it.
+///
+/// The service still carrying its own copy of THIS narrowed composition, to be MIGRATED onto it
+/// (it predates this function):
+/// `services/service-com-amazonaws-kinesisvideo-kinesisvideo-20170930/src/state/announced_channel_endpoint.rs`,
+/// whose signalling endpoint applies the same first-leg narrowing to a stored channel address.
+/// Nothing new inlines it again — call this module.
+#[must_use]
+pub fn announced_bound_emulator_authority(
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
+    announced_authority_over(
+        reached_emulator_endpoint_of_parts(parts)
+            .filter(|authority| host_names_the_bound_interface(authority)),
+        served_base,
+    )
+}
+
+/// The two readings above over the endpoint this request reached, so the composition behind both
+/// is stated once: `reached` is that endpoint where the reading takes it, and `served_base` the
+/// base this process reports for itself.
+fn announced_authority_over(reached: Option<String>, served_base: &str) -> String {
+    reached
         .or_else(|| served_endpoint_authority(served_base))
         .unwrap_or_else(|| url_authority(served_base).trim_end_matches('/').to_string())
 }
@@ -2010,6 +2053,123 @@ mod tests {
                 .expect("the row is a well-formed request")
                 .into_parts();
             let announced = announced_emulator_base(&parts, served);
+            assert_eq!(
+                announced.as_str(),
+                *expected,
+                "case {case:?} (served at {served:?}, carrying {headers:?}): expected \
+                 {expected:?}, got {announced:?}"
+            );
+        }
+    }
+
+    /// RULE: a STORED address this emulator announces carries the endpoint the request reached
+    /// only where this process answers on that host (the bound interface); every other request
+    /// leaves the address this process is served at standing, and a process served at no address
+    /// announces the base it reports for itself.
+    #[test]
+    fn a_stored_announced_authority_takes_a_stated_endpoint_only_on_the_bound_interface() {
+        /// The base the rows' process is served at.
+        const SERVED: &str = "https://127.0.0.1:46365";
+
+        // The rows differ along what the request states about where it arrived: nothing, the
+        // loopback interface this process is bound on (as a literal, as the name RFC 6761
+        // reserves for it, bracketed IPv6, and stated by a forwarding front end), one of AWS's
+        // own hosts, another service's host, an address of a host this process does not answer
+        // on, and a value that is no host — crossed with a process served at no address at all.
+        /// One row: what it is about, the headers the request carries, whether the row's process
+        /// is served at [`SERVED`], and the authority a stored address carries.
+        type StoredRow = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            bool,
+            &'static str,
+        );
+
+        let rows: &[StoredRow] = &[
+            ("no address of this emulator stated", &[], true, "127.0.0.1:46365"),
+            (
+                "the loopback socket the client dialled",
+                &[("host", "127.0.0.1:37623")],
+                true,
+                "127.0.0.1:37623",
+            ),
+            (
+                "the name RFC 6761 reserves for that interface",
+                &[("host", "localhost:37623")],
+                true,
+                "localhost:37623",
+            ),
+            (
+                "the bracketed IPv6 loopback socket",
+                &[("host", "[::1]:37623")],
+                true,
+                "[::1]:37623",
+            ),
+            (
+                "a front end stating the loopback socket the client dialled it at",
+                &[("host", "127.0.0.1:46365"), ("x-forwarded-host", "127.0.0.1:37623")],
+                true,
+                "127.0.0.1:37623",
+            ),
+            (
+                "one of AWS's own hosts",
+                &[("host", "bedrock-agentcore.us-west-2.amazonaws.com")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "another service's endpoint host",
+                &[("host", "s3.us-east-1.amazonaws.com")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                // The address a caller would have a later reader of the stored resource dial:
+                // host-shaped, naming no service, and no interface this process answers on.
+                "an address this process does not answer on",
+                &[("host", "203.0.113.5")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a routable address with a port",
+                &[("host", "10.0.0.7:37623")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a stated value that is no host",
+                &[("host", "not a host")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a process served at no address, stating one of AWS's own hosts",
+                &[("host", "bedrock-agentcore.us-west-2.amazonaws.com")],
+                false,
+                "emulator.invalid",
+            ),
+            (
+                "a process served at no address, stating the socket the client dialled",
+                &[("host", "127.0.0.1:37623")],
+                false,
+                "127.0.0.1:37623",
+            ),
+        ];
+        for (case, headers, is_served, expected) in rows {
+            let served = match *is_served {
+                true => SERVED,
+                false => ::smithy_server_runtime::UNSERVED_URL_BASE,
+            };
+            let mut builder = ::http::Request::builder().uri("/v1/resource");
+            for (name, value) in *headers {
+                builder = builder.header(*name, *value);
+            }
+            let (parts, ()) = builder
+                .body(())
+                .expect("the row is a well-formed request")
+                .into_parts();
+            let announced = announced_bound_emulator_authority(&parts, served);
             assert_eq!(
                 announced.as_str(),
                 *expected,

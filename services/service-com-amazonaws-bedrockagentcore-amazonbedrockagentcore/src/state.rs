@@ -2764,21 +2764,27 @@ pub fn reported_endpoint_host(region: &str) -> String {
 }
 
 /// The authority a STREAM of this service's own resources is addressed on: the `host[:port]`
-/// of the address this emulator is SERVED at
-/// ([`::service_common::data_plane_addressing::emulator_endpoint_authority`], the authority of
-/// the base `OperationContext::endpoint` reports), and this service's own published endpoint
-/// name ([`reported_endpoint_host`]) for an emulator served at no address at all.
+/// this emulator ANNOUNCES a STORED address of its own at for the request being served
+/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]) — the
+/// emulator's own endpoint that request reached, port included, where this process answers on
+/// that host; else the address this process is SERVED at; else the base an emulator served on no
+/// port at all reports.
 ///
 /// A stream endpoint is DIALLED rather than read: a client "establish[es] a WebSocket
-/// connection to" it, so what the member carries has to be an address this process answers on.
-/// A name of AWS's own resolves at genuine AWS infrastructure rather than here, which sends the
-/// next client out of the emulated environment carrying the credential it holds. It is composed
-/// from the address this process is SERVED at and from nothing the request states — a `Host`
-/// field is the caller's own claim about where it dialled, and a stream endpoint is written into
-/// the record once and read back by callers that addressed this service elsewhere.
+/// connection to" it, so what the member carries has to be an address the client that was just
+/// handed it is able to reach. A name of AWS's own resolves at genuine AWS infrastructure rather
+/// than here, which sends the next client out of the emulated environment carrying the
+/// credential it holds, so none is published for a process that has an address of its own. A
+/// caller configured with ONE local endpoint resolves nothing else, which is why the endpoint
+/// such a request reached comes first — and because this address is PERSISTED on the session and
+/// read back by callers that did not start it, the shared reading takes a stated endpoint only
+/// where this process answers on its host, so no caller can store an address of its own choosing
+/// for the next one to dial.
 pub fn dialled_stream_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str())
-        .unwrap_or_else(|| reported_endpoint_host(&request_region(ctx.parts())))
+    ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    )
 }
 
 /// The `iss` of a workload access token this service issues: the AgentCore endpoint of

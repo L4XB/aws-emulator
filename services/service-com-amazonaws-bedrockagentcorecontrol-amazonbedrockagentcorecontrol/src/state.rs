@@ -1892,8 +1892,13 @@ pub mod component_configurations;
 /// Re-exported, so a handler names `crate::state::…` for it exactly as it does
 /// for the gateway record it is about.
 pub mod gateway_lifecycle;
+/// The precision every instant this service reports is kept to, and the one
+/// conversion that turns a stored instant into a wire timestamp. Re-exported, so
+/// a handler names `crate::state::timestamp` for it as it always has.
+pub mod wire_timestamps;
 pub use component_configurations::*;
 pub use gateway_lifecycle::*;
+pub use wire_timestamps::*;
 pub use delete_idempotency::*;
 pub use ec2_vpc_placement::*;
 pub use harnesses::*;
@@ -3902,14 +3907,6 @@ pub fn page_over<R, T>(
         last_included = Some(key.as_str());
     }
     (items, next_token)
-}
-
-/// A stored instant as the wire timestamp (`DateTimestamp`, `date-time`).
-pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
 }
 
 /// The region this request was signed for, defaulting to [`DEFAULT_REGION`].

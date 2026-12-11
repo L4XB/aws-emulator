@@ -319,20 +319,25 @@ pub(crate) fn engine_cluster_parameter_vocabulary(
 /// What this level publishes and the per-instance level does not is the settings that apply to
 /// the cluster as a WHOLE: the `aurora_` settings of its binary-log replication, the switch of
 /// its ENHANCED binary log and the two settings that apply only while that log is on
-/// (`binlog_backup` and `binlog_replication_globaldb`), its parallel query and its write
-/// forwarding, and the `aurora_`/`aws_default_` role ARNs its Amazon S3
-/// and machine-learning integrations are configured with — the cluster-wide half of the
+/// (`binlog_backup` and `binlog_replication_globaldb`), the isolation level its READER
+/// instances serve and its write forwarding, and the `aurora_`/`aws_default_` role ARNs its
+/// Amazon S3, Amazon CloudWatch Logs, AWS Lambda and machine-learning integrations are
+/// configured with — the cluster-wide half of the
 /// engine's own settings namespace (`crate::state::engine_has_no_setting_named`, which carries
 /// the names this engine has a setting for at all). A parameter whose value is an IAM role ARN
 /// is bounded by no published domain and has no engine default, so its `allowed_values` and
 /// `default_value` columns are empty and the two members are reported absent.
 ///
-/// An `aurora_` setting of ONE instance is not one of them: how a DB instance of the cluster
-/// restarts — whether it keeps its client connections across the restart, and whether the
-/// readers restart together or at staggered times — is settled per instance and belongs to a DB
-/// parameter group, so this level publishes no entry for it. A name this catalog does not carry
-/// is still a setting of the engine ([`crate::state::engine_has_no_setting_named`]), so a
-/// caller may set it on a group; it is the published CLUSTER list it is not part of.
+/// A setting of ONE instance, or of ONE session on it, is not one of them: how a DB instance of
+/// the cluster restarts — whether it keeps its client connections across the restart, and
+/// whether the readers restart together or at staggered times — whether the instance that runs
+/// a query may run it in parallel, and the transaction mode a connection opens in, are settled
+/// below the cluster and belong to a DB parameter group, so this level publishes no entry for
+/// any of them (`autocommit`'s published record is the per-instance catalog's,
+/// [`super::describe_engine_default_parameters::MYSQL_PARAMETERS`]). A name this catalog does
+/// not carry is still a setting of the engine
+/// ([`crate::state::engine_has_no_setting_named`]), so a caller may set it on a group; it is
+/// the published CLUSTER list it is not part of.
 ///
 /// `minimum_engine_version` is the release of the engine's own version line that
 /// introduced the parameter, published only where that release is the same for every engine
@@ -578,20 +583,25 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
          disable FOD. Does not apply to tables which are already altered via FOD.",
     ),
     parameter(
-        // Parallel query is turned on by NAMING a state rather than by a flag: the published
-        // record states the two states the switch takes and the engine's own default of them,
-        // and names the release of the 5.7-compatible line that published the switch in that
-        // form.
-        "aurora_parallel_query",
+        // The isolation level the cluster's READER instances serve a session at, which applies
+        // to every reader of the cluster at once: the switch is turned on by NAMING a state
+        // rather than by a flag, so the published record states the two states it takes and the
+        // engine's own default of them, and names the release of the 5.7-compatible line that
+        // added the setting.
+        "aurora_read_replica_read_committed",
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
         "ON,OFF",
         "OFF",
         true,
-        "5.7.mysql_aurora.2.09.0",
-        "Turns on parallel query for the DB cluster.",
+        "5.7.mysql_aurora.2.07.0",
+        "Enable support for ANSI SQL Read Committed isolation level on Aurora reader nodes",
     ),
     parameter(
+        // The other half of the engine's Amazon S3 statement pair, beside
+        // `aurora_load_from_s3_role` above: the published sentence of a role-ARN entry names
+        // the ARN and the statement it configures, and this one is about selecting DATA out to
+        // the bucket.
         "aurora_select_into_s3_role",
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
@@ -599,7 +609,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role ARN used to select into AWS S3",
+        "IAM role ARN used to select data into AWS S3",
     ),
     parameter(
         // The temporary directory the engine places its temporary objects in, a cluster-level
@@ -665,24 +675,12 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "Determines the starting point for the AUTO_INCREMENT column value",
     ),
     parameter(
-        // The transaction mode every connection to the cluster opens in, a server system
-        // variable of the same kind as the auto-increment pair above: it applies to every
-        // instance of the cluster at once, so this level publishes it, and its published
-        // record is the engine's own — the same one the per-instance catalog of this engine
-        // carries for it (`super::describe_engine_default_parameters::MYSQL_PARAMETERS`),
-        // because ONE parameter has ONE published record.
-        "autocommit",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "boolean",
-        "0,1",
-        "1",
-        true,
-        "",
-        "Sets the autocommit mode",
-    ),
-    parameter(
-        // The machine-learning and Lambda integrations are configured with role ARNs at the
-        // CLUSTER level, as the S3 integration above is.
+        // The machine-learning, Lambda, CloudWatch Logs and S3 integrations of the whole
+        // cluster are configured with the role ARNs of the `aws_default_` set, as the engine's
+        // own S3 statements above are with the `aurora_` pair. The published sentence of each
+        // names the integration the role is the DEFAULT one for: the two MACHINE-LEARNING
+        // entries are written as the integration they take part in, and the three service
+        // entries as the service they reach.
         "aws_default_comprehend_role",
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
@@ -690,7 +688,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role that Aurora uses to access Amazon Comprehend.",
+        "Default IAM role ARN used for integration with AWS Comprehend",
     ),
     parameter(
         "aws_default_lambda_role",
@@ -700,7 +698,17 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role that Aurora uses to invoke AWS Lambda functions.",
+        "Default IAM role ARN used to access AWS Lambda Service",
+    ),
+    parameter(
+        "aws_default_logs_role",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        "",
+        "",
+        true,
+        "",
+        "Default IAM role ARN used to access AWS CloudWatch Logs Service",
     ),
     parameter(
         "aws_default_s3_role",
@@ -710,7 +718,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role that Aurora uses to access your S3 bucket.",
+        "Default IAM role ARN used to access AWS S3 Service",
     ),
     parameter(
         "aws_default_sagemaker_role",
@@ -720,7 +728,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role that Aurora uses to access Amazon SageMaker.",
+        "Default IAM role ARN used for integration with AWS Sagemaker",
     ),
     parameter(
         // Whether the cluster's backups carry its binary log, one of the pair the enhanced
@@ -911,32 +919,43 @@ pub(crate) fn cluster_parameter_spec(
 /// The DB engine modes a CLUSTER PARAMETER is published as valid in —
 /// `Parameter$SupportedEngineModes`, "The valid DB engine modes".
 ///
-/// The member is answered about the PARAMETER, which is why it takes no family: it is one of
-/// that parameter's published columns, like its apply type or its allowed values, and it names
-/// the engine mode a DB cluster has to run in for the parameter to apply to anything. It is
-/// NOT the set of modes the family's engine VERSIONS can run in — that is
-/// `DBEngineVersion$SupportedEngineModes`, which the engine-version report publishes per
-/// version (`crate::ops::describe_db_engine_versions`) and which says nothing about any one
+/// The member is answered about the PARAMETER, which is why it takes the parameter's name and
+/// no family: it is one of that parameter's published columns, like its apply type or its
+/// allowed values, and it names the engine modes a DB cluster has to run in for the parameter
+/// to apply to anything. It is NOT the set of modes the family's engine VERSIONS can run in —
+/// that is `DBEngineVersion$SupportedEngineModes`, which the engine-version report publishes
+/// per version (`crate::ops::describe_db_engine_versions`) and which says nothing about any one
 /// parameter: read from there, a family with a single Aurora Serverless v1 release would
 /// publish `serverless` on every parameter of every one of its releases.
 ///
 /// Every cluster parameter these catalogs publish configures the DB instances a cluster runs
 /// itself, so each one publishes [`crate::state::DEFAULT_DB_CLUSTER_ENGINE_MODE`] — "the DB
 /// engine mode of the DB cluster" a cluster runs instances in. An Aurora Serverless v1 cluster
-/// (`EngineMode` `serverless`) has its configuration managed by the service rather than by
-/// these parameters, so no entry of these catalogs publishes that mode; one that is valid in
-/// another mode publishes that mode here, beside its other published columns.
-pub(crate) fn cluster_parameter_engine_modes() -> Vec<String> {
-    CLUSTER_PARAMETER_ENGINE_MODES
-        .iter()
-        .map(|mode| (*mode).to_string())
-        .collect()
+/// (`EngineMode` `serverless`) has the rest of its configuration managed by the service rather
+/// than by these parameters, so an entry publishes that mode as well only where the facility it
+/// configures is one such a cluster runs
+/// ([`SERVERLESS_V1_CLUSTER_PARAMETERS`]).
+pub(crate) fn cluster_parameter_engine_modes(name: &str) -> Vec<String> {
+    let mut modes = vec![crate::state::DEFAULT_DB_CLUSTER_ENGINE_MODE.to_string()];
+    if SERVERLESS_V1_CLUSTER_PARAMETERS.contains(&name) {
+        modes.push(crate::state::SERVERLESS_V1_ENGINE_MODE.to_string());
+    }
+    modes
 }
 
-/// The engine modes the cluster parameters of these catalogs are published as valid in; see
-/// [`cluster_parameter_engine_modes`] for why it is one mode and which one.
-pub(crate) const CLUSTER_PARAMETER_ENGINE_MODES: [&str; 1] =
-    [crate::state::DEFAULT_DB_CLUSTER_ENGINE_MODE];
+/// The cluster parameters published as valid in the Aurora Serverless v1 engine mode as well as
+/// in the provisioned one, in the order the published column lists the two modes.
+///
+/// A cluster of that mode runs no DB instance a caller configures, so the settings of the
+/// engine's own server and of the facilities the service runs around it are published for the
+/// provisioned mode alone. Invoking an AWS Lambda function from the engine is the facility such
+/// a cluster does run, so the role ARN THAT integration is configured with is published for
+/// both modes.
+///
+/// Source: recorded behaviour of the cluster-level defaults of a MySQL-compatible family, whose
+/// Lambda role entry publishes the two modes and whose every other entry publishes the
+/// provisioned mode alone.
+const SERVERLESS_V1_CLUSTER_PARAMETERS: [&str; 1] = ["aws_default_lambda_role"];
 
 /// The CLUSTER parameters whose reported value the MANAGED SERVICE supplies rather than the
 /// engine's own build; see [`cluster_parameter_value_source`].

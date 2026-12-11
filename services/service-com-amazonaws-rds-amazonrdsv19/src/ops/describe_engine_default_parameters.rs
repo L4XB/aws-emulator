@@ -1217,8 +1217,9 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         // engines' published lists carry for it (the MySQL manual's "Server System
         // Variables" states it per variable) rather than a re-wording of what the setting
         // does.
-        "When this variable is enabled on a master (the default), transactions are \
-         externalized in the same order as they are written to the binary log.",
+        "If this variable is enabled (the default), transactions are committed in the same \
+         order they are written to the binary log. If disabled, transactions may be \
+         committed in parallel.",
     ),
     parameter(
         "binlog_row_image",
@@ -1228,10 +1229,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "full",
         true,
         "",
-        // The engine's own published description of the variable; see
+        // The engine's own published description of the variable, carried byte for byte —
+        // including the published list's own spelling of "minimal"; see
         // `binlog_order_commits` above for the source of this and the next entry's text.
-        "For MySQL row-based replication, this variable determines how row images are \
-         written to the binary log.",
+        "Whether the server logs full or minmal rows with row-based replication.",
     ),
     parameter(
         // Introduced in the 8.0 release line.
@@ -1255,8 +1256,8 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "",
         // The engine's own published description of the variable, which names the release
         // the informational events arrived in, as the published list writes it.
-        "When enabled, this variable causes a MySQL 5.6.2 or later server to write \
-         informational log events such as row query log events into its binary log.",
+        "When enabled, it causes a MySQL 5.6.2 or later server to write informational log \
+         events such as row query log events into its binary log.",
     ),
     parameter(
         "binlog_stmt_cache_size",

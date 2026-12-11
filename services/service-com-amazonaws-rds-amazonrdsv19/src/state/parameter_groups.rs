@@ -464,7 +464,9 @@ impl DbClusterParameterGroupRecord {
             // its own published record and not a fact about this group's family
             // ([`crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes`]).
             supported_engine_modes: Some(
-                crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes(),
+                crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes(
+                    name,
+                ),
             ),
         }
     }
@@ -1094,7 +1096,9 @@ pub fn cluster_engine_default_parameter_to_wire(
 ) -> Parameter {
     Parameter {
         supported_engine_modes: Some(
-            crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes(),
+            crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes(
+                spec.name,
+            ),
         ),
         source: Some(
             crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_value_source(

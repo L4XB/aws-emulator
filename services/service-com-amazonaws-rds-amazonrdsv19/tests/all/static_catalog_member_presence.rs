@@ -286,13 +286,13 @@ const HEAD_5_7: [&str; PAGE] = [
     "aurora_load_from_s3_role",
     "aurora_mask_password_hashes_type",
     "aurora_max_alter_table_log_entries",
-    "aurora_parallel_query",
+    "aurora_read_replica_read_committed",
     "aurora_select_into_s3_role",
     "auto_increment_increment",
     "auto_increment_offset",
-    "autocommit",
     "aws_default_comprehend_role",
     "aws_default_lambda_role",
+    "aws_default_logs_role",
     "aws_default_s3_role",
     "aws_default_sagemaker_role",
 ];
@@ -317,7 +317,7 @@ const HEAD_8_0: [&str; PAGE] = [
     "aurora_load_from_s3_role",
     "aurora_mask_password_hashes_type",
     "aurora_max_alter_table_log_entries",
-    "aurora_parallel_query",
+    "aurora_read_replica_read_committed",
     "aurora_select_into_s3_role",
     "aurora_tmpdir_upgrade",
     "aurora_tmptable_enable_per_table_limit",
@@ -440,8 +440,10 @@ async fn a_parameter_published_at_both_levels_carries_one_published_record() {
     // instance of the cluster at once, and which the engine's per-instance list carries the
     // same record for. (`binlog_format` is NOT one of them: the managed service pins a
     // format of its own on a DB parameter group, which is a different published record from
-    // the cluster-level entry and is sourced accordingly.)
-    for name in ["autocommit", "auto_increment_increment", "auto_increment_offset"] {
+    // the cluster-level entry and is sourced accordingly. A variable each SESSION settles for
+    // itself, `autocommit`, is published at the per-instance level ALONE, so it is no row of
+    // this table.)
+    for name in ["auto_increment_increment", "auto_increment_offset"] {
         for family in ["aurora-mysql5.7", "aurora-mysql8.0"] {
             let case = format!("{name} of {family}");
             let (cluster_rows, _) = cluster_page(&router, &case, family, None).await;

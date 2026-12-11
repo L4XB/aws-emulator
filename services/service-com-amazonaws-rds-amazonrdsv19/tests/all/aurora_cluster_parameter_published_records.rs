@@ -173,14 +173,15 @@ async fn a_cluster_parameters_published_record_is_reported_column_by_column() {
         },
         Record {
             family: "aurora-mysql5.7",
-            name: "aurora_parallel_query",
-            description: "Turns on parallel query for the DB cluster.",
+            name: "aurora_read_replica_read_committed",
+            description: "Enable support for ANSI SQL Read Committed isolation level on \
+                          Aurora reader nodes",
             source: SOURCE_ENGINE_DEFAULT,
             apply_type: APPLY_TYPE_DYNAMIC,
             data_type: "string",
             allowed_values: Some("ON,OFF"),
             value: Some("OFF"),
-            minimum_engine_version: Some("5.7.mysql_aurora.2.09.0"),
+            minimum_engine_version: Some("5.7.mysql_aurora.2.07.0"),
         },
         Record {
             family: "aurora-mysql8.0",

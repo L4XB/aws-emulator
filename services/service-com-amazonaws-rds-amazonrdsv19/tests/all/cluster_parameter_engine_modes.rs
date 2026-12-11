@@ -21,7 +21,10 @@
 //! The rows that make the table span the class are the families whose engine versions publish
 //! MORE than one engine mode — an Aurora release line with an Aurora Serverless v1 version
 //! beside its provisioned ones — which the table is asserted to contain, beside the families
-//! whose versions publish one.
+//! whose versions publish one. Which modes a row then publishes is the PARAMETER's own column:
+//! the provisioned mode for a parameter configuring the DB instances a cluster runs itself, and
+//! that mode beside the Aurora Serverless v1 one for a parameter configuring a facility such a
+//! cluster also runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,9 +46,29 @@ use crate::db_instances::{call, emulator, expect_ok, optional_text, subtrees, te
 /// parameters.
 const PROVISIONED: &str = "provisioned";
 
-/// The engine modes a cluster parameter publishes, as this suite expects them: the one mode
-/// above, written here rather than read from the code under test.
-const EXPECTED_MODES: [&str; 1] = [PROVISIONED];
+/// The engine modes a cluster parameter publishes, as this suite expects them, written here
+/// rather than read from the code under test: the mode above for a parameter that configures
+/// the DB instances a cluster runs itself, and that mode beside
+/// [`SERVERLESS_V1`] for one that configures a facility an Aurora Serverless v1 cluster runs
+/// too.
+///
+/// Source: the recorded cluster-level defaults of a MySQL-compatible family, whose AWS Lambda
+/// integration role publishes the two modes and whose every other row publishes the
+/// provisioned mode alone.
+fn expected_modes(name: &str) -> Vec<&'static str> {
+    if name == LAMBDA_INTEGRATION_ROLE {
+        return vec![PROVISIONED, SERVERLESS_V1];
+    }
+    vec![PROVISIONED]
+}
+
+/// The engine mode of an Aurora Serverless v1 DB cluster, `CreateDBClusterMessage$EngineMode`'s
+/// other value.
+const SERVERLESS_V1: &str = "serverless";
+
+/// The cluster parameter naming the role the engine invokes an AWS Lambda function under — the
+/// one facility of these catalogs an Aurora Serverless v1 cluster also runs.
+const LAMBDA_INTEGRATION_ROLE: &str = "aws_default_lambda_role";
 
 /// The `SupportedEngineModes` of one reported `<Parameter>`, by parameter name.
 ///
@@ -63,9 +86,9 @@ fn modes_by_parameter(xml: &str) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
-/// Assert every parameter in `reported` publishes [`EXPECTED_MODES`], and that there was a
-/// parameter to assert on at all — a report with no `<Parameter>` would satisfy a per-entry
-/// assertion without exercising the projection under test.
+/// Assert every parameter in `reported` publishes the modes [`expected_modes`] gives it, and
+/// that there was a parameter to assert on at all — a report with no `<Parameter>` would
+/// satisfy a per-entry assertion without exercising the projection under test.
 fn assert_modes(case: &str, label: &str, reported: &BTreeMap<String, Vec<String>>) {
     assert!(
         !reported.is_empty(),
@@ -73,11 +96,12 @@ fn assert_modes(case: &str, label: &str, reported: &BTreeMap<String, Vec<String>
          must carry at least one for its modes to be asserted, got none"
     );
     for (name, modes) in reported {
+        let expected = expected_modes(name);
         assert_eq!(
             modes.as_slice(),
-            EXPECTED_MODES.as_slice(),
+            expected.as_slice(),
             "case {case:?} ({label}): expected {name}'s SupportedEngineModes \
-             {EXPECTED_MODES:?}, got {modes:?}"
+             {expected:?}, got {modes:?}"
         );
     }
 }
@@ -283,11 +307,12 @@ async fn a_group_of_the_family_reports_the_modes_its_parameters_apply_in() {
         );
         let after = group_parameters(&router, &case, &group).await;
         let modes = after.get(&parameter).cloned().unwrap_or_default();
+        let expected = expected_modes(&parameter);
         assert_eq!(
             modes.as_slice(),
-            EXPECTED_MODES.as_slice(),
+            expected.as_slice(),
             "case {case:?}: {parameter} is still the same parameter once its value is the \
-             caller's, so it must publish {EXPECTED_MODES:?}, got {modes:?} in the listing \
+             caller's, so it must publish {expected:?}, got {modes:?} in the listing \
              {after:?}"
         );
     }

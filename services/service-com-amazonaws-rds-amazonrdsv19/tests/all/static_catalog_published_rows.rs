@@ -340,13 +340,13 @@ async fn a_create_is_held_to_the_documented_range_the_catalog_floor_does_not_wid
 
 /// The cluster-wide settings a MySQL-compatible cluster engine configures through its DB
 /// CLUSTER parameter group, which the per-instance catalog of the same engine does not
-/// publish: the `aurora_` replication, parallel-query and write-forwarding settings and the
+/// publish: the `aurora_` replication, reader-isolation and write-forwarding settings and the
 /// `aurora_`/`aws_default_` role ARNs of its Amazon S3 and machine-learning integrations.
 const CLUSTER_LEVEL_SETTINGS: [&str; 6] = [
     "aurora_binlog_replication_max_yield_seconds",
     "aurora_full_double_precision_in_json",
     "aurora_load_from_s3_role",
-    "aurora_parallel_query",
+    "aurora_read_replica_read_committed",
     "aws_default_lambda_role",
     "aws_default_sagemaker_role",
 ];

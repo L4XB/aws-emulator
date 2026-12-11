@@ -23,6 +23,7 @@ pub struct CreatePodIdentityAssociationInput {
     pub disable_session_tags: Option<bool>,
     pub target_role_arn: Option<String>,
     pub policy: Option<String>,
+    pub workload_identity_config: Option<WorkloadIdentityConfigRequest>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eks#CreatePodIdentityAssociationResponse")]

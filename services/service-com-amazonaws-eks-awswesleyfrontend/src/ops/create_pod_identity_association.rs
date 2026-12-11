@@ -22,6 +22,12 @@
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
+//! `workloadIdentityConfig` is stored on that record as the create states it, held to
+//! the rules the model states for those members
+//! ([`crate::state::created_workload_identity`]), and the provider ARN of an ENABLED
+//! configuration is what the EKS Auth plane is programmed with, so an exchange against
+//! this association reports it.
+//!
 //! ---
 //!
 //! # Modeled contract for `CreatePodIdentityAssociation`
@@ -316,6 +322,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::POLICY_REQUIRES_DISABLED_SESSION_TAGS.to_string(),
             ));
         }
+        // `workloadIdentityConfig`, held to the rules the model states for it — an
+        // `enabled` the create must say, the two ARNs that travel together, and the
+        // target role an enabled configuration excludes
+        // ([`state::created_workload_identity`]). The configuration the create stores is
+        // what that one reading answers, so nothing about it is decided twice.
+        let workload_identity = state::created_workload_identity(
+            input.workload_identity_config.as_ref(),
+            input.target_role_arn.as_deref(),
+        )
+        .map_err(|why| invalid_parameter(why.to_string()))?;
 
         let region = state::request_region(ctx.parts());
 
@@ -464,6 +480,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_role_arn: input.target_role_arn.clone(),
             policy: input.policy.clone(),
             disable_session_tags: input.disable_session_tags,
+            workload_identity,
             tags: input
                 .tags
                 .unwrap_or_default()

@@ -508,14 +508,11 @@ pub struct HorizontalPodAutoscalerControllerConfigRequest {
     pub horizontal_pod_autoscaler_sync_period: Option<String>,
 }
 
-// `Cluster` is NOT declared here, although every cluster-lifecycle operation
-// reaches it: Amazon EKS answers with one member beyond the ones this model
-// declares for the shape, so the declaration lives in `super::cluster_wire`,
-// which is hand-written for exactly that reason and carries the model's own
-// member list in the model's order. `types/mod.rs` re-exports it, so
-// `use super::types::*` resolves `Cluster` from here as it does any other shape.
-// Declaring it in both modules would make the name ambiguous (`E0659`) in every
-// module that globs this one.
+// `com.amazonaws.eks#Cluster` is NOT declared here: AWS answers it with a member this
+// snapshot does not declare (`vendedLogs`), so the shape, its schema and its codec are
+// written out in `cluster_wire.rs` (see that module's docs). Each structure is declared
+// exactly once across this service's `types/` modules, and two declarations of this one
+// would make the name ambiguous (`E0659`) in every module that globs `types`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eks#VpcConfigResponse")]
 #[derive(Debug, Clone, Default)]
@@ -887,6 +884,14 @@ pub struct Issue {
     pub resource_ids: Option<Vec<String>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.eks#WorkloadIdentityConfigRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityConfigRequest {
+    pub enabled: Option<bool>,
+    pub template_arn: Option<String>,
+    pub provider_arn: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.eks#PodIdentityAssociation")]
 #[derive(Debug, Clone, Default)]
 pub struct PodIdentityAssociation {
@@ -904,6 +909,15 @@ pub struct PodIdentityAssociation {
     pub target_role_arn: Option<String>,
     pub external_id: Option<String>,
     pub policy: Option<String>,
+    pub workload_identity_config: Option<WorkloadIdentityConfigResponse>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.eks#WorkloadIdentityConfigResponse")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityConfigResponse {
+    pub enabled: Option<bool>,
+    pub template_arn: Option<String>,
+    pub provider_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.eks#IdentityProviderConfig")]
@@ -981,7 +995,7 @@ pub const CAPACITY_TYPES_VALUES: &[&str] = &["CAPACITY_BLOCK", "ON_DEMAND", "SPO
 
 
 /// The values `Category` accepts on the wire.
-pub const CATEGORY_VALUES: &[&str] = &["MISCONFIGURATION", "ROLLBACK_READINESS", "UPGRADE_READINESS"];
+pub const CATEGORY_VALUES: &[&str] = &["CA_ROTATION", "MISCONFIGURATION", "ROLLBACK_READINESS", "UPGRADE_READINESS"];
 
 
 /// The values `CertificateAuthorityActivatedBy` accepts on the wire.

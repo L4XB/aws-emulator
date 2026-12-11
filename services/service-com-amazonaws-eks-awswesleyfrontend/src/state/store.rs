@@ -532,6 +532,9 @@ impl ComAmazonawsEksAwswesleyfrontendState {
             external_id: None,
             policy: None,
             disable_session_tags: None,
+            // An add-on asks for no workload identity either, so the association it owns
+            // carries none.
+            workload_identity: None,
             // "Tags don't propagate to any other cluster or Amazon Web Services
             // resources" (`CreateAddon$tags`), so the add-on's tags are not
             // copied onto the associations it owns.

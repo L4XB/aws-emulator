@@ -28,8 +28,10 @@ serializer or validator.
   bindings — so the request is read exactly as the snapshot binds it — with the page size
   carrying no `@range` at all.
 - **What else is in the overlay**: only the shapes those members target, and only as much of
-  each as codegen reads: the page-size integer and the string list the three filter members
-  are.
+  each as codegen reads: the page-size integer, the string list the three filter members
+  are, and the plain string the snapshot targets for the other three — each named by the
+  snapshot's own shape id, so the overlay restates the snapshot and contradicts it nowhere
+  but on the page size.
 - **What is NOT in it**: the page-size shapes of the listings that DO page (`ListClusters`,
   `ListAddons`, `ListNodegroups`, `DescribeClusterVersions`). Each keeps the snapshot's own
   `@range(min: 1, max: 100)` and still refuses a page size outside it, at either end.

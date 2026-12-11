@@ -117,7 +117,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreatePodIdentityAssociation
 
 - **Route:** `POST /clusters/{clusterName}/pod-identity-associations -> 200`
-- **Input:** `clusterName` (string, @httpLabel, required), `namespace` (string, required), `serviceAccount` (string, required), `roleArn` (string, required), `clientRequestToken` (string, @idempotencyToken), `tags` (map<string,string>, len 1..50), `disableSessionTags` (boolean), `targetRoleArn` (string), `policy` (string)
+- **Input:** `clusterName` (string, @httpLabel, required), `namespace` (string, required), `serviceAccount` (string, required), `roleArn` (string, required), `clientRequestToken` (string, @idempotencyToken), `tags` (map<string,string>, len 1..50), `disableSessionTags` (boolean), `targetRoleArn` (string), `policy` (string), `workloadIdentityConfig` (WorkloadIdentityConfigRequest)
 - **Output:** `association` (PodIdentityAssociation)
 - **Errors:** `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceInUseException (HTTP 409)`, `ResourceLimitExceededException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ServerException (HTTP 500)`
 
@@ -525,6 +525,6 @@ contents — read that shape in the model above when you need its own members.
 ## UpdatePodIdentityAssociation
 
 - **Route:** `POST /clusters/{clusterName}/pod-identity-associations/{associationId} -> 200`
-- **Input:** `clusterName` (string, @httpLabel, required), `associationId` (string, @httpLabel, required), `roleArn` (string), `clientRequestToken` (string, @idempotencyToken), `disableSessionTags` (boolean), `targetRoleArn` (string), `policy` (string)
+- **Input:** `clusterName` (string, @httpLabel, required), `associationId` (string, @httpLabel, required), `roleArn` (string), `clientRequestToken` (string, @idempotencyToken), `disableSessionTags` (boolean), `targetRoleArn` (string), `policy` (string), `workloadIdentityConfig` (WorkloadIdentityConfigRequest)
 - **Output:** `association` (PodIdentityAssociation)
 - **Errors:** `InvalidParameterException (HTTP 400)`, `InvalidRequestException (HTTP 400)`, `ResourceNotFoundException (HTTP 404)`, `ServerException (HTTP 500)`

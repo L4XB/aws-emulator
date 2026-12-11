@@ -165,6 +165,10 @@ use crate::ops::types::{
 use crate::ops::types::{
     ComputeConfigRequest, KubernetesNetworkConfigRequest, StorageConfigRequest,
 };
+// The workload identity an EKS Pod Identity association carries, as a request states it
+// and as the association reports it back
+// ([`pod_identity_workload_identity::WorkloadIdentityRecord`]).
+use crate::ops::types::{WorkloadIdentityConfigRequest, WorkloadIdentityConfigResponse};
 
 /// The `ClusterStatus` members this slice uses. The model's enum
 /// (`smithy_query query="shape" shape="ClusterStatus"`) is
@@ -3906,6 +3910,10 @@ pub struct PodIdentityAssociationRecord {
     /// retry only of the call that sent it, so reusing a create's token on an
     /// update can never swallow the update's change.
     pub update_request_token: Option<String>,
+    /// The workload identity this association carries, as the create wrote it and the
+    /// updates since left it ([`WorkloadIdentityRecord`]) — `None` for an association
+    /// that was never given one, which is what reports no `workloadIdentityConfig`.
+    pub workload_identity: Option<WorkloadIdentityRecord>,
     /// The ARN of the Amazon EKS add-on that owns this association, when an
     /// add-on created it: "If defined, the EKS Pod Identity association is owned
     /// by an Amazon EKS add-on" (`PodIdentityAssociation$ownerArn`). An
@@ -3948,6 +3956,14 @@ impl PodIdentityAssociationRecord {
             target_role_arn: self.target_role_arn.clone(),
             external_id: self.external_id.clone(),
             policy: self.policy.clone(),
+            // Reported only for an association that was given a workload identity
+            // configuration: the member is the configuration "that's stored on an EKS Pod
+            // Identity association" (`WorkloadIdentityConfigResponse`), and an
+            // association holding none has none to report.
+            workload_identity_config: self
+                .workload_identity
+                .as_ref()
+                .map(WorkloadIdentityRecord::to_response),
         }
     }
 
@@ -4803,6 +4819,9 @@ mod oidc_provider;
 mod owed_moves;
 mod pass_role;
 mod peers;
+// The workload identity an EKS Pod Identity association carries: its record, its
+// projection and the rules a create and an update are held to.
+mod pod_identity_workload_identity;
 /// The health probes a pod's container declares, as the protobuf projection reads
 /// them ([`kubernetes_protobuf`]).
 mod probe;
@@ -4861,6 +4880,7 @@ pub use nodegroups::*;
 pub use owed_moves::*;
 pub use pass_role::*;
 pub use peers::*;
+pub use pod_identity_workload_identity::*;
 pub use reported_timestamps::*;
 pub use store::*;
 pub use taggable_resources::*;

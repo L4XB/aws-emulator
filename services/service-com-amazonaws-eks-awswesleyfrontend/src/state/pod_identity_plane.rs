@@ -140,12 +140,16 @@ pub fn program_cluster_associations(
                 target_role_arn: record.target_role_arn.clone(),
                 external_id: record.external_id.clone(),
                 disable_session_tags: record.disable_session_tags,
-                // This service's `PodIdentityAssociation` models no workload identity
-                // (`smithy_query shape=PodIdentityAssociation`), so this control plane
-                // enables none and publishes no provider ARN for one: the exchange
-                // reports that member only where a plane that does enable it programmed
-                // the provider's ARN.
-                workload_identity_provider_arn: None,
+                // The provider ARN an exchange against this association reports, which is
+                // the one the control plane stored only while workload identity is
+                // ENABLED on it: `AssumeRoleForPodIdentity` returns
+                // `workloadIdentityProviderArn` "returned only for associations with
+                // workload identity enabled", and a disabled association's ARNs "aren't
+                // in effect" (`WorkloadIdentityConfigResponse$enabled`).
+                workload_identity_provider_arn: record
+                    .workload_identity
+                    .as_ref()
+                    .and_then(super::WorkloadIdentityRecord::programmed_provider_arn),
             })
             .collect()
     };

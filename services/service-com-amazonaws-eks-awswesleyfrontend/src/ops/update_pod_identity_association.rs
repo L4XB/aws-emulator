@@ -3,10 +3,18 @@
 //! @op UpdatePodIdentityAssociation
 //! IMPLEMENTED. Mutates the [`crate::state::PodIdentityAssociationRecord`]
 //! `CreatePodIdentityAssociation` wrote, in place: the members the model lets an
-//! update change (`roleArn`, `targetRoleArn`, `disableSessionTags`, `policy`) are
+//! update change (`roleArn`, `targetRoleArn`, `disableSessionTags`, `policy`,
+//! `workloadIdentityConfig`) are
 //! overwritten when the request carries them, `modifiedAt` moves to now, and
 //! everything else — the ids, the ARN, `createdAt`, the namespace and service
 //! account the association can never be moved between — is left as stored.
+//!
+//! `workloadIdentityConfig` is applied MEMBER BY MEMBER — "omit a member to keep its
+//! current value" — and the configuration the update leaves behind is held to the rules
+//! the model states for an enabled one
+//! ([`crate::state::updated_workload_identity`]); an update that states none is held to
+//! them too, because the same request may give the association the target role an enabled
+//! configuration excludes ([`crate::state::retained_workload_identity`]).
 //!
 //! The `roleArn` an update asks Amazon EKS to pass is authorized FIRST — before the
 //! body's forms and before the association is resolved — and then, once the forms are
@@ -264,16 +272,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // "In an update, you can change the IAM role, the target IAM role, or
         // disableSessionTags. You must change at least one of these in an update."
-        // `policy` is the fourth member an update may carry, and carrying it alone
-        // is also a change.
+        // `policy` and `workloadIdentityConfig` are the other two members an update may
+        // carry, and carrying either alone is also a change.
         if input.role_arn.is_none()
             && input.target_role_arn.is_none()
             && input.disable_session_tags.is_none()
             && input.policy.is_none()
+            && input.workload_identity_config.is_none()
         {
             return Err(invalid_parameter(
                 "An update must change at least one of 'roleArn', 'targetRoleArn', \
-                 'disableSessionTags' or 'policy'"
+                 'disableSessionTags', 'policy' or 'workloadIdentityConfig'"
                     .to_string(),
             ));
         }
@@ -362,6 +371,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // `workloadIdentityConfig`: "Omit a member to keep its current value", so the
+        // configuration this update leaves is the stored one with what the request states
+        // applied to it, held to the rules the model states for an enabled one
+        // ([`state::updated_workload_identity`]). The TARGET ROLE those rules are about is
+        // the one the association carries after this update, because the rule is about the
+        // association the update leaves behind — which is also why an update that says
+        // nothing about workload identity is still judged against it
+        // ([`state::retained_workload_identity`]).
+        let target_role_arn_after = input
+            .target_role_arn
+            .clone()
+            .or_else(|| record.target_role_arn.clone());
+        let workload_identity = match input.workload_identity_config.as_ref() {
+            Some(requested) => state::updated_workload_identity(
+                record.workload_identity.as_ref(),
+                requested,
+                target_role_arn_after.as_deref(),
+            ),
+            None => state::retained_workload_identity(
+                record.workload_identity.as_ref(),
+                target_role_arn_after.as_deref(),
+            ),
+        }
+        .map_err(|why| invalid_parameter(why.to_string()))?;
+
         // `clientRequestToken` is `@idempotencyToken`: a retry resends the token of
         // the call that already applied, so it is absorbed — answered with the
         // record as it stands, without moving `modifiedAt` a second time. It is
@@ -402,6 +436,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         record.policy = policy;
         record.disable_session_tags = disable_session_tags;
+        record.workload_identity = workload_identity;
         record.modified_at = now;
         // The create's own token stays where it is; only the update slot moves.
         record.update_request_token = input.client_request_token.clone();

@@ -735,8 +735,7 @@ async fn a_projections_paths_are_held_to_the_overlap_rule_before_its_names_are_r
         &router,
         "an undefined alias in a filter",
         "Scan",
-        json!({"TableName": TABLE, "FilterExpression": "#a = #a",
-               "ExpressionAttributeValues": {}}),
+        json!({"TableName": TABLE, "FilterExpression": "#a = #a"}),
     )
     .await;
     let expected = undefined_alias("FilterExpression", "#a");

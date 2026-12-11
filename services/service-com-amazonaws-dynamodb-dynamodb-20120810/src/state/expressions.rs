@@ -1588,16 +1588,34 @@ impl<'a> Substitutions<'a> {
         check_substitution_keys(VALUES_MEMBER, self.values, VALUE_TOKEN_PREFIX, enveloped)
     }
 
-    /// The same check, for a reader that reads an expression BEFORE it holds the request's
-    /// tables to its expressions ([`Substitutions::check_all_referenced`]): a key that is
-    /// no token defines nothing, so it is settled before the expression that would
-    /// dereference one is read.
+    /// The same check over the KEYS alone, for a reader whose tables are not always a
+    /// request's: a statement's predicate is lowered onto one of these grammars through
+    /// tables the renderer built, and an empty one of those says nothing about the request.
     ///
     /// `members` are the expression members that reader reads, which is what decides
     /// whether the refusal carries the validation envelope
     /// ([`envelopes_expression_refusals`]).
     pub fn check_keys_are_tokens(&self, members: &[&str]) -> Result<(), RequestError> {
         self.check_table_keys(members.iter().copied().any(envelopes_expression_refusals))
+    }
+
+    /// What each substitution table the request SENT says about itself, read before any
+    /// expression's text is: its keys are substitution tokens, and it defines something.
+    ///
+    /// Both facts are the table's OWN — a key that is no token names nothing and an empty
+    /// table offers no token at all, whichever expression stands beside it — so a reader
+    /// that reads an expression before the request's tables are held to its expressions
+    /// ([`Substitutions::check_all_referenced`]) settles them here, ahead of that read.
+    /// Otherwise the caller is told about the expression the table has nothing to go into
+    /// instead of about the table it sent.
+    ///
+    /// `members` are the expression members that reader reads, which is what decides
+    /// whether the refusal carries the validation envelope
+    /// ([`envelopes_expression_refusals`]).
+    pub fn check_tables_as_sent(&self, members: &[&str]) -> Result<(), RequestError> {
+        let enveloped = members.iter().copied().any(envelopes_expression_refusals);
+        self.check_table_keys(enveloped)?;
+        self.check_tables_define_something(enveloped)
     }
 
     /// A substitution table the request SENT must define something, and every name it
@@ -1616,15 +1634,7 @@ impl<'a> Substitutions<'a> {
     /// Both sentences carry the validation envelope exactly where every other refusal
     /// about this request's expressions does ([`envelopes_expression_refusals`]).
     fn check_tables_not_empty(&self, enveloped: bool) -> Result<(), RequestError> {
-        if self.names.is_some_and(HashMap::is_empty) {
-            return Err(empty_substitution_table(enveloped, "ExpressionAttributeNames"));
-        }
-        if self.values.is_some_and(HashMap::is_empty) {
-            return Err(empty_substitution_table(
-                enveloped,
-                "ExpressionAttributeValues",
-            ));
-        }
+        self.check_tables_define_something(enveloped)?;
         // One stable order over a map, so the same request earns the same message.
         let mut empty: Vec<&str> = self
             .names
@@ -1641,6 +1651,24 @@ impl<'a> Substitutions<'a> {
                     "ExpressionAttributeNames contains invalid value: Empty attribute name for \
                      key {alias}"
                 ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The first half of that rule: a table sent with NO entries states nothing an
+    /// expression could use, so it is refused for the member it arrived in.
+    ///
+    /// Split out because it is a fact of the table ALONE, which is what lets a reader that
+    /// reads an expression early settle it first ([`Substitutions::check_tables_as_sent`]).
+    fn check_tables_define_something(&self, enveloped: bool) -> Result<(), RequestError> {
+        if self.names.is_some_and(HashMap::is_empty) {
+            return Err(empty_substitution_table(enveloped, "ExpressionAttributeNames"));
+        }
+        if self.values.is_some_and(HashMap::is_empty) {
+            return Err(empty_substitution_table(
+                enveloped,
+                "ExpressionAttributeValues",
             ));
         }
         Ok(())
@@ -2898,6 +2926,13 @@ impl ParsedCondition {
         // A key of either substitution table that is no substitution TOKEN defines nothing
         // this condition could dereference, so that defect is settled before the condition
         // that would dereference one is read ([`Substitutions::check_keys_are_tokens`]).
+        //
+        // Only that: what the tables the REQUEST sent say about themselves — a table sent
+        // empty included — is settled by the reader that holds the request's own members to
+        // them ([`Substitutions::check_tables_as_sent`]), because the tables this parse is
+        // handed are not always a request's. A statement's predicate is lowered onto this
+        // grammar through tables the renderer BUILT ([`crate::state::parsed_condition`]), and
+        // a predicate that substitutes nothing renders empty ones.
         substitutions.check_keys_are_tokens(&[member])?;
         let read = tokenize_expression_spanned(member, expression)?;
         let mut parser = ExprParser::over(member, &read, substitutions);

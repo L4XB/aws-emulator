@@ -1382,27 +1382,27 @@ async fn an_expected_entry_states_what_it_expects() {
 
     // Each row: the case, the entry, and the clause the service states — `None` where
     // the entry states a condition the service can decide — beside whether that clause is
-    // stated inside the `<N> validation error(s) detected: ` envelope, which every clause an
-    // `Expected` entry's own members earn carries, as the recorded refusals of this surface
-    // word them.
+    // stated inside the `<N> validation error(s) detected: ` envelope, which follows WHAT the
+    // clause is about: the clauses about the EXPECTATION the entry states are stated on their
+    // own, and the clauses about the COMPARISON it names carry the envelope.
     let rows: Vec<(&str, Value, Option<&str>, bool)> = vec![
         (
             "an entry stating neither Value nor Exists",
             json!({}),
             Some("Value must be provided when Exists is null for Attribute: attr"),
-            true,
+            false,
         ),
         (
             "Exists true with no Value",
             json!({"Exists": true}),
             Some("Value must be provided when Exists is true for Attribute: attr"),
-            true,
+            false,
         ),
         (
             "Value beside Exists false",
             json!({"Value": {"N": "1"}, "Exists": false}),
             Some("Value cannot be used when Exists is false for Attribute: attr"),
-            true,
+            false,
         ),
         (
             "Exists beside a ComparisonOperator",

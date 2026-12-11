@@ -3058,17 +3058,23 @@ fn in_stated_member_order<'v>(violations: &[&'v Violation]) -> Vec<&'v Violation
 /// each written in the order it states them, by the member names the validating walk reports
 /// them under.
 ///
-/// The capacity pair is the one such structure: `ProvisionedThroughput` declares
+/// The capacity pair is one such structure: `ProvisionedThroughput` declares
 /// `ReadCapacityUnits` then `WriteCapacityUnits` (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#ProvisionedThroughput")`), while the service is observed to
-/// state the WRITE dimension's clause first. It is a property of that STRUCTURE rather than
+/// state the WRITE dimension's clause first. An attribute definition is another:
+/// `AttributeDefinition` declares `AttributeName` then `AttributeType`
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeDefinition")`), while
+/// the service states the TYPE's clause first. It is a property of that STRUCTURE rather than
 /// of the input that carries it, so it holds wherever the structure stands — the table's own
 /// capacity, and the capacity of an index inside a list of index updates.
 ///
 /// Nothing about the model distinguishes such a structure from one stated in the declared
 /// order, so this is the only place the difference is recorded.
 /// `tests/all/required_null_member_reports.rs` reads it back over a nested capacity pair.
-const PUBLISHED_SIBLING_ORDERS: &[&[&str]] = &[&["writeCapacityUnits", "readCapacityUnits"]];
+const PUBLISHED_SIBLING_ORDERS: &[&[&str]] = &[
+    &["writeCapacityUnits", "readCapacityUnits"],
+    &["attributeType", "attributeName"],
+];
 
 /// `stated` with the clauses about members of one structure in the order
 /// [`PUBLISHED_SIBLING_ORDERS`] publishes for it.

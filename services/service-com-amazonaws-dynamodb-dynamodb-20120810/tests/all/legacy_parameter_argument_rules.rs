@@ -396,10 +396,12 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Item": {"pk": {"S": "k9"}, "sk": {"S": "s9"}},
                 "Expected": {"a": {"Exists": true}},
             }),
-            format!(
-                "{ENVELOPE}One or more parameter values were invalid: Value must be provided \
-                 when Exists is true for Attribute: a"
-            ),
+            // The clause is about the EXPECTATION the entry states — `Value` beside `Exists`
+            // — which the service settles about the entry rather than as a constraint the
+            // request validator found on a member's value, so it is stated on its own.
+            "One or more parameter values were invalid: Value must be provided when Exists is \
+             true for Attribute: a"
+                .to_string(),
         ),
         (
             "a delete stating one half of an Expected entry twice",
@@ -409,9 +411,8 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Key": {"pk": {"S": "k1"}, "sk": {"S": "s1"}},
                 "Expected": {"a": {"Exists": true, "ComparisonOperator": "NOT_NULL"}},
             }),
-            // The clause about the entry's shape follows the MEMBER the condition was stated
-            // through, so the delete states it inside the same validation envelope the put
-            // above carries.
+            // This one is about the COMPARISON the entry named beside its existence test, so
+            // it carries the validation envelope — on the delete exactly as on the put.
             format!(
                 "{ENVELOPE}One or more parameter values were invalid: Exists and \
                  ComparisonOperator cannot be used together for Attribute: a"

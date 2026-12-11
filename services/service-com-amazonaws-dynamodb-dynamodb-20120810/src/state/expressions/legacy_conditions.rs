@@ -80,8 +80,8 @@ pub fn check_legacy_operand_types_match(
 /// `ExpectedAttributeValue` doc): the list is the operands of a comparison, so an entry
 /// stating one without naming a comparison states values nothing is compared against. AWS
 /// names the attribute whose entry carried it, like every other refusal about one entry of
-/// this map, and states it where every other refusal about this map is stated
-/// ([`envelopes_legacy_refusals`]).
+/// this map, and states it where every other refusal about the COMPARISON an entry names is
+/// stated ([`envelopes_legacy_refusals`]).
 pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestError {
     expression_refusal(
         envelopes_legacy_refusals(EXPECTED_MEMBER),
@@ -279,9 +279,14 @@ pub(super) fn expected_satisfied(
 /// Note that if you use both sets of parameters at once, DynamoDB will return a
 /// ValidationException"; with neither set, there is nothing to check.
 ///
-/// Every refusal about the entry's own members is stated where every other refusal about
-/// this map is stated ([`envelopes_legacy_refusals`]); the sentences themselves are the same
-/// on every write.
+/// A refusal about the EXPECTATION the entry states — `Value` beside `Exists`, the two
+/// members an entry expects an attribute to exist and to hold something through — is stated
+/// ON ITS OWN, outside the `<N> validation error(s) detected: ` envelope: the entry states
+/// no expectation at all, which the service settles about the entry rather than as a
+/// constraint the request validator found on one member's value. Every refusal about the
+/// COMPARISON an entry names instead — that it has operands at all, how many it takes and
+/// of which types — is stated where every other refusal about this map is
+/// ([`envelopes_legacy_refusals`]). The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
@@ -344,6 +349,10 @@ pub(super) fn expected_entry_satisfied(
         check_legacy_operand_list(EXPECTED_MEMBER, operator, operands)?;
         return legacy_comparison_matches(EXPECTED_MEMBER, operator, held, operands);
     }
+    // What the entry EXPECTS, read off the two members an expectation is stated through:
+    // every refusal here is about that expectation rather than about a comparison, so each
+    // is stated on its own ([`expected_entry_satisfied`]).
+    let expectation_refusal = RequestError::Validation;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
         // — the attribute must be there AND match.
@@ -352,11 +361,11 @@ pub(super) fn expected_entry_satisfied(
         }
         // "Exists is false but you also provide a Value" is refused, as is an `Exists`
         // of true with nothing to check.
-        (Some(_), Some(false)) => Err(shape_refusal(format!(
+        (Some(_), Some(false)) => Err(expectation_refusal(format!(
             "{INVALID_PARAMETER_CLAUSE}: Value cannot be used when Exists is false for \
              Attribute: {name}"
         ))),
-        (None, Some(true)) => Err(shape_refusal(format!(
+        (None, Some(true)) => Err(expectation_refusal(format!(
             "{INVALID_PARAMETER_CLAUSE}: Value must be provided when Exists is true for \
              Attribute: {name}"
         ))),
@@ -365,7 +374,7 @@ pub(super) fn expected_entry_satisfied(
         // true — "If you supply a Value all by itself, DynamoDB assumes the attribute
         // exists" — and an expectation that the attribute exists needs the value it is
         // expected to hold. AWS names `Exists` as the member that was left out.
-        (None, None) => Err(shape_refusal(format!(
+        (None, None) => Err(expectation_refusal(format!(
             "{INVALID_PARAMETER_CLAUSE}: Value must be provided when Exists is null for \
              Attribute: {name}"
         ))),

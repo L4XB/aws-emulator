@@ -5,12 +5,11 @@
 //!
 //! 1. one attribute cannot fill two roles of one key schema, so a schema that names the
 //!    same attribute in more than one of its elements is refused — with the sentence the
-//!    COUNT the request declared selects. Fewer `AttributeDefinitions` entries than the
-//!    schema has elements cannot be one per element, so the repeat is told the element left
-//!    without a definition, and so is every secondary index's key schema, which is resolved
-//!    against the definitions its own elements name; a TABLE's primary key whose request
-//!    declared at least as many definitions as it has elements is the one schema with a
-//!    check of the two key ROLES, and it names them. Either way the repeat is settled only
+//!    key schema's own rule selects, wherever that schema stands. Fewer
+//!    `AttributeDefinitions` entries than the schema has elements cannot be one per element,
+//!    so the repeat is told the element left without a definition; otherwise a repeat that
+//!    claims BOTH key roles is told those two roles, and one that claims a single role twice
+//!    is told that the schema carries one name twice. Either way the repeat is settled only
 //!    once every element is paired with a definition, so a schema that ALSO names an
 //!    attribute nothing declares is refused for that missing definition instead;
 //! 2. an index an `UpdateTable` CREATES must have its key attributes declared BY THAT
@@ -46,10 +45,14 @@ use serde_json::{json, Value};
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, index_named, message, ok};
 
-/// AWS's fixed sentence for a TABLE's own primary key that gives one attribute both key
-/// roles.
+/// AWS's fixed sentence for a key schema that gives one attribute BOTH key roles.
 const DUPLICATE_KEY_ATTRIBUTE: &str =
     "Both the Hash Key and the Range Key element in the KeySchema have the same name";
+
+/// AWS's fixed sentence for a key schema that names one attribute in two elements of the
+/// SAME key role, which claims no second role to name.
+const MULTIPLE_SAME_NAME: &str = "The KeySchema contains multiple key attributes with the same \
+                                  name";
 
 /// AWS's fixed sentence for a key schema the request declared fewer attribute definitions
 /// than it has elements for: a schema naming an attribute `AttributeDefinitions` does not
@@ -148,15 +151,27 @@ impl DuplicateRow {
         }
     }
 
-    /// The sentence this row's request earns for its repeat: the two key ROLES only for a
-    /// TABLE's own primary key whose request declared at least as many attribute
-    /// definitions as the schema has elements, and the missing-definition sentence
-    /// everywhere else.
+    /// The sentence this row's request earns for its repeat — the key schema's own rule,
+    /// which is the same wherever the schema stands: the element left without a definition
+    /// where the request declared fewer definitions than the schema has elements, then the
+    /// two key ROLES where the repeated attribute claims both of them, and the repeated NAME
+    /// where it claims one role twice.
     fn expected(&self) -> &'static str {
-        match self.schema {
-            Schema::Table if self.declared().len() >= self.keys.len() => DUPLICATE_KEY_ATTRIBUTE,
-            _ => KEY_WITHOUT_DEFINITION,
+        if self.declared().len() < self.keys.len() {
+            return KEY_WITHOUT_DEFINITION;
         }
+        let mut seen: Vec<(&'static str, &'static str)> = Vec::new();
+        for (name, role) in self.keys {
+            if let Some((_, first)) = seen.iter().find(|(named, _)| named == name) {
+                return if first == role {
+                    MULTIPLE_SAME_NAME
+                } else {
+                    DUPLICATE_KEY_ATTRIBUTE
+                };
+            }
+            seen.push((name, role));
+        }
+        DUPLICATE_KEY_ATTRIBUTE
     }
 }
 

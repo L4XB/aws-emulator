@@ -41,9 +41,17 @@ use super::{
 /// AWS's text for a table that would carry more vector indexes than one may:
 /// fixed throughout but for the limit, which the sentence states as the per-table limit in
 /// force ([`MAX_VECTOR_INDEXES`]).
+///
+/// The one sentence every kind of index states that quota in
+/// ([`super::index_count_exceeds_limit_message`]), named by this kind of index as the model
+/// spells the element shape of the list it is declared in.
 pub fn vector_index_count_limit_message(limit: usize) -> String {
-    format!("{INVALID_PARAMETER_CLAUSE}: VectorIndex count exceeds the per-table limit of {limit}")
+    super::index_count_exceeds_limit_message(VECTOR_INDEX, limit)
 }
+
+/// The kind of index this module is about, as the model names the element shape of
+/// `VectorIndexList` — which is how the sentence above names the quota.
+const VECTOR_INDEX: &str = "VectorIndex";
 
 /// Hold the vector indexes a table would CARRY to the per-table limit
 /// ([`MAX_VECTOR_INDEXES`]).

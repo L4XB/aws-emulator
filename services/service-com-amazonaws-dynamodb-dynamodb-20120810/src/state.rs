@@ -358,6 +358,17 @@ impl KeySource {
         matches!(self, Self::BatchItem | Self::Key | Self::StartKey)
     }
 
+    /// Whether this source states a key value of the NULL datatype as the null value it is.
+    ///
+    /// A `Key`-shaped member IS the primary key, and the NULL datatype states the absence of
+    /// a value rather than one a key could be built from, so such an element gives the key no
+    /// value at all and AWS says so ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]) instead of reporting a
+    /// key of another type than the schema declares. The members that name a key by an ITEM
+    /// or by a resume token keep their own wordings.
+    fn states_the_null_value(self) -> bool {
+        matches!(self, Self::Key)
+    }
+
     /// The one sentence a key that is not this table's primary key is refused
     /// with, in the terms the member it was read out of is stated in.
     fn mismatch(self) -> RequestError {
@@ -829,13 +840,16 @@ impl RequestError {
 /// several (the plural and the `; ` join are AWS's, and the count is the number
 /// of clauses stated).
 ///
+/// A request that breaks more bounds than [`MAX_STATED_CLAUSES`] is reported by that many
+/// clauses and counted by that many: the envelope states what it reports.
+///
 /// Returns `None` when there is nothing to report, so a caller cannot render an
 /// empty refusal.
 pub fn validation_message<I>(clauses: I) -> Option<String>
 where
     I: IntoIterator<Item = String>,
 {
-    let clauses: Vec<String> = clauses.into_iter().collect();
+    let clauses: Vec<String> = clauses.into_iter().take(MAX_STATED_CLAUSES).collect();
     match clauses.len() {
         0 => None,
         1 => Some(format!("1 validation error detected: {}", clauses[0])),
@@ -845,6 +859,17 @@ where
         )),
     }
 }
+
+/// How many clauses one `ValidationException` envelope states.
+///
+/// A request can break a bound in as many places as it carries members — every element of
+/// every list it sends — and the service is observed to report the first of them and to
+/// COUNT what it reported: the envelope's figure and the clauses behind it always agree, so
+/// a caller reading the count knows how many clauses follow rather than how many members a
+/// walk visited. The clauses are the first ones in the order the refusal states them
+/// (`src/service.rs` decides that order), so the member a caller is told about first is the
+/// one it would have been told about anyway.
+const MAX_STATED_CLAUSES: usize = 10;
 
 /// One clause of the envelope: the member that was wrong, named by its dotted
 /// input path, and the constraint it failed.

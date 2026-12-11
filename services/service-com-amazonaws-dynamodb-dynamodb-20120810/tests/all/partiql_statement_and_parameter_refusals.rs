@@ -203,13 +203,19 @@ async fn a_numeric_parameter_outside_the_numeric_domain_states_the_rule_it_broke
             conversion_clause("1e"),
         ),
         (
-            "an exponent at the top of that integer, which states a magnitude",
+            "an exponent at the top of that integer, whose shift wraps past it",
             format!("1e{MAX_SIGNED_32}"),
-            OVERFLOW_CLAUSE.to_string(),
+            UNDERFLOW_CLAUSE.to_string(),
         ),
         (
-            "an exponent at the bottom of that integer, which states a magnitude",
+            "an exponent at the bottom of that integer, one past the magnitude its digits \
+             state",
             format!("1e{MIN_SIGNED_32}"),
+            conversion_clause(&format!("1e{MIN_SIGNED_32}")),
+        ),
+        (
+            "an exponent at the greatest magnitude those digits state, negated",
+            format!("1e-{MAX_SIGNED_32}"),
             UNDERFLOW_CLAUSE.to_string(),
         ),
         (

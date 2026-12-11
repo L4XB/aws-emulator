@@ -25,6 +25,17 @@ pub fn missing_parameter_message(member: &str) -> String {
 /// validating walk spells it (lowerCamel).
 pub const KEY_SCHEMA_MEMBER_PATH: &str = "keySchema";
 
+/// The same for the attribute definitions a table declaration draws its key schemas'
+/// types from.
+pub const ATTRIBUTE_DEFINITIONS_MEMBER_PATH: &str = "attributeDefinitions";
+
+/// AWS's fixed text for a position an `AttributeValue` stands in that the request filled
+/// with a JSON `null`: no datatype is named and none could be, so the position carries no
+/// value at all — which is a different fact from a value naming none of the ten
+/// ([`EMPTY_ATTRIBUTE_VALUE_MESSAGE`]), and AWS words it as the null value it is. Fixed
+/// text with no variable part.
+pub const NULL_ATTRIBUTE_VALUE_MESSAGE: &str = "The supplied Item contains a null AttributeValue";
+
 /// AWS's fixed text for a value held to the EXACTLY-ONE-MEMBER constraint that states none of
 /// its members at all.
 ///

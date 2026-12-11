@@ -278,18 +278,22 @@ fn signed_exponent(text: &str) -> Result<i64, NumberFault> {
     signed.parse::<i64>().map_err(|_| NumberFault::NotNumeric)
 }
 
-/// The exponent bounds a value a STATEMENT carries is read against: the signed 32-bit
-/// integer the statement surface reads a `Parameters` entry's exponent into, which is
-/// NARROWER than the one the item API reads the same text into ([`signed_exponent`]).
+/// The exponent bounds a value a STATEMENT carries is read against: the MAGNITUDE the
+/// signed 32-bit integer the statement surface reads a `Parameters` entry's exponent into
+/// can state, which is NARROWER than the one the item API reads the same text into
+/// ([`signed_exponent`]).
 ///
 /// The two surfaces coerce a number with two different readers, so one text can be a
 /// magnitude to one and no number at all to the other: an exponent of eleven digits is a
 /// magnitude the item API holds to the documented range, and a parameter the statement
-/// surface cannot convert to a numeric value. Nothing below the exponent differs — the
-/// documented precision and exponent range, the set rules and every other value rule are the
-/// same for both ([`check_statement_value`]).
+/// surface cannot convert to a numeric value. This surface reads the exponent's DIGITS and
+/// applies the sign to what it read, so the bottom of that integer's range — one past the
+/// magnitude its digits can state — is a text it cannot convert either, while the item API
+/// reads the signed text and holds that same bottom to the documented range. Nothing below
+/// the exponent differs — the documented precision and exponent range, the set rules and
+/// every other value rule are the same for both ([`check_statement_value`]).
 const MAX_STATEMENT_EXPONENT: i64 = i32::MAX as i64;
-const MIN_STATEMENT_EXPONENT: i64 = i32::MIN as i64;
+const MIN_STATEMENT_EXPONENT: i64 = -(i32::MAX as i64);
 
 /// Hold every number inside `value` to the exponent width the STATEMENT surface reads one
 /// into ([`MAX_STATEMENT_EXPONENT`]), reporting a text outside it as the parameter this
@@ -318,20 +322,43 @@ pub fn check_statement_number_width(value: &AttributeValue) -> Result<(), Reques
     Ok(())
 }
 
-/// One number text held to the statement surface's exponent width.
+/// One number text held to the statement surface's exponent width, and to the width the
+/// SHIFT that exponent states is carried in.
 fn check_statement_exponent(text: &str) -> Result<(), RequestError> {
-    let exponent = match text.find(['e', 'E']) {
-        Some(at) => &text[at + 1..],
-        // A text that states no exponent at all states none outside this width; whether it
-        // is a number is the shared reader's question.
-        None => return Ok(()),
-    };
-    match signed_exponent(exponent) {
-        Ok(exponent) if (MIN_STATEMENT_EXPONENT..=MAX_STATEMENT_EXPONENT).contains(&exponent) => {
-            Ok(())
-        }
-        // An exponent this surface cannot read, either because it is no signed run of digits
-        // or because it states a magnitude outside the integer this surface reads one into.
-        _ => Err(number_rejection(text, NumberFault::NotNumeric)),
+    match statement_number_fault(text) {
+        Some(fault) => Err(number_rejection(text, fault)),
+        None => Ok(()),
     }
+}
+
+/// The fault the STATEMENT surface's own number reader finds in `text`, or `None` where
+/// that reader states the magnitude the text denotes.
+///
+/// The reader is the 32-bit one this surface coerces a number through
+/// ([`MAX_STATEMENT_EXPONENT`]), and it finds two faults the item API's wider reader does
+/// not. An exponent that integer cannot state at all is text this surface cannot read as a
+/// number ([`NumberFault::NotNumeric`]) — which each caller words for the position the text
+/// stood in: a `Parameters` entry is the parameter it cannot convert, and a literal the
+/// statement SPELLS is text the scanner could not read. And the SHIFT the exponent states is
+/// carried in that same integer — the decimal point sits after the mantissa's integral
+/// digits, shifted by the exponent ([`NumberKey::try_parse`] is where the item API carries
+/// that sum in a wider one) — so a sum past the top of it WRAPS, and the magnitude read
+/// after it is below the documented range rather than above it, which is the direction this
+/// surface reports.
+pub fn statement_number_fault(text: &str) -> Option<NumberFault> {
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    // A text that states no exponent at all states none outside this width; whether it is a
+    // number is the shared reader's question.
+    let at = unsigned.find(['e', 'E'])?;
+    let (mantissa, exponent) = (&unsigned[..at], &unsigned[at + 1..]);
+    let exponent = match signed_exponent(exponent) {
+        Ok(exponent) if (MIN_STATEMENT_EXPONENT..=MAX_STATEMENT_EXPONENT).contains(&exponent) => {
+            exponent
+        }
+        _ => return Some(NumberFault::NotNumeric),
+    };
+    let integral =
+        i64::try_from(mantissa.split('.').next().unwrap_or(mantissa).len()).unwrap_or(i64::MAX);
+    (integral.saturating_add(exponent) > MAX_STATEMENT_EXPONENT)
+        .then_some(NumberFault::Underflow)
 }

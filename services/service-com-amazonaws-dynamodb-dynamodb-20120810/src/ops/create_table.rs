@@ -338,6 +338,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => crate::state::ResourcePolicySlot::default(),
         };
 
+        // A create that names the SOURCE of a global table creates that global table, and
+        // such a create has to carry the resource-based policy the group's tables are
+        // governed by: AWS names the parameter it requires, before anything about the
+        // capacity or the key schema the request also states is read.
+        if input.global_table_source_arn.is_some() && input.resource_policy.is_none() {
+            return Err(lift(crate::state::RequestError::Validation(format!(
+                "{}: ResourcePolicy parameter is required for global table creation.",
+                crate::state::INVALID_PARAMETER_CLAUSE
+            ))));
+        }
+
         // The capacity the table is created with, settled BEFORE the key schema it is
         // created on: the two are independent declarations, and a request that gets both
         // wrong is told about the CAPACITY first ([`validated_declared_throughput`]) — so a
@@ -361,14 +372,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // A request that carries NO key schema at all states no primary key, which the
-        // create requires: the member is absent rather than wrong, so what it earns is the
-        // validating walk's own absent-member clause over it
-        // ([`crate::state::absent_member_message`]) rather than a sentence about the schema
+        // A request that carries NO key schema at all states no primary key, and one that
+        // carries no attribute definitions declares the type of no key attribute: both
+        // members are ones a table declaration requires, so a request leaving either out
+        // earns the validating walk's own absent-member clause over it
+        // ([`crate::state::absent_member_message`]) rather than a sentence about the lists
         // it did declare — the refusal every member a request leaves out is stated with.
+        // The SCHEMA is named first, which is the order this service states clauses about
+        // the two lists in.
         if input.key_schema.is_none() {
             return Err(lift(crate::state::RequestError::Validation(
                 crate::state::absent_member_message(crate::state::KEY_SCHEMA_MEMBER_PATH),
+            )));
+        }
+        if input.attribute_definitions.is_none() {
+            return Err(lift(crate::state::RequestError::Validation(
+                crate::state::absent_member_message(
+                    crate::state::ATTRIBUTE_DEFINITIONS_MEMBER_PATH,
+                ),
             )));
         }
         let key_schema = validated_key_schema(&declared).map_err(lift)?;
@@ -855,7 +876,7 @@ impl<'d> DeclaredTable<'d> {
             )));
         }
         crate::state::check_index_count(
-            GLOBAL_SECONDARY_INDEXES_MEMBER,
+            crate::state::GLOBAL_SECONDARY_INDEX,
             self.global_secondary_indexes.len(),
             crate::state::MAX_GLOBAL_SECONDARY_INDEXES,
         )?;
@@ -871,7 +892,7 @@ impl<'d> DeclaredTable<'d> {
             }
         }
         crate::state::check_index_count(
-            LOCAL_SECONDARY_INDEXES_MEMBER,
+            crate::state::LOCAL_SECONDARY_INDEX,
             self.local_secondary_indexes.len(),
             crate::state::MAX_LOCAL_SECONDARY_INDEXES,
         )?;
@@ -947,26 +968,35 @@ fn element_ordinal(position: usize) -> String {
 /// for the sort key" (`CreateTable$KeySchema`) — so one attribute cannot be both, and a
 /// schema that uses it twice leaves one element with nothing of its own to key on.
 ///
-/// DynamoDB states that fact with one fixed sentence, which is what `duplicated` carries,
-/// and which of them it is follows from the COUNT of `AttributeDefinitions` the request
-/// declared against the number of elements the schema has. Fewer definitions than elements
-/// cannot be one per element, so the repeat is told the element left without a definition
-/// ([`KEY_WITHOUT_DEFINITION_MESSAGE`]) — the state a secondary index's key schema is
-/// always in, since the definitions it is resolved against are the ones its OWN elements
-/// name. A TABLE's primary key whose request declared at least as many definitions as it
-/// has elements is the one schema with a check of the two key ROLES, and it names them
-/// ([`DUPLICATE_KEY_ATTRIBUTE_MESSAGE`]); each caller decides that for its own schema.
+/// DynamoDB states that fact with one of three fixed sentences, and which one follows from
+/// what the repeat leaves the schema unable to do:
 ///
-/// Every caller settles it AFTER pairing the schema's elements with their definitions, so
-/// a schema that both repeats an attribute and names one `AttributeDefinitions` does not
-/// declare is refused for the key nothing declares.
+/// * where the request declared FEWER `AttributeDefinitions` than the schema has elements
+///   (`too_few_definitions`), the repeat cannot have one definition per element, so the
+///   element left without one is the fact stated ([`KEY_WITHOUT_DEFINITION_MESSAGE`]);
+/// * where the two elements claim the two different key ROLES, the schema gives one
+///   attribute both, which AWS words by those roles
+///   ([`DUPLICATE_KEY_ATTRIBUTE_MESSAGE`]);
+/// * otherwise the schema simply carries one name twice
+///   ([`MULTIPLE_KEY_ATTRIBUTES_SAME_NAME_MESSAGE`]).
+///
+/// The sentences carry nothing of the request, and the rule is the key schema's own — so a
+/// table's primary key and a secondary index's key are refused in the same words.
 fn check_distinct_key_attributes(
     key_schema: &[KeySchemaElement],
-    duplicated: &str,
+    too_few_definitions: bool,
 ) -> Result<(), crate::state::RequestError> {
-    let mut named: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    let mut named: ::std::collections::HashMap<&str, &str> = ::std::collections::HashMap::new();
     for element in key_schema {
-        if !named.insert(element.attribute_name.as_str()) {
+        let role = element.key_type.as_str();
+        if let Some(first) = named.insert(element.attribute_name.as_str(), role) {
+            let duplicated = if too_few_definitions {
+                KEY_WITHOUT_DEFINITION_MESSAGE
+            } else if first == role {
+                MULTIPLE_KEY_ATTRIBUTES_SAME_NAME_MESSAGE
+            } else {
+                DUPLICATE_KEY_ATTRIBUTE_MESSAGE
+            };
             return Err(crate::state::RequestError::Validation(
                 duplicated.to_string(),
             ));
@@ -974,6 +1004,12 @@ fn check_distinct_key_attributes(
     }
     Ok(())
 }
+
+/// AWS's fixed text for a key schema carrying one attribute name in two elements of the
+/// same key ROLE: what is wrong is that the schema names one attribute twice, so the
+/// sentence states that and nothing of the roles or of the name.
+pub(crate) const MULTIPLE_KEY_ATTRIBUTES_SAME_NAME_MESSAGE: &str =
+    "The KeySchema contains multiple key attributes with the same name";
 
 /// Refuse an `AttributeDefinitions` list that defines one attribute name more than once.
 ///
@@ -1018,15 +1054,16 @@ pub(crate) const DUPLICATE_KEY_ATTRIBUTE_MESSAGE: &str =
 /// position required — `Invalid KeySchema: The second KeySchemaElement is not a RANGE key
 /// type` — so a caller is told WHICH element to fix rather than the whole rule.
 ///
+/// The sentence names the element and the type its position required and NOTHING of the
+/// schema that carried it: the rule is the key schema's own, so a table's primary key and a
+/// secondary index's key are refused in the same words, whichever member declared the
+/// schema.
+///
 /// One defect is stated as the RULE and not as a position: a partition key that follows a
 /// sort key leaves no single element at fault, since a schema may carry several partition
 /// keys, so DynamoDB answers it with the fixed sentence that states the order the two
 /// kinds of key have to come in ([`HASH_AFTER_RANGE_MESSAGE`]).
-///
-/// `index_name` is `None` for a table's own primary key and the index's name for an
-/// index key, which DynamoDB scopes its refusal to.
 fn validated_key_type_order(
-    index_name: Option<&str>,
     key_schema: &[KeySchemaElement],
     partition_keys: usize,
 ) -> Result<(), crate::state::RequestError> {
@@ -1051,11 +1088,8 @@ fn validated_key_type_order(
             }
             _ => {
                 let expected = if hash_allowed { "HASH" } else { "RANGE" };
-                let scope =
-                    index_name.map_or_else(String::new, |name| format!(" for index {name}"));
                 return Err(crate::state::RequestError::Validation(format!(
-                    "Invalid KeySchema{scope}: The {} KeySchemaElement is not a {expected} key \
-                     type",
+                    "Invalid KeySchema: The {} KeySchemaElement is not a {expected} key type",
                     element_ordinal(position)
                 )));
             }
@@ -1200,22 +1234,14 @@ pub fn validated_key_schema(
     // secondary index's key schema ([`validated_index_key_schema`]), so a schema with both
     // defects is refused for the key nothing declares.
     //
-    // WHICH sentence a repeat earns follows from the COUNT the request declared: the
-    // number of `AttributeDefinitions` entries it carries, against the number of elements
-    // this schema has. A request that declares fewer definitions than there are key
-    // elements cannot have one per element, so it is told the element left without a
-    // definition ([`KEY_WITHOUT_DEFINITION_MESSAGE`]). A request that declared at least as
-    // many is
-    // told what is actually wrong with the schema instead: the table's primary key is the
-    // one schema with a check of the two key ROLES, so it names them. The count is over
-    // the whole declared list, which is the member the rule is about and the one every
-    // schema of the table draws its definitions from.
-    let duplicated = if definitions.len() >= key_schema.len() {
-        DUPLICATE_KEY_ATTRIBUTE_MESSAGE
-    } else {
-        KEY_WITHOUT_DEFINITION_MESSAGE
-    };
-    check_distinct_key_attributes(&key_schema, duplicated)?;
+    // WHICH sentence a repeat earns is the key schema's own rule
+    // ([`check_distinct_key_attributes`]), read off the roles the repeated elements claim
+    // and the number of `AttributeDefinitions` entries the request carries against the
+    // number of elements this schema has: a request that declares fewer definitions than
+    // there are key elements cannot have one per element. The count is over the whole
+    // declared list, which is the member the rule is about and the one every schema of the
+    // table draws its definitions from.
+    check_distinct_key_attributes(&key_schema, definitions.len() < key_schema.len())?;
     // A table's primary key is "one KeySchemaElement (for the partition key)" and, when
     // composite, "another KeySchemaElement for the sort key": position 1 holds the only
     // HASH element and position 2, when present, the only RANGE one.
@@ -1226,7 +1252,7 @@ pub fn validated_key_schema(
     // definition whatever its key types say ([`undefined_key_refusal`]) — a key
     // with nothing declared for it has no attribute to key on at all, which is the earlier
     // defect of the two.
-    validated_key_type_order(None, &key_schema, crate::state::MAX_TABLE_PARTITION_KEYS)?;
+    validated_key_type_order(&key_schema, crate::state::MAX_TABLE_PARTITION_KEYS)?;
     // The key schema the table is created ON is settled above; what is left are the defects
     // of the DECLARED list itself, which is a different member and is read only once the
     // schema drawing on it holds together. Two entries defining the same attribute state two
@@ -1766,7 +1792,13 @@ pub(crate) fn validated_index_key_schema(
             key_schema_exceeds_key_kind_message("RANGE"),
         ));
     }
-    validated_key_type_order(Some(index_name), key_schema, shape.partition_keys)?;
+    // The elements must address DIFFERENT attributes before the ROLE each one plays is
+    // read: a schema that names one attribute twice keys one of its elements on nothing of
+    // its own, whatever roles the two elements claim
+    // ([`check_distinct_key_attributes`]) — the same rule, in the same words, a table's own
+    // primary key is held to.
+    check_distinct_key_attributes(key_schema, definitions.len() < key_schema.len())?;
+    validated_key_type_order(key_schema, shape.partition_keys)?;
     if range_keys > shape.sort_keys {
         return Err(crate::state::RequestError::Validation(format!(
             "Invalid KeySchema for index {index_name}: an index key may declare at most {} RANGE \
@@ -1804,10 +1836,8 @@ pub(crate) fn validated_index_key_schema(
         }
     }
     // A secondary index has no two-role check of its own: the attributes its key is
-    // resolved against are the ones its OWN elements name, so a repeat leaves it with
-    // fewer definitions than elements however many the request declared, and that is the
-    // sentence it earns.
-    check_distinct_key_attributes(key_schema, KEY_WITHOUT_DEFINITION_MESSAGE)?;
+    // resolved against are the ones its OWN elements name, and every one of them now
+    // resolves to a definition.
     Ok(())
 }
 

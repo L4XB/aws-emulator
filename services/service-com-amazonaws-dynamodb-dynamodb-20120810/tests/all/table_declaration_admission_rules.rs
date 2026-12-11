@@ -505,8 +505,7 @@ async fn a_local_index_keys_on_the_tables_partition_key_and_one_sort_key() {
             true,
             vec![key("pk", "HASH"), key("alt", "HASH")],
             Some(
-                "Invalid KeySchema for index idx: The second KeySchemaElement is not a RANGE \
-                 key type"
+                "Invalid KeySchema: The second KeySchemaElement is not a RANGE key type"
                     .to_string(),
             ),
         ),
@@ -515,8 +514,7 @@ async fn a_local_index_keys_on_the_tables_partition_key_and_one_sort_key() {
             true,
             vec![key("pk", "HASH"), key("alt", "HASH"), key("other", "HASH")],
             Some(
-                "Invalid KeySchema for index idx: The second KeySchemaElement is not a RANGE \
-                 key type"
+                "Invalid KeySchema: The second KeySchemaElement is not a RANGE key type"
                     .to_string(),
             ),
         ),

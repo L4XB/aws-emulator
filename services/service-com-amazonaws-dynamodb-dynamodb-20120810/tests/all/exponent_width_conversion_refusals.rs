@@ -153,14 +153,26 @@ fn rows() -> Vec<Row> {
         ),
         // The controls: AT each limit of the narrower reader both read a magnitude, and so
         // they do just outside the documented range.
-        read_alike(
-            "at the top of that reader, which names a magnitude",
-            format!("1e{MAX_SIGNED_32}"),
-            OVERFLOW_CLAUSE.to_string(),
+        // At the TOP of that integer the shift the exponent states wraps past it, so the
+        // statement surface reads the magnitude below the documented range while the item
+        // API, whose shift is checked, names the direction the exponent does.
+        Row {
+            case: "at the top of that reader, whose shift wraps past it",
+            text: format!("1e{MAX_SIGNED_32}"),
+            clause: OVERFLOW_CLAUSE.to_string(),
+            statement_clause: UNDERFLOW_CLAUSE.to_string(),
+        },
+        // The statement reader applies the sign to the magnitude its DIGITS state, so the
+        // bottom of the signed integer is one past what it can read while the item API,
+        // which reads the signed text, names the magnitude.
+        past_the_statement_reader(
+            "at the bottom of that integer, past the magnitude its digits state",
+            format!("1e{MIN_SIGNED_32}"),
+            UNDERFLOW_CLAUSE,
         ),
         read_alike(
-            "at the bottom of that reader, which names a magnitude",
-            format!("1e{MIN_SIGNED_32}"),
+            "at the greatest magnitude those digits state, negated",
+            format!("1e-{MAX_SIGNED_32}"),
             UNDERFLOW_CLAUSE.to_string(),
         ),
         read_alike(

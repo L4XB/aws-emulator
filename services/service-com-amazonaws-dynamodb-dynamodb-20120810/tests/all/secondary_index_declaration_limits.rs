@@ -7,17 +7,22 @@
 //!
 //! 1. a list of index declarations longer than the per-table limit for that KIND of index
 //!    is refused HTTP 400 `ValidationException` with the service's parameter-value clause
-//!    over `Number of <the member that carried them> exceeds per-table limit of <limit>`:
-//!    the member a caller has to shorten and the limit it broke, and nothing of how many
-//!    it sent or which declaration was the one too many. The limits are the published
-//!    per-table quotas — "You can define a maximum of 5 local secondary indexes per table"
-//!    and 20 global secondary indexes ("Service, Account, and Table Quotas" in the Amazon
-//!    DynamoDB Developer Guide) — and the rule holds wherever a request declares a table's
-//!    indexes: `CreateTable`'s own two members and the index OVERRIDES of the two restores
-//!    (`smithy_query(query="operation", operation="CreateTable,RestoreTableFromBackup,
-//!    RestoreTableToPointInTime")` gives `GlobalSecondaryIndexes`/`LocalSecondaryIndexes`
-//!    and `GlobalSecondaryIndexOverride`/`LocalSecondaryIndexOverride`, none of them
-//!    carrying a `@length` the request validator could report instead);
+//!    over `<the kind of index> count exceeds the per-table limit of <limit>`: the quota a
+//!    caller broke and what that quota is, and nothing of how many it sent or which
+//!    declaration was the one too many. The kind of index is the SINGULAR shape the model
+//!    names the element of each declaration list by (`smithy_query(query="shape",
+//!    shape="GlobalSecondaryIndexList,LocalSecondaryIndexList")` gives
+//!    `GlobalSecondaryIndex` and `LocalSecondaryIndex`), because the limit is on the
+//!    indexes a table CARRIES rather than on the length of one request member. The limits
+//!    are the published per-table quotas — "You can define a maximum of 5 local secondary
+//!    indexes per table" and 20 global secondary indexes ("Service, Account, and Table
+//!    Quotas" in the Amazon DynamoDB Developer Guide) — and the rule holds wherever a
+//!    request declares a table's indexes: `CreateTable`'s own two members and the index
+//!    OVERRIDES of the two restores (`smithy_query(query="operation",
+//!    operation="CreateTable,RestoreTableFromBackup,RestoreTableToPointInTime")` gives
+//!    `GlobalSecondaryIndexes`/`LocalSecondaryIndexes` and
+//!    `GlobalSecondaryIndexOverride`/`LocalSecondaryIndexOverride`, none of them carrying a
+//!    `@length` the request validator could report instead);
 //! 2. a local secondary index's "key schema must begin with the same partition key as the
 //!    table" (`CreateTable$LocalSecondaryIndexes`), so one leading with another attribute
 //!    is refused with that same clause over `Index KeySchema does not have the same
@@ -45,9 +50,14 @@ const LOCAL_LIMIT: usize = 5;
 /// The published per-table quota for global secondary indexes (20 per table).
 const GLOBAL_LIMIT: usize = 20;
 
+/// The KINDS of secondary index, as the model names the element shape of each list they
+/// are declared in — which is how the refusal of a list past the quota names it.
+const LOCAL_INDEX: &str = "LocalSecondaryIndex";
+const GLOBAL_INDEX: &str = "GlobalSecondaryIndex";
+
 /// The whole message a list past the per-table limit for its kind of index earns.
-fn exceeds_limit(member: &str, limit: usize) -> String {
-    format!("{INVALID_PARAMETER}: Number of {member} exceeds per-table limit of {limit}")
+fn exceeds_limit(index: &str, limit: usize) -> String {
+    format!("{INVALID_PARAMETER}: {index} count exceeds the per-table limit of {limit}")
 }
 
 /// The whole message an index that does not lead with the table's partition key earns.
@@ -128,23 +138,23 @@ fn backup_arn() -> String {
     )
 }
 
-/// One row of the count table: the operation, the member the indexes were declared in, the
-/// per-table limit for that kind, and the request body declaring `count` of them.
+/// One row of the count table: the operation, the KIND of index the declarations are of,
+/// the per-table limit for that kind, and the request body declaring `count` of them.
 struct CountCase {
     case: &'static str,
     operation: &'static str,
-    member: &'static str,
+    index: &'static str,
     limit: usize,
     body: fn(usize) -> Value,
 }
 
-/// Every member a table's secondary indexes are declared in, each with the per-table limit
-/// for the kind of index it carries.
+/// Every member a table's secondary indexes are declared in, each with the kind of index it
+/// carries and the per-table limit for that kind.
 const COUNT_CASES: &[CountCase] = &[
     CountCase {
         case: "a create declaring local secondary indexes",
         operation: "CreateTable",
-        member: "LocalSecondaryIndexes",
+        index: LOCAL_INDEX,
         limit: LOCAL_LIMIT,
         body: |count| {
             let mut request = create_table(&format!("LocalCount{count}"), count);
@@ -155,7 +165,7 @@ const COUNT_CASES: &[CountCase] = &[
     CountCase {
         case: "a create declaring global secondary indexes",
         operation: "CreateTable",
-        member: "GlobalSecondaryIndexes",
+        index: GLOBAL_INDEX,
         limit: GLOBAL_LIMIT,
         body: |count| {
             let mut request = create_table(&format!("GlobalCount{count}"), count);
@@ -166,7 +176,7 @@ const COUNT_CASES: &[CountCase] = &[
     CountCase {
         case: "a restore from a backup overriding its local secondary indexes",
         operation: "RestoreTableFromBackup",
-        member: "LocalSecondaryIndexOverride",
+        index: LOCAL_INDEX,
         limit: LOCAL_LIMIT,
         body: |count| {
             json!({
@@ -179,7 +189,7 @@ const COUNT_CASES: &[CountCase] = &[
     CountCase {
         case: "a restore from a backup overriding its global secondary indexes",
         operation: "RestoreTableFromBackup",
-        member: "GlobalSecondaryIndexOverride",
+        index: GLOBAL_INDEX,
         limit: GLOBAL_LIMIT,
         body: |count| {
             json!({
@@ -192,7 +202,7 @@ const COUNT_CASES: &[CountCase] = &[
     CountCase {
         case: "a point-in-time restore overriding its local secondary indexes",
         operation: "RestoreTableToPointInTime",
-        member: "LocalSecondaryIndexOverride",
+        index: LOCAL_INDEX,
         limit: LOCAL_LIMIT,
         body: |count| {
             json!({
@@ -206,7 +216,7 @@ const COUNT_CASES: &[CountCase] = &[
     CountCase {
         case: "a point-in-time restore overriding its global secondary indexes",
         operation: "RestoreTableToPointInTime",
-        member: "GlobalSecondaryIndexOverride",
+        index: GLOBAL_INDEX,
         limit: GLOBAL_LIMIT,
         body: |count| {
             json!({
@@ -220,7 +230,7 @@ const COUNT_CASES: &[CountCase] = &[
 ];
 
 #[tokio::test]
-async fn an_index_list_past_the_per_table_limit_names_the_member_and_that_limit() {
+async fn an_index_list_past_the_per_table_limit_names_the_kind_and_that_limit() {
     let router = emulator();
 
     for row in COUNT_CASES {
@@ -239,7 +249,7 @@ async fn an_index_list_past_the_per_table_limit_names_the_member_and_that_limit(
             );
             assert_eq!(
                 stated,
-                exceeds_limit(row.member, row.limit),
+                exceeds_limit(row.index, row.limit),
                 "case {:?} with {count} indexes: expected the per-table limit message, got \
                  {stated:?}",
                 row.case
@@ -253,7 +263,7 @@ async fn an_index_list_past_the_per_table_limit_names_the_member_and_that_limit(
         let (status, body) = call(&router, row.operation, at_the_limit).await;
         let stated = message(&body);
         assert!(
-            !stated.contains("exceeds per-table limit"),
+            !stated.contains("count exceeds the per-table limit"),
             "case {:?} with {} indexes: a list AT the limit is not past it, got {status} with \
              {stated:?}",
             row.case,

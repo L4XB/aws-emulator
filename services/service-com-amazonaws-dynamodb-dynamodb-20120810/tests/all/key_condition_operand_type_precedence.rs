@@ -452,16 +452,17 @@ async fn an_absent_table_answers_only_where_no_request_settled_defect_is_written
         ),
     ];
     for (case, condition, values, code, expected) in rows {
-        let (status, body) = call(
-            &router,
-            "Query",
-            json!({
-                "TableName": absent,
-                "KeyConditionExpression": condition,
-                "ExpressionAttributeValues": values,
-            }),
-        )
-        .await;
+        let mut request = json!({
+            "TableName": absent,
+            "KeyConditionExpression": condition,
+        });
+        // A substitution table a request SENDS has to define something, so a row that
+        // defines no value sends the member not at all — which is how a condition whose
+        // tokens are the ones it does not define is spelled.
+        if values.as_object().is_some_and(|defined| !defined.is_empty()) {
+            request["ExpressionAttributeValues"] = values;
+        }
+        let (status, body) = call(&router, "Query", request).await;
         assert_eq!(
             (status, error_code(&body), message(&body)),
             (400, code.to_string(), expected.clone()),

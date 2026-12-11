@@ -2341,10 +2341,10 @@ pub(crate) fn parse_key_condition_expression(
     values: Option<&std::collections::HashMap<String, AttributeValue>>,
 ) -> Result<Vec<Comparison>, crate::state::RequestError> {
     // A key of either substitution table that is no substitution TOKEN defines nothing
-    // this condition could dereference, so that defect is settled before the condition
-    // that would dereference one is read
-    // ([`crate::state::Substitutions::check_keys_are_tokens`]).
-    crate::state::Substitutions::new(names, values).check_keys_are_tokens(&[KEY_CONDITION_MEMBER])?;
+    // this condition could dereference, and a table sent EMPTY defines nothing at all, so
+    // both facts about the table are settled before the condition that would dereference
+    // one is read ([`crate::state::Substitutions::check_tables_as_sent`]).
+    crate::state::Substitutions::new(names, values).check_tables_as_sent(&[KEY_CONDITION_MEMBER])?;
     let tokens = tokenize(expression)?;
     let mut parser = Parser {
         tokens: &tokens,

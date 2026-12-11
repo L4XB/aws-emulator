@@ -4,19 +4,19 @@
 //! with, driven end to end.
 //!
 //! The rule under test: whether a refusal about a legacy condition map carries the
-//! `<N> validation error(s) detected: ` envelope follows the MEMBER the request stated its
-//! condition through — the map a WRITE guards its payload with is validated inside the
-//! envelope, the maps a READ narrows its result with are stated on their own — and not the
-//! operation that carried the map. `DeleteItem` carries only the key its condition guards,
-//! and states every clause its `Expected` map earns inside the envelope exactly as the two
-//! writes that carry a payload beside the key do.
+//! `<N> validation error(s) detected: ` envelope follows WHAT the clause is about, the same way
+//! on every write that carries the map — the clauses about the EXPECTATION an `Expected` entry
+//! states (`Value` beside `Exists`) are stated on their own, and the clauses about the
+//! COMPARISON it names are stated inside that envelope. `DeleteItem` carries only the key its
+//! condition guards, and states each family exactly as the two writes that carry a payload
+//! beside the key do.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
 //! * which part of an entry the clause is about — the members an expectation is stated
-//!   through (the shape family) and the operands of a comparison it named;
-//! * every clause of the shape family, each keyed by its own attribute name, so a clause
-//!   that hard-codes one name or drops the envelope on one branch fails;
+//!   through (the expectation family) and the operands of a comparison it named;
+//! * every clause of each family, each keyed by its own attribute name, so a clause that
+//!   hard-codes one name or states the wrong form on one branch fails;
 //! * and the CONTROLS: the same operand list inside a READ's legacy filter is stated
 //!   WITHOUT the envelope (the member decides, not the operation), and an entry this service
 //!   can read states a condition that is evaluated rather than refused.
@@ -75,32 +75,37 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated inside the
-/// request-validation envelope, whichever part of an entry it is about.
+/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated in the form
+/// its own family states — the expectation clauses on their own, the comparison clauses
+/// inside the request-validation envelope.
 #[tokio::test]
-async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope() {
+async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form() {
     let router = seeded().await;
     let before = stored(&router).await;
 
-    // (case, the entry's attribute name, the entry, the clause it earns)
-    let rows: Vec<(&str, &str, Value, String)> = vec![
+    // (case, the entry's attribute name, the entry, the clause it earns, whether the clause
+    // carries the envelope)
+    let rows: Vec<(&str, &str, Value, String, bool)> = vec![
         (
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
             format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
+            false,
         ),
         (
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
+            false,
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
             format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
+            false,
         ),
         (
             "an existence test beside a comparison",
@@ -110,6 +115,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
                 "{INVALID}: Exists and ComparisonOperator cannot be used together for \
                  Attribute: delta"
             ),
+            true,
         ),
         (
             "a value beside the operands of a comparison",
@@ -120,6 +126,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
                 "{INVALID}: Value and AttributeValueList cannot be used together for \
                  Attribute: echo"
             ),
+            true,
         ),
         (
             "a comparison with nothing to compare",
@@ -129,6 +136,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
                 "{INVALID}: Value or AttributeValueList must be used with ComparisonOperator: \
                  EQ for Attribute: foxtrot"
             ),
+            true,
         ),
         (
             "operands naming no comparison",
@@ -138,6 +146,7 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
                 "{INVALID}: AttributeValueList can only be used with a ComparisonOperator for \
                  Attribute: golf"
             ),
+            true,
         ),
         (
             "operands of two different types",
@@ -145,11 +154,16 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_inside_the_envelope
             json!({"ComparisonOperator": "IN",
                    "AttributeValueList": [{"S": "beta"}, {"N": "3"}]}),
             format!("{INVALID}: AttributeValues inside AttributeValueList must be of same type"),
+            true,
         ),
     ];
 
-    for (case, attribute, entry, clause) in rows {
-        let expected = format!("{ENVELOPE}{clause}");
+    for (case, attribute, entry, clause, enveloped) in rows {
+        let expected = if enveloped {
+            format!("{ENVELOPE}{clause}")
+        } else {
+            clause.clone()
+        };
         let stated = crate::probe::refusal(
             &router,
             case,

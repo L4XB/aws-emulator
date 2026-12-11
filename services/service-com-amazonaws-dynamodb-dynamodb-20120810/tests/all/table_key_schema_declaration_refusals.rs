@@ -445,9 +445,7 @@ async fn an_index_key_schema_past_a_roles_count_states_that_counts_own_sentence(
             "a local index with a second partition key",
             "LocalSecondHash",
             vec![("pk".to_string(), "HASH"), ("other".to_string(), "HASH")],
-            "Invalid KeySchema for index idx: The second KeySchemaElement is not a RANGE key \
-             type"
-                .to_string(),
+            "Invalid KeySchema: The second KeySchemaElement is not a RANGE key type".to_string(),
         ),
     ];
 

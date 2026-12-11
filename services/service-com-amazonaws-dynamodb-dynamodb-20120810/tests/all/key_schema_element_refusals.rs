@@ -27,14 +27,12 @@
 //! `MAX_TABLE_KEY_ELEMENTS`. The scalar key types S, N and B come from the
 //! `KeySchemaElement` doc ("The data type must be one of String, Number, or Binary").
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state::{
-    MAX_INDEX_PARTITION_KEYS, MAX_INDEX_SORT_KEYS, MAX_TABLE_KEY_ELEMENTS, STATUS_TRANSITION,
+    MAX_INDEX_PARTITION_KEYS, MAX_INDEX_SORT_KEYS, MAX_TABLE_KEY_ELEMENTS,
 };
 
-use crate::emulator::{call, emulator, error_code, index_named, message};
+use crate::emulator::{call, describe_when_active, emulator, error_code, index_named, message};
 
 /// One key element of a case: the attribute name, the `KeyType` the request gives it,
 /// and the `AttributeType` its definition declares.
@@ -263,9 +261,7 @@ async fn an_index_key_refusal_names_the_element_that_broke_the_rule() {
             "a single RANGE element",
             vec![json!({"AttributeName": "r0", "KeyType": "RANGE"})],
             Some(
-                "Invalid KeySchema for index idx: The first KeySchemaElement is not a HASH key \
-                 type"
-                    .to_string(),
+                "Invalid KeySchema: The first KeySchemaElement is not a HASH key type".to_string(),
             ),
         ),
         (
@@ -345,8 +341,8 @@ async fn an_index_key_refusal_names_the_element_that_broke_the_rule() {
                 let stated = message(&body);
                 assert_eq!(
                     &stated, expected,
-                    "case {case:?}: expected the refusal to name the offending element and the \
-                     index, got {stated:?}"
+                    "case {case:?}: expected the refusal to name the offending element, got \
+                     {stated:?}"
                 );
             }
         }
@@ -409,9 +405,9 @@ async fn an_index_added_later_is_refused_by_the_same_element_rule() {
         status, 200,
         "case \"create the table UpdateTable grows\": expected 200, got {status} with {created}"
     );
-    // UpdateTable refuses a table that is still CREATING, so the clock-owed transition
-    // is waited out before the index is added.
-    tokio::time::sleep(STATUS_TRANSITION + Duration::from_millis(200)).await;
+    // UpdateTable refuses a table that is still CREATING, so the table is polled until the
+    // clock-owed transition has made it ACTIVE before the index is added.
+    describe_when_active(&router, "create the table UpdateTable grows", "grown").await;
 
     let case = "an added index whose first element is a RANGE";
     let (status, refused) = call(
@@ -441,9 +437,8 @@ async fn an_index_added_later_is_refused_by_the_same_element_rule() {
     let stated = message(&refused);
     assert_eq!(
         stated,
-        "Invalid KeySchema for index added: The first KeySchemaElement is not a HASH key type",
-        "case {case:?}: expected the refusal to name the offending element and the index, got \
-         {stated:?}"
+        "Invalid KeySchema: The first KeySchemaElement is not a HASH key type",
+        "case {case:?}: expected the refusal to name the offending element, got {stated:?}"
     );
 
     // The same two attributes in the order an index key requires are accepted, so the

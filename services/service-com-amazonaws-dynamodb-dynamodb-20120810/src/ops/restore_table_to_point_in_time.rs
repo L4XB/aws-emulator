@@ -875,7 +875,7 @@ fn clamped_overrides(
     input: &RestoreTableToPointInTimeInput,
 ) -> Result<(), crate::state::RequestError> {
     crate::state::check_index_count(
-        GLOBAL_SECONDARY_INDEX_OVERRIDE_MEMBER,
+        crate::state::GLOBAL_SECONDARY_INDEX,
         input
             .global_secondary_index_override
             .as_ref()
@@ -883,7 +883,7 @@ fn clamped_overrides(
         crate::state::MAX_GLOBAL_SECONDARY_INDEXES,
     )?;
     crate::state::check_index_count(
-        LOCAL_SECONDARY_INDEX_OVERRIDE_MEMBER,
+        crate::state::LOCAL_SECONDARY_INDEX,
         input
             .local_secondary_index_override
             .as_ref()
@@ -901,11 +901,6 @@ fn clamped_overrides(
     }
     Ok(())
 }
-
-/// The two members this operation's index overrides arrive in, as the model spells them on
-/// the wire — which is how the refusal of a list past the per-table limit names it.
-const GLOBAL_SECONDARY_INDEX_OVERRIDE_MEMBER: &str = "GlobalSecondaryIndexOverride";
-const LOCAL_SECONDARY_INDEX_OVERRIDE_MEMBER: &str = "LocalSecondaryIndexOverride";
 
 /// The capacity mode and provisioned throughput the restored table starts life with.
 ///

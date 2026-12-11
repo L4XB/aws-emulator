@@ -74,6 +74,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::*;
 
+/// Rendering a parsed statement back into the condition and update expressions this service
+/// evaluates it through lives in `partiql/rendering.rs`: it is one concern, used only from
+/// here, so what it exports stays visible to this module alone.
+mod rendering;
+use rendering::*;
+
 /// The most bytes one statement may hold: `PartiQLStatement` is modelled at most
 /// 8192 bytes, named here so the bound the lexer enforces is this module's own — the
 /// text is refused BEFORE it is collected, the way
@@ -671,6 +677,61 @@ fn unsupported_clause(clause: &str, at: Position) -> RequestError {
 /// stands under this key ([`unsupported_value_data_type`]).
 const ROOT_VALUE_KEY: &str = "root";
 
+/// Where a value a statement spells stands in what the statement writes.
+///
+/// The two refusals about such a value name that place differently, so both readings are
+/// carried here: the DOCUMENT holding the value for a token standing where a value belongs
+/// ([`unsupported_value_data_type`]), and the value's own PATH for a number outside the
+/// stored domain ([`statement_number`]).
+#[derive(Debug, Clone)]
+struct ValuePosition<'p> {
+    /// The key of the document holding the value: [`ROOT_VALUE_KEY`] for the statement's
+    /// own document, and the name a nested document is held under.
+    document: &'p str,
+    /// Where the value sits INSIDE the value of the attribute it belongs to, from that
+    /// value's own root — `None` for the statement's own document, whose members each begin
+    /// an attribute's value of their own, rooted there.
+    inside: Option<String>,
+}
+
+impl<'p> ValuePosition<'p> {
+    /// The statement's own document: what it writes, and the root of nothing itself.
+    const ROOT: Self = Self {
+        document: ROOT_VALUE_KEY,
+        inside: None,
+    };
+
+    /// Where the value one member of this document, named `name`, stands: at the root of
+    /// that attribute's own value where this is the statement's document and one step deeper
+    /// inside it otherwise, standing in this document unless it is one of its own (`nested`).
+    fn member<'n>(&self, name: &'n str, nested: bool) -> ValuePosition<'n>
+    where
+        'p: 'n,
+    {
+        ValuePosition {
+            document: if nested { name } else { self.document },
+            inside: Some(match &self.inside {
+                Some(inside) => format!("{inside}.{name}"),
+                None => ROOT_VALUE_KEY.to_string(),
+            }),
+        }
+    }
+
+    /// Where the member at `index` of a collection standing HERE stands: at that position
+    /// inside the same value, which is how the path states a member of a list or a bag.
+    fn element(&self, index: usize) -> ValuePosition<'p> {
+        ValuePosition {
+            document: self.document,
+            inside: Some(format!("{}[{index}]", self.path())),
+        }
+    }
+
+    /// The PATH a refusal about the value states.
+    fn path(&self) -> &str {
+        self.inside.as_deref().unwrap_or(ROOT_VALUE_KEY)
+    }
+}
+
 /// How a statement spelling an unquoted word where only a VALUE may stand is refused: the
 /// token the statement wrote, the key of the document that holds it, and where the
 /// statement spells that token.
@@ -977,22 +1038,30 @@ fn check_scalar_operands<'o>(
 /// text is not one — the statement is the member, and what it says is this parser's to
 /// report.
 ///
-/// `key` is the DOCUMENT the number stands in, which this surface names after the clause:
-/// a statement spells its numbers itself, so a client is told WHERE in the statement the
-/// number it cannot store sits, exactly as it is told for a value whose type this surface
-/// cannot store ([`unsupported_value_data_type`]).
-fn statement_number(lexeme: &str, key: &str) -> Result<String, RequestError> {
+/// `path` is the PATH of the number inside the value of the attribute it belongs to, from
+/// that value's own root ([`ValuePosition`]): a statement spells its numbers itself, so a
+/// client is told WHERE the number it cannot store sits.
+///
+/// A literal whose number this surface's own reader cannot state \u2014 an exponent outside the
+/// integer it reads one into, or a shift that integer cannot carry
+/// ([`statement_number_fault`]) \u2014 is no number the SCANNER could read, so such a statement is
+/// refused as the text this parser could not read ([`ParseDefect::Lexeme`]) rather than as a
+/// value: a literal is part of the statement's text, where a `Parameters` entry is a value
+/// the request handed over and is refused as the parameter it is.
+fn statement_number(lexeme: &str, path: &str) -> Result<String, RequestError> {
+    if statement_number_fault(lexeme).is_some() {
+        return Err(statement_parse_error(ParseDefect::Lexeme));
+    }
     canonical_number_text(lexeme)
         .map_err(unenveloped)
-        .map_err(|refusal| under_key(refusal, key))
+        .map_err(|refusal| under_key(refusal, path))
 }
 
-/// One refusal about a value the statement SPELLS, with the document that value stands in
-/// named after it.
-fn under_key(refusal: RequestError, key: &str) -> RequestError {
+/// One refusal about a value the statement SPELLS, with that value's path named after it.
+fn under_key(refusal: RequestError, path: &str) -> RequestError {
     match refusal {
         RequestError::Validation(message) => {
-            RequestError::Validation(format!("{message} under {key}"))
+            RequestError::Validation(format!("{message} under {path}"))
         }
         other => other,
     }
@@ -1408,9 +1477,9 @@ impl StatementPath {
         self.segments.len() == 1
     }
 
-    /// The DOCUMENT a value assigned at this path stands in: the attribute at the end of
-    /// the path's named steps, which is the key a refusal about a token standing where
-    /// that value belongs reports ([`unsupported_value_data_type`]).
+    /// The attribute a value assigned at this path is HELD UNDER: the attribute at the end
+    /// of the path's named steps, which is both the key of the document that value stands
+    /// in and the name the refusals about it quote ([`ValuePosition`]).
     fn document(&self) -> &str {
         self.segments
             .iter()
@@ -2490,9 +2559,9 @@ impl StatementParser<'_> {
         // is why the item's own braces are read here rather than as a nested value
         // ([`Self::nested_value`]).
         let value = if self.accept(&Token::OpenBrace) {
-            AttributeValue::M(self.tuple_entries(ROOT_VALUE_KEY)?)
+            AttributeValue::M(self.tuple_entries(&ValuePosition::ROOT)?)
         } else {
-            self.raw_value(ROOT_VALUE_KEY)?
+            self.raw_value(&ValuePosition::ROOT)?
         };
         let AttributeValue::M(item) = value else {
             return Err(statement_refused(
@@ -2839,9 +2908,9 @@ impl StatementParser<'_> {
     /// `+` or `-`, or one of the documented functions.
     ///
     /// The clause assigns the document the target path names, so a refusal about a token
-    /// standing where the assigned value belongs reports that document
-    /// ([`StatementPath::document`]) — the same key an `INSERT` writing the identical value
-    /// under the identical attribute reports.
+    /// standing where the assigned value belongs reports that document, and a refusal about
+    /// the value itself the path it is held under ([`ValuePosition`]) — the same place an
+    /// `INSERT` writing the identical value under the identical attribute reports.
     fn assignment(&mut self) -> Result<UpdateClause, RequestError> {
         let path = self.path()?;
         let document = path.document().to_string();
@@ -2867,7 +2936,8 @@ impl StatementParser<'_> {
                 if !self.accept(&Token::Comma) {
                     return Err(exactly_two_arguments(function, opens_at));
                 }
-                let value = self.value_in(&document)?;
+                let position = self.assigned_value_position(&document);
+                let value = self.value_in(&position)?;
                 if !self.accept(&Token::Close) {
                     return Err(exactly_two_arguments(function, opens_at));
                 }
@@ -2878,17 +2948,20 @@ impl StatementParser<'_> {
                 });
             }
         }
-        let left = self.set_operand(&self.assigned_value_document(&document))?;
+        let position = self.assigned_value_position(&document);
+        let left = self.set_operand(&position)?;
         self.refuse_unsupported_update_operator()?;
         if self.accept(&Token::Plus) {
             self.check_infix_right_hand_side()?;
-            let right = self.set_operand(&self.assigned_value_document(&document))?;
+            let position = self.assigned_value_position(&document);
+            let right = self.set_operand(&position)?;
             self.refuse_unsupported_update_operator()?;
             return Ok(UpdateClause::Set(path, SetExpression::Sum(left, right)));
         }
         if self.accept(&Token::Minus) {
             self.check_infix_right_hand_side()?;
-            let right = self.set_operand(&self.assigned_value_document(&document))?;
+            let position = self.assigned_value_position(&document);
+            let right = self.set_operand(&position)?;
             self.refuse_unsupported_update_operator()?;
             return Ok(UpdateClause::Set(
                 path,
@@ -2898,22 +2971,19 @@ impl StatementParser<'_> {
         Ok(UpdateClause::Set(path, SetExpression::Single(left)))
     }
 
-    /// The DOCUMENT the value a `SET` clause assigns stands in, where `assigned` is the
-    /// attribute the clause assigns ([`StatementPath::document`]).
+    /// Where the value a `SET` clause assigns stands, where `assigned` is the attribute the
+    /// clause assigns ([`StatementPath::document`]).
     ///
-    /// A COLLECTION is stepped into, so its members stand inside the attribute it is
-    /// assigned to; a scalar stands in the item itself ([`ROOT_VALUE_KEY`]). The same
-    /// reading a tuple's entries are stepped into under
-    /// ([`StatementParser::tuple_entries`]), so an `INSERT` and an `UPDATE` writing the
-    /// identical value report the identical document.
-    fn assigned_value_document(&self, assigned: &str) -> String {
-        if matches!(
+    /// The value is HELD UNDER that attribute either way; a COLLECTION is stepped into, so
+    /// its members stand inside it. The same reading a tuple's entries are stepped into
+    /// under ([`ValuePosition::member`]), so an `INSERT` and an `UPDATE` writing the
+    /// identical value report the identical place.
+    fn assigned_value_position<'n>(&self, assigned: &'n str) -> ValuePosition<'n> {
+        let nested = matches!(
             self.peek(),
             Some(Token::OpenBrace | Token::OpenBracket | Token::OpenBag)
-        ) {
-            return assigned.to_string();
-        }
-        ROOT_VALUE_KEY.to_string()
+        );
+        ValuePosition::ROOT.member(assigned, nested)
     }
 
     /// Refuse an arithmetic operator standing where a `SET` clause has just read an
@@ -2929,18 +2999,21 @@ impl StatementParser<'_> {
         }
     }
 
-    /// One operand of a `SET`: `list_append`, a path, or a value standing in the document
-    /// `key` names.
-    fn set_operand(&mut self, key: &str) -> Result<AssignmentOperand, RequestError> {
+    /// One operand of a `SET`: `list_append`, a path, or a value standing where `position`
+    /// says.
+    fn set_operand(
+        &mut self,
+        position: &ValuePosition<'_>,
+    ) -> Result<AssignmentOperand, RequestError> {
         if self.peek_word("list_append") && self.tokens.get(self.at + 1) == Some(&Token::Open) {
             let opens_at = self.position();
             self.at += 2;
             let (left, right) = self.nested(|parser| {
-                let left = parser.set_operand(key)?;
+                let left = parser.set_operand(position)?;
                 if !parser.accept(&Token::Comma) {
                     return Err(exactly_two_arguments("list_append", opens_at));
                 }
-                let right = parser.set_operand(key)?;
+                let right = parser.set_operand(position)?;
                 Ok((left, right))
             })?;
             if !self.accept(&Token::Close) {
@@ -2951,7 +3024,7 @@ impl StatementParser<'_> {
         if self.starts_path() {
             return Ok(AssignmentOperand::Path(self.path()?));
         }
-        Ok(AssignmentOperand::Value(self.value_in(key)?))
+        Ok(AssignmentOperand::Value(self.value_in(position)?))
     }
 
     /// `WHERE predicate`, when the statement states one.
@@ -3453,19 +3526,15 @@ impl StatementParser<'_> {
     }
 
     /// One value the statement carries: a literal, a collection of literals, or a
-    /// `?` marker standing for one `Parameters` entry.
-    ///
-    /// The value stands in the statement's own document, so a refusal about a token
-    /// standing where a value belongs names that document ([`ROOT_VALUE_KEY`]); a clause
-    /// that assigns a NAMED attribute states its own document instead
-    /// ([`Self::value_in`]).
+    /// `?` marker standing for one `Parameters` entry, standing in the statement's own
+    /// document — a clause that assigns a NAMED attribute states its own ([`Self::value_in`]).
     fn value(&mut self) -> Result<AttributeValue, RequestError> {
-        self.value_in(ROOT_VALUE_KEY)
+        self.value_in(&ValuePosition::ROOT)
     }
 
-    /// The same, for a value standing in the document `key` names.
-    fn value_in(&mut self, key: &str) -> Result<AttributeValue, RequestError> {
-        let value = self.raw_value(key)?;
+    /// The same, for a value standing where `position` says.
+    fn value_in(&mut self, position: &ValuePosition<'_>) -> Result<AttributeValue, RequestError> {
+        let value = self.raw_value(position)?;
         // A value a statement carries is held to the same rules a stored one is: the
         // documented nesting depth and this emulator's ceiling on a collection's
         // members.
@@ -3473,11 +3542,10 @@ impl StatementParser<'_> {
         Ok(value)
     }
 
-    /// One value as the statement spells it, where `key` names the DOCUMENT the value
-    /// stands in — the statement's own ([`ROOT_VALUE_KEY`]), or the attribute a nested
-    /// document is held under — which is what a refusal about a token standing in a value
-    /// position reports ([`unsupported_value_data_type`]).
-    fn raw_value(&mut self, key: &str) -> Result<AttributeValue, RequestError> {
+    /// One value as the statement spells it, standing where `position` says — which is what
+    /// a refusal about it reports: by its PATH for a number outside the stored domain, and by
+    /// the KEY of the document holding it for a token standing where a value belongs.
+    fn raw_value(&mut self, position: &ValuePosition<'_>) -> Result<AttributeValue, RequestError> {
         match self.peek().cloned() {
             Some(Token::Text(text)) => {
                 self.at += 1;
@@ -3485,7 +3553,7 @@ impl StatementParser<'_> {
             }
             Some(Token::Number(lexeme)) => {
                 self.at += 1;
-                Ok(AttributeValue::N(statement_number(&lexeme, key)?))
+                Ok(AttributeValue::N(statement_number(&lexeme, position.path())?))
             }
             // An ION literal denotes a value of Ion's own type system, which this surface
             // does not store: the refusal names that TYPE, the document holding it and
@@ -3498,7 +3566,7 @@ impl StatementParser<'_> {
                 let Some(ion_type) = ion_literal_type(&text) else {
                     return Err(statement_parse_error(ParseDefect::Lexeme));
                 };
-                Err(ion_literal_unsupported(&ion_type, key, at))
+                Err(ion_literal_unsupported(&ion_type, position.document, at))
             }
             Some(Token::Minus | Token::Plus) => {
                 let negative = self.peek() == Some(&Token::Minus);
@@ -3512,7 +3580,7 @@ impl StatementParser<'_> {
                 } else {
                     lexeme
                 };
-                Ok(AttributeValue::N(statement_number(&signed, key)?))
+                Ok(AttributeValue::N(statement_number(&signed, position.path())?))
             }
             Some(Token::Parameter) => {
                 self.at += 1;
@@ -3529,19 +3597,19 @@ impl StatementParser<'_> {
             Some(Token::OpenBracket) => {
                 self.at += 1;
                 let members = self.nested_value(|parser| {
-                    parser.value_list(&Token::CloseBracket, key)
+                    parser.value_list(&Token::CloseBracket, position)
                 })?;
                 Ok(AttributeValue::L(members))
             }
             Some(Token::OpenBag) => {
                 self.at += 1;
                 let members =
-                    self.nested_value(|parser| parser.value_list(&Token::CloseBag, key))?;
+                    self.nested_value(|parser| parser.value_list(&Token::CloseBag, position))?;
                 set_of(members)
             }
             Some(Token::OpenBrace) => {
                 self.at += 1;
-                let entries = self.nested_value(|parser| parser.tuple_entries(key))?;
+                let entries = self.nested_value(|parser| parser.tuple_entries(position))?;
                 Ok(AttributeValue::M(entries))
             }
             Some(Token::Word(word)) => {
@@ -3567,7 +3635,11 @@ impl StatementParser<'_> {
                 if is_statement_keyword(&word) {
                     return Err(unexpected_token(self.peek()));
                 }
-                Err(unsupported_value_data_type(&word, key, self.position()))
+                Err(unsupported_value_data_type(
+                    &word,
+                    position.document,
+                    self.position(),
+                ))
             }
             // Text that STOPS where a value belongs spells no token at the position at all,
             // and the position admits a TERM: there is nothing there to be the wrong kind of
@@ -3579,19 +3651,19 @@ impl StatementParser<'_> {
 
     /// The members of a list or bag literal, up to its closing delimiter.
     ///
-    /// A member stands in the collection itself, so a refusal about one names the document
-    /// that holds the COLLECTION — the key passed through from the value around it.
+    /// Each member stands at its own POSITION inside the collection, which is what a
+    /// refusal about it names ([`ValuePosition::element`]).
     fn value_list(
         &mut self,
         closing: &Token,
-        key: &str,
+        position: &ValuePosition<'_>,
     ) -> Result<Vec<AttributeValue>, RequestError> {
         let mut members = Vec::new();
         if self.accept(closing) {
             return Ok(members);
         }
         loop {
-            members.push(self.raw_value(key)?);
+            members.push(self.raw_value(&position.element(members.len()))?);
             if !self.accept(&Token::Comma) {
                 break;
             }
@@ -3616,13 +3688,11 @@ impl StatementParser<'_> {
     }
 
     /// The `'name': value` entries of a tuple literal, up to its closing brace, where
-    /// `key` names the document this tuple itself stands in.
+    /// `position` says where this tuple itself stands.
     ///
-    /// A member's value stands in THIS tuple, so a refusal about a token standing where
-    /// that value belongs names the key this tuple is held under; a member that is itself a
-    /// document is stepped into under its OWN name, which is the key the values inside it
-    /// stand under ([`unsupported_value_data_type`]).
-    fn tuple_entries(&mut self, key: &str) -> Result<Item, RequestError> {
+    /// Each member's value is HELD UNDER that member's name, which is the name a refusal
+    /// about the value states its path by ([`ValuePosition::member`]).
+    fn tuple_entries(&mut self, position: &ValuePosition<'_>) -> Result<Item, RequestError> {
         let mut entries = Item::new();
         if self.accept(&Token::CloseBrace) {
             return Ok(entries);
@@ -3647,11 +3717,7 @@ impl StatementParser<'_> {
                 self.peek(),
                 Some(Token::OpenBrace | Token::OpenBracket | Token::OpenBag)
             );
-            let value = if nested {
-                self.raw_value(&name)?
-            } else {
-                self.raw_value(key)?
-            };
+            let value = self.raw_value(&position.member(&name, nested))?;
             if entries.insert(name, value).is_some() {
                 return Err(statement_refused(
                     "a tuple names each of its attributes once",
@@ -3722,274 +3788,6 @@ fn set_of(members: Vec<AttributeValue>) -> Result<AttributeValue, RequestError> 
 // ===========================================================================
 // Rendering back into the expression grammars the item API already evaluates
 // ===========================================================================
-
-/// The substitution tables one rendered expression's `#name` aliases and `:value`
-/// placeholders resolve through, and how deep the render has walked.
-#[derive(Debug, Default)]
-struct Rendered {
-    names: HashMap<String, String>,
-    values: HashMap<String, AttributeValue>,
-    /// How many levels of the predicate or operand tree are being rendered right now,
-    /// held to [`MAX_STATEMENT_DEPTH`] by [`Rendered::deeper`].
-    depth: usize,
-}
-
-impl Rendered {
-    /// Render `body` one level deeper, refusing a tree that nests past
-    /// [`MAX_STATEMENT_DEPTH`].
-    ///
-    /// The render walks a tree whose shape is the CALLER's — `NOT (NOT (…))`,
-    /// `list_append(list_append(…))` — so the budget travels with the walk rather than
-    /// being inherited from the parse that built the tree: the recursion is bounded here,
-    /// at the site that recurses, by the same ceiling [`Parser::nested`] holds the grammar
-    /// to, and a tree past it is refused with this surface's own sentence instead of
-    /// growing the stack.
-    fn deeper<T>(
-        &mut self,
-        body: impl FnOnce(&mut Self) -> Result<T, RequestError>,
-    ) -> Result<T, RequestError> {
-        if self.depth >= MAX_STATEMENT_DEPTH {
-            return Err(statement_refused(&format!(
-                "a statement may nest at most {MAX_STATEMENT_DEPTH} levels deep"
-            )));
-        }
-        self.depth += 1;
-        let outcome = body(self);
-        self.depth -= 1;
-        outcome
-    }
-
-    /// The alias for one attribute name, minted once per distinct name so the same
-    /// name renders the same way wherever it appears.
-    fn alias(&mut self, name: &str) -> String {
-        if let Some((alias, _)) = self
-            .names
-            .iter()
-            .find(|(_, stored)| stored.as_str() == name)
-        {
-            return alias.clone();
-        }
-        let alias = format!("#n{}", self.names.len());
-        self.names.insert(alias.clone(), name.to_string());
-        alias
-    }
-
-    /// The placeholder for one value.
-    fn placeholder(&mut self, value: AttributeValue) -> String {
-        let placeholder = format!(":v{}", self.values.len());
-        self.values.insert(placeholder.clone(), value);
-        placeholder
-    }
-
-    /// One document path, as the expression grammar spells it.
-    fn path(&mut self, path: &StatementPath) -> String {
-        let mut text = String::new();
-        for segment in &path.segments {
-            match segment {
-                PathSegment::Name(name) => {
-                    let alias = self.alias(name);
-                    if !text.is_empty() {
-                        text.push('.');
-                    }
-                    text.push_str(&alias);
-                }
-                PathSegment::Index(index) => {
-                    text.push('[');
-                    text.push_str(&index.to_string());
-                    text.push(']');
-                }
-            }
-        }
-        text
-    }
-
-    fn operand(&mut self, operand: &PredicateOperand) -> String {
-        match operand {
-            PredicateOperand::Path(path) => self.path(path),
-            PredicateOperand::Value(value) => self.placeholder(value.clone()),
-            PredicateOperand::Size(path) => {
-                let path = self.path(path);
-                format!("size({path})")
-            }
-        }
-    }
-
-    /// One predicate, as a `ConditionExpression`.
-    ///
-    /// `AND` and `OR` chains are joined FLAT, and only a branch of lower precedence
-    /// is parenthesised, so the rendered text nests no deeper than the statement did.
-    /// Every descent into a branch goes through [`Self::deeper`], which bounds the walk.
-    fn predicate(&mut self, predicate: &Predicate) -> Result<String, RequestError> {
-        Ok(match predicate {
-            Predicate::All(branches) => {
-                let mut rendered = Vec::with_capacity(branches.len());
-                for branch in branches {
-                    let text = self.deeper(|this| this.predicate(branch))?;
-                    rendered.push(if matches!(branch, Predicate::Any(_)) {
-                        format!("({text})")
-                    } else {
-                        text
-                    });
-                }
-                rendered.join(" AND ")
-            }
-            Predicate::Any(branches) => {
-                let mut rendered = Vec::with_capacity(branches.len());
-                for branch in branches {
-                    rendered.push(self.deeper(|this| this.predicate(branch))?);
-                }
-                rendered.join(" OR ")
-            }
-            Predicate::Not(inner) => {
-                let text = self.deeper(|this| this.predicate(inner))?;
-                format!("NOT ({text})")
-            }
-            Predicate::Compare(left, operator, right) => {
-                let left = self.operand(left);
-                let right = self.operand(right);
-                let operator = match operator {
-                    CompareOp::Equal => "=",
-                    CompareOp::NotEqual => "<>",
-                    CompareOp::Less => "<",
-                    CompareOp::LessOrEqual => "<=",
-                    CompareOp::Greater => ">",
-                    CompareOp::GreaterOrEqual => ">=",
-                };
-                format!("{left} {operator} {right}")
-            }
-            Predicate::Between(value, low, high) => {
-                let value = self.operand(value);
-                let low = self.operand(low);
-                let high = self.operand(high);
-                format!("{value} BETWEEN {low} AND {high}")
-            }
-            Predicate::In(value, candidates) => {
-                let value = self.operand(value);
-                let candidates: Vec<String> = candidates
-                    .iter()
-                    .map(|candidate| self.operand(candidate))
-                    .collect();
-                format!("{value} IN ({})", candidates.join(", "))
-            }
-            // `IS NULL` asks about the TYPE of a stored attribute: only a value of the
-            // null type is null, and an attribute the item does not carry is MISSING
-            // rather than null (`IS MISSING` is the clause that asks about that). So
-            // `IS NULL` holds for a stored null and for nothing else, and its negation
-            // holds for every item whose attribute is not a stored null — those that
-            // carry another value and those that carry none.
-            Predicate::IsNull(path, expected) => {
-                let rendered = self.path(path);
-                let null = self.placeholder(AttributeValue::Null(true));
-                if *expected {
-                    format!("{rendered} = {null}")
-                } else {
-                    format!("NOT {rendered} = {null}")
-                }
-            }
-            Predicate::IsMissing(path, expected) => {
-                let rendered = self.path(path);
-                if *expected {
-                    format!("attribute_not_exists({rendered})")
-                } else {
-                    format!("attribute_exists({rendered})")
-                }
-            }
-            Predicate::BeginsWith(path, prefix) => {
-                let path = self.path(path);
-                let prefix = self.operand(prefix);
-                format!("begins_with({path}, {prefix})")
-            }
-            Predicate::Contains(path, needle) => {
-                let path = self.path(path);
-                let needle = self.operand(needle);
-                format!("contains({path}, {needle})")
-            }
-            Predicate::AttributeType(path, wanted) => {
-                let path = self.path(path);
-                let wanted = self.operand(wanted);
-                format!("attribute_type({path}, {wanted})")
-            }
-            Predicate::Exists(path, expected) => {
-                let path = self.path(path);
-                if *expected {
-                    format!("attribute_exists({path})")
-                } else {
-                    format!("attribute_not_exists({path})")
-                }
-            }
-        })
-    }
-
-    /// One assignment operand, whose `list_append` nests as deeply as the statement
-    /// spelled it — so each descent goes through [`Self::deeper`].
-    fn set_operand(&mut self, operand: &AssignmentOperand) -> Result<String, RequestError> {
-        Ok(match operand {
-            AssignmentOperand::Path(path) => self.path(path),
-            AssignmentOperand::Value(value) => self.placeholder(value.clone()),
-            AssignmentOperand::ListAppend(left, right) => {
-                let left = self.deeper(|this| this.set_operand(left))?;
-                let right = self.deeper(|this| this.set_operand(right))?;
-                format!("list_append({left}, {right})")
-            }
-        })
-    }
-
-    /// The `UPDATE`'s clauses, as an `UpdateExpression`: one section per action kind,
-    /// in the order the grammar names them.
-    fn clauses(&mut self, clauses: &[UpdateClause]) -> Result<String, RequestError> {
-        let mut sets = Vec::new();
-        let mut removes = Vec::new();
-        let mut adds = Vec::new();
-        let mut deletes = Vec::new();
-        for clause in clauses {
-            match clause {
-                UpdateClause::Set(path, expression) => {
-                    let path = self.path(path);
-                    let value = match expression {
-                        SetExpression::Single(operand) => self.set_operand(operand)?,
-                        SetExpression::Sum(left, right) => {
-                            let left = self.set_operand(left)?;
-                            let right = self.set_operand(right)?;
-                            format!("{left} + {right}")
-                        }
-                        SetExpression::Difference(left, right) => {
-                            let left = self.set_operand(left)?;
-                            let right = self.set_operand(right)?;
-                            format!("{left} - {right}")
-                        }
-                    };
-                    sets.push(format!("{path} = {value}"));
-                }
-                UpdateClause::Remove(path) => {
-                    let path = self.path(path);
-                    removes.push(path);
-                }
-                UpdateClause::Add(path, value) => {
-                    let path = self.path(path);
-                    let value = self.placeholder(value.clone());
-                    adds.push(format!("{path} {value}"));
-                }
-                UpdateClause::Delete(path, value) => {
-                    let path = self.path(path);
-                    let value = self.placeholder(value.clone());
-                    deletes.push(format!("{path} {value}"));
-                }
-            }
-        }
-        let mut sections = Vec::new();
-        for (keyword, actions) in [
-            ("SET", sets),
-            ("REMOVE", removes),
-            ("ADD", adds),
-            ("DELETE", deletes),
-        ] {
-            if !actions.is_empty() {
-                sections.push(format!("{keyword} {}", actions.join(", ")));
-            }
-        }
-        Ok(sections.join(" "))
-    }
-}
 
 /// The statement's `WHERE` predicate as the parsed `ConditionExpression` the item API
 /// evaluates, so one implementation decides which comparison holds between which two

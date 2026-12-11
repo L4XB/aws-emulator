@@ -183,12 +183,23 @@ fn rows() -> Vec<Row> {
 /// The `Query` a row sends against `table`. An unused substitution definition is its own
 /// refusal, so a row defines only what its own condition writes — the alias row defines no
 /// names at all, which is what makes `#undef` the undefined alias it is about.
+///
+/// A row that defines no VALUE sends the member not at all: a substitution table the request
+/// SENDS has to define something, and absence is how an expression that needs no
+/// substitution is spelled.
 fn request_for(row: &Row, table: &str) -> Value {
-    json!({
+    let mut request = json!({
         "TableName": table,
         "KeyConditionExpression": row.condition,
-        "ExpressionAttributeValues": row.values,
-    })
+    });
+    if row
+        .values
+        .as_object()
+        .is_some_and(|values| !values.is_empty())
+    {
+        request["ExpressionAttributeValues"] = row.values.clone();
+    }
+    request
 }
 
 /// RULE: a request-settled defect is answered for an absent table; a binding defect is not,
@@ -303,17 +314,17 @@ async fn an_absent_table_answers_before_an_index_key_schema_binds() {
             ("ResourceNotFoundException", NOT_FOUND.to_string()),
         ),
     ] {
-        let (status, body) = call(
-            &router,
-            "Query",
-            json!({
-                "TableName": ABSENT,
-                "IndexName": "ByAnything",
-                "KeyConditionExpression": condition,
-                "ExpressionAttributeValues": values,
-            }),
-        )
-        .await;
+        let mut request = json!({
+            "TableName": ABSENT,
+            "IndexName": "ByAnything",
+            "KeyConditionExpression": condition,
+        });
+        // A row that defines no value sends the member not at all, for the reason
+        // [`request_for`] gives.
+        if values.as_object().is_some_and(|defined| !defined.is_empty()) {
+            request["ExpressionAttributeValues"] = values;
+        }
+        let (status, body) = call(&router, "Query", request).await;
         assert_eq!(
             (status, error_code(&body), message(&body)),
             (400, expected.0.to_string(), expected.1.clone()),

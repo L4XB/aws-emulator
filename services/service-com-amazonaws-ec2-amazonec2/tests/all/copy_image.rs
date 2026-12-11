@@ -1464,7 +1464,7 @@ async fn a_copy_that_was_deregistered_is_reported_absent_and_keeps_its_owed_move
 #[tokio::test]
 async fn canonical_noble_copy_resolves_the_source_in_its_declared_region() {
     let (router, engine) = emulator();
-    let source_region = "us-west-2";
+    let source_region = "us-east-1";
     let parameter = "/aws/service/canonical/ubuntu/server/noble/stable/current/amd64/hvm/ebs-gp3/ami-id";
     let source_id = engine
         .state::<Ec2State>()
@@ -1480,24 +1480,20 @@ async fn canonical_noble_copy_resolves_the_source_in_its_declared_region() {
             p("Name", "noble-copy"),
             p("SourceImageId", &source_id),
             p("SourceRegion", OTHER_REGION),
-            p("DryRun", "true"),
         ],
     )
     .await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(error_code(&body), "InvalidAMIID.NotFound");
 
-    let (status, body) = op(
+    let copied_id = copy_ok(
         &router,
-        "CopyImage",
-        &[
-            p("Name", "noble-copy"),
-            p("SourceImageId", &source_id),
-            p("SourceRegion", source_region),
-            p("DryRun", "true"),
-        ],
+        "a Canonical AMI copied from its published Region",
+        "noble-copy",
+        &source_id,
+        source_region,
+        vec![],
     )
     .await;
-    assert_eq!(status, DRY_RUN_STATUS, "{body}");
-    assert_eq!(error_code(&body), "DryRunOperation");
+    assert_ne!(copied_id, source_id);
 }

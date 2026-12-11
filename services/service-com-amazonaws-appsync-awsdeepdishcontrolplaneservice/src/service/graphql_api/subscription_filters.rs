@@ -195,9 +195,16 @@ pub async fn subscribe_time(
     let context_document = subscribe_context(root_type, field, arguments);
     // No call site is read for this run: what a subscribe-time half DECIDED is what it
     // installed, and the lines it logs are reported to no caller.
-    let evaluation =
-        appsync_js::evaluate(code, REQUEST_FUNCTION.to_string(), context_document, Vec::new())
-            .await;
+    let evaluation = appsync_js::evaluate(
+        code,
+        REQUEST_FUNCTION.to_string(),
+        context_document,
+        Vec::new(),
+        // A half SERVING a subscription answers this plane rather than a modelled output
+        // member, so it is held to what a definition of this service may hold.
+        appsync_js::MAX_FIELD_ANSWER_BYTES,
+    )
+    .await;
     match evaluation.outcome {
         // The value a subscribe-time request half returns configures nothing this plane
         // calls: what it DECIDED is what it installed.

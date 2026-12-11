@@ -4164,6 +4164,10 @@ async fn returned(
         // the appended errors a half produced, and the lines it logs reach no caller of this
         // plane.
         Vec::new(),
+        // A half SERVING a field answers this plane rather than a modelled output member, so
+        // it is held to what a definition of this service may hold — which is what lets a
+        // request half build a call as large as the service it calls accepts.
+        appsync_js::MAX_FIELD_ANSWER_BYTES,
     )
     .await;
     extensions.extend(evaluation.extensions.iter().cloned());

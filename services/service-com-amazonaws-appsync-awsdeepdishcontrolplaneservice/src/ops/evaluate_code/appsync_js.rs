@@ -39,8 +39,11 @@
 //! * a MEMORY ceiling ([`RUN_MEMORY_BYTES`]) and a STACK ceiling ([`RUN_STACK_BYTES`]),
 //!   both the engine's own, so an allocation or a recursion past them ends the run inside
 //!   the engine;
-//! * a RESULT ceiling ([`MAX_ANSWER_BYTES`]), the modelled maximum length of
-//!   `evaluationResult`, and ceilings on how many log lines ([`MAX_LOG_ENTRIES`]), how
+//! * a RESULT ceiling the CALLER states — the modelled maximum length of
+//!   `evaluationResult` for the call that reports a run under that member
+//!   ([`MAX_ANSWER_BYTES`]), and what a definition of this service may hold for a run that
+//!   SERVES a field ([`MAX_FIELD_ANSWER_BYTES`]) — and ceilings on how many log lines
+//!   ([`MAX_LOG_ENTRIES`]), how
 //!   long a line ([`MAX_LOG_ENTRY_BYTES`]) and how many out-errors ([`MAX_OUT_ERRORS`]) one
 //!   evaluation may produce, so one call cannot make an unbounded answer;
 //! * a CALLER WAIT ceiling ([`CALLER_WAIT_CEILING`]) held outside the engine, so the
@@ -130,7 +133,28 @@ const RUN_STACK_BYTES: usize = 512 * 1024;
 /// The largest answer one evaluation may hand back, in bytes: the modelled maximum length
 /// of `EvaluationResult` (`@length 0..65536`), which is the longest result the response can
 /// carry at all. The stash is held to the same ceiling, for the same reason.
+///
+/// A bound of the `EvaluateCode` OPERATION, not of the runtime: it is the length that one
+/// operation's own output member may carry, so only the call that reports a run under that
+/// member holds a run to it ([`evaluate`] takes the ceiling from its caller). A definition
+/// SERVING a field returns its value to this service rather than to that member, and is held
+/// to what a definition of this service may hold instead ([`MAX_FIELD_ANSWER_BYTES`]).
 pub const MAX_ANSWER_BYTES: usize = 65_536;
+
+/// The largest answer a run SERVING a field may hand back, in bytes: what a definition of
+/// this service may hold at all
+/// (`crate::service::graphql_api::mapping_template::MAX_VALUE_BYTES`, the ceiling the VELOCITY
+/// half of the same sandbox holds a built value to) — one reading of that ceiling for the two
+/// runtimes.
+///
+/// Larger than the modelled ceiling of the `EvaluateCode` output ([`MAX_ANSWER_BYTES`])
+/// because the two are different bounds: the value a request half returns is the REQUEST an
+/// `AMAZON_DYNAMODB` or other calling data source then makes, whose size is the called
+/// service's own rule — DynamoDB's published per-item limit alone is 400 KB — so a value held
+/// to the modelled length of another operation's output member would refuse writes that
+/// service stores.
+pub const MAX_FIELD_ANSWER_BYTES: usize =
+    crate::service::graphql_api::mapping_template::MAX_VALUE_BYTES;
 
 /// How many log lines one evaluation's `logs` may carry.
 pub const MAX_LOG_ENTRIES: usize = 100;
@@ -390,14 +414,20 @@ pub struct Evaluation {
 /// process runs at once). The CALLER's wait is bounded separately ([`CALLER_WAIT_CEILING`]):
 /// a run the engine has not come back from by then is given up on, so the request is answered
 /// whatever the engine is doing, and the given-up run costs one sandbox slot until it ends.
+/// `answer_bytes` is the longest answer this run may hand back, which the CALLER states
+/// because what the answer is carried IN decides it: a call reporting the run under a modelled
+/// output member holds it to that member's own length ([`MAX_ANSWER_BYTES`]), while a run
+/// serving a field answers this service itself and is held to what a definition of it may hold
+/// ([`MAX_FIELD_ANSWER_BYTES`]).
 pub async fn evaluate(
     code: String,
     function: String,
     context: Json,
     sites: Vec<CallSite>,
+    answer_bytes: usize,
 ) -> Evaluation {
     match in_sandbox(ENGINE_THREAD_STACK_BYTES, move || {
-        run(&code, &function, &context, sites)
+        run(&code, &function, &context, sites, answer_bytes)
     })
     .await
     {
@@ -653,7 +683,13 @@ fn stopped(reason: String) -> Evaluation {
 
 /// Evaluate `function` of `code` over `context` on THIS thread, under every bound this
 /// module declares.
-fn run(code: &str, function: &str, context: &Json, sites: Vec<CallSite>) -> Evaluation {
+fn run(
+    code: &str,
+    function: &str,
+    context: &Json,
+    sites: Vec<CallSite>,
+    answer_bytes: usize,
+) -> Evaluation {
     let collected = Arc::new(Mutex::new(Collected::default()));
     let logged_at = Arc::new(LoggedAt {
         code: code.to_string(),
@@ -702,6 +738,7 @@ fn run(code: &str, function: &str, context: &Json, sites: Vec<CallSite>) -> Eval
             &context_json,
             &Arc::clone(&collected),
             &logged_at,
+            answer_bytes,
         )
     });
     // A breached bound is the run's answer, whatever the code then said or returned: the
@@ -747,6 +784,7 @@ fn evaluate_in(
     context_json: &str,
     collected: &Arc<Mutex<Collected>>,
     logged_at: &Arc<LoggedAt>,
+    answer_bytes: usize,
 ) -> (Outcome, Option<String>) {
     if let Err(error) = install_host(ctx, collected, logged_at) {
         return (Outcome::Stopped(error), None);
@@ -826,11 +864,11 @@ fn evaluate_in(
         // was interrupted out of it — which the latch has already recorded.
         Err(caught) => return (raised_outcome(&caught), None),
     };
-    read_answer(&answered)
+    read_answer(&answered, answer_bytes)
 }
 
 /// The invoker's answer: what the run came to, and the stash it left.
-fn read_answer(answered: &str) -> (Outcome, Option<String>) {
+fn read_answer(answered: &str, answer_bytes: usize) -> (Outcome, Option<String>) {
     let Ok(document) = ::serde_json::from_str::<Json>(answered) else {
         return (
             Outcome::Stopped("the sandbox answered with a document that is not JSON".to_string()),
@@ -847,14 +885,14 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
     let stash = document
         .get(STASH_MEMBER)
         .and_then(Json::as_str)
-        .filter(|text| text.len() <= MAX_ANSWER_BYTES)
+        .filter(|text| text.len() <= answer_bytes)
         .map(str::to_string);
     let outcome = match document.get("outcome").and_then(Json::as_str) {
         Some(reported @ ("returned" | RETURNED_EARLY_OUTCOME)) => {
             let result = member("result");
-            if result.len() > MAX_ANSWER_BYTES {
+            if result.len() > answer_bytes {
                 Outcome::Stopped(format!(
-                    "the code returned more than {MAX_ANSWER_BYTES} bytes"
+                    "the code returned more than {answer_bytes} bytes"
                 ))
             } else if reported == RETURNED_EARLY_OUTCOME {
                 Outcome::ReturnedEarly {
@@ -908,8 +946,8 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
             // And what the raise CARRIED beside its sentence: the `data` and the `errorInfo`
             // a `util.error` named, each as the JSON text the invoker rendered it as, so the
             // error of the field reports what the code handed the helper.
-            data: carried(&document, "data"),
-            error_info: carried(&document, "errorInfo"),
+            data: carried(&document, "data", answer_bytes),
+            error_info: carried(&document, "errorInfo", answer_bytes),
         },
         _ => Outcome::Stopped("the sandbox answered with no outcome".to_string()),
     };
@@ -919,11 +957,11 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
 /// The document the invoker rendered as the member `name` of its answer, or `None` where the
 /// run carried none: the invoker hands such a value back ALREADY rendered, as it does the
 /// result, so what the caller reads is the document the engine wrote.
-fn carried(document: &Json, name: &str) -> Option<Box<Json>> {
+fn carried(document: &Json, name: &str, answer_bytes: usize) -> Option<Box<Json>> {
     document
         .get(name)
         .and_then(Json::as_str)
-        .filter(|text| text.len() <= MAX_ANSWER_BYTES)
+        .filter(|text| text.len() <= answer_bytes)
         .and_then(|text| ::serde_json::from_str::<Json>(text).ok())
         .filter(|value| !value.is_null())
         .map(Box::new)

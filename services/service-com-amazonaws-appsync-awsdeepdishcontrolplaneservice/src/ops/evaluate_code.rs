@@ -288,7 +288,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         answer(
-            appsync_js::evaluate(input.code.clone(), function, context, sites).await,
+            appsync_js::evaluate(
+                input.code.clone(),
+                function,
+                context,
+                sites,
+                // This call REPORTS the run under its own output member, so the run is held
+                // to that member's modelled length.
+                appsync_js::MAX_ANSWER_BYTES,
+            )
+            .await,
             &input.code,
         )
     }

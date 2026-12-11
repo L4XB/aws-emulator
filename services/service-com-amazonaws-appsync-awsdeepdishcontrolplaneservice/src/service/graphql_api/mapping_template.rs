@@ -124,7 +124,19 @@ const STEPS_PER_CLOCK_READING: usize = 64;
 /// How large a value one evaluation may hold: the ceiling on anything a template builds,
 /// stores or grows in place. Memory, not steps: a construct that doubles a value is refused
 /// here rather than allowed to outrun the step budget.
-const MAX_VALUE_BYTES: usize = 256 * 1024;
+///
+/// A guard of this emulator's own rather than a published bound of the service, so it is set
+/// ABOVE the largest payload the services a resolver CALLS accept: a request object a
+/// definition builds for one of those services — the item of a DynamoDB write, whose own
+/// published per-item limit is 400 KB — has to reach that service to be weighed against ITS
+/// limit, so a write the service would refuse is refused by it, with its own class and
+/// sentence, and one it would store is stored. The ceiling is therefore the same as the text
+/// one evaluation may produce ([`MAX_OUTPUT_BYTES`]), which is comfortably past every such
+/// limit. Reached by the runtime that runs a definition written in APPSYNC_JS too
+/// (`crate::ops::evaluate_code::appsync_js`), which holds the value one of its halves
+/// RETURNS to the same ceiling: one reading of how large a value this service's definitions
+/// may hold.
+pub(crate) const MAX_VALUE_BYTES: usize = MAX_OUTPUT_BYTES;
 
 /// How deeply a value may nest, for the recursion that walking, weighing, rendering and
 /// dropping one takes.

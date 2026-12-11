@@ -165,13 +165,18 @@ fn nesting_past_the_bound_is_a_fault() {
 /// A template that GROWS a value is refused by the size bound rather than allowed to
 /// allocate: each row doubles what it holds for a handful of steps, which is the shape that
 /// outruns a budget counted in operations alone.
+///
+/// Each row states MORE doublings than the ceiling needs, so what it pins is that the growth is
+/// refused at all rather than the size the ceiling happens to stand at: the first `#set` past
+/// the ceiling is the one that is refused, and the passes after it never run.
 #[test]
 fn a_value_that_doubles_is_refused() {
     let rows: &[(&str, &str)] = &[
         (
             "a list built from itself, doubling each pass",
             "#set($a = [1])#foreach($n in $ctx.result.items)#set($a = [$a, $a])\
-             #set($a = [$a, $a])#set($a = [$a, $a])#set($a = [$a, $a])#end$a.size()",
+             #set($a = [$a, $a])#set($a = [$a, $a])#set($a = [$a, $a])\
+             #set($a = [$a, $a])#set($a = [$a, $a])#end$a.size()",
         ),
         (
             "a string added to itself, doubling each pass",

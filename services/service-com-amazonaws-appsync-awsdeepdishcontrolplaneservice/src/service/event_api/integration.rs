@@ -371,8 +371,16 @@ enum Mapped {
 /// say which of its halves ran.
 async fn evaluated(code: &str, half: &str, context: &Json) -> Mapped {
     let module = format!("{code}\n{HANDLER_EXPORTS}");
-    let evaluation =
-        appsync_js::evaluate(module, half.to_string(), context.clone(), Vec::new()).await;
+    let evaluation = appsync_js::evaluate(
+        module,
+        half.to_string(),
+        context.clone(),
+        Vec::new(),
+        // A handler SERVING a channel answers this plane rather than a modelled output
+        // member, so it is held to what a definition of this service may hold.
+        appsync_js::MAX_FIELD_ANSWER_BYTES,
+    )
+    .await;
     match evaluation.outcome {
         Outcome::Returned(text) => read_half(&text),
         // A half that ended the step through `runtime.earlyReturn` ends the handler: the

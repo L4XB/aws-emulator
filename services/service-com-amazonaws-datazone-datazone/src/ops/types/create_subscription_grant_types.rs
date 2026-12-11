@@ -20,6 +20,8 @@ pub struct CreateSubscriptionGrantInput {
     pub granted_entity: GrantedEntityInput,
     pub asset_target_names: Option<Vec<AssetTargetNameMap>>,
     pub client_token: Option<String>,
+    pub subscribed_principal: Option<SubscribedPrincipalInput>,
+    pub subscribed_location: Option<SubscribedLocation>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.datazone#GrantedEntityInput")]
@@ -57,6 +59,8 @@ pub struct CreateSubscriptionGrantOutput {
     pub granted_entity: GrantedEntity,
     pub status: String,
     pub assets: Option<Vec<SubscribedAsset>>,
+    pub subscribed_principal: Option<SubscribedPrincipal>,
+    pub subscribed_location: Option<SubscribedLocation>,
     pub subscription_id: Option<String>,
 }
 

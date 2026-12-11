@@ -399,6 +399,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // accepts a request, and no decision has been taken on this one, so there is
             // none to report.
             existing_subscription_id: None,
+            // The account and Region the grants of this request are to be fulfilled in,
+            // recorded exactly as asked for; a request that named none records none, and
+            // its grants are fulfilled in place.
+            default_subscribed_location: input.default_subscribed_location,
         };
 
         // The domain was read under this same lock a few lines up, so it is still there;
@@ -490,6 +494,7 @@ fn request_output(rendered: crate::state::SubscriptionRequestView) -> CreateSubs
         decision_comment: rendered.decision_comment,
         existing_subscription_id: rendered.existing_subscription_id,
         metadata_forms: rendered.metadata_forms,
+        default_subscribed_location: rendered.default_subscribed_location,
     }
 }
 

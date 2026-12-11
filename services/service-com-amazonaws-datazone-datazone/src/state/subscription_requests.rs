@@ -20,7 +20,8 @@ use super::{
 use crate::ops::types::{
     AcceptedAssetScope, AssetPermission, AssetScope, FormOutput, SubscribedAssetListing,
     SubscribedGroup, SubscribedIamPrincipal, SubscribedListing, SubscribedListingItem,
-    SubscribedPrincipal, SubscribedProductListing, SubscribedProject, SubscribedUser,
+    SubscribedLocation, SubscribedPrincipal, SubscribedProductListing, SubscribedProject,
+    SubscribedUser,
 };
 
 /// The `SubscriptionRequestStatus` members (model enum
@@ -275,6 +276,17 @@ pub struct SubscriptionRequest {
     /// The subscription the requested access already exists under, when the principal
     /// holds one for the same listing.
     pub existing_subscription_id: Option<String>,
+    /// The `defaultSubscribedLocation` the request carried: the account and Region the
+    /// grants of this request are fulfilled in by default. Kept as the modelled shape
+    /// itself (the way [`Self::asset_scopes`] is kept), because it is an account and a
+    /// Region of the caller's choosing and nothing in this store resolves anything about
+    /// them.
+    ///
+    /// Absent when the request named none, which is what the reader reports: "If you
+    /// don't specify a location, the grant is fulfilled in place, in the same account and
+    /// Region as the published resource" (smithy_query shape="SubscribedLocation"), so
+    /// the absence is the in-place default and not a location this store invents.
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 
 /// A stored subscription request as every operation that reports one answers it.
@@ -300,6 +312,7 @@ pub struct SubscriptionRequestView {
     pub decision_comment: Option<String>,
     pub existing_subscription_id: Option<String>,
     pub metadata_forms: Option<Vec<FormOutput>>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 
 /// The stored request `request` of `domain`, as a response reports it.
@@ -344,6 +357,7 @@ pub fn subscription_request_view(
         existing_subscription_id: request.existing_subscription_id.clone(),
         metadata_forms: (!request.metadata_forms.is_empty())
             .then(|| request.metadata_forms.iter().map(super::form_output).collect()),
+        default_subscribed_location: request.default_subscribed_location.clone(),
     })
 }
 

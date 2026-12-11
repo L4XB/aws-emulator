@@ -214,6 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subscribed_listing: rendered.subscribed_listing,
             subscription_request_id: rendered.subscription_request_id,
             retain_permissions: rendered.retain_permissions,
+            default_subscribed_location: rendered.default_subscribed_location,
         })
     }
 }

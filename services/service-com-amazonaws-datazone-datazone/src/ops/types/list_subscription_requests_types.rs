@@ -22,6 +22,7 @@ pub struct ListSubscriptionRequestsInput {
     pub approver_project_id: Option<String>,
     pub owning_user_id: Option<String>,
     pub owning_group_id: Option<String>,
+    pub requester_id: Option<String>,
     pub sort_by: Option<String>,
     pub sort_order: Option<String>,
     pub max_results: Option<i32>,
@@ -52,6 +53,7 @@ pub struct SubscriptionRequestSummary {
     pub decision_comment: Option<String>,
     pub existing_subscription_id: Option<String>,
     pub metadata_forms_summary: Option<Vec<MetadataFormSummary>>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.datazone#MetadataFormSummary")]

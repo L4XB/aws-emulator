@@ -23,6 +23,7 @@ pub struct ListSubscriptionsInput {
     pub owning_user_id: Option<String>,
     pub owning_group_id: Option<String>,
     pub approver_project_id: Option<String>,
+    pub requester_id: Option<String>,
     pub sort_by: Option<String>,
     pub sort_order: Option<String>,
     pub max_results: Option<i32>,
@@ -50,5 +51,6 @@ pub struct SubscriptionSummary {
     pub subscribed_listing: SubscribedListing,
     pub subscription_request_id: Option<String>,
     pub retain_permissions: Option<bool>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 

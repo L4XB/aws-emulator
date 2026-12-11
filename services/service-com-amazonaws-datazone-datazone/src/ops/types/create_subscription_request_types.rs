@@ -22,40 +22,7 @@ pub struct CreateSubscriptionRequestInput {
     pub metadata_forms: Option<Vec<FormInput>>,
     pub asset_permissions: Option<Vec<AssetPermission>>,
     pub asset_scopes: Option<Vec<AcceptedAssetScope>>,
-}
-
-#[smithy_macros::smithy(union_for = "com.amazonaws.datazone#SubscribedPrincipalInput")]
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
-pub enum SubscribedPrincipalInput {
-    Project(SubscribedProjectInput),
-    User(SubscribedUserInput),
-    Group(SubscribedGroupInput),
-    Iam(SubscribedIamPrincipalInput),
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedProjectInput")]
-#[derive(Debug, Clone, Default)]
-pub struct SubscribedProjectInput {
-    pub identifier: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedUserInput")]
-#[derive(Debug, Clone, Default)]
-pub struct SubscribedUserInput {
-    pub identifier: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedGroupInput")]
-#[derive(Debug, Clone, Default)]
-pub struct SubscribedGroupInput {
-    pub identifier: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedIamPrincipalInput")]
-#[derive(Debug, Clone, Default)]
-pub struct SubscribedIamPrincipalInput {
-    pub identifier: Option<String>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedListingInput")]
@@ -81,5 +48,6 @@ pub struct CreateSubscriptionRequestOutput {
     pub decision_comment: Option<String>,
     pub existing_subscription_id: Option<String>,
     pub metadata_forms: Option<Vec<FormOutput>>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 

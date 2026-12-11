@@ -32,6 +32,8 @@ pub struct GetSubscriptionGrantOutput {
     pub granted_entity: GrantedEntity,
     pub status: String,
     pub assets: Option<Vec<SubscribedAsset>>,
+    pub subscribed_principal: Option<SubscribedPrincipal>,
+    pub subscribed_location: Option<SubscribedLocation>,
     pub subscription_id: Option<String>,
 }
 

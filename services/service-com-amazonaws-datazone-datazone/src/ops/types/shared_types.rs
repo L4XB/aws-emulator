@@ -207,6 +207,13 @@ pub struct FormOutput {
     pub content: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedLocation")]
+#[derive(Debug, Clone, Default)]
+pub struct SubscribedLocation {
+    pub account_id: String,
+    pub region: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.datazone#ServiceQuotaExceededException")]
 #[derive(Debug, Clone, Default)]
 pub struct ServiceQuotaExceededException {
@@ -1123,6 +1130,40 @@ pub enum AwsAccount {
 pub enum Region {
     regionName(String),
     regionNamePath(String),
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.datazone#SubscribedPrincipalInput")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SubscribedPrincipalInput {
+    Project(SubscribedProjectInput),
+    User(SubscribedUserInput),
+    Group(SubscribedGroupInput),
+    Iam(SubscribedIamPrincipalInput),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedProjectInput")]
+#[derive(Debug, Clone, Default)]
+pub struct SubscribedProjectInput {
+    pub identifier: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedUserInput")]
+#[derive(Debug, Clone, Default)]
+pub struct SubscribedUserInput {
+    pub identifier: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedGroupInput")]
+#[derive(Debug, Clone, Default)]
+pub struct SubscribedGroupInput {
+    pub identifier: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.datazone#SubscribedIamPrincipalInput")]
+#[derive(Debug, Clone, Default)]
+pub struct SubscribedIamPrincipalInput {
+    pub identifier: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.datazone#GrantedEntity")]

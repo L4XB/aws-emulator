@@ -374,6 +374,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             decision_comment: rendered.decision_comment,
             existing_subscription_id: rendered.existing_subscription_id,
             metadata_forms: rendered.metadata_forms,
+            default_subscribed_location: rendered.default_subscribed_location,
         })
     }
 }

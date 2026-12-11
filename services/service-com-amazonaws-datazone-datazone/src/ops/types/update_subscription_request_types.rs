@@ -36,5 +36,6 @@ pub struct UpdateSubscriptionRequestOutput {
     pub decision_comment: Option<String>,
     pub existing_subscription_id: Option<String>,
     pub metadata_forms: Option<Vec<FormOutput>>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 

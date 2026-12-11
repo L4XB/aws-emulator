@@ -33,5 +33,6 @@ pub struct RevokeSubscriptionOutput {
     pub subscribed_listing: SubscribedListing,
     pub subscription_request_id: Option<String>,
     pub retain_permissions: Option<bool>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 

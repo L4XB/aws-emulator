@@ -18,7 +18,7 @@
 //! cannot describe one catalog record differently.
 
 use super::{date_time, Domain, SubscribedListingRef, SubscribedPrincipalRef, SubscriptionRequest};
-use crate::ops::types::{SubscribedListing, SubscribedPrincipal};
+use crate::ops::types::{SubscribedListing, SubscribedLocation, SubscribedPrincipal};
 
 /// The `SubscriptionStatus` members (model enum
 /// `com.amazonaws.datazone#SubscriptionStatus`: APPROVED | CANCELLED | REVOKED).
@@ -177,6 +177,7 @@ pub struct SubscriptionView {
     pub subscribed_listing: SubscribedListing,
     pub subscription_request_id: Option<String>,
     pub retain_permissions: Option<bool>,
+    pub default_subscribed_location: Option<SubscribedLocation>,
 }
 
 /// The stored subscription `subscription` of `domain`, as a response reports it.
@@ -190,6 +191,13 @@ pub struct SubscriptionView {
 /// request carries, since a decision records on that request what it narrowed the access
 /// to; a request the store no longer holds leaves them absent rather than inventing a
 /// narrowing this store cannot stand behind.
+///
+/// `defaultSubscribedLocation` is read off that same request: the location is asked for
+/// when the request is made and nothing updates it afterwards (no modelled input member
+/// carries one on a subscription — smithy_query
+/// operation="GetSubscription,RevokeSubscription,CancelSubscription"), so the
+/// subscription reports the default its request asked for rather than a second copy that
+/// could drift from it.
 pub fn subscription_view(
     domain: &Domain,
     subscription: &Subscription,
@@ -216,5 +224,7 @@ pub fn subscription_view(
         )?,
         subscription_request_id: Some(subscription.subscription_request_id.clone()),
         retain_permissions: subscription.retain_permissions,
+        default_subscribed_location: request
+            .and_then(|request| request.default_subscribed_location.clone()),
     })
 }

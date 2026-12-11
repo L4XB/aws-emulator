@@ -191,30 +191,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let arn =
             crate::state::app_instance_user_arn(&input.app_instance_arn, &input.app_instance_user_id);
 
-        // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty, and
-        // it carries no `@uniqueItems`, so a request may name one key twice. The pairs this
-        // create APPLIES are therefore resolved by the one function every tag write of this
-        // service goes through ([`crate::state::persisted_tag_pairs`]): a repeated key keeps
-        // the value the request names LAST for it, exactly as `TagResource` stores it, and
-        // the result is in key order, which is also what the FINGERPRINT below needs —
-        // a tag set is unordered, so the same pairs in another order are the same request.
-        let tags = crate::state::persisted_tag_pairs(
-            input
-                .tags
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tag| (tag.key, tag.value)),
-        );
+        // The pairs this create APPLIES, through the one statement of the create-time `Tags`
+        // rule every create of this service that carries the member goes through
+        // ([`crate::state::create_time_tag_pairs`]): a key the list repeats keeps the value
+        // the request names LAST for it, exactly as `TagResource` stores it, and the result
+        // is in key order.
+        let tags = crate::state::create_time_tag_pairs(input.tags);
 
         // The request this token stands for: every member the create persists, in one
-        // fixed order. The expiration settings are a structure, so each of its two
-        // members goes in on its own.
+        // fixed order, followed by the pairs above — a tag set is unordered, so the same
+        // pairs in another order are the same request
+        // ([`crate::state::tagged_request_fingerprint`]). The expiration settings are a
+        // structure, so each of its two members goes in on its own.
         let expiration_days = input
             .expiration_settings
             .as_ref()
             .map(|settings| settings.expiration_days.to_string());
-        let fingerprint = {
-            let mut fields: Vec<Option<&str>> = vec![
+        let fingerprint = crate::state::tagged_request_fingerprint(
+            &[
                 Some(input.app_instance_arn.as_str()),
                 Some(input.app_instance_user_id.as_str()),
                 Some(input.name.as_str()),
@@ -224,13 +218,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .expiration_settings
                     .as_ref()
                     .map(|settings| settings.expiration_criterion.as_str()),
-            ];
-            for (key, value) in &tags {
-                fields.push(Some(key.as_str()));
-                fields.push(Some(value.as_str()));
-            }
-            crate::state::request_fingerprint(&fields)
-        };
+            ],
+            &tags,
+        );
 
         // Idempotency (`@idempotencyToken` on `ClientRequestToken`): one token names one
         // user, so a RETRY — the same token presented with the same request — answers
@@ -335,31 +325,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The `Tags` this create carries go in the family's shared, ARN-keyed directory,
-        // which REFUSES a write that would take the resource past the tag count the family's
-        // `TagList` bounds it by and stores NONE of the pairs when it does. A user ARN is
-        // fully determined by the request, so the directory can already hold tags for it —
-        // written through whichever member served an earlier tagging call — and the refused
-        // merge is reachable here. The refusal is the resource-limit error this operation
-        // models, and the user this create had just stored is taken back out, so a refused
-        // create leaves nothing behind: the id is free and no token was spent on it.
+        // through the one write every route of this service that writes tags makes
+        // ([`crate::state::write_tags`]), which REFUSES a write that would take the resource
+        // past the tag count the family's `TagList` bounds it by and stores NONE of the pairs
+        // when it does. A user ARN is fully determined by the request, so the directory can
+        // already hold tags for it — written through whichever member served an earlier
+        // tagging call — and the refused merge is reachable here. The refusal is the
+        // resource-limit error this operation models, and the user this create had just
+        // stored is taken back out, so a refused create leaves nothing behind: the id is free
+        // and no token was spent on it.
         let mut tag_directory = tag_directory.lock();
-        if !tags.is_empty() {
-            if let ::service_common::chime_tags::Tagged::TooManyTags(requested) =
-                tag_directory.tag(&arn, tags)
-            {
-                // The user this create had just stored, taken back out: nothing else has
-                // been written for it yet, so this is the whole of the create.
-                let _refused = state.remove_user(&arn);
-                return Err(
-                    CreateAppInstanceUserErrorModeled::ResourceLimitExceededException(
-                        ResourceLimitExceededException {
-                            code: Some(crate::state::RESOURCE_LIMIT_EXCEEDED_CODE.to_string()),
-                            message: Some(crate::state::too_many_tags_message(requested, &arn)),
-                        },
-                    )
-                    .into(),
-                );
-            }
+        if let Err(refusal) = crate::state::write_tags(&mut tag_directory, &arn, tags) {
+            // The user this create had just stored, taken back out: nothing else has
+            // been written for it yet, so this is the whole of the create.
+            let _refused = state.remove_user(&arn);
+            return Err(
+                CreateAppInstanceUserErrorModeled::ResourceLimitExceededException(
+                    ResourceLimitExceededException {
+                        code: Some(refusal.code),
+                        message: Some(refusal.message),
+                    },
+                )
+                .into(),
+            );
         }
         // The user ARN carries the id the caller chose, so this create can mint an ARN a
         // delete of the same id earlier WITHDREW in the shared directory. The resource that

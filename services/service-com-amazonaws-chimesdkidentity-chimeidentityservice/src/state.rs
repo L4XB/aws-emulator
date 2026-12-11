@@ -66,8 +66,9 @@ pub mod unresolved_arn;
 pub mod pinpoint_application;
 
 pub use tagging_arn::{
-    lock_store_and_tag_directory, persisted_tag_pairs, tagging_arn_refusal, too_many_tags_message,
-    withdrawal_for, TaggingArnRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
+    create_time_tag_pairs, lock_store_and_tag_directory, persisted_tag_pairs,
+    tagged_request_fingerprint, tagging_arn_refusal, too_many_tags_message, withdrawal_for,
+    write_tags, TaggingArnRefusal, TooManyTagsRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
 };
 
 pub use unresolved_arn::{

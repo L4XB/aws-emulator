@@ -221,24 +221,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pairs = crate::state::persisted_tag_pairs(
             input.tags.into_iter().map(|tag| (tag.key, tag.value)),
         );
-        let outcome = tags.tag(&input.resource_arn, pairs);
-        match outcome {
-            ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput),
-            // Past the tag count every Chime `TagList` is bounded by, nothing is written
-            // and the modelled resource-limit refusal says so — worded by the one function
-            // every route of this service that writes tags answers that refusal with.
-            ::service_common::chime_tags::Tagged::TooManyTags(requested) => Err(
-                TagResourceErrorModeled::ResourceLimitExceededException(
-                    ResourceLimitExceededException {
-                        code: Some(crate::state::RESOURCE_LIMIT_EXCEEDED_CODE.to_string()),
-                        message: Some(crate::state::too_many_tags_message(
-                            requested,
-                            &input.resource_arn,
-                        )),
-                    },
-                )
-                .into(),
-            ),
+        // And the write itself is the one every route of this service that writes tags makes
+        // ([`crate::state::write_tags`]): past the tag count every Chime `TagList` is bounded
+        // by, nothing is written and the modelled resource-limit refusal says so — coded and
+        // worded in the one place all of those routes report it from. All this handler adds
+        // is the variant of its OWN error enum.
+        match crate::state::write_tags(&mut tags, &input.resource_arn, pairs) {
+            Ok(()) => Ok(TagResourceOutput),
+            Err(refusal) => Err(TagResourceErrorModeled::ResourceLimitExceededException(
+                ResourceLimitExceededException {
+                    code: Some(refusal.code),
+                    message: Some(refusal.message),
+                },
+            )
+            .into()),
         }
     }
 }

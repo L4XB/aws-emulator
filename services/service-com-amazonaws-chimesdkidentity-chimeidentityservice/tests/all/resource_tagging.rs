@@ -27,7 +27,10 @@
 //! pinned by `a_repeated_tag_key_resolves_to_the_value_the_request_carries_last` over all four
 //! of them, and its other half — a create's token stands for the tags its request PERSISTS, so
 //! another order of the same pairs replays while an order that persists other tags does not —
-//! by `reordering_a_tag_list_replays_only_when_it_persists_the_same_tags`.
+//! by `reordering_a_tag_list_replays_only_when_it_persists_the_same_tags`. That the three
+//! creates resolve, fingerprint and WRITE that list one way, whatever permutation of it a
+//! retry carries, is pinned by
+//! `every_create_that_carries_tags_resolves_fingerprints_and_writes_them_one_way`.
 //!
 //! One more thing the three routes share is pinned here: the verdict that a call may address
 //! an ARN and the shared-directory access that verdict admits are ONE critical section over
@@ -1514,5 +1517,111 @@ async fn reordering_a_tag_list_replays_only_when_it_persists_the_same_tags() {
             "case {route:?}: expected the refused retry to leave the last value the first \
              request carried, got {listed:?}"
         );
+    }
+}
+
+/// One row of the create-time ordering table: the pairs the first create carries, and the
+/// same pairs in the order its RETRY carries them.
+struct TagOrderCase {
+    case: String,
+    first: Vec<(String, String)>,
+    retried: Vec<(String, String)>,
+}
+
+/// RULE: the `Tags` a create carries are resolved, fingerprinted and written by ONE rule on
+/// every create of this service that takes the member — the pairs are applied in key order,
+/// so a retry of the token presenting the same tags in ANY other order is the same request
+/// and replays the first ARN, and the pairs the create persisted are the resource's tags
+/// whichever create wrote them.
+///
+/// The rows span what the ordering generalises over — how many pairs the list carries (one,
+/// several, the modelled maximum) and which permutation the retry sends (itself, reversed,
+/// rotated, into key order) — and each row is driven through all three creates that carry a
+/// `Tags` member (`smithy_query(query="digest")`: `CreateAppInstance`,
+/// `CreateAppInstanceUser` and `CreateAppInstanceBot`), so a route resolving the list its own
+/// way cannot pass.
+#[tokio::test]
+async fn every_create_that_carries_tags_resolves_fingerprints_and_writes_them_one_way() {
+    let emulator = Emulator::new();
+    let parent = emulator.app_instance("tag-order", "tok-order-parent").await;
+
+    // `Tags` is `TagList, len 1..50` on each of the three creates
+    // (`smithy_query(query="operation",operation="CreateAppInstance")`), so the largest row
+    // below is one request at the modelled maximum.
+    let whole_list: Vec<(String, String)> = (0..50)
+        .map(|index| (format!("k{index:02}"), format!("v{index:02}")))
+        .collect();
+    let whole_list_reversed: Vec<(String, String)> = whole_list.iter().rev().cloned().collect();
+
+    let rows: Vec<TagOrderCase> = vec![
+        TagOrderCase {
+            case: "one pair, the retry carrying it again".to_string(),
+            first: owned(&[("env", "dev")]),
+            retried: owned(&[("env", "dev")]),
+        },
+        TagOrderCase {
+            case: "three pairs, the retry reversed".to_string(),
+            first: owned(&[("env", "dev"), ("team", "core"), ("tier", "gold")]),
+            retried: owned(&[("tier", "gold"), ("team", "core"), ("env", "dev")]),
+        },
+        TagOrderCase {
+            case: "three pairs, the retry rotated by one".to_string(),
+            first: owned(&[("env", "dev"), ("team", "core"), ("tier", "gold")]),
+            retried: owned(&[("team", "core"), ("tier", "gold"), ("env", "dev")]),
+        },
+        TagOrderCase {
+            case: "three pairs sent out of key order, the retry in key order".to_string(),
+            first: owned(&[("tier", "gold"), ("env", "dev"), ("team", "core")]),
+            retried: owned(&[("env", "dev"), ("team", "core"), ("tier", "gold")]),
+        },
+        TagOrderCase {
+            case: "the whole TagList at the modelled maximum, the retry reversed".to_string(),
+            first: whole_list.clone(),
+            retried: whole_list_reversed,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let TagOrderCase {
+            case,
+            first,
+            retried,
+        } = row;
+        let expected = as_map(&first);
+
+        // Every create of this service that carries `Tags`, over the one row: the first
+        // call, then the SAME token presented with the row's other order.
+        let instance_token = format!("tok-order-instance-{index}");
+        let instance = instance_with_tags(&emulator, &case, &instance_token, &first).await;
+        let instance_retry = instance_with_tags(&emulator, &case, &instance_token, &retried).await;
+
+        let user_id = format!("order-{index}");
+        let user_token = format!("tok-order-user-{index}");
+        let user = user_with_tags(&emulator, &case, &parent, &user_id, &user_token, &first).await;
+        let user_retry =
+            user_with_tags(&emulator, &case, &parent, &user_id, &user_token, &retried).await;
+
+        let bot_token = format!("tok-order-bot-{index}");
+        let bot = bot_with_tags(&emulator, &case, &parent, &bot_token, &first).await;
+        let bot_retry = bot_with_tags(&emulator, &case, &parent, &bot_token, &retried).await;
+
+        for (route, minted, replayed) in [
+            ("CreateAppInstance", &instance, &instance_retry),
+            ("CreateAppInstanceUser", &user, &user_retry),
+            ("CreateAppInstanceBot", &bot, &bot_retry),
+        ] {
+            assert_eq!(
+                replayed, minted,
+                "case {case:?} ({route}): expected the same pairs in another order to replay \
+                 the ARN {minted:?} the first call minted, got {replayed:?}"
+            );
+            let (status, listed) = list(&emulator, minted).await;
+            assert_eq!(
+                (status, &listed),
+                (200, &expected),
+                "case {case:?} ({route}): expected the pairs the create persisted to be the \
+                 resource's tags, got {listed:?}"
+            );
+        }
     }
 }

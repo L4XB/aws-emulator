@@ -29,7 +29,15 @@
 //! the tagging call and every create that carries `Tags` hand the pairs to the one shared
 //! directory, whose write is a merge over the order it is given, so a route that re-ordered
 //! the list first would resolve a key the request repeats to a different value than the others
-//! do.
+//! do. The create-time half of that rule is stated here too — the pairs a create's `Tags`
+//! member persists ([`create_time_tag_pairs`]) and the request fingerprint taken over them
+//! ([`tagged_request_fingerprint`]) — because all three creates that carry the member resolve
+//! them identically: a copy that folded the pairs into its fingerprint in another order would
+//! refuse a retry the other two replay.
+//!
+//! The WRITE itself is made in one place as well ([`write_tags`]), so the one refusal it can
+//! earn is reported where the outcome is read rather than at each route that asks for the
+//! write.
 //!
 //! The wording of the other refusal a tag WRITE earns — the pairs would take the resource
 //! past the tag count the family's `TagList` bounds it by, so the shared directory stores
@@ -53,10 +61,11 @@
 
 use ::std::sync::MutexGuard;
 
-use ::service_common::chime_tags::{ChimeTagDirectory, Withdrawal, WithdrawnClass};
+use ::service_common::chime_tags::{ChimeTagDirectory, Tagged, Withdrawal, WithdrawnClass};
 
 use super::unresolved_arn::{classify_unresolved_arn, UnresolvedClass, UnresolvedDecision};
 use super::{ComAmazonawsChimesdkidentityChimeidentityserviceState, UnresolvedArn};
+use crate::ops::types::Tag;
 
 /// The `Code` the modelled `ResourceLimitExceededException` (HTTP 400) carries.
 pub const RESOURCE_LIMIT_EXCEEDED_CODE: &str = "ResourceLimitExceeded";
@@ -106,6 +115,93 @@ where
         persisted.insert(key, value);
     }
     persisted.into_iter().collect()
+}
+
+/// The pairs a CREATE's `Tags` member persists, for the three creates of this service that
+/// carry one (`smithy_query(query="digest")`: `CreateAppInstance`, `CreateAppInstanceUser`
+/// and `CreateAppInstanceBot`).
+///
+/// `Tags` is `TagList, len 1..50`, so the member is either absent or non-empty, and the list
+/// it carries is resolved by the one rule every tag write of this service applies
+/// ([`persisted_tag_pairs`]): a repeated key keeps the value the request names LAST for it,
+/// and the result is in key order. One function because a create that resolved its own list
+/// could persist, for a repeated key, a value another route would not — and because the
+/// result is also what the create's idempotency FINGERPRINT is taken over
+/// ([`tagged_request_fingerprint`]), so a create that re-ordered it would read one request as
+/// two.
+pub fn create_time_tag_pairs(tags: Option<Vec<Tag>>) -> Vec<(String, String)> {
+    persisted_tag_pairs(
+        tags.unwrap_or_default()
+            .into_iter()
+            .map(|tag| (tag.key, tag.value)),
+    )
+}
+
+/// The fingerprint of a create request that carries `Tags`: the members the create persists,
+/// in the one fixed order the caller of this function states them in, followed by the pairs
+/// it applies.
+///
+/// `pairs` is the list as [`create_time_tag_pairs`] resolved it — in KEY order — which is
+/// what makes a tag set unordered to the fingerprint: the same pairs sent in another order
+/// are the same request and REPLAY, while a list that persists other tags is a different
+/// request. Each pair goes in as two fields, which [`super::request_fingerprint`] length-
+/// prefixes, so no key and value can run together into the same bytes as another pair's.
+///
+/// One function because all three creates that carry `Tags` fold the same pairs into their
+/// own field list: a copy that folded them differently — or not in key order — would answer
+/// the modelled conflict for a retry the other two replay.
+pub fn tagged_request_fingerprint(fields: &[Option<&str>], pairs: &[(String, String)]) -> String {
+    let mut fields: Vec<Option<&str>> = fields.to_vec();
+    for (key, value) in pairs {
+        fields.push(Some(key.as_str()));
+        fields.push(Some(value.as_str()));
+    }
+    super::request_fingerprint(&fields)
+}
+
+/// The modelled `ResourceLimitExceededException` (HTTP 400) a tag WRITE earns, as the two
+/// members it carries.
+///
+/// The `Code` and the `Message` rather than an error value: each operation's generated error
+/// enum is its own type, so the handler that made the write wraps these in the
+/// resource-limit variant of its OWN enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TooManyTagsRefusal {
+    /// The refusal's `Code` member, which is what a client branches on.
+    pub code: String,
+    /// The refusal's `Message` member.
+    pub message: String,
+}
+
+/// Apply `pairs` to `resource_arn` in the family's shared tag directory, or the ONE refusal
+/// that write can earn.
+///
+/// The directory's write is a merge that stores NOTHING when the merged set would take the
+/// resource past the tag count the family's `TagList` bounds it by, and that is the
+/// resource-limit error every route of this service that writes tags declares — so the
+/// outcome is read and reported here rather than at each of those routes: the tagging call
+/// itself and each create that carries `Tags`. A refused write leaves the directory exactly
+/// as it was, so a create that earns this refusal has only its own just-stored resource to
+/// take back out, which is the caller's one line.
+///
+/// No pairs is no write: a create whose `Tags` member is absent carries none, and the
+/// directory holds a bounded number of RESOURCES, so an entry with no tags would take a place
+/// a tagged resource needs and evict the oldest one that has some.
+pub fn write_tags(
+    directory: &mut ChimeTagDirectory,
+    resource_arn: &str,
+    pairs: Vec<(String, String)>,
+) -> Result<(), TooManyTagsRefusal> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    match directory.tag(resource_arn, pairs) {
+        Tagged::Stored => Ok(()),
+        Tagged::TooManyTags(requested) => Err(TooManyTagsRefusal {
+            code: RESOURCE_LIMIT_EXCEEDED_CODE.to_string(),
+            message: too_many_tags_message(requested, resource_arn),
+        }),
+    }
 }
 
 /// Which of the two client-error shapes every tagging operation of this model declares the

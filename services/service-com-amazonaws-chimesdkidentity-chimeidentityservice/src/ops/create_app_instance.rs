@@ -183,32 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         let mut state = state.lock();
 
-        // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty, and
-        // it carries no `@uniqueItems`, so a request may name one key twice. The pairs this
-        // create APPLIES are therefore resolved by the one function every tag write of this
-        // service goes through ([`crate::state::persisted_tag_pairs`]): a repeated key keeps
-        // the value the request names LAST for it, exactly as `TagResource` stores it, and
-        // the result is in key order, which is also what the FINGERPRINT below needs —
-        // a tag set is unordered, so the same pairs in another order are the same request.
-        let tags = crate::state::persisted_tag_pairs(
-            input
-                .tags
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tag| (tag.key, tag.value)),
-        );
+        // The pairs this create APPLIES, through the one statement of the create-time `Tags`
+        // rule every create of this service that carries the member goes through
+        // ([`crate::state::create_time_tag_pairs`]): a key the list repeats keeps the value
+        // the request names LAST for it, exactly as `TagResource` stores it, and the result
+        // is in key order.
+        let tags = crate::state::create_time_tag_pairs(input.tags);
 
         // The request this token stands for: every member the create persists, in one
-        // fixed order.
-        let fingerprint = {
-            let mut fields: Vec<Option<&str>> =
-                vec![Some(input.name.as_str()), input.metadata.as_deref()];
-            for (key, value) in &tags {
-                fields.push(Some(key.as_str()));
-                fields.push(Some(value.as_str()));
-            }
-            crate::state::request_fingerprint(&fields)
-        };
+        // fixed order, followed by the pairs above — a tag set is unordered, so the same
+        // pairs in another order are the same request
+        // ([`crate::state::tagged_request_fingerprint`]).
+        let fingerprint = crate::state::tagged_request_fingerprint(
+            &[Some(input.name.as_str()), input.metadata.as_deref()],
+            &tags,
+        );
 
         // Idempotency (`@idempotencyToken` on `ClientRequestToken`): one token names one
         // AppInstance, so a RETRY — the same token presented with the same request —
@@ -277,37 +266,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // document, and taken back out below if this create does not stand.
         instance_directory.lock().publish(&arn);
         // The `Tags` this create carries go in the family's shared, ARN-keyed directory,
-        // which REFUSES a write that would take the resource past the tag count the family's
-        // `TagList` bounds it by and stores NONE of the pairs when it does. That refusal is
-        // the resource-limit error this operation models, and the instance this create had
-        // just stored is taken back out, so a refused create leaves nothing behind. (An
-        // instance ARN carries a freshly minted uuid, so the directory holds no tags for it
-        // yet and the merge is refused only by a request bigger than the maximum itself; the
-        // outcome is read here because a create may not report stored tags the directory
-        // turned away, whichever way the ARN was formed.)
-        if !tags.is_empty() {
-            if let ::service_common::chime_tags::Tagged::TooManyTags(requested) =
-                tag_directory.lock().tag(&arn, tags)
-            {
-                // Nothing else has been written for this instance yet — the token below is
-                // recorded only once the create stands — so this is the whole of it. The
-                // removal is the raw one: an instance this create never handed out was
-                // never deleted, so nothing is withdrawn for its ARN.
-                let _refused = state.app_instances.remove(&arn);
-                // And out of the shared directory with it — WITHOUT a withdrawal, because
-                // an instance this create never handed out was never deleted either.
-                let _unpublished = instance_directory.lock().forget(&arn);
-                return Err(
-                    CreateAppInstanceErrorModeled::ResourceLimitExceededException(
-                        ResourceLimitExceededException {
-                            code: Some(crate::state::RESOURCE_LIMIT_EXCEEDED_CODE.to_string()),
-                            message: Some(crate::state::too_many_tags_message(requested, &arn)),
-                        },
-                    )
-                    .into(),
-                );
-            }
+        // through the one write every route of this service that writes tags makes
+        // ([`crate::state::write_tags`]), which REFUSES a write that would take the resource
+        // past the tag count the family's `TagList` bounds it by and stores NONE of the pairs
+        // when it does. That refusal is the resource-limit error this operation models, and
+        // the instance this create had just stored is taken back out, so a refused create
+        // leaves nothing behind. (An instance ARN carries a freshly minted uuid, so the
+        // directory holds no tags for it yet and the merge is refused only by a request
+        // bigger than the maximum itself; the outcome is read here because a create may not
+        // report stored tags the directory turned away, whichever way the ARN was formed.)
+        let mut tag_directory = tag_directory.lock();
+        if let Err(refusal) = crate::state::write_tags(&mut tag_directory, &arn, tags) {
+            // Nothing else has been written for this instance yet — the token below is
+            // recorded only once the create stands — so this is the whole of it. The
+            // removal is the raw one: an instance this create never handed out was
+            // never deleted, so nothing is withdrawn for its ARN.
+            let _refused = state.app_instances.remove(&arn);
+            // And out of the shared directory with it — WITHOUT a withdrawal, because
+            // an instance this create never handed out was never deleted either.
+            let _unpublished = instance_directory.lock().forget(&arn);
+            return Err(
+                CreateAppInstanceErrorModeled::ResourceLimitExceededException(
+                    ResourceLimitExceededException {
+                        code: Some(refusal.code),
+                        message: Some(refusal.message),
+                    },
+                )
+                .into(),
+            );
         }
+        drop(tag_directory);
         // The instance is stored either way; at the structural token ceiling the token
         // is simply not recorded, so the map cannot grow past it.
         let _recorded = state.record_idempotency(

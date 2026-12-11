@@ -185,46 +185,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty, and
-        // it carries no `@uniqueItems`, so a request may name one key twice. The pairs this
-        // create APPLIES are therefore resolved by the one function every tag write of this
-        // service goes through ([`crate::state::persisted_tag_pairs`]): a repeated key keeps
-        // the value the request names LAST for it, exactly as `TagResource` stores it, and
-        // the result is in key order, which is also what the FINGERPRINT below needs —
-        // a tag set is unordered, so the same pairs in another order are the same request.
-        let tags = crate::state::persisted_tag_pairs(
-            input
-                .tags
-                .unwrap_or_default()
-                .into_iter()
-                .map(|tag| (tag.key, tag.value)),
-        );
+        // The pairs this create APPLIES, through the one statement of the create-time `Tags`
+        // rule every create of this service that carries the member goes through
+        // ([`crate::state::create_time_tag_pairs`]): a key the list repeats keeps the value
+        // the request names LAST for it, exactly as `TagResource` stores it, and the result
+        // is in key order.
+        let tags = crate::state::create_time_tag_pairs(input.tags);
 
         // The request this token stands for: every member the create persists, in one
-        // fixed order. `Configuration` is a structure of scalars, so each of its members
-        // goes in on its own.
+        // fixed order, followed by the pairs above — a tag set is unordered, so the same
+        // pairs in another order are the same request
+        // ([`crate::state::tagged_request_fingerprint`]). `Configuration` is a structure of
+        // scalars, so each of its members goes in on its own.
         let fingerprint = {
             let lex = &input.configuration.lex;
-            let mut fields: Vec<Option<&str>> = vec![
-                Some(input.app_instance_arn.as_str()),
-                input.name.as_deref(),
-                input.metadata.as_deref(),
-                Some(lex.lex_bot_alias_arn.as_str()),
-                Some(lex.locale_id.as_str()),
-                lex.responds_to.as_deref(),
-                lex.welcome_intent.as_deref(),
-                lex.invoked_by
-                    .as_ref()
-                    .map(|invoked_by| invoked_by.standard_messages.as_str()),
-                lex.invoked_by
-                    .as_ref()
-                    .map(|invoked_by| invoked_by.targeted_messages.as_str()),
-            ];
-            for (key, value) in &tags {
-                fields.push(Some(key.as_str()));
-                fields.push(Some(value.as_str()));
-            }
-            crate::state::request_fingerprint(&fields)
+            crate::state::tagged_request_fingerprint(
+                &[
+                    Some(input.app_instance_arn.as_str()),
+                    input.name.as_deref(),
+                    input.metadata.as_deref(),
+                    Some(lex.lex_bot_alias_arn.as_str()),
+                    Some(lex.locale_id.as_str()),
+                    lex.responds_to.as_deref(),
+                    lex.welcome_intent.as_deref(),
+                    lex.invoked_by
+                        .as_ref()
+                        .map(|invoked_by| invoked_by.standard_messages.as_str()),
+                    lex.invoked_by
+                        .as_ref()
+                        .map(|invoked_by| invoked_by.targeted_messages.as_str()),
+                ],
+                &tags,
+            )
         };
 
         // Idempotency (`@idempotencyToken` on `ClientRequestToken`): one token names one
@@ -317,32 +309,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The `Tags` this create carries go in the family's shared, ARN-keyed directory,
-        // which REFUSES a write that would take the resource past the tag count the family's
-        // `TagList` bounds it by and stores NONE of the pairs when it does. That refusal is
-        // the resource-limit error this operation models, and the bot this create had just
-        // stored is taken back out, so a refused create leaves nothing behind. (A bot ARN
-        // carries a freshly minted uuid, so the directory holds no tags for it yet and the
-        // merge is refused only by a request bigger than the maximum itself; the outcome is
-        // read here because a create may not report stored tags the directory turned away,
-        // whichever way the ARN was formed.)
+        // through the one write every route of this service that writes tags makes
+        // ([`crate::state::write_tags`]), which REFUSES a write that would take the resource
+        // past the tag count the family's `TagList` bounds it by and stores NONE of the pairs
+        // when it does. That refusal is the resource-limit error this operation models, and
+        // the bot this create had just stored is taken back out, so a refused create leaves
+        // nothing behind. (A bot ARN carries a freshly minted uuid, so the directory holds no
+        // tags for it yet and the merge is refused only by a request bigger than the maximum
+        // itself; the outcome is read here because a create may not report stored tags the
+        // directory turned away, whichever way the ARN was formed.)
         let mut tag_directory = tag_directory.lock();
-        if !tags.is_empty() {
-            if let ::service_common::chime_tags::Tagged::TooManyTags(requested) =
-                tag_directory.tag(&arn, tags)
-            {
-                // Nothing else has been written for this bot yet, so this is the whole of
-                // the create.
-                let _refused = state.remove_bot(&arn);
-                return Err(
-                    CreateAppInstanceBotErrorModeled::ResourceLimitExceededException(
-                        ResourceLimitExceededException {
-                            code: Some(crate::state::RESOURCE_LIMIT_EXCEEDED_CODE.to_string()),
-                            message: Some(crate::state::too_many_tags_message(requested, &arn)),
-                        },
-                    )
-                    .into(),
-                );
-            }
+        if let Err(refusal) = crate::state::write_tags(&mut tag_directory, &arn, tags) {
+            // Nothing else has been written for this bot yet, so this is the whole of
+            // the create.
+            let _refused = state.remove_bot(&arn);
+            return Err(
+                CreateAppInstanceBotErrorModeled::ResourceLimitExceededException(
+                    ResourceLimitExceededException {
+                        code: Some(refusal.code),
+                        message: Some(refusal.message),
+                    },
+                )
+                .into(),
+            );
         }
         drop(tag_directory);
 

@@ -83,7 +83,22 @@ pub fn global_cluster_endpoint_suffix(engine_domain: &str, reached_host: Option<
         || ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string(),
         ::service_common::data_plane_addressing::announced_zone_of_authority,
     );
-    super::served_cluster_endpoint_suffix(engine_domain, &zone)
+    served_endpoint_suffix(engine_domain, &zone)
+}
+
+/// The suffix a name THIS emulator announces sits under: the control plane's own endpoint
+/// LABEL — the first label of `engine_domain`, `rds` for Amazon RDS — under `zone`, the zone
+/// this emulator may announce a name of its own in.
+///
+/// The label is kept so that the name still says which control plane published it, while the
+/// rest of the AWS domain is dropped: a name a client is handed has to RESOLVE on the machine
+/// that client runs on, and `<…>.rds.amazonaws.com` resolves to AWS. `engine_domain` with no
+/// label separator at all is its own label, so a suffix is composed whatever it carries.
+fn served_endpoint_suffix(engine_domain: &str, zone: &str) -> String {
+    let label = engine_domain
+        .split_once('.')
+        .map_or(engine_domain, |(label, _rest)| label);
+    format!("{label}.{zone}")
 }
 
 #[cfg(test)]

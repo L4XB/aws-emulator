@@ -466,6 +466,17 @@ pub enum QueryKind {
     PerformanceMonitor,
 }
 
+impl QueryKind {
+    /// The families whose `owner` is a SCOPE — the `scopeId` their URI carries —
+    /// rather than a monitor name. A scope owns every query of these, so a delete of
+    /// the scope takes all of them with it
+    /// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::drop_scope_queries`]).
+    pub const SCOPE_OWNED: [Self; 2] = [
+        Self::WorkloadInsightsTopContributors,
+        Self::WorkloadInsightsTopContributorsData,
+    ];
+}
+
 /// `QueryStatus`, the lifecycle status of a query. The wire values are the model's
 /// (QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELED); `FAILED` is not modelled
 /// here because nothing in this emulator makes a query fail — a query whose window
@@ -1102,17 +1113,25 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
         }
     }
 
-    /// Whether any monitor this store holds was created under the scope `scope_arn`
+    /// Whether any record this store holds was created under the scope `scope_arn`
     /// names.
     ///
-    /// A monitor names its scope by a `@required` ARN (`CreateMonitor.scopeArn`), so
-    /// such a monitor is a live reference to that scope: this is what a destructive
-    /// operation on the scope consults before it removes anything, so a scope a monitor
-    /// still depends on is not taken out from under it ([`scope_in_use`]).
+    /// EVERY stored `scopeArn` is a live reference to that scope, whichever record
+    /// holds it: a monitor names one as a `@required` member
+    /// (`CreateMonitor.scopeArn`) and a performance monitor as an optional one
+    /// (`CreatePerformanceMonitor.scopeArn`), and both creates refuse an ARN this
+    /// store cannot resolve. This is what a destructive operation on the scope
+    /// consults before it removes anything, so a scope anything still depends on is
+    /// not taken out from under it ([`scope_in_use`]); a performance monitor that
+    /// named no scope holds no reference and constrains no delete.
     pub fn scope_is_referenced(&self, scope_arn: &str) -> bool {
         self.monitors
             .values()
             .any(|monitor| monitor.scope_arn == scope_arn)
+            || self
+                .performance_monitors
+                .values()
+                .any(|monitor| monitor.scope_arn.as_deref() == Some(scope_arn))
     }
 
     /// The tags of the resource an ARN names, or `None` when the ARN names nothing
@@ -1265,6 +1284,16 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     pub fn drop_queries(&mut self, kind: QueryKind, owner: &str) {
         self.queries
             .retain(|_, query| !(query.kind == kind && query.owner == owner));
+    }
+
+    /// The same for a SCOPE, which owns more than one of this service's query
+    /// families ([`QueryKind::SCOPE_OWNED`]): a scope that is being deleted takes
+    /// every query started under its `scopeId` with it, whichever
+    /// workload-insights collection it was started in.
+    pub fn drop_scope_queries(&mut self, scope_id: &str) {
+        for kind in QueryKind::SCOPE_OWNED {
+            self.drop_queries(kind, scope_id);
+        }
     }
 }
 
@@ -1701,17 +1730,18 @@ pub fn invalid_query_id(query_id: &str) -> ValidationException {
 ///
 /// The sentence is wholly fixed — it has no variable parts: the caller already named
 /// the scope it addressed, and what it has to be told is that the scope still has
-/// monitors associated with it, which is the same whichever scope and however many
-/// monitors.
+/// monitors associated with it, which is the same whichever scope, whichever kind of
+/// monitor and however many of them.
 pub const SCOPE_IN_USE: &str = "Scope can't be deleted as there's monitors associated with it";
 
-/// The modelled 400 for a destructive request on a scope that a monitor still
+/// The modelled 400 for a destructive request on a scope that something still
 /// references ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::scope_is_referenced`]).
 ///
-/// A monitor holds a `@required` `scopeArn`, so removing the scope while monitors
-/// name it would leave each of them pointing at an ARN this store no longer resolves.
-/// The request is therefore refused BEFORE anything is written, in the real service's
-/// own wording for the condition, and the caller deletes the monitors first.
+/// A monitor holds a `@required` `scopeArn` and a performance monitor may hold one,
+/// so removing the scope while such a record names it would leave it pointing at an
+/// ARN this store no longer resolves. The request is therefore refused BEFORE
+/// anything is written, in the real service's own wording for the condition, and the
+/// caller deletes the referencing monitors first.
 pub fn scope_in_use() -> ValidationException {
     ValidationException {
         message: Some(refusal_message(SCOPE_IN_USE)),

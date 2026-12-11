@@ -7,13 +7,19 @@
 //! its ARN any more. Deleting an id the store does not hold is that same 404: the
 //! scope is gone after the first call, which is what `@idempotent` amounts to here.
 //!
-//! A monitor names its scope by a `@required` ARN (`CreateMonitor.scopeArn`), so a
-//! live monitor is a reference to the scope: a delete of a scope some monitor still
-//! names is REFUSED (the modelled `ValidationException`,
+//! A record that holds the scope's ARN is a live reference to it — a monitor names
+//! one as a `@required` member (`CreateMonitor.scopeArn`) and a performance monitor
+//! as an optional one (`CreatePerformanceMonitor.scopeArn`) — so a delete of a scope
+//! anything still names is REFUSED (the modelled `ValidationException`,
 //! [`crate::state::scope_in_use`]) before anything is written, rather than removing
-//! the scope and leaving those monitors pointing at an ARN nothing resolves. The
-//! handler never cascades either: the caller deletes the monitors first, and the same
-//! delete then succeeds.
+//! the scope and leaving those records pointing at an ARN nothing resolves. The
+//! handler never cascades either: the caller deletes the referencing monitors first,
+//! and the same delete then succeeds.
+//!
+//! What the scope DOES take with it is what is only reachable through it: its ARN,
+//! its idempotency records and the workload-insights queries started under its
+//! `scopeId`, exactly as `DeleteMonitor` and `DeletePerformanceMonitor` take theirs
+//! ([`crate::state::ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::drop_scope_queries`]).
 //!
 //! ## Shape of an operation
 //!
@@ -186,10 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let scope_arn = scope.scope_arn.clone();
 
-        // The referential guard: a monitor was created against this scope's ARN and
-        // holds it as a `@required` member, so while any such monitor is in the store
-        // the scope is in use and the delete is refused. Deleting it anyway would
-        // leave every one of those monitors naming an ARN this store no longer
+        // The referential guard: a monitor or a performance monitor was created
+        // against this scope's ARN and still holds it, so while any such record is in
+        // the store the scope is in use and the delete is refused. Deleting it anyway
+        // would leave every one of those records naming an ARN this store no longer
         // resolves, with nothing having told the caller.
         if state.scope_is_referenced(&scope_arn) {
             return Err(
@@ -198,15 +204,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Past the guard, the records that named the scope go with it: its ARN, so no
-        // later operation resolves an ARN to a scope that is gone, and the idempotency
+        // later operation resolves an ARN to a scope that is gone, the idempotency
         // record, so a replayed `CreateScope` mints a new scope rather than answering
-        // with a dead one and the store stays bounded by the scopes that are still
-        // live.
+        // with a dead one, and the workload-insights queries started under its
+        // `scopeId`, which no call can reach once their owner is gone — so the store
+        // stays bounded by the scopes that are still live and by their live work.
         state.scopes.remove(&input.scope_id);
         state.arn_index.remove(&scope_arn);
         state
             .scope_idempotency
             .retain(|_, scope_id| scope_id != &input.scope_id);
+        state.drop_scope_queries(&input.scope_id);
 
         // `DeleteScopeOutput` models no members: the answer is the 200 itself.
         Ok(DeleteScopeOutput {})

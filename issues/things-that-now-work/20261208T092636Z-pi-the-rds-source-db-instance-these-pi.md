@@ -59,3 +59,53 @@ Status/code: no HTTP error is involved — both CreateDBInstance and DescribeDBI
 4. Poll DescribeDBInstances(DBInstanceIdentifier='<name>') every 2 s (or use the boto3 'db_instance_available' waiter). Observe DBInstanceStatus stays 'creating' indefinitely — it never becomes 'available' and never reaches a terminal failure state.
 5. Contrast: repeat step 3 omitting DBSubnetGroupName (so the instance lands in the account's `default` DB subnet group) and poll again — the instance does reach 'available'.
 6. Because step 4 never settles, GetResourceMetrics / ListAvailableResourceMetrics / ListAvailableResourceDimensions for that source's DbiResourceId are never called.
+
+## Resolution: cause 1 DECLINED — the lifecycle settles, and the placement this report blames is pinned not to gate it
+
+Closed with no behaviour change, with the PLACEMENT axis the report fingers now spanned by a suite
+in the OWNING crate.
+
+The reported stall is not one, and the report's hypothesis is false. An accepted
+`CreateDBInstance` is answered in the transient `creating` status and reaches `available` on this
+service's own clock with no call of the caller's but a report:
+`services/service-com-amazonaws-rds-amazonrdsv19/src/ops/create_db_instance.rs` stores the owed
+transition (`crate::state::provisioning_to(DB_INSTANCE_STATUS_AVAILABLE, …)`, whose due instant
+lives on the record so nothing sleeps),
+`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions` materialises at the top of every
+handler what the clock already owed, and `DbInstanceRecord::settle`
+(`src/state/instances.rs`) applies it. Neither the store's walk nor
+`DbInstanceRecord::settle` reads the instance's `db_subnet_group_name`: the branch the report
+points at (`create_db_instance.rs`, the `DEFAULT_DB_SUBNET_GROUP` guard) only asks the owner of
+subnets for the network of the account's own group once per region, and the pending transition is
+neither read nor rewritten there. The model fixes no timing and no state machine for the member
+(`smithy_query(query="doc", shape="DBInstance", member="DBInstanceStatus")` — "The current state
+of this database"), so publishing `creating` and then `available` is what it asks for.
+
+Pinned by the suite added with this report,
+`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/instance_provisioning_ignores_its_placement.rs`:
+a table over where the DB subnet group comes from (the account's own group, left out and named
+explicitly; a group `CreateDBSubnetGroup` created, named as stored and in another case), whether
+the create also names a VPC security group, the engine the instance runs and whether Performance
+Insights is on — the recorded Performance Insights source shape being one row. Every row is
+answered `creating`, reaches `available` through `DescribeDBInstances` polls alone, and then
+reports the group it was placed in, its engine, its monitoring settings and the `DbiResourceId` it
+was minted with. The router suites `core/router/tests/all/pi_source_db_instance_reaches_available.rs`,
+`core/router/tests/all/pi_source_instance_placement_does_not_gate_provisioning.rs` and
+`core/router/tests/all/pi_source_instance_converges_through_any_report.rs` span the same rule
+end to end over three services, and `tests/all/lifecycle_poll_loops.rs` pins that the transition
+is OWED rather than instantaneous.
+
+What the three replay keys observe is their own wait window. This is the fourth adjudication of
+the identical three keys on that finding
+(`issues/things-that-now-work/20261127T145356Z-pi-5-net-new-causes-a-performance-insights.md`
+cause 1, `issues/things-that-now-work/20261203T181829Z-pi-the-pi-enabled-mysql-source-instance-the.md`
+and `issues/things-that-now-work/20261205T161418Z-pi-the-performance-insights-source-db-instance-never.md`),
+whose recorded experiments located it: the wait is `min(1500 s, time_left - 600 s)`, so it
+collapses to a single probe issued immediately after the create, and only a ZERO provisioning span
+satisfies that probe. The report's own contrast is evidence of the window and not of the
+placement: the one `pi` check that gets past the wait,
+`pi.describe-dimension-keys-sorted-by-load-descending`, differs from these three in how much of the
+run's time was left when it ran, and the suite added here shows that the group an instance is placed
+in changes nothing about whether it settles. A zero span is not the real service's behaviour — a brand-new DB instance is
+never reported available to the first read — and it would delete the transient window this
+emulator's own suites and its state-precondition refusals depend on.

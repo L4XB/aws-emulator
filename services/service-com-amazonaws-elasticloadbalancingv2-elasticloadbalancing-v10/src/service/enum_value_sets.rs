@@ -29,13 +29,36 @@ const TARGET_TYPE_DECLARED: &[&str] = &["instance", "ip", "lambda", "alb"];
 /// above.
 const TARGET_TYPE_STATED: &[&str] = &["lambda", "ip", "instance", "alb"];
 
+/// `LoadBalancerTypeEnum`'s values as the MODEL declares them
+/// (`smithy_query(query="shape",shape="LoadBalancerTypeEnum")`).
+const LOAD_BALANCER_TYPE_DECLARED: &[&str] = &["application", "network", "gateway"];
+
+/// The same three values in the order this service STATES them, which is recorded
+/// behaviour: the families are listed back to front of the declaration order above.
+const LOAD_BALANCER_TYPE_STATED: &[&str] = &["gateway", "network", "application"];
+
+/// `ProtocolEnum`'s values as the MODEL declares them
+/// (`smithy_query(query="shape",shape="ProtocolEnum")`).
+const PROTOCOL_DECLARED: &[&str] = &[
+    "HTTP", "HTTPS", "TCP", "TLS", "UDP", "TCP_UDP", "GENEVE", "QUIC", "TCP_QUIC",
+];
+
+/// The same nine values in the order this service STATES them, which is recorded
+/// behaviour: it is neither the declaration order above nor a sort of it.
+const PROTOCOL_STATED: &[&str] = &[
+    "UDP", "TCP", "TCP_UDP", "GENEVE", "HTTP", "HTTPS", "TLS", "TCP_QUIC", "QUIC",
+];
+
 /// Every enum value set this service publishes an order for.
 ///
 /// One row per enum whose stated order is known to differ from the order it reaches a
 /// clause in; a value set absent from this table is stated as the model declares it,
 /// because this service has shown no other order for it.
-const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> =
-    &[(TARGET_TYPE_DECLARED, TARGET_TYPE_STATED)];
+const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
+    (TARGET_TYPE_DECLARED, TARGET_TYPE_STATED),
+    (LOAD_BALANCER_TYPE_DECLARED, LOAD_BALANCER_TYPE_STATED),
+    (PROTOCOL_DECLARED, PROTOCOL_STATED),
+];
 
 /// `violations` with every enum value set stated in the order this service lists it
 /// ([`STATED_ENUM_VALUE_SETS`]); every other violation, and every set no order is
@@ -90,6 +113,36 @@ mod tests {
                 ("targetType", Some("IP")),
                 "case presented {presented:?}: the position and the echoed value must be kept"
             );
+        }
+    }
+
+    #[test]
+    fn every_published_set_is_stated_in_its_order_whatever_order_it_arrives_in() {
+        // (the enum's declared values, the order this service states them in)
+        for (declared, stated_order) in [
+            (TARGET_TYPE_DECLARED, TARGET_TYPE_STATED),
+            (LOAD_BALANCER_TYPE_DECLARED, LOAD_BALANCER_TYPE_STATED),
+            (PROTOCOL_DECLARED, PROTOCOL_STATED),
+        ] {
+            // Three arrival orders of the one set: the model's, a sort of it, and the
+            // published order itself.
+            let mut sorted = declared.to_vec();
+            sorted.sort_unstable();
+            for presented in [declared.to_vec(), sorted, stated_order.to_vec()] {
+                let moved =
+                    in_stated_order(&[enum_violation("member", "not-a-value", &presented)]);
+                assert_eq!(
+                    stated(&moved[0]),
+                    stated_order,
+                    "case presented {presented:?}: unexpected value set"
+                );
+                assert_eq!(
+                    (moved[0].path.as_str(), moved[0].value.as_deref()),
+                    ("member", Some("not-a-value")),
+                    "case presented {presented:?}: the position and the echoed value must be \
+                     kept"
+                );
+            }
         }
     }
 

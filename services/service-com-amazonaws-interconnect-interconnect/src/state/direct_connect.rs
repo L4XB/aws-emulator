@@ -229,10 +229,12 @@ pub trait AttachPointRefusal: Sized {
 /// The ONE rule both writers of a connection's attach point (the create that allocates
 /// the first one and the acceptance that associates one) are held to, so what a
 /// Connection may be attached to does not depend on how it came to exist. The value the
-/// union carries is held to its member's OWN modelled constraints FIRST
-/// ([`crate::state::attach_point_violation`]), so a value that is not an identifier of
-/// its kind is invalid input and nothing is resolved for it — the account's gateways are
-/// not walked for it at all. Then the identifier is resolved:
+/// union carries is held to its member's OWN modelled constraints FIRST, through the one
+/// place this crate maps that verdict into the calling operation's refusal
+/// ([`crate::state::judge_attach_point_value`], which the store half
+/// [`crate::state::judge_attach_point_in_store`] calls too), so a value that is not an
+/// identifier of its kind is invalid input and nothing is resolved for it — the account's
+/// gateways are not walked for it at all. Then the identifier is resolved:
 ///
 /// * [`AttachPointResolution::Valid`] — the identifier names an attach point of the
 ///   account, and the request continues;
@@ -260,9 +262,7 @@ pub async fn judge_attach_point<E: AttachPointRefusal>(
     environment: Option<&Environment>,
     environment_id: &str,
 ) -> Result<(), E> {
-    if let Some(message) = crate::state::attach_point_violation(attach_point) {
-        return Err(E::invalid_attach_point(message));
-    }
+    crate::state::judge_attach_point_value::<E>(attach_point)?;
     let AttachPoint::directConnectGateway(gateway) = attach_point else {
         return Ok(());
     };

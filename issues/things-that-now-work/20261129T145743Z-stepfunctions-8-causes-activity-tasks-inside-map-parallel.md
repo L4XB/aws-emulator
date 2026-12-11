@@ -1,3 +1,36 @@
+Issue-Resolution: PARTIAL
+Issue-Resolution-Note: Six of the eight causes are closed and 12 of the 16 replay keys are
+ fixed. Closed: cause 1 (an activity task scheduled inside an inline Map iteration or a
+ Parallel branch is queued under its activity, the unit waits there, and a failure that
+ stops the unit aborts the task it was holding), cause 2 (a member of a Task state that
+ could not be read is re-attempted by a retrier that names the error, and the attempt that
+ succeeds schedules the task), cause 3 (already served at the commit this was filed
+ against), cause 4 (the tolerated-failure threshold stops the dispatch, leaving the items
+ the run never began counted as pending with no child), cause 5 (a child workflow
+ execution's history holds the states its ItemProcessor ran), cause 6 (the result array
+ holds one element per item, a tolerated failure's included). Half closed: cause 8 — an
+ UpdateMapRun that raises maxConcurrency now releases the items the run was holding back
+ AND brings the status the run owes forward to the instant the last of them finishes
+ (services/service-com-amazonaws-sfn-awsstepfunctions/tests/all/map_run_raised_limit_releases_items.rs),
+ but the recorded unit update-map-run-negative-max-concurrency-rejected still reports
+ "execution end not reached within 16s" and could not be reproduced against the fix.
+ STILL OPEN: cause 7 — a sibling Parallel branch's failure must abort an in-flight
+ Distributed Map Run, which the interpretation's shared logical clock prevents: a
+ Distributed Map's items are walked inside the call that starts the execution, so the Map
+ branch has already reached SUCCEEDED and written MapStateSucceeded/MapRunSucceeded into
+ the preserved history by the time a sibling's worker reply arrives in a later call. The
+ blocker is stated at services/service-com-amazonaws-sfn-awsstepfunctions/src/state/plan.rs
+ ("Reporting work in flight after the start has answered is a property of the
+ INTERPRETATION ... a change to asl::run and its shared logical clock"); appending
+ MapStateAborted beside the MapStateSucceeded that history already holds would report one
+ Map Run as both succeeded and aborted, so it was not done. Two further keys moved past
+ cause 1 onto other rules and are open: map-sibling-failure-aborts-the-iteration-holding-an-activity-task
+ (the iteration's task is now handed out, aborted and its token refused, but the check
+ wants exactly one MapIterationAborted and the reproduction of that shape produces exactly
+ one) and map-iteration-reference-path-conflict-escapes-map-catchers (the task is handed
+ out and the ladder runs; it now turns on whether States.ReferencePathConflict escapes a
+ state's catchers, which this crate pins the other way for a Parallel in
+ tests/all/terminal_runtime_errors.rs).
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral

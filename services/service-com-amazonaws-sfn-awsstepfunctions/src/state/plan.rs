@@ -267,6 +267,11 @@ pub struct PlannedChildExecution {
     pub start_date: SystemTime,
     pub due_at: SystemTime,
     pub item_count: i32,
+    /// The history events the states of this child recorded, numbered from the id the
+    /// event after its own `ExecutionStarted` carries and stamped against the parent
+    /// execution's start ([`asl::StartedChildExecution::events`]): "Returns the history
+    /// of the specified execution as a list of events", and these are that execution's.
+    pub events: Vec<HistoryEvent>,
     /// The activity task this child SCHEDULED and is WAITING at, with the walk's offsets
     /// turned into instants ([`asl::StartedChildExecution::waiting`]): the store queues
     /// it under its activity for a worker to claim and the child owes the clock no
@@ -297,6 +302,13 @@ impl PlannedChildExecution {
             // The two history events a child's own life appends: the one it opens
             // with and the terminal one it ends on.
             + 2 * (std::mem::size_of::<HistoryEvent>() + EVENT_EXECUTION_FAILED.len())
+            // And the events its own states recorded between them, which are that
+            // execution's history: measured the ONE way the record it becomes measures
+            // them ([`super::history_bytes`], which `Execution::measure` uses), so what
+            // this start is admitted against is what the store then counts — the
+            // documents those events carry (a state's input and output) are the dominant
+            // term and are counted here.
+            + super::history_bytes(&self.events)
             // And the activity task a SUSPENDED child is waiting at, which the store
             // queues beside that child's own record.
             + self.waiting.as_ref().map_or(0, PlannedActivityTask::measure)
@@ -1026,6 +1038,32 @@ fn plan_from_run(
                     start_date: after(start, child.started_at),
                     due_at: after(start, settle.saturating_add(child.finished_at)),
                     item_count: child.item_count,
+                    // The events its own states recorded, which its record holds between
+                    // the `ExecutionStarted` it opens with and the terminal event it ends
+                    // on: ids follow that first event's, and each instant is the offset
+                    // its own state reached measured against the parent's start.
+                    events: child
+                        .events
+                        .into_iter()
+                        .zip(asl::FIRST_EVENT_ID + 1..)
+                        .map(|(step, id)| HistoryEvent {
+                            id,
+                            // An `ExecutionStarted` is no predecessor, so the event after
+                            // it reports the sentinel ([`follows_event`]), exactly as the
+                            // first event of the parent's own walk does.
+                            previous_event_id: match id == asl::FIRST_EVENT_ID + 1 {
+                                true => follows_event(
+                                    asl::FIRST_EVENT_ID,
+                                    super::EVENT_EXECUTION_STARTED,
+                                ),
+                                false => id - 1,
+                            },
+                            event_type: step.event_type.to_string(),
+                            timestamp: after(start, step.after),
+                            state_name: step.state_name,
+                            details: step.details,
+                        })
+                        .collect(),
                     // The task a child that SUSPENDED is waiting at: it is available to
                     // a worker from the offset the child's own walk reached, exactly as
                     // the task of an execution that suspended at the top level is.

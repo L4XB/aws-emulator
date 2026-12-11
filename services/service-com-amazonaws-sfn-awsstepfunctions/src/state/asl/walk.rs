@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 
 use super::*;
 mod map_state;
+mod activity_task;
 
 /// What an `Assign` block would leave behind: the scope it would install, and what the
 /// state carrying it reports as having assigned.
@@ -1452,523 +1453,6 @@ impl Interpreter<'_> {
         Ok(Some(external_id.clone()))
     }
 
-    /// A `Task` state whose `Resource` names an ACTIVITY: the state SCHEDULES a task
-    /// for that activity and the walk suspends, because what happens next is a
-    /// worker's reply.
-    ///
-    /// "An activity is a worker — a program — that you host", which "polls Step
-    /// Functions using the GetActivityTask API action and responds using SendTask*
-    /// API actions": the task carries the state's effective input, and the state's
-    /// own `TimeoutSeconds`/`HeartbeatSeconds` bound how long it may stay
-    /// outstanding. A `Resource` naming any OTHER work is the service-integration
-    /// call [`Interpreter::task_state`] makes, which is what hands this one the
-    /// states it is for.
-    ///
-    /// A walk CONTINUING from a worker's reply to this state's task applies that reply
-    /// here instead of suspending: the reply is the state's result, so the state's own
-    /// result-side data flow places it and the walk goes on to its `Next`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn activity_task_state(
-        &mut self,
-        name: &str,
-        state: &Map<String, Value>,
-        language: &'static str,
-        raw: &Value,
-        effective: Value,
-        context: &Value,
-        at: Duration,
-    ) -> Result<StateStep, Fault> {
-        let resource = task_resource(state);
-        if !super::super::names_an_activity(resource) {
-            return Err(runtime(format!(
-                "state '{name}' invokes '{}', a service integration this emulator does not make, \
-                 so nothing was run for it",
-                echoed(resource)
-            ))
-            .at(at));
-        }
-        // A `Map` ITERATION is walked to its own end inside the enclosing state's turn,
-        // and what the Map Run around it reports — the items it has finished, the child
-        // execution each item ran as — is counted as those iterations finish, which an
-        // iteration waiting for a worker has not done. So a task scheduled inside an
-        // INLINE iteration is not run, rather than run as though a worker had already
-        // answered; a `Parallel` BRANCH suspends, because a branch reports nothing until
-        // it ends, and the frames the suspension records are what the continuation
-        // re-enters it through ([`ParkedFrame`]).
-        //
-        // A DISTRIBUTED `Map` is different, and this is where that difference lives:
-        // "Step Functions starts a child workflow execution for each item", so the item's
-        // states are a CHILD EXECUTION's and the task one of them schedules is queued
-        // under its activity for a worker to claim exactly as any other is — with that
-        // CHILD waiting at it ([`Interpreter::suspended_item`]). The item is then neither
-        // finished nor failed: what happens next is the worker's reply, which carries
-        // that child to its own outcome, and the Map Run goes on running meanwhile.
-        if self.map_depth > 0 && !self.suspends_a_child() {
-            return Err(runtime(format!(
-                "state '{name}' schedules an activity task inside a 'Map' iteration, which this \
-                 emulator does not wait at, so nothing was run for it"
-            ))
-            .at(at));
-        }
-        // One execution waits at ONE unit of work PER CONCURRENT UNIT that reached some:
-        // "the branches [of a `Parallel`] run concurrently", so a branch that enters this
-        // state schedules its task whatever a sibling branch is doing, and a worker
-        // polling that activity is handed it ([`Interpreter::run_branches`]). What is
-        // bounded is how many of them one execution may hold at once
-        // ([`MAX_OUTSTANDING_WORK`]), because the branch counts of nested `Parallel`
-        // states multiply. A walk already PARKED at a run-a-job job is the one
-        // combination left out: that job is polled through a record of the execution's
-        // own, which holds one.
-        if !self.suspends_a_child()
-            && (self.parked.is_some()
-                || self.waiting.len() + self.refreshed.len() >= MAX_OUTSTANDING_WORK)
-        {
-            return Err(runtime(format!(
-                "state '{name}' schedules an activity task while this execution is already \
-                 waiting at work this emulator cannot hold beside it, so nothing was run for it"
-            ))
-            .at(at));
-        }
-        // Which ATTEMPT at this state this entry is on: the attempts the task this walk
-        // is CONTINUING from reports as spent between its retriers, and none for the
-        // entry that schedules the state's first attempt. It is what the state's own
-        // members read through `$$.State.RetryCount`, so the context every member below
-        // is evaluated against carries it — exactly as the context of an attempt a walk
-        // performs itself does ([`Interpreter::with_retries`]).
-        let spent: Vec<u64> = self
-            .callback_reply
-            .as_ref()
-            .filter(|reply| reply.state_name == name)
-            .map(|reply| reply.retries_taken.clone())
-            .unwrap_or_default();
-        let attempts = spent.iter().copied().fold(0, u64::saturating_add);
-        let entered = with_retry_count(context, attempts);
-        let context = &entered;
-        // Both bounds are read from the state's effective INPUT, which is what their
-        // `*Path` forms are reference paths into — not from the `Parameters` document
-        // built below.
-        let timeout_seconds = match self
-            .task_seconds(state, language, "TimeoutSeconds", &effective, context)
-        {
-            Ok(seconds) => seconds,
-            Err(failure) => {
-                return self.caught_field_failure(
-                    name, state, language, raw, &effective, failure, context, at,
-                )
-            }
-        };
-        let heartbeat_seconds = match self
-            .task_seconds(state, language, "HeartbeatSeconds", &effective, context)
-        {
-            Ok(seconds) => seconds,
-            Err(failure) => {
-                return self.caught_field_failure(
-                    name, state, language, raw, &effective, failure, context, at,
-                )
-            }
-        };
-        // "Parameters ... Used to create a collection of key-value pairs that will be
-        // passed as input" — `Arguments` in JSONata: the document the template builds
-        // IS what the worker is handed, and without one the state's effective input
-        // is.
-        let input = match self.task_request(state, language, &effective, context) {
-            Ok(input) => input,
-            Err(failure) => {
-                return self.caught_field_failure(
-                    name, state, language, raw, &effective, failure, context, at,
-                )
-            }
-        };
-        // The state has been ENTERED — its own members have been read and its input
-        // built — so its entry is recorded here, before anything the SCHEDULING of its
-        // task can fail at: a state that failed at the queue it was to be scheduled
-        // under still entered, and the history of such a run holds that entry.
-        self.push_entered("TaskStateEntered", name, at, raw);
-        // "GetActivityTask ... used by workers to retrieve a task (with the specified
-        // activity ARN) which has been scheduled for execution by a running state
-        // machine": the task is queued UNDER the activity, so a `Resource` naming one
-        // this emulator does not hold names no queue a worker could ever poll. Nothing
-        // is scheduled for it and the state fails, rather than the execution waiting
-        // for a worker that can never be handed the task. Asked once the state's own
-        // members have been read, so a definition whose task could not be BUILT reports
-        // that instead.
-        if !self.tasks.activity(resource) {
-            return Err(runtime(super::activity_does_not_exist(resource)).at(at));
-        }
-        self.push("ActivityScheduled", name, at);
-        // Something has already CLOSED this state's task, so the walk applies that
-        // outcome here instead of suspending again: a worker's `SendTaskSuccess` is the
-        // task's result — "the JSON output of the task" — and a `SendTaskFailure`, or the
-        // closure of a bound the state declared, is the task's failure. The steps up to
-        // here are what the call that suspended the walk already recorded, which is what
-        // [`Resumed::index`] marks.
-        let succeeded = match &self.reply {
-            Some(reply) if reply.state_name == name => self.reply.take(),
-            _ => None,
-        };
-        let closed = match &self.callback_reply {
-            Some(reply) if reply.state_name == name => self.callback_reply.take(),
-            _ => None,
-        };
-        // What this state's retriers have already spent on the task that was answered,
-        // which is what decides whether one of them has an attempt left for it.
-        let spent: Vec<u64> = closed
-            .as_ref()
-            .map(|reply| reply.retries_taken.clone())
-            .unwrap_or_default();
-        let answered = succeeded
-            .map(|reply| (Ok(reply.result), false))
-            .or_else(|| {
-                closed.map(|reply| {
-                    // The names the closure this reply reports answers to travel with the
-                    // failure itself, so the state's retriers and its catchers are matched
-                    // against the same set ([`Failure::also_answering`]).
-                    let outcome = reply
-                        .outcome
-                        .map_err(|failure| failure.also_answering(reply.also_answers));
-                    (outcome, reply.by_the_clock)
-                })
-            });
-        if let Some((outcome, by_the_clock)) = answered {
-            self.resumed = Some(Resumed {
-                index: self.steps.len(),
-                at,
-            });
-            let result = match outcome {
-                Ok(result) => result,
-                // The failure is the `Task` state's own, so the state answers for it
-                // exactly as it answers for a failed integration call: a retrier of its
-                // `Retry` that names the error makes the next attempt, else the FIRST
-                // catcher of its `Catch` that names it takes the execution on at its
-                // `Next` with the error output, and with neither the failure is the
-                // execution's ([`Interpreter::catch_or_fail`]).
-                Err(failure) => {
-                    self.push_detailed(
-                        activity_closure(by_the_clock),
-                        name,
-                        at,
-                        super::super::EventDetails::of_failure(
-                            failure.error.clone(),
-                            failure.cause.clone(),
-                        ),
-                    );
-                    // "Retry […] an array of objects, called retriers": the first one
-                    // that names the error and has an attempt left decides, and the
-                    // interval it declares is how long after this closure the next
-                    // attempt is scheduled for. That attempt is THIS state run again, so
-                    // its own members are evaluated AGAIN — against the context of the
-                    // attempt being made, which is what `$$.State.RetryCount` reports —
-                    // and the task it schedules carries the document that evaluation
-                    // built: an attempt-dependent payload therefore differs between
-                    // attempts, exactly as it does for an attempt a walk performs itself.
-                    if let Some((retrier, delay)) = retrier_for(state, &failure, &spent) {
-                        let next = at.saturating_add(delay);
-                        let mut taken = spent;
-                        if taken.len() <= retrier {
-                            taken.resize(retrier + 1, 0);
-                        }
-                        if let Some(slot) = taken.get_mut(retrier) {
-                            *slot = slot.saturating_add(1);
-                        }
-                        let making = with_retry_count(context, attempts.saturating_add(1));
-                        let attempt = self
-                            .task_seconds(state, language, "TimeoutSeconds", &effective, &making)
-                            .and_then(|timeout| {
-                                let heartbeat = self.task_seconds(
-                                    state,
-                                    language,
-                                    "HeartbeatSeconds",
-                                    &effective,
-                                    &making,
-                                )?;
-                                let input =
-                                    self.task_request(state, language, &effective, &making)?;
-                                Ok((timeout, heartbeat, input))
-                            });
-                        let (timeout_seconds, heartbeat_seconds, input) = match attempt {
-                            Ok(read) => read,
-                            // A member the attempt could not read is the failure of the
-                            // state that was reading it, which its own `Catch` answers
-                            // for exactly as it answers for one the first attempt could
-                            // not read.
-                            Err(failure) => {
-                                return self.caught_field_failure(
-                                    name, state, language, raw, &effective, failure, context, at,
-                                )
-                            }
-                        };
-                        self.push(super::super::EVENT_ACTIVITY_SCHEDULED, name, next);
-                        self.waiting.push(ScheduledActivity {
-                            activity_arn: Some(resource.to_string()),
-                            token: None,
-                            state_name: name.to_string(),
-                            input: self.echo(&input),
-                            raw_input: raw.clone(),
-                            at: next,
-                            timeout_seconds,
-                            heartbeat_seconds,
-                            // The budget is the STATE's: this attempt carries what every
-                            // attempt before it spent, so the retrier runs out rather
-                            // than restarting at each answer.
-                            retries_taken: taken,
-                            // The concurrent states this task is nested inside are
-                            // contributed by the states that enclose it, as the walk
-                            // leaves each of them ([`Interpreter::run_branches`]).
-                            frames: Vec::new(),
-                        });
-                        return Ok(StateStep {
-                            value: input,
-                            at: next,
-                            next: Next::Suspended,
-                        });
-                    }
-                    return self.catch_or_fail(
-                        (name, "TaskStateExited"),
-                        state,
-                        language,
-                        raw,
-                        &effective,
-                        failure,
-                        context,
-                        at,
-                    );
-                }
-            };
-            self.push("ActivitySucceeded", name, at);
-            let value = self
-                .produced(state, language, raw, &effective, Some(result), context, true)
-                .map_err(|failure| failure.at(at))?;
-            self.push_exited("TaskStateExited", name, at, &value);
-            let next = self.next_of(state).map_err(|failure| failure.at(at))?;
-            return Ok(StateStep { value, at, next });
-        }
-        let scheduled = ScheduledActivity {
-            activity_arn: Some(resource.to_string()),
-            // An activity's task is queued for a worker to claim, and the token that
-            // names it is minted when the store queues it.
-            token: None,
-            state_name: name.to_string(),
-            input: self.echo(&input),
-            raw_input: raw.clone(),
-            at,
-            timeout_seconds,
-            heartbeat_seconds,
-            // An activity's task is answered by a worker rather than by a walk, so
-            // its retriers are spent by the store ([`ActivityTask::retries_taken`])
-            // and this record starts the first attempt with none spent.
-            retries_taken: Vec::new(),
-            // The concurrent states this task is nested inside are contributed by the
-            // states that enclose it, as the walk leaves each of them
-            // ([`Interpreter::run_branches`]).
-            frames: Vec::new(),
-        };
-        // Which execution waits at it: the CHILD workflow execution, for a task a
-        // Distributed Map's item scheduled — the item's states are that child's, so the
-        // child is what the worker's reply carries on — and this execution for every
-        // other task.
-        match self.suspends_a_child() {
-            true => self.suspended_item = Some(scheduled),
-            false => self.waiting.push(scheduled),
-        }
-        Ok(StateStep {
-            value: input,
-            at,
-            next: Next::Suspended,
-        })
-    }
-
-    /// Whether the activity task the state being walked schedules suspends a CHILD
-    /// workflow execution of a Distributed `Map` rather than this execution.
-    ///
-    /// "Step Functions starts a child workflow execution for each item": the states of
-    /// such an item are that child's, which is exactly what the walk records into a
-    /// history of its own ([`Interpreter::unheld`]) — so a task one of them schedules is
-    /// the CHILD's to wait at. The item's own state list is walked one level inside the
-    /// `Map` state, which is one level inside the definition: a task deeper than that is
-    /// nested inside a `Parallel` state or another `Map` of the item's own, which this
-    /// emulator does not wait at ([`Interpreter::activity_task_state`]).
-    pub(super) fn suspends_a_child(&self) -> bool {
-        self.unheld.is_some() && self.map_depth == 1 && self.depth == 1
-    }
-
-    /// A `Task` state's `TimeoutSeconds` or `HeartbeatSeconds`, from the literal
-    /// member or from the `<member>Path` reference path into the state's input.
-    ///
-    /// Both are "a positive integer" of seconds, so a value that is not one is a
-    /// defect in the definition rather than a bound to be guessed at, and so is one
-    /// above the largest window the language documents ([`MAX_WINDOW_SECONDS`]). It is
-    /// reported
-    /// under the member the DEFINITION wrote — `HeartbeatSecondsPath` where the
-    /// definition carries that — because the two forms are alternatives and naming the
-    /// one it does not carry points a reader at the wrong field.
-    ///
-    /// A value a `*Path` member selected that is not a whole number at all cannot be
-    /// read as the integer the member holds, which is a different failure from a whole
-    /// number the member does not allow: it is reported as the parse failure it is,
-    /// naming the reference path the definition wrote and the value that path selected
-    /// ([`parameter_not_a_long`]).
-    pub(super) fn task_seconds(
-        &self,
-        state: &Map<String, Value>,
-        language: &'static str,
-        member: &str,
-        input: &Value,
-        context: &Value,
-    ) -> Result<Option<u64>, Failure> {
-        let path_member = format!("{member}Path");
-        let (wrote, reference, declared) = match (state.get(member), state.get(path_member.as_str()))
-        {
-            (Some(declared), _) => (
-                member.to_string(),
-                None,
-                self.literal(language, declared, member, input, context)?,
-            ),
-            (None, Some(Value::String(path))) => (
-                path_member.clone(),
-                Some(path.clone()),
-                Some(member_path_value(&path_member, path, input, context).map_err(runtime)?),
-            ),
-            (None, Some(other)) => {
-                return Err(runtime(format!(
-                    "'{path_member}' must be a JSONPath string, not {other}"
-                )))
-            }
-            (None, None) => return Ok(None),
-        };
-        let value = declared.unwrap_or(Value::Null);
-        match value.as_u64() {
-            Some(seconds) if (1..=MAX_WINDOW_SECONDS).contains(&seconds) => Ok(Some(seconds)),
-            // Every other value is one the member cannot be READ as the bounded whole
-            // number of seconds it holds: a value of another JSON type, one carrying a
-            // fraction, one the member does not allow (zero, a negative one), and one
-            // ABOVE the largest window the language documents ([`MAX_WINDOW_SECONDS`]),
-            // which is no span this service could ever close — so a state that resolved
-            // one fails for it rather than waiting at a window nothing closes.
-            //
-            // Which diagnosis says so follows from WHERE the value came from: one a
-            // REFERENCE PATH resolved is reported as the parse failure of the member the
-            // definition wrote, naming the path and the value that path selected — the
-            // service's own wording for a value that member's long cannot be read from
-            // ([`parameter_not_a_long`]) — while a figure the definition STATED is
-            // reported as the value the member cannot take.
-            _ => {
-                let above = value
-                    .as_u64()
-                    .is_some_and(|seconds| seconds > MAX_WINDOW_SECONDS);
-                match reference.filter(|_| !is_whole_number(&value) || above) {
-                    Some(path) => Err(runtime(parameter_not_a_long(&wrote, &path, &value))),
-                    None => Err(self.invalid_field_value(
-                        language,
-                        state.get(wrote.as_str()),
-                        &wrote,
-                        POSITIVE_SECONDS,
-                        &value,
-                    )),
-                }
-            }
-        }
-    }
-
-    /// What a `Task` state answers a FIELD of its own it could not read with: the
-    /// state's own `Catch`, exactly as it answers a failure of its work with.
-    ///
-    /// A field is read while the state is being EXECUTED, so a field that could not be
-    /// read is that STATE's error and the state's own error handling answers for it: an
-    /// expression that misevaluated in one ([`QUERY_EVALUATION_ERROR`]) is as ordinary
-    /// an error of the state as the failure of the work the field would have bounded,
-    /// and only an error no catcher names ends the execution. [`RUNTIME_ERROR`] is
-    /// carried through unanswered whatever the state declares, because no retrier or
-    /// catcher matches it ([`errors_match`]).
-    ///
-    /// The state is ENTERED first, because it was: the event a catcher leaves it by
-    /// pairs with the one it was entered at, which is also the event the diagnosis names.
-    ///
-    /// It is the `Catch` half alone that answers here, because this is the path of a task
-    /// an activity's WORKER answers: such a task's retriers are spent by the store as
-    /// each attempt's task closes ([`ActivityTask::retries_taken`]), so the
-    /// walk runs no retry loop around it to re-run the field read in. The task whose work
-    /// this emulator performs itself reads its fields INSIDE that loop
-    /// ([`Interpreter::task_state`]), where a `Retry` answers for them as well.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn caught_field_failure(
-        &mut self,
-        name: &str,
-        state: &Map<String, Value>,
-        language: &'static str,
-        raw: &Value,
-        effective: &Value,
-        failure: Failure,
-        context: &Value,
-        at: Duration,
-    ) -> Result<StateStep, Fault> {
-        self.push_entered("TaskStateEntered", name, at, raw);
-        self.catch_or_fail(
-            (name, "TaskStateExited"),
-            state,
-            language,
-            raw,
-            effective,
-            failure,
-            context,
-            at,
-        )
-    }
-
-    /// What a FIELD of a state whose value is of a kind the language does not accept
-    /// there reports: the field, what it must carry, and the value found.
-    ///
-    /// A JSONata field's value is what the expression written IN it produced, so a
-    /// value the field cannot take is that expression misevaluating — the language's own
-    /// query-evaluation failure, diagnosed under the field it is written in, which a
-    /// definition's `Retry` and `Catch` may answer for by that name
-    /// ([`super::super::jsonata::invalid_value`]). A field carrying a literal, and one
-    /// a JSONPath `*Path` read out of the state's data, is reported under the member the
-    /// definition wrote ([`referenced_value_must_be`]).
-    pub(super) fn invalid_field_value(
-        &self,
-        language: &'static str,
-        node: Option<&Value>,
-        field: &str,
-        must_be: &str,
-        value: &Value,
-    ) -> Failure {
-        if language == JSONATA {
-            if let Some(refusal) = node
-                .and_then(|node| super::super::jsonata::invalid_value(node, field, must_be, value))
-            {
-                return jsonata_failure(refusal);
-            }
-        }
-        runtime(referenced_value_must_be(field, must_be, value))
-    }
-
-    /// What a FIELD of a state whose value is of the kind the language accepts there
-    /// but which the field could not READ reports: `diagnosis`, the service's own
-    /// sentence about that field.
-    ///
-    /// It is the same two classes [`Interpreter::invalid_field_value`] answers in — a
-    /// JSONata field's failure is the language's own query-evaluation failure, located
-    /// at the field the expression is written in, and every other field's is the
-    /// service's run-time failure — and the DIAGNOSIS is the one sentence either way,
-    /// because what could not be read is the same thing whichever language the state is
-    /// written in.
-    pub(super) fn unreadable_field_value(
-        &self,
-        language: &'static str,
-        node: Option<&Value>,
-        field: &str,
-        diagnosis: String,
-    ) -> Failure {
-        if language == JSONATA {
-            if let Some(refusal) = node.and_then(|node| {
-                super::super::jsonata::unreadable_value(node, field, diagnosis.clone())
-            }) {
-                return jsonata_failure(refusal);
-            }
-        }
-        runtime(diagnosis)
-    }
-
     /// The context object (`$$`) a state reads: the run's own members, plus the state
     /// it is being read in and the `Map` item being iterated, when there is one.
     ///
@@ -2202,11 +1686,18 @@ impl Interpreter<'_> {
             return;
         }
         self.events_left -= 1;
-        // What a child workflow execution records is counted and not held: the count is
-        // what numbers its next event, and the parent's list is not where its steps go
-        // ([`Interpreter::unheld`]).
+        // What a child workflow execution records is the CHILD's history: the count is
+        // what numbers its next event, and the event itself goes on the child's own list
+        // rather than into the parent's ([`Interpreter::unheld`]).
         if let Some(counted) = &mut self.unheld {
             *counted = counted.saturating_add(1);
+            self.held.push(Step {
+                event_type,
+                state_name: Some(state_name.to_string()),
+                after,
+                terminal: false,
+                details,
+            });
             return;
         }
         self.steps.push(Step {
@@ -4236,6 +3727,67 @@ impl Interpreter<'_> {
         self.map_runs.append(&mut recorded);
     }
 
+    /// Stop the work the concurrent units of a state that FAILED had handed over, and
+    /// report the instant that leaves the state failing at.
+    ///
+    /// ONE statement of it, because a `Parallel` state's branches and a `Map` state's
+    /// iterations are torn down the same way ([`Interpreter::run_branches`],
+    /// [`super::map_items`]): `waiting_before` and `refreshed_before` are where that
+    /// state's own hand-overs begin in the two lists the walk reports them through, so
+    /// what is stopped is its own units' work and never an enclosing state's.
+    ///
+    /// A task a unit had already SCHEDULED is work this execution really handed over: it
+    /// is queued under its activity from the instant the state was entered, so a worker
+    /// polling that activity is handed it. The state it belongs to is therefore ABORTED
+    /// rather than never scheduled, and stopping work somebody else is holding takes a
+    /// span ([`super::HANDOVER_STOP_DELAY`]) — so the failure is dated at the instant
+    /// that work was stopped and the task stays claimable until then.
+    ///
+    /// A task this execution was ALREADY waiting at is not reported again — the
+    /// execution's own outcome is this failure, and every task of it goes when that
+    /// outcome comes due — but the state holding one is a state this failure caught IN
+    /// FLIGHT just the same, so it records the aborted event of its own kind
+    /// ([`OutstandingWork::state_name`]).
+    pub(super) fn abort_handed_over(
+        &mut self,
+        waiting_before: usize,
+        refreshed_before: usize,
+        when: Duration,
+    ) -> Duration {
+        let held: Vec<String> = self
+            .refreshed
+            .drain(refreshed_before.min(self.refreshed.len())..)
+            .map(|work| work.state_name)
+            .collect();
+        let aborted: Vec<ScheduledActivity> = match waiting_before < self.waiting.len() {
+            true => self.waiting.drain(waiting_before..).collect(),
+            false => Vec::new(),
+        };
+        if aborted.is_empty() && held.is_empty() {
+            return when;
+        }
+        let mut stopped = when;
+        for aborted in &aborted {
+            stopped = stopped.max(aborted.at.saturating_add(super::super::HANDOVER_STOP_DELAY));
+        }
+        // Stopping a task a worker took in an EARLIER call takes that same span from the
+        // instant it is stopped, which is this failure's.
+        if !held.is_empty() {
+            stopped = stopped.max(when.saturating_add(super::super::HANDOVER_STOP_DELAY));
+        }
+        if let Some(event_type) = aborted_event(TASK_STATE_TYPE) {
+            for state_name in aborted
+                .iter()
+                .map(|aborted| &aborted.state_name)
+                .chain(held.iter())
+            {
+                self.push(event_type, state_name, stopped);
+            }
+        }
+        self.aborted_task.extend(aborted);
+        stopped
+    }
+
     // -----------------------------------------------------------------------
     // Retry and Catch
     // -----------------------------------------------------------------------
@@ -4693,6 +4245,21 @@ fn retrier_for(
     None
 }
 
+/// Spend one attempt of the retrier `retrier` in `taken`, the attempts each retrier of
+/// one state has spent so far.
+///
+/// The budget is the STATE's: an attempt a retrier takes stays spent for every later
+/// failure of that state, which is what makes a retrier run out instead of answering for
+/// ever ([`retrier_for`] reads the same vector).
+fn spend_attempt(taken: &mut Vec<u64>, retrier: usize) {
+    if taken.len() <= retrier {
+        taken.resize(retrier + 1, 0);
+    }
+    if let Some(slot) = taken.get_mut(retrier) {
+        *slot = slot.saturating_add(1);
+    }
+}
+
 /// What a concurrent unit was still DOING when the failure of a sibling reached it,
 /// which is what records an aborted event of its own ([`Interpreter::abort_units`]): a
 /// state it had entered and not left, or one `Map` iteration it had started and not
@@ -4782,24 +4349,21 @@ const MAP_ITERATION_CLOSURES: &[&str] = &[
     super::super::EVENT_MAP_ITERATION_ABORTED,
 ];
 
-/// The events a `Task` state's own WORK ends on, whichever family that work is recorded
-/// under ([`super::work_events::WorkEvents`]): the work answered, the work failed, and
-/// the work running out of the time the state allowed it.
+/// The events a `Task` state's own WORK ends ITS TURN on, whichever family that work is
+/// recorded under ([`super::work_events::WorkEvents`]): the work ANSWERED, so the state
+/// had its result and nothing of it was still in flight when a failure tore the work
+/// around it down ([`ends_a_state_turn`]).
 ///
-/// They are what says the state's turn ENDED without an exit of its own
-/// ([`ends_a_state_turn`]): the state reported what became of the work it handed over, so
-/// nothing of it was still in flight when a failure tore the work around it down.
+/// The events a FAILED closure records are not among them — the work failed, the work ran
+/// out of the time the state allowed it — because such a state has still to answer for
+/// that closure: its `Retry` and its `Catch` are what it does next, and a state that left
+/// through a catcher records an exit of its own, which ends the turn by itself. So a state
+/// whose closure nothing answered was still IN FLIGHT when the concurrent state around it
+/// failed, and is reported aborted beside the siblings that failure stopped.
 const TASK_WORK_CLOSURES: &[&str] = &[
     super::super::EVENT_TASK_SUCCEEDED,
-    super::super::EVENT_TASK_FAILED,
-    super::super::EVENT_TASK_SUBMIT_FAILED,
-    super::super::EVENT_TASK_TIMED_OUT,
     super::super::EVENT_LAMBDA_FUNCTION_SUCCEEDED,
-    super::super::EVENT_LAMBDA_FUNCTION_FAILED,
-    super::super::EVENT_LAMBDA_FUNCTION_TIMED_OUT,
     super::super::EVENT_ACTIVITY_SUCCEEDED,
-    super::super::EVENT_ACTIVITY_FAILED,
-    super::super::EVENT_ACTIVITY_TIMED_OUT,
 ];
 
 /// The TYPE of the state whose turn the event `event_type` ENDS, and `None` for an event

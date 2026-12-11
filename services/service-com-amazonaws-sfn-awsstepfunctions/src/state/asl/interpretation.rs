@@ -272,6 +272,7 @@ pub(super) fn interpret(
             .saturating_sub(TERMINAL_EVENT_RESERVE),
         // This walk is the EXECUTION's own, so the events it records are its history.
         unheld: None,
+        held: Vec::new(),
         depth: 0,
         call_wait_left: MAX_CALL_WAIT_DURATION,
         // What is left of a definition-level `TimeoutSeconds` for this walk: the span

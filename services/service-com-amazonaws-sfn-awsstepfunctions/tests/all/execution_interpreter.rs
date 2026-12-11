@@ -186,10 +186,13 @@ async fn iteration_states_compute_their_output_from_the_items_they_ran() {
             expected: Expected::Failure("ItemBroke"),
         },
         RunCase {
-            case: "a Distributed Map tolerating one failed item succeeds",
+            case: "a Distributed Map tolerating one failed item succeeds, with an entry \
+                   per item",
             definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ToleratedFailureCount":1,"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"C","States":{"C":{"Type":"Choice","Choices":[{"Variable":"$.ok","BooleanEquals":false,"Next":"F"}],"Default":"P"},"P":{"Type":"Pass","End":true},"F":{"Type":"Fail","Error":"ItemBroke"}}},"End":true}}}"#,
             input: r#"[{"ok":true},{"ok":false}]"#,
-            expected: Expected::Output(r#"[{"ok":true}]"#),
+            expected: Expected::Output(
+                r#"[{"ok":true},{"Status":"FAILED","Error":"ItemBroke"}]"#,
+            ),
         },
         RunCase {
             case: "a Distributed Map past its tolerated failures reports the threshold error",

@@ -44,7 +44,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
-    asl::{DATA_LIMIT_ERROR, HEARTBEAT_TIMEOUT_ERROR, MAX_PAYLOAD_BYTES, RUNTIME_ERROR, TIMEOUT_ERROR},
+    asl::{
+        DATA_LIMIT_ERROR, HEARTBEAT_TIMEOUT_ERROR, MAX_PAYLOAD_BYTES, RUNTIME_ERROR,
+        TIMEOUT_ERROR, TOLERATED_FAILURE_ERROR,
+    },
     ACTIVITY_POLL_HOLD,
 };
 
@@ -716,7 +719,8 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
             RUNTIME_ERROR,
         ),
         (
-            "an activity task inside a Map iteration, which has nowhere to wait",
+            "an activity task nested inside the item of a DISTRIBUTED Map, which the \
+             item's own child execution has nowhere to wait at",
             json!({
                 "StartAt": "Each",
                 "States": {
@@ -724,9 +728,23 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
                         "Type": "Map",
                         "Items": [1, 2],
                         "ItemProcessor": {
-                            "StartAt": "Work",
+                            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
+                            "StartAt": "Both",
                             "States": {
-                                "Work": { "Type": "Task", "Resource": activity, "End": true },
+                                "Both": {
+                                    "Type": "Parallel",
+                                    "Branches": [{
+                                        "StartAt": "Work",
+                                        "States": {
+                                            "Work": {
+                                                "Type": "Task",
+                                                "Resource": activity,
+                                                "End": true,
+                                            },
+                                        },
+                                    }],
+                                    "End": true,
+                                },
                             },
                         },
                         "End": true,
@@ -734,7 +752,9 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
                 },
             })
             .to_string(),
-            RUNTIME_ERROR,
+            // The item's own child workflow execution is what failed, so the run is past
+            // the failures it tolerates and the state reports that threshold.
+            TOLERATED_FAILURE_ERROR,
         ),
     ];
 

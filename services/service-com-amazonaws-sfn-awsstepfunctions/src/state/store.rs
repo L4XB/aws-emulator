@@ -448,6 +448,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             .filter(|task| task.execution_arn == execution_arn && task.token != answered)
             .map(|task| asl::OutstandingWork {
                 token: task.token.clone(),
+                state_name: task.state_name.clone(),
                 frames: task.frames.clone(),
             })
             .collect();
@@ -898,6 +899,14 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         let Some(definition) = self.definition_of_execution(&task.execution_arn) else {
             return false;
         };
+        // A task nested inside a CONCURRENT unit is answered by a walk whatever the
+        // closure names, even where the definition neither retries nor catches it: the
+        // units around it — the `Map` iteration, the `Parallel` branch — record the events
+        // of their own outcome and stop the siblings still holding work of their own,
+        // which only a walk of the definition does.
+        if !task.frames.is_empty() {
+            return true;
+        }
         let errors = asl::task_closure_errors(task.closed_by_heartbeat());
         let retried =
             asl::activity_retry_any(&definition, &task.state_name, errors, &task.retries_taken)
@@ -1074,6 +1083,16 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         let Some(definition) = self.definition_of_execution(&task.execution_arn) else {
             return false;
         };
+        // A task nested inside a CONCURRENT unit is answered by a walk whatever the error
+        // names: the units around it — the `Map` iteration, the `Parallel` branch — record
+        // the events of their own outcome ([`asl::Interpreter::abort_units`]) and stop the
+        // siblings still holding work of their own, which only a walk of the definition
+        // does. A task at the TOP LEVEL of the definition has no such unit around it: the
+        // state's failure is the execution's, and the two events that failure writes are
+        // the whole of what the history grows by.
+        if !task.frames.is_empty() {
+            return true;
+        }
         asl::state_answers_error(&definition, &task.state_name, &[error], &task.retries_taken)
             || asl::path_catches_error(&definition, &task.state_name, &task.frames, &[error])
     }
@@ -2993,11 +3012,21 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 state_name: None,
                 details: EventDetails::default(),
             };
+            // The events the states its own `ItemProcessor` ran recorded, which are this
+            // execution's history: they are numbered after the event it opens with, so
+            // the terminal event below carries the id after the last of them.
+            let walked = child.events;
+            let terminal_id = i64::try_from(walked.len())
+                .unwrap_or(i64::MAX)
+                .saturating_add(2);
             let terminal = HistoryEvent {
-                id: 2,
+                id: terminal_id,
                 // The event after an `ExecutionStarted` has no predecessor — see
                 // [`follows_event`].
-                previous_event_id: follows_event(opened.id, &opened.event_type),
+                previous_event_id: match walked.last() {
+                    Some(last) => last.id,
+                    None => follows_event(opened.id, &opened.event_type),
+                },
                 event_type: if child.status == EXECUTION_STATUS_SUCCEEDED {
                     EVENT_EXECUTION_SUCCEEDED.to_string()
                 } else {
@@ -3010,8 +3039,8 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                     child.error.clone(),
                     child.cause.clone(),
                     // What the ITEM's own run computed, carried as the text it worded:
-                    // this execution's own history is the two events around it, so
-                    // nothing here moves an event the sentence could name.
+                    // the events of this execution's own states are already numbered
+                    // above, so nothing here moves an event the sentence could name.
                     None,
                 ),
             };
@@ -3048,7 +3077,14 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 redrive_count: 0,
                 redrive_date: None,
                 redrive_tokens: Vec::new(),
-                history: vec![opened],
+                history: {
+                    // The execution's own history: the event it opened with, then the
+                    // events the states of its `ItemProcessor` recorded.
+                    let mut history = Vec::with_capacity(walked.len() + 1);
+                    history.push(opened);
+                    history.extend(walked);
+                    history
+                },
                 redrive_step: None,
                 pending,
                 map_run_arn: Some(map_run_arn.to_string()),
@@ -3383,6 +3419,17 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 .map(|due_at| due_at.checked_sub(ahead).unwrap_or(due_at));
             brought_forward.push((was, item.due_at.unwrap_or(now)));
             free -= 1;
+        }
+        // "A Map Run whose items have not all finished yet" is the one that is still
+        // RUNNING: the status its items produce is owed from the instant the LAST of them
+        // finishes, so a run whose items now finish earlier owes it then rather than at
+        // the instant the walk had them finish under the limit the run was holding them
+        // back by.
+        let finishes = map_run.items.iter().filter_map(|item| item.due_at).max();
+        if let (Some(finishes), Some(pending)) = (finishes, map_run.pending.as_mut()) {
+            if pending.due_at > finishes {
+                pending.due_at = finishes;
+            }
         }
         map_run.retained_bytes = map_run.measure();
         let after = map_run.retained_bytes;

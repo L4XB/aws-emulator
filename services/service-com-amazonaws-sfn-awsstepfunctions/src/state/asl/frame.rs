@@ -85,6 +85,7 @@ impl Interpreter<'_> {
             })
             .map(|work| OutstandingWork {
                 token: work.token.clone(),
+                state_name: work.state_name.clone(),
                 frames: work.frames[depth + 1..].to_vec(),
             })
             .collect()
@@ -455,35 +456,12 @@ impl Interpreter<'_> {
                 self.abandoned.push(parked);
             }
             self.abort_units(when, &units, Some(&mut failure));
-            // Nor is a task of a sibling branch this execution was ALREADY waiting at
-            // reported again: the execution's own outcome is the failure this state
-            // computed, and every task of it goes when that outcome comes due.
-            self.refreshed.truncate(refreshed_before);
-            // A task a sibling branch had already SCHEDULED is work this execution
-            // really handed over: it is queued under its activity from the instant the
-            // state was entered, so a worker polling that activity is handed it. The
-            // state is therefore ABORTED rather than never scheduled, and stopping work
-            // somebody else is holding takes a span ([`super::HANDOVER_STOP_DELAY`]) —
-            // so the state's failure is dated at the instant that work was stopped, and
-            // the task stays claimable until then.
-            let aborted: Vec<ScheduledActivity> = self.waiting.drain(waiting_before..).collect();
-            if aborted.is_empty() {
-                return (Err(failure), when);
-            }
-            let mut stopped = when;
-            for aborted in &aborted {
-                stopped = stopped.max(
-                    aborted
-                        .at
-                        .saturating_add(super::super::HANDOVER_STOP_DELAY),
-                );
-            }
-            if let Some(event_type) = aborted_event(TASK_STATE_TYPE) {
-                for aborted in &aborted {
-                    self.push(event_type, &aborted.state_name, stopped);
-                }
-            }
-            self.aborted_task.extend(aborted);
+            // And the work its branches had handed over is STOPPED: a task one of them
+            // scheduled, and one a worker took in an earlier call, each recording the
+            // aborted event of the state that was holding it
+            // ([`Interpreter::abort_handed_over`], which the `Map` state's iterations are
+            // torn down by too).
+            let stopped = self.abort_handed_over(waiting_before, refreshed_before, when);
             return (Err(failure), stopped);
         }
         if !suspended.is_empty() || parked_branch.is_some() {

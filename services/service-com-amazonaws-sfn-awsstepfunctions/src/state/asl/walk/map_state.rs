@@ -204,6 +204,20 @@ impl Interpreter<'_> {
         // The tally belongs to the LAST attempt: a retried `Map` state resets it, so
         // what is reported is what the attempt the state ended on did.
         let mut tally = MapTally::default();
+        // The frame of the record this state's own name: a walk CONTINUING an execution
+        // whose iteration was waiting at an activity task re-enters the `Map` state the
+        // task was scheduled inside, and this is where it picks up what that record kept
+        // ([`ParkedFrame`]). It is taken once, by the first attempt: a later RETRY of this
+        // state starts its items again, exactly as the service re-runs every iteration of
+        // a retried `Map`.
+        let mut resume = match self.resume_frames.first() {
+            Some(frame) if frame.state_name == name => Some(self.resume_frames.remove(0)),
+            _ => None,
+        };
+        // What this walk had handed over BEFORE this state: a branch of a `Parallel`
+        // enclosing it can already be waiting at work of its own, which is no suspension
+        // of THIS state ([`Interpreter::suspended_since`]).
+        let handed_over = self.handed_over();
         // Where this state's results are written, for a Distributed Map that declares a
         // `ResultWriter`: the destination is read, and the results written, by the
         // attempt that produced them.
@@ -251,8 +265,10 @@ impl Interpreter<'_> {
                     ..crate::state::EventDetails::default()
                 },
             );
+            let resume = resume.take();
             let plan = MapPlan {
                 items: &items,
+                raw_input: &raw,
                 name,
                 label: &label,
                 states: processor_states,
@@ -274,6 +290,9 @@ impl Interpreter<'_> {
                 // What the attempt being CONTINUED already ran each item as, for a
                 // redrive: the items whose child execution succeeded are not run again.
                 resumed: resumed.as_ref().map(|resumed| resumed.items.as_slice()),
+                // And the iteration an answer to a worker's task re-enters this state
+                // for, with what its siblings already produced.
+                resume: resume.as_ref(),
             };
             // "The total number of items processed" is a count of the state's ITEMS, which
             // a batched state holds more of than it has iterations ([`item_total`]).
@@ -302,11 +321,13 @@ impl Interpreter<'_> {
                     child.finished_at = child.finished_at.max(spent);
                 }
             }
-            // An attempt one of whose items is waiting at an activity task of its own has
-            // produced NO result: the Map Run is still working on its items, so there is
-            // nothing to write for them and the state has not succeeded. What it reached
-            // is reported below, where the state suspends ([`ParkedMapRun`]).
-            if tally.children.iter().any(|child| child.waiting.is_some()) {
+            // An attempt one of whose items is waiting at an activity task has produced
+            // NO result: the state is still working on its items, so there is nothing to
+            // write for them and the state has not succeeded. What it reached is reported
+            // below, where the state suspends ([`ParkedMapRun`] for a DISTRIBUTED item's
+            // child workflow execution, [`ParkedFrame`] for an INLINE iteration of this
+            // execution's).
+            if tally.suspended || tally.children.iter().any(|child| child.waiting.is_some()) {
                 written = None;
                 return (outcome, end);
             }
@@ -347,8 +368,24 @@ impl Interpreter<'_> {
             .as_ref()
             .err()
             .is_some_and(|failure| !failure.is_payload_quota_breach())
+            && !self.suspended_since(handed_over)
         {
             self.push(crate::state::EVENT_MAP_STATE_FAILED, name, end);
+        }
+        // An INLINE iteration of this state is waiting at an activity task of THIS
+        // execution's: the state has no result yet — what happens next is the worker's
+        // reply, which carries that iteration on — so the walk stops here exactly as it
+        // does at a `Parallel` whose branch suspended, and the frame each suspended
+        // record carries is what re-enters this state ([`ParkedFrame`]). An inline `Map`
+        // starts no Map Run, so there is none to report as running.
+        if tally.suspended && self.suspended_since(handed_over) {
+            return Ok(StateStep {
+                // The state has produced nothing: what it will put out is built from what
+                // its items produce, which the entry that finds them done does.
+                value: Value::Null,
+                at: end,
+                next: Next::Suspended,
+            });
         }
         // Or one of this state's items is waiting at an activity task of its own: the
         // child workflow execution it runs as suspended there, so the Map Run is still

@@ -188,12 +188,17 @@ struct BudgetCase {
 async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_failure() {
     let rows = [
         BudgetCase {
+            // The dispatch stops at the breach, so the item the run was still to start is
+            // never begun: an update that raises the budget afterwards governs the status
+            // the run reports and not an item it never began. The row the recorded
+            // behaviour of this threshold is pinned by is
+            // `map_run_threshold_stops_dispatch`.
             case: "an update raises the budget to one failure, which the first failure fits",
             items: two_items(false, false),
             declared: json!({}),
             update: Some(json!({ "toleratedFailureCount": 1, "maxConcurrency": 1 })),
-            after_first: ("RUNNING", 0, 1, 0, 1),
-            after_second: ("FAILED", 0, 2, 0, 0),
+            after_first: ("FAILED", 0, 1, 1, 0),
+            after_second: ("FAILED", 0, 1, 1, 0),
             execution_status: "FAILED",
         },
         BudgetCase {
@@ -202,7 +207,9 @@ async fn a_map_run_counts_its_items_as_they_finish_and_fails_on_the_breaching_fa
             declared: json!({}),
             update: None,
             after_first: ("FAILED", 0, 1, 1, 0),
-            after_second: ("FAILED", 0, 2, 0, 0),
+            // The run stopped dispatching at that breach, so the second item was never
+            // started and stays counted as one the run has not started.
+            after_second: ("FAILED", 0, 1, 1, 0),
             execution_status: "FAILED",
         },
         BudgetCase {

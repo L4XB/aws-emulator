@@ -36,11 +36,13 @@
 //! `state_machine_lifecycle` already builds; `tests/all.rs` is this binary's crate
 //! root, so it is reached through `crate::state_machine_lifecycle`.
 
+use std::time::Instant;
+
 use serde_json::{json, Map, Value};
 
 use crate::state_machine_lifecycle::{
     create_machine, describe_execution, map_run_label, start_execution, string, Emulator,
-    PAST_THE_EXECUTION_DELAY,
+    PAST_THE_EXECUTION_DELAY, SETTLE_DEADLINE, SETTLE_POLL,
 };
 
 /// What one child workflow execution must report.
@@ -763,8 +765,24 @@ async fn a_child_execution_is_running_until_its_item_is_due() {
         "no child has succeeded yet, got {filtered:?}"
     );
 
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
-    let settled = list_executions(&emulator, json!({ "mapRunArn": map_run_arn }), None).await;
+    // Looked at again until every child reports the status its item reached: the wait is
+    // for that CONDITION — the outcome the clock owes each of them — under a generous
+    // deadline, so nothing here turns on how fast this host runs.
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    let settled = loop {
+        let settled = list_executions(&emulator, json!({ "mapRunArn": map_run_arn }), None).await;
+        if settled
+            .iter()
+            .all(|child| child.get("status").and_then(Value::as_str) == Some("SUCCEEDED"))
+        {
+            break settled;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "every child reports the status its item reached once it is due, got {settled:?}"
+        );
+        std::thread::sleep(SETTLE_POLL);
+    };
     assert_eq!(
         settled
             .iter()
@@ -790,8 +808,8 @@ async fn a_child_execution_is_running_until_its_item_is_due() {
         again, settled,
         "two reads of one Map Run's children agree, got {again:?} after {settled:?}"
     );
-    // The child's own history is the events IT produced: it started, and it reached
-    // its terminal status.
+    // The child's own history is the events IT produced: it started, the states its own
+    // `ItemProcessor` ran, and the terminal status it reached.
     for child in &settled {
         let events = emulator
             .ok(
@@ -810,6 +828,8 @@ async fn a_child_execution_is_running_until_its_item_is_due() {
             types,
             vec![
                 "ExecutionStarted".to_string(),
+                "PassStateEntered".to_string(),
+                "PassStateExited".to_string(),
                 "ExecutionSucceeded".to_string()
             ],
             "a child's history is the events it produced, got {events:?}"

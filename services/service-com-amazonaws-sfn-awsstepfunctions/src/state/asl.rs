@@ -1666,6 +1666,17 @@ pub struct StartedChildExecution {
     /// suspended at.
     pub started_at: Duration,
     pub finished_at: Duration,
+    /// The events the states of THIS child recorded, in the order it recorded them:
+    /// "Returns the history of the specified execution as a list of events", and the
+    /// states an item's `ItemProcessor` ran are that CHILD execution's own — the parent
+    /// records the Map Run instead — so they are the history `GetExecutionHistory`
+    /// answers for the child, between the `ExecutionStarted` its record opens with and
+    /// the terminal event it ends on.
+    ///
+    /// Numbered from the child's own first id and held to the child's own event quota as
+    /// they are recorded ([`Interpreter::unheld`]). Empty for a child an earlier attempt
+    /// ran and this one KEPT, whose record already holds its history.
+    pub events: Vec<Step>,
     /// The activity task a `Task` state of THIS child scheduled and the child is
     /// WAITING at.
     ///
@@ -1996,6 +2007,10 @@ pub struct OutstandingWork {
     /// The `taskToken` the store holds that task under, which is the only name this walk
     /// has for it: the walk did not schedule it, so it mints nothing.
     pub token: String,
+    /// The `Task` state that scheduled it, as the store holds it: what the ABORTED event
+    /// of that state names when the concurrent state around it fails while a worker is
+    /// still holding the task ([`Interpreter::run_branches`]).
+    pub state_name: String,
     /// The concurrent states the state that scheduled it is nested inside, outermost
     /// first, as THIS walk recomputed them ([`ParkedFrame`]).
     pub frames: Vec<ParkedFrame>,
@@ -2530,6 +2545,10 @@ struct Scope {
 /// A `Map` state's plan: everything resolved from its members before its items run.
 struct MapPlan<'a> {
     items: &'a [Value],
+    /// The document the `Map` STATE itself was entered with, which the frame a suspended
+    /// iteration records carries: a walk CONTINUING the execution re-enters this state
+    /// with it and reads the same items again ([`ParkedFrame::state_input`]).
+    raw_input: &'a Value,
     /// The state's own name: "the name of the iteration's parent Map state", which
     /// every one of its iterations' events reports.
     name: &'a str,
@@ -2568,6 +2587,14 @@ struct MapPlan<'a> {
     /// whose child workflow execution already succeeded are not run again. `None` for
     /// a walk that BEGINS an attempt, every item of which runs.
     resumed: Option<&'a [Option<super::integration::FinishedChild>]>,
+    /// The frame a walk CONTINUING this execution re-enters this state through, for an
+    /// INLINE `Map` one of whose iterations was waiting at an activity task
+    /// ([`ParkedFrame`]): the items it names as finished are not run again, the iteration
+    /// it names carries on from the state that was answered, and an iteration still
+    /// waiting at a task of its own is not run again either
+    /// ([`Interpreter::outstanding_in_branch`]). `None` for a walk that BEGINS an
+    /// attempt.
+    resume: Option<&'a ParkedFrame>,
 }
 
 /// A `Parallel` state's branches: each one's state list and entry point.
@@ -3728,10 +3755,17 @@ struct Interpreter<'tasks> {
     /// records that execution's start and its outcome, and nothing reports the steps
     /// between them, so what the item's states record is counted — against that
     /// execution's own allowance, and so its states name the event they were entered at
-    /// — and not kept. That is what makes the memory one `Map` state's concurrent items
-    /// hold independent of how many events they record: an iteration carries two
-    /// figures, not a list ([`ChildHistory`]).
+    /// — and not kept in the PARENT's list. What they record is the CHILD's history,
+    /// which travels on the child itself ([`StartedChildExecution::events`]) and is held
+    /// to that execution's own event quota, so what one `Map` state's items hold is
+    /// bounded by their own quotas rather than by the parent's list growing with them.
     unheld: Option<usize>,
+    /// The events the item being walked has recorded into the history of the CHILD
+    /// workflow execution it runs as, for a walk inside one ([`Interpreter::unheld`]).
+    ///
+    /// Swapped in with the rest of what one iteration owns while its slice runs
+    /// ([`map_items`]), so the events of two items that run at once do not mix.
+    held: Vec<Step>,
     /// How deeply the walk is nested inside `Map` iterations and `Parallel` branches,
     /// against [`MAX_NESTING_DEPTH`]: each level is an interpreter frame, so the
     /// nesting a definition can ask for is capped rather than left to the stack.
@@ -4055,6 +4089,11 @@ struct MapTally {
     /// The child execution each item of a DISTRIBUTED attempt ran as, in the order
     /// the iterations were started; empty for an inline `Map`, which starts none.
     children: Vec<StartedChildExecution>,
+    /// Whether an iteration of an INLINE `Map` is waiting at an activity task of THIS
+    /// execution's: the state has no result then — what happens next is the worker's
+    /// reply, which carries that iteration on — so the walk suspends at the `Map` state
+    /// exactly as it does at a `Parallel` whose branch suspended.
+    suspended: bool,
 }
 
 /// The members every event of a `Task` state's own work reports: "the service name of

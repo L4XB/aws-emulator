@@ -2039,7 +2039,7 @@ fn renumber_diagnosis(
 }
 
 /// The bytes a run of history events holds.
-fn history_bytes(events: &[HistoryEvent]) -> usize {
+pub(crate) fn history_bytes(events: &[HistoryEvent]) -> usize {
     events
         .iter()
         .map(|event| {

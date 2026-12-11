@@ -147,6 +147,7 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         // child workflow execution's events are counted here, because `TestState` starts
         // none.
         unheld: None,
+        held: Vec::new(),
         depth: 0,
         call_wait_left: MAX_CALL_WAIT_DURATION,
         // `TestState` tests ONE state, with no execution and so no definition-level

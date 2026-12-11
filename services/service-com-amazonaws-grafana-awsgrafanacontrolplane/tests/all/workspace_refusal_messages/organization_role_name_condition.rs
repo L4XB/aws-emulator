@@ -22,7 +22,9 @@
 //! of `OrganizationRoleName`'s own `@length(min: 1, max: 2048)`), the other members the
 //! request carries (the account access type and the organizational units that type needs, a
 //! workspace role, a name, a description, tags, the authentication providers), and the
-//! permission type the record ends up with.
+//! permission type the record ends up with. The last table spans SEQUENCES of calls, so the
+//! condition is shown to hold of the store after any order of writes and not only of one
+//! request.
 //!
 //! It is a CHILD module of `workspace_refusal_messages` rather than a suite of its own
 //! because this crate still declares each suite by hand in `tests/all.rs`, which a fix may
@@ -30,12 +32,15 @@
 //! same place once the crate adopts the `automod` layout. It shares that suite's
 //! `emulator`, `call` and `Answer`, so a refusal is read the same way here as there.
 
+use std::time::Instant;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::{
-    active_workspace, at, call, create, describe, emulator, update, workspace_of, Answer,
-    CREATED_ROLE, CUSTOMER_MANAGED, FIELD_VALIDATION_FAILED, ORGANIZATION_ROLE, SERVICE_MANAGED,
+    active_workspace, at, call, create, describe, emulator, update, workspace_of, Answer, ACTIVE,
+    CLOCK_DEADLINE, CREATED_ROLE, CUSTOMER_MANAGED, FIELD_VALIDATION_FAILED, ORGANIZATION_ROLE,
+    POLL_INTERVAL, SERVICE_MANAGED, UPDATED_ROLE,
 };
 
 /// The modelled refusal of a member value, and the status its `@httpError` publishes.
@@ -374,4 +379,343 @@ async fn neither_writer_stores_organization_role_name_off_a_customer_managed_wor
          got {:?}",
         at(&described, "/organizationRoleName")
     );
+}
+
+// --- the condition across a SEQUENCE of calls -------------------------------------------
+
+/// The other member of the pair this condition runs between, as the wire spells it.
+///
+/// A request that would leave the ruled-out record behind is refused for one of the two: the
+/// member itself when the request carries it, and the permission type when the request asks
+/// for the one move that member may not be used for — "Do not use this to convert a
+/// `CUSTOMER_MANAGED` workspace to `SERVICE_MANAGED`"
+/// (`smithy_query(query="doc",shape="UpdateWorkspaceRequest",member="permissionType")`),
+/// which is the only way a stored `organizationRoleName` could be left on a record that
+/// stops being customer managed.
+const PERMISSION_TYPE_MEMBER: &str = "permissionType";
+
+/// The status an accepted write to a workspace answers (`UpdateWorkspace` is `202`).
+const ACCEPTED_STATUS: u16 = 202;
+
+/// Look again until the workspace reports `ACTIVE`, so the NEXT call of a sequence is not
+/// answered as the conflict an in-flight change is. The loop waits for the CONDITION a read
+/// reports, never for a span of time.
+async fn settle(router: &MultiServiceRouter, id: &str, case: &str) {
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(router, id).await;
+        if described.body["workspace"]["status"].as_str() == Some(ACTIVE) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the workspace never reached {ACTIVE}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// THE CONDITION, asserted on the STORED record a read reports at any point of a sequence: a
+/// workspace that carries the member is customer managed, whichever calls were made.
+fn assert_stored_record_satisfies_the_condition(case: &str, stage: &str, workspace: &Value) {
+    let carried = at(workspace, "/organizationRoleName");
+    let permission_type = at(workspace, "/permissionType");
+    assert!(
+        carried.is_null() || permission_type == json!(CUSTOMER_MANAGED),
+        "case {case:?} after {stage}: a workspace reporting {MEMBER} must be \
+         {CUSTOMER_MANAGED}, got permissionType {permission_type:?} with {MEMBER} {carried:?}"
+    );
+}
+
+/// THE RULE, asserted on one refusal of a request that would leave the ruled-out record:
+/// 400 `ValidationException`, classified as a member failure, naming one member of the pair
+/// at fault in `fieldList` and stating the permission type the condition names.
+fn assert_refuses_the_ruled_out_record(case: &str, stage: &str, answer: &Answer) {
+    assert_eq!(
+        answer.status, VALIDATION_STATUS,
+        "case {case:?} {stage}: expected HTTP {VALIDATION_STATUS}, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        VALIDATION_EXCEPTION,
+        "case {case:?} {stage}: expected {VALIDATION_EXCEPTION}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.body["reason"].as_str().unwrap_or_default(),
+        FIELD_VALIDATION_FAILED,
+        "case {case:?} {stage}: expected reason {FIELD_VALIDATION_FAILED}, got {:?}",
+        answer.body
+    );
+    let named: Vec<String> = answer.body["fieldList"]
+        .as_array()
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|field| field["name"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        named
+            .iter()
+            .any(|name| name == MEMBER || name == PERMISSION_TYPE_MEMBER),
+        "case {case:?} {stage}: the refusal must name {MEMBER} or {PERMISSION_TYPE_MEMBER} in \
+         its fieldList, got {named:?}"
+    );
+    assert!(
+        answer.message().contains(CUSTOMER_MANAGED),
+        "case {case:?} {stage}: the message must state the permission type the condition \
+         names, {CUSTOMER_MANAGED}, got {:?}",
+        answer.message()
+    );
+}
+
+/// One sequence of calls to the writers of a workspace record: the create it starts from,
+/// the updates sent in order with the status the rule gives each, and what
+/// `DescribeWorkspace` must report once the whole sequence has run.
+struct Sequence {
+    case: &'static str,
+    created_with: Value,
+    updates: Vec<(Value, u16)>,
+    reported_permission_type: &'static str,
+    reported_role_name: Option<String>,
+}
+
+/// The sequences the rule has to hold over. They span what it generalises over: WHICH call
+/// would leave the ruled-out record (the update that flips the permission type alone, the
+/// update that adds the member alone, and both members in one request), WHERE the deciding
+/// stored values came from (the create, one earlier update, two of them), the value the
+/// member carries (a plain role name and both published bounds of
+/// `OrganizationRoleName`'s own `@length(min: 1, max: 2048)`), how many calls the sequence
+/// makes, and the other members the record and the requests carry (the account access type
+/// with the organizational units that type needs, a workspace role, a new role, a name, a
+/// description).
+fn sequences_of_calls() -> Vec<Sequence> {
+    vec![
+        Sequence {
+            case: "the create stores the member, then an update asks for the permission type \
+                   that rules it out",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": CUSTOMER_MANAGED,
+                "authenticationProviders": ["AWS_SSO"],
+                "workspaceRoleArn": CREATED_ROLE,
+                "organizationRoleName": ORGANIZATION_ROLE,
+            }),
+            updates: vec![(json!({"permissionType": SERVICE_MANAGED}), VALIDATION_STATUS)],
+            reported_permission_type: CUSTOMER_MANAGED,
+            reported_role_name: Some(ORGANIZATION_ROLE.to_string()),
+        },
+        Sequence {
+            case: "the longest role name the member admits, against the same move beside a \
+                   member no condition mentions",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": CUSTOMER_MANAGED,
+                "authenticationProviders": ["SAML"],
+                "workspaceRoleArn": CREATED_ROLE,
+                "organizationRoleName": longest_role(),
+            }),
+            updates: vec![(
+                json!({
+                    "permissionType": SERVICE_MANAGED,
+                    "workspaceDescription": "no longer customer managed",
+                }),
+                VALIDATION_STATUS,
+            )],
+            reported_permission_type: CUSTOMER_MANAGED,
+            reported_role_name: Some(longest_role()),
+        },
+        Sequence {
+            case: "an earlier update stores the shortest role name, then the move is asked for",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": SERVICE_MANAGED,
+                "authenticationProviders": ["AWS_SSO"],
+            }),
+            updates: vec![
+                (
+                    json!({
+                        "permissionType": CUSTOMER_MANAGED,
+                        "workspaceRoleArn": CREATED_ROLE,
+                        "organizationRoleName": SHORTEST_ROLE,
+                    }),
+                    ACCEPTED_STATUS,
+                ),
+                (json!({"permissionType": SERVICE_MANAGED}), VALIDATION_STATUS),
+            ],
+            reported_permission_type: CUSTOMER_MANAGED,
+            reported_role_name: Some(SHORTEST_ROLE.to_string()),
+        },
+        Sequence {
+            case: "the member alone, added to a stored record that is not customer managed",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": SERVICE_MANAGED,
+                "authenticationProviders": ["AWS_SSO"],
+            }),
+            updates: vec![(
+                json!({"organizationRoleName": ORGANIZATION_ROLE}),
+                VALIDATION_STATUS,
+            )],
+            reported_permission_type: SERVICE_MANAGED,
+            reported_role_name: None,
+        },
+        Sequence {
+            case: "the member and the permission type that rules it out in one request, on a \
+                   customer-managed record carrying no member",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": CUSTOMER_MANAGED,
+                "authenticationProviders": ["AWS_SSO"],
+                "workspaceRoleArn": CREATED_ROLE,
+            }),
+            updates: vec![(
+                json!({
+                    "permissionType": SERVICE_MANAGED,
+                    "organizationRoleName": ORGANIZATION_ROLE,
+                }),
+                VALIDATION_STATUS,
+            )],
+            reported_permission_type: CUSTOMER_MANAGED,
+            reported_role_name: None,
+        },
+        Sequence {
+            case: "organization account access and its units, with the member replaced before \
+                   the move is asked for",
+            created_with: json!({
+                "accountAccessType": "ORGANIZATION",
+                "permissionType": CUSTOMER_MANAGED,
+                "authenticationProviders": ["SAML"],
+                "workspaceOrganizationalUnits": [ORGANIZATIONAL_UNIT],
+                "workspaceRoleArn": CREATED_ROLE,
+                "organizationRoleName": ORGANIZATION_ROLE,
+            }),
+            updates: vec![
+                (
+                    json!({"organizationRoleName": SHORTEST_ROLE}),
+                    ACCEPTED_STATUS,
+                ),
+                (json!({"permissionType": SERVICE_MANAGED}), VALIDATION_STATUS),
+            ],
+            reported_permission_type: CUSTOMER_MANAGED,
+            reported_role_name: Some(SHORTEST_ROLE.to_string()),
+        },
+        Sequence {
+            case: "a workspace an update made customer managed, then given the member by a \
+                   second update, then asked to go back",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": SERVICE_MANAGED,
+                "authenticationProviders": ["AWS_SSO"],
+                "workspaceRoleArn": CREATED_ROLE,
+            }),
+            updates: vec![
+                (json!({"permissionType": CUSTOMER_MANAGED}), ACCEPTED_STATUS),
+                (
+                    json!({
+                        "organizationRoleName": ORGANIZATION_ROLE,
+                        "workspaceRoleArn": UPDATED_ROLE,
+                        "workspaceName": "customer-managed-by-the-api",
+                    }),
+                    ACCEPTED_STATUS,
+                ),
+                (json!({"permissionType": SERVICE_MANAGED}), VALIDATION_STATUS),
+            ],
+            reported_permission_type: CUSTOMER_MANAGED,
+            reported_role_name: Some(ORGANIZATION_ROLE.to_string()),
+        },
+        Sequence {
+            case: "a record no call ever asks the member for, which the condition leaves alone",
+            created_with: json!({
+                "accountAccessType": "CURRENT_ACCOUNT",
+                "permissionType": SERVICE_MANAGED,
+                "authenticationProviders": ["AWS_SSO"],
+            }),
+            updates: vec![
+                (
+                    json!({"workspaceDescription": "the member is never carried"}),
+                    ACCEPTED_STATUS,
+                ),
+                (json!({"permissionType": SERVICE_MANAGED}), ACCEPTED_STATUS),
+            ],
+            reported_permission_type: SERVICE_MANAGED,
+            reported_role_name: None,
+        },
+    ]
+}
+
+/// THE RULE over a SEQUENCE of calls: the condition is on the RECORD, so no order of writes
+/// leaves a workspace that is not customer managed carrying the member — the call that would
+/// leave that record behind is refused 400 `ValidationException` whichever member of the
+/// pair it carries, writes nothing, and every read in between reports a record the condition
+/// admits.
+#[tokio::test]
+async fn no_sequence_of_calls_leaves_organization_role_name_off_a_customer_managed_workspace() {
+    let router = emulator();
+    for sequence in sequences_of_calls() {
+        let Sequence {
+            case,
+            created_with,
+            updates,
+            reported_permission_type,
+            reported_role_name,
+        } = sequence;
+
+        let id = active_workspace(&router, created_with).await;
+        assert_stored_record_satisfies_the_condition(
+            case,
+            "the create",
+            &workspace_of(&describe(&router, &id).await),
+        );
+
+        for (index, (patch, status)) in updates.into_iter().enumerate() {
+            let stage = format!("at update {}", index + 1);
+            let before = workspace_of(&describe(&router, &id).await);
+
+            let answered = update(&router, &id, patch).await;
+            if status == VALIDATION_STATUS {
+                assert_refuses_the_ruled_out_record(case, &stage, &answered);
+                // Nothing is written for a refused update: the record is as the last
+                // accepted call left it, so no read can report the ruled-out combination.
+                let after = workspace_of(&describe(&router, &id).await);
+                assert_eq!(
+                    before, after,
+                    "case {case:?} {stage}: a refused update must leave the stored record \
+                     untouched"
+                );
+            } else {
+                assert_eq!(
+                    answered.status, status,
+                    "case {case:?} {stage}: expected HTTP {status}, got {} with {:?}",
+                    answered.status, answered.body
+                );
+                settle(&router, &id, case).await;
+            }
+
+            assert_stored_record_satisfies_the_condition(
+                case,
+                &stage,
+                &workspace_of(&describe(&router, &id).await),
+            );
+        }
+
+        let described = workspace_of(&describe(&router, &id).await);
+        assert_eq!(
+            at(&described, "/permissionType"),
+            json!(reported_permission_type),
+            "case {case:?}: expected permissionType {reported_permission_type}, got {:?}",
+            at(&described, "/permissionType")
+        );
+        let reported = at(&described, "/organizationRoleName");
+        let expected = reported_role_name.map(Value::from).unwrap_or(Value::Null);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {MEMBER} {expected:?}, got {reported:?}"
+        );
+    }
 }

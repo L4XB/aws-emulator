@@ -382,6 +382,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than stored for `DescribeWorkspace` to report. The judgement is the one
         // `CreateWorkspace`, the other writer of this record, makes on the record
         // its own call leaves behind, so both make it through one construction.
+        //
+        // What the condition rules out is a RECORD, and the member the request
+        // carries is the only way this call can put one there: a member an earlier
+        // call stored cannot be left on a record that stops being customer managed,
+        // because the one move that would do that — away from `CUSTOMER_MANAGED` —
+        // is the move the same member's documentation reserves to the console, and
+        // is refused just below. So no sequence of calls leaves the ruled-out
+        // combination in the store, and a request that names only the permission
+        // type is answered for the member it actually carries.
         if let Some(refusal) = crate::state::organization_role_name_not_permitted(
             input.organization_role_name.as_deref(),
             permission_after,

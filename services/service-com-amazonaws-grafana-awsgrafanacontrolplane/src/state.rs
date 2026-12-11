@@ -1840,8 +1840,12 @@ pub fn workspace_id_in_arn(arn: &str) -> Option<&str> {
 /// writes it: every writer of a workspace judges the member against the permission type
 /// its own request leaves behind — the one it sets, or the one already stored — so a
 /// combination one writer refuses cannot reach the store through another for
-/// `DescribeWorkspace` to report. `reason` is `FIELD_VALIDATION_FAILED` and the field
-/// list names the member at fault, exactly as this service's other member refusals do.
+/// `DescribeWorkspace` to report. A member an earlier call stored keeps the record it was
+/// admitted on, because no writer moves a record away from `PERMISSION_TYPE_CUSTOMER_MANAGED`
+/// — `UpdateWorkspaceRequest$permissionType` reserves that conversion to the console — so
+/// the member each call carries is what each call has to judge. `reason` is
+/// `FIELD_VALIDATION_FAILED` and the field list names the member at fault, exactly as this
+/// service's other member refusals do.
 pub fn organization_role_name_not_permitted(
     organization_role_name: Option<&str>,
     permission_type_after: &str,

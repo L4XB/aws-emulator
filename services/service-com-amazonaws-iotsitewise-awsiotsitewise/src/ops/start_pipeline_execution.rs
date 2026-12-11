@@ -235,6 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.execution_environment_variable_overrides.as_ref(),
                 ),
                 &crate::state::mount_overrides_fingerprint(input.execution_mount_overrides.as_ref()),
+                &input.execution_artifacts_persistence_configuration_overrides,
             ],
             None,
         );
@@ -355,6 +356,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 task_version: task.version_label(),
                 depends_on: node.depends_on.clone().unwrap_or_default(),
                 state: crate::state::EXECUTION_STATE_NOT_STARTED.to_string(),
+                // Nothing has attempted this node.
+                attempts: 0,
                 environment_variables: crate::state::resolved_environment_variables(&[
                     task.environment_variables(),
                     pipeline.current.environment_variables.as_ref(),
@@ -398,6 +401,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cancel_requested_at: None,
             cancel_reason: None,
             compute_nodes,
+            // "The effective artifacts persistence configuration captured when
+            // this execution was started": the override this request carried
+            // when it carried one, since that "overrides the pipeline's
+            // artifacts persistence configuration for this execution", and the
+            // pipeline's own otherwise, since "when omitted, the execution uses
+            // the configuration defined on the pipeline". Captured here, so a
+            // later write to the pipeline cannot change what this execution
+            // retains.
+            artifacts_persistence_configuration: input
+                .execution_artifacts_persistence_configuration_overrides
+                .clone()
+                .or_else(|| pipeline.current.artifacts_persistence_configuration.clone()),
+            // Nothing has asked for its retained artifacts to be deleted.
+            artifacts_deletion_requested_at: None,
         };
 
         store.pipeline_executions.insert(id.clone(), record);

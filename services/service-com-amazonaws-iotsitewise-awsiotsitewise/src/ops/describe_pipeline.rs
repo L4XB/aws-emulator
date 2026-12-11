@@ -204,6 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pipeline_arn: record.arn.clone(),
             description: version.description.clone(),
             environment_variables: version.environment_variables.clone(),
+            // "The configured retention period for artifacts from failed
+            // executions. This field is omitted if the configuration was not
+            // set on the pipeline" — and it is read off the VERSION the request
+            // asked for, like every other caller-owned member here.
+            artifacts_persistence_configuration: version
+                .artifacts_persistence_configuration
+                .clone(),
             computations: version.computations.clone(),
             version: version.version.to_string(),
             status: record.status(now),

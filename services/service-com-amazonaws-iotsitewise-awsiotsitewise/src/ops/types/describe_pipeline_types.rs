@@ -28,6 +28,7 @@ pub struct DescribePipelineOutput {
     pub pipeline_arn: String,
     pub version: String,
     pub environment_variables: Option<std::collections::HashMap<String, String>>,
+    pub artifacts_persistence_configuration: Option<ArtifactsPersistenceConfiguration>,
     pub computations: Vec<ComputeNode>,
     pub status: ResourceStatus,
     pub created_at: ::aws_smithy_types::DateTime,

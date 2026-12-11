@@ -18,6 +18,7 @@ pub struct UpdatePipelineInput {
     pub pipeline_name: String,
     pub description: Option<String>,
     pub environment_variables: Option<std::collections::HashMap<String, String>>,
+    pub artifacts_persistence_configuration: Option<ArtifactsPersistenceConfiguration>,
     pub computations: Option<Vec<ComputeNode>>,
 }
 

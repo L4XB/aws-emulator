@@ -102,6 +102,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     ActionDefinition, ActionPayload, ActionSummary, AggregatedValue, Aggregates, Alarms,
+    ArtifactsPersistenceConfiguration,
     AssetCompositeModelPathSegment, AssetCompositeModelSummary, AssetHierarchy,
     AssetModelCompositeModel,
     AssetModelCompositeModelPathSegment, AssetModelCompositeModelSummary, AssetModelHierarchy,
@@ -1317,6 +1318,11 @@ pub struct PipelineVersion {
     /// Kept as an `Option` so a pipeline that was never given environment
     /// variables reports none, rather than an empty map it never carried.
     pub environment_variables: Option<HashMap<String, String>>,
+    /// How long this version retains the artifacts of its failed executions.
+    /// Kept as an `Option` because the member is optional on both writes and
+    /// "if omitted, failed execution artifacts are not retained", which is not
+    /// the same thing as a retention of zero hours.
+    pub artifacts_persistence_configuration: Option<ArtifactsPersistenceConfiguration>,
     pub computations: Vec<ComputeNode>,
     /// When the call that wrote this version landed — what `updatedAt` reports
     /// for it.
@@ -2345,6 +2351,11 @@ pub const RESOURCE_WORKSPACE: &str = "Workspace";
 
 /// The resource kind those errors name for a pipeline execution.
 pub const RESOURCE_PIPELINE_EXECUTION: &str = "Pipeline Execution";
+
+/// The resource kind those errors name for a compute node of a pipeline
+/// execution — the node a re-drive addresses by name inside the execution it
+/// belongs to.
+pub const RESOURCE_COMPUTE_NODE: &str = "Compute Node";
 
 /// The resource kind those errors name for a query of a workspace.
 pub const RESOURCE_QUERY: &str = "Query";

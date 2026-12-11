@@ -33,18 +33,40 @@
 //! * a pipeline whose `computations` is not a DAG (a repeated node name, a
 //!   dependency on a node it does not declare, a cycle) is refused at create
 //!   time, and a create naming a workspace or task the store does not hold is the
-//!   modelled 404.
+//!   modelled 404;
+//! * a pipeline's `artifactsPersistenceConfiguration` round-trips through
+//!   `DescribePipeline` at every retention the modelled range admits, an update
+//!   that omits it preserves it, and an execution CAPTURES the effective one at
+//!   the call that starts it, so a later update to the pipeline cannot change
+//!   what that execution reports;
+//! * the retained artifacts of a pipeline execution have a status only once the
+//!   execution has FAILED and its pipeline retains anything, they are deleted
+//!   only for a FAILED execution — idempotently, through `DELETING` to `DELETED`
+//!   — and they are gone once their retention has run out;
+//! * a re-drive accepts only the FAILED compute nodes of an execution that is
+//!   FAILED or RUNNING with its artifacts still available, gives each accepted
+//!   node a fresh attempt, and refuses every other request the operation
+//!   documents a conflict for.
 //!
 //! The HTTP harness (`call`, `router`, `error_code`, `is_modelled_id`,
 //! `hex_token`) is the one the asset suite already has; this suite reuses it
 //! rather than growing a second.
 
+use std::time::{Duration, SystemTime};
+
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_iotsitewise_awsiotsitewise::state::FIRST_PIPELINE_VERSION;
+use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
+    service_state, ARTIFACTS_PERSISTENCE_AVAILABLE, ARTIFACTS_PERSISTENCE_DELETED,
+    ARTIFACTS_PERSISTENCE_DELETING, EXECUTION_STATE_FAILED, EXECUTION_STATE_NOT_STARTED,
+    EXECUTION_STATE_QUEUED, EXECUTION_STATE_RUNNING, FIRST_PIPELINE_VERSION,
+};
 
-use super::asset_lifecycle::{call, error_code, hex_token, is_modelled_id, router, REGION};
+use super::asset_lifecycle::{
+    call, error_code, hex_token, is_modelled_id, router, router_with_engine, REGION,
+};
+use super::hierarchies_etags_and_refusals::error_message;
 
 /// The workspace every suite below works in.
 const WORKSPACE: &str = "pipeline-workspace";
@@ -1420,4 +1442,805 @@ async fn an_execution_records_the_priority_and_the_version_it_started_against() 
              ({first_version}), got {body}"
         );
     }
+}
+
+/// The bottom of `failedExecutionRetentionInHours`'s modelled range.
+///
+/// Source: `smithy_query(query="shape",
+/// shape="ArtifactsPersistenceConfiguration")` — `@range(min: 0, max: 168)`.
+const RETENTION_MIN: i64 = 0;
+
+/// The top of that range; see [`RETENTION_MIN`].
+const RETENTION_MAX: i64 = 168;
+
+/// `/workspaces/{workspaceName}/pipelines/{pipelineName}`, the pipeline a read
+/// and an update address.
+fn pipeline_uri(workspace: &str, pipeline: &str) -> String {
+    format!("/workspaces/{workspace}/pipelines/{pipeline}")
+}
+
+/// Create a pipeline out of `nodes`, retaining its failed executions' artifacts
+/// for `hours` when a retention is given at all.
+async fn create_pipeline_retaining(
+    router: &MultiServiceRouter,
+    workspace: &str,
+    pipeline: &str,
+    nodes: &[Node],
+    hours: Option<i64>,
+) -> (u16, Value) {
+    let computations: Vec<Value> = nodes.iter().map(Node::to_json).collect();
+    let mut body = json!({ "pipelineName": pipeline, "computations": computations });
+    let object = body.as_object_mut().expect("an object body");
+    if let Some(hours) = hours {
+        object.insert(
+            "artifactsPersistenceConfiguration".to_string(),
+            json!({ "failedExecutionRetentionInHours": hours }),
+        );
+    }
+    call(
+        router,
+        "POST",
+        &format!("/workspaces/{workspace}/pipelines"),
+        Some(body),
+    )
+    .await
+}
+
+/// The `failedExecutionRetentionInHours` a body reports, and `None` when it
+/// reports no configuration at all.
+fn reported_retention(body: &Value) -> Option<i64> {
+    body["artifactsPersistenceConfiguration"]["failedExecutionRetentionInHours"].as_i64()
+}
+
+/// `DescribePipeline` on `pipeline`, asserting it was answered.
+async fn described_pipeline(
+    router: &MultiServiceRouter,
+    workspace: &str,
+    pipeline: &str,
+) -> Value {
+    let (status, body) = call(router, "GET", &pipeline_uri(workspace, pipeline), None).await;
+    assert_eq!(status, 200, "describe pipeline: got {status} {body}");
+    body
+}
+
+/// `DeletePipelineExecutionArtifacts` on one execution.
+async fn delete_artifacts(
+    router: &MultiServiceRouter,
+    workspace: &str,
+    pipeline: &str,
+    id: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "DELETE",
+        &format!("/workspaces/{workspace}/pipelines/{pipeline}/executions/{id}/artifacts"),
+        None,
+    )
+    .await
+}
+
+/// `RedrivePipelineExecution` on one execution, with `body` as the request.
+async fn redrive(
+    router: &MultiServiceRouter,
+    workspace: &str,
+    pipeline: &str,
+    id: &str,
+    body: Value,
+) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        &format!("/workspaces/{workspace}/pipelines/{pipeline}/executions/{id}/redrive"),
+        Some(body),
+    )
+    .await
+}
+
+/// Put a stored execution's RUN into `run_state` as of `ended_at`, with the
+/// compute nodes `failed_nodes` names FAILED with it.
+///
+/// Nothing in this emulator runs a compute node's container image, so no
+/// recorded execution's run reaches a terminal state on its own. The two
+/// operations below are about the state the RECORD stands in, and this is what
+/// puts one record in each state their rules distinguish — the way the
+/// query-cancellation suite seeds the statuses a run cannot be waited into.
+fn seed_run(
+    engine: &engine::InMemoryEngine,
+    pipeline_execution_id: &str,
+    run_state: &str,
+    ended_at: Option<SystemTime>,
+    failed_nodes: &[&str],
+) {
+    let state = service_state(engine).expect("the IoT SiteWise store");
+    let mut store = state.lock();
+    let execution = store
+        .pipeline_executions
+        .get_mut(pipeline_execution_id)
+        .expect("a started execution");
+    execution.run_state = run_state.to_string();
+    execution.end_time = ended_at;
+    for node in &mut execution.compute_nodes {
+        if failed_nodes.contains(&node.compute_node_name.as_str()) {
+            node.state = EXECUTION_STATE_FAILED.to_string();
+            // A node that FAILED has been attempted, so its attempt number is 1: "the
+            // first attempt is 1, and the value increases each time the compute node is
+            // re-driven", which is what a re-drive of this node must then report.
+            node.attempts = 1;
+        }
+    }
+}
+
+/// Backdate the recorded deletion of one execution's retained artifacts to `at`,
+/// so the suite observes the status the clock has since made due without waiting
+/// for it.
+fn backdate_artifacts_deletion(
+    engine: &engine::InMemoryEngine,
+    pipeline_execution_id: &str,
+    at: SystemTime,
+) {
+    let state = service_state(engine).expect("the IoT SiteWise store");
+    let mut store = state.lock();
+    let execution = store
+        .pipeline_executions
+        .get_mut(pipeline_execution_id)
+        .expect("a started execution");
+    assert!(
+        execution.artifacts_deletion_requested_at.is_some(),
+        "backdating a deletion nothing recorded"
+    );
+    execution.artifacts_deletion_requested_at = Some(at);
+}
+
+#[tokio::test]
+async fn artifacts_persistence_configuration_round_trips_and_an_execution_captures_it() {
+    // The rows span the retention the modelled range admits — both published
+    // bounds and a value between them — and one step past each bound, which the
+    // boundary refuses before the handler runs.
+    let cases: [(&str, i64, u16); 5] = [
+        ("the bottom of the range", RETENTION_MIN, 200),
+        ("a day", 24, 200),
+        ("the top of the range", RETENTION_MAX, 200),
+        ("one below the bottom", RETENTION_MIN - 1, 400),
+        ("one above the top", RETENTION_MAX + 1, 400),
+    ];
+
+    for (case, hours, expected) in cases {
+        let router = router();
+        create_workspace(&router, WORKSPACE).await;
+        create_task(&router, WORKSPACE, "alpha", &[], &[]).await;
+        let nodes = [Node::new("only", "alpha")];
+        let (status, body) =
+            create_pipeline_retaining(&router, WORKSPACE, PIPELINE, &nodes, Some(hours)).await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: create pipeline got {status} {body}"
+        );
+        if expected != 200 {
+            continue;
+        }
+
+        let read = described_pipeline(&router, WORKSPACE, PIPELINE).await;
+        assert_eq!(
+            reported_retention(&read),
+            Some(hours),
+            "case {case:?}: the pipeline reports the retention it was created with, got {read}"
+        );
+
+        // The execution captures the EFFECTIVE configuration at the call that
+        // starts it.
+        let id = start_plain(&router, WORKSPACE, PIPELINE).await;
+        let (status, execution) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describe execution got {status} {execution}"
+        );
+        assert_eq!(
+            reported_retention(&execution),
+            Some(hours),
+            "case {case:?}: the execution captured the pipeline's retention, got {execution}"
+        );
+        // Nothing has run, so nothing is retained: an execution that does not
+        // participate in the retained-artifact lifecycle reports no status for
+        // it and no expiry, and a node nothing has attempted has no attempt
+        // number.
+        assert!(
+            execution["artifactsPersistenceStatus"].is_null(),
+            "case {case:?}: an execution with no retained artifacts reports no status, \
+             got {execution}"
+        );
+        assert!(
+            execution["artifactsPersistenceExpiresAt"].is_null(),
+            "case {case:?}: an execution with no retained artifacts reports no expiry, \
+             got {execution}"
+        );
+        assert!(
+            reported_node(&execution, "only")["attemptNumber"].is_null(),
+            "case {case:?}: a node nothing has attempted reports no attempt number, \
+             got {execution}"
+        );
+
+        // "If omitted, the existing configuration is preserved."
+        let (status, body) = call(
+            &router,
+            "PUT",
+            &pipeline_uri(WORKSPACE, PIPELINE),
+            Some(json!({ "description": "unchanged retention" })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: update without a retention got {status} {body}"
+        );
+        let read = described_pipeline(&router, WORKSPACE, PIPELINE).await;
+        assert_eq!(
+            reported_retention(&read),
+            Some(hours),
+            "case {case:?}: an update that omits the retention preserves it, got {read}"
+        );
+
+        // A present one replaces it — and leaves the execution that captured the
+        // earlier one reporting what it captured.
+        let replaced = if hours == RETENTION_MAX {
+            RETENTION_MIN
+        } else {
+            RETENTION_MAX
+        };
+        let (status, body) = call(
+            &router,
+            "PUT",
+            &pipeline_uri(WORKSPACE, PIPELINE),
+            Some(json!({
+                "artifactsPersistenceConfiguration": {
+                    "failedExecutionRetentionInHours": replaced,
+                },
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: update with a retention got {status} {body}"
+        );
+        let read = described_pipeline(&router, WORKSPACE, PIPELINE).await;
+        assert_eq!(
+            reported_retention(&read),
+            Some(replaced),
+            "case {case:?}: an update replaces the retention, got {read}"
+        );
+        let (status, execution) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describe execution after the update got {status} {execution}"
+        );
+        assert_eq!(
+            reported_retention(&execution),
+            Some(hours),
+            "case {case:?}: the captured configuration is unaffected by a later update \
+             to the pipeline, got {execution}"
+        );
+    }
+
+    // A pipeline created without one retains nothing, and neither its read nor
+    // an execution of it reports a configuration it never carried.
+    let router = router();
+    create_workspace(&router, WORKSPACE).await;
+    create_task(&router, WORKSPACE, "alpha", &[], &[]).await;
+    let nodes = [Node::new("only", "alpha")];
+    let (status, body) =
+        create_pipeline_retaining(&router, WORKSPACE, PIPELINE, &nodes, None).await;
+    assert_eq!(status, 200, "create pipeline got {status} {body}");
+    let read = described_pipeline(&router, WORKSPACE, PIPELINE).await;
+    assert!(
+        read["artifactsPersistenceConfiguration"].is_null(),
+        "a pipeline created with no retention reports none, got {read}"
+    );
+    let id = start_plain(&router, WORKSPACE, PIPELINE).await;
+    let (status, execution) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+    assert_eq!(status, 200, "describe execution got {status} {execution}");
+    assert!(
+        execution["artifactsPersistenceConfiguration"].is_null(),
+        "an execution of a pipeline that retains nothing reports no configuration, \
+         got {execution}"
+    );
+}
+
+#[tokio::test]
+async fn retained_artifacts_are_deleted_only_for_a_failed_execution() {
+    let (router, engine) = router_with_engine();
+    create_workspace(&router, WORKSPACE).await;
+    create_task(&router, WORKSPACE, "alpha", &[], &[]).await;
+    let nodes = [Node::new("only", "alpha")];
+    let (status, body) =
+        create_pipeline_retaining(&router, WORKSPACE, PIPELINE, &nodes, Some(RETENTION_MAX)).await;
+    assert_eq!(status, 200, "create pipeline got {status} {body}");
+    let now = SystemTime::now();
+
+    // The rows span the `PipelineExecutionState` values an execution can stand
+    // in (`smithy_query(query="shape", shape="PipelineExecutionState")` —
+    // NOT_STARTED | RUNNING | SUCCEEDED | FAILED | CANCELLING | CANCELLED):
+    // only the FAILED row retains anything to delete.
+    let cases: [(&str, &str, bool); 4] = [
+        ("not started", EXECUTION_STATE_NOT_STARTED, false),
+        ("running", EXECUTION_STATE_RUNNING, false),
+        // SUCCEEDED is a terminal state of the same enum; it retains nothing,
+        // because only a failed execution's artifacts are retained.
+        ("succeeded", "SUCCEEDED", false),
+        ("failed", EXECUTION_STATE_FAILED, true),
+    ];
+
+    for (case, run_state, deletable) in cases {
+        let id = start_plain(&router, WORKSPACE, PIPELINE).await;
+        let ended_at = (run_state != EXECUTION_STATE_NOT_STARTED
+            && run_state != EXECUTION_STATE_RUNNING)
+            .then_some(now);
+        seed_run(&engine, &id, run_state, ended_at, &[]);
+
+        let (status, read) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: describe execution got {status} {read}"
+        );
+        let expected_status = deletable.then_some(ARTIFACTS_PERSISTENCE_AVAILABLE);
+        assert_eq!(
+            read["artifactsPersistenceStatus"].as_str(),
+            expected_status,
+            "case {case:?}: expected artifacts status {expected_status:?}, got {read}"
+        );
+
+        let (status, body) = delete_artifacts(&router, WORKSPACE, PIPELINE, &id).await;
+        if !deletable {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: an execution that is not FAILED retains nothing to \
+                 delete, got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ConflictingOperationException",
+                "case {case:?}: unexpected error code in {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!(
+                    "The pipeline execution {id} is in the {run_state} state; the retained \
+                     artifacts of only a FAILED execution can be deleted."
+                ),
+                "case {case:?}: unexpected message in {body}"
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(id.as_str()),
+                "case {case:?}: the conflict names the execution, got {body}"
+            );
+            assert_eq!(
+                body["resourceArn"].as_str(),
+                Some(
+                    format!(
+                        "arn:aws:iotsitewise:{REGION}:{}:pipeline/{WORKSPACE}/{PIPELINE}",
+                        account_id()
+                    )
+                    .as_str()
+                ),
+                "case {case:?}: the conflict names the pipeline's ARN, got {body}"
+            );
+            continue;
+        }
+
+        // The deletion is asynchronous: it answers DELETING and a read agrees.
+        assert_eq!(
+            status, 202,
+            "case {case:?}: deleting a FAILED execution's artifacts got {status} {body}"
+        );
+        assert_eq!(
+            body["artifactsPersistenceStatus"].as_str(),
+            Some(ARTIFACTS_PERSISTENCE_DELETING),
+            "case {case:?}: a recorded deletion is in flight, got {body}"
+        );
+        let (_, read) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+        assert_eq!(
+            read["artifactsPersistenceStatus"].as_str(),
+            Some(ARTIFACTS_PERSISTENCE_DELETING),
+            "case {case:?}: a read agrees with the deletion's own answer, got {read}"
+        );
+
+        // Idempotent: a repeat reports the status the first call left.
+        let (status, again) = delete_artifacts(&router, WORKSPACE, PIPELINE, &id).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: a repeat deletion got {status} {again}"
+        );
+        assert_eq!(
+            again["artifactsPersistenceStatus"].as_str(),
+            Some(ARTIFACTS_PERSISTENCE_DELETING),
+            "case {case:?}: a repeat reports the status in flight, got {again}"
+        );
+
+        // Once the recorded deletion falls due the artifacts are DELETED, and a
+        // further call says so rather than deleting a second time.
+        backdate_artifacts_deletion(&engine, &id, now - Duration::from_secs(3_600));
+        let (_, read) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+        assert_eq!(
+            read["artifactsPersistenceStatus"].as_str(),
+            Some(ARTIFACTS_PERSISTENCE_DELETED),
+            "case {case:?}: the deletion falls due, got {read}"
+        );
+        let (status, done) = delete_artifacts(&router, WORKSPACE, PIPELINE, &id).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: deleting deleted artifacts got {status} {done}"
+        );
+        assert_eq!(
+            done["artifactsPersistenceStatus"].as_str(),
+            Some(ARTIFACTS_PERSISTENCE_DELETED),
+            "case {case:?}: a call on deleted artifacts reports DELETED, got {done}"
+        );
+    }
+
+    // Retention is counted from the failure: a failed execution whose retention
+    // has run out holds nothing either, and one of a pipeline that retains
+    // nothing never held anything.
+    let expired = start_plain(&router, WORKSPACE, PIPELINE).await;
+    seed_run(
+        &engine,
+        &expired,
+        EXECUTION_STATE_FAILED,
+        // RETENTION_MAX hours is the pipeline's retention, so a failure that
+        // long ago is exactly at the boundary the artifacts expire on.
+        Some(now - Duration::from_secs(RETENTION_MAX as u64 * 3_600)),
+        &[],
+    );
+    let (_, read) = describe_execution(&router, WORKSPACE, PIPELINE, &expired, "").await;
+    assert_eq!(
+        read["artifactsPersistenceStatus"].as_str(),
+        Some(ARTIFACTS_PERSISTENCE_DELETED),
+        "artifacts whose retention has run out are gone, got {read}"
+    );
+
+    // The absences: a workspace, a pipeline and an execution this store does not
+    // hold, each reported where the path names it.
+    let held = start_plain(&router, WORKSPACE, PIPELINE).await;
+    let absent_id = "11111111-2222-3333-4444-555555555555";
+    let cases: [(&str, &str, &str, &str, String); 3] = [
+        (
+            "a workspace this service does not hold",
+            "no-such-workspace",
+            PIPELINE,
+            &held,
+            "Workspace with ID no-such-workspace not found".to_string(),
+        ),
+        (
+            "a pipeline that workspace does not hold",
+            WORKSPACE,
+            "no-such-pipeline",
+            &held,
+            "Pipeline with ID no-such-pipeline not found".to_string(),
+        ),
+        (
+            "an execution that pipeline does not hold",
+            WORKSPACE,
+            PIPELINE,
+            absent_id,
+            format!("Pipeline Execution with ID {absent_id} not found"),
+        ),
+    ];
+    for (case, workspace, pipeline, id, expected) in &cases {
+        let (status, body) = delete_artifacts(&router, workspace, pipeline, id).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: unexpected error code in {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected.as_str(),
+            "case {case:?}: unexpected message in {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_redrive_accepts_only_the_failed_compute_nodes_of_an_execution() {
+    let (router, engine) = router_with_engine();
+    create_workspace(&router, WORKSPACE).await;
+    create_task(&router, WORKSPACE, "alpha", &[], &[]).await;
+    let nodes = [
+        Node::new("extract", "alpha"),
+        Node::after("load", "alpha", &["extract"]),
+    ];
+    let (status, body) =
+        create_pipeline_retaining(&router, WORKSPACE, PIPELINE, &nodes, Some(RETENTION_MAX)).await;
+    assert_eq!(status, 200, "create pipeline got {status} {body}");
+    let now = SystemTime::now();
+
+    // The rows span the refusals the operation documents and the two ways it
+    // accepts a re-drive: the execution's state, the state of the nodes it
+    // holds, and whether the request names nodes at all.
+    //
+    // (case, run state, nodes seeded FAILED, names the request carries,
+    //  the nodes the answer must carry — `None` for a refusal)
+    type RedriveCase = (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        Option<&'static [&'static str]>,
+        Option<&'static [&'static str]>,
+    );
+    let cases: [RedriveCase; 7] = [
+        (
+            "not started, so neither FAILED nor RUNNING",
+            EXECUTION_STATE_NOT_STARTED,
+            &[],
+            None,
+            None,
+        ),
+        (
+            "running with no failed node",
+            EXECUTION_STATE_RUNNING,
+            &[],
+            None,
+            None,
+        ),
+        (
+            "failed with no failed node",
+            EXECUTION_STATE_FAILED,
+            &[],
+            None,
+            None,
+        ),
+        (
+            "failed with one failed node, naming none",
+            EXECUTION_STATE_FAILED,
+            &["load"],
+            None,
+            Some(&["load"]),
+        ),
+        (
+            "failed with two failed nodes, naming none",
+            EXECUTION_STATE_FAILED,
+            &["extract", "load"],
+            None,
+            Some(&["extract", "load"]),
+        ),
+        (
+            "naming the failed node of two",
+            EXECUTION_STATE_FAILED,
+            &["extract", "load"],
+            Some(&["load"]),
+            Some(&["load"]),
+        ),
+        (
+            "naming a node that is not failed",
+            EXECUTION_STATE_FAILED,
+            &["load"],
+            Some(&["extract"]),
+            None,
+        ),
+    ];
+
+    for (case, run_state, failed_nodes, named, accepted) in cases {
+        let id = start_plain(&router, WORKSPACE, PIPELINE).await;
+        let ended_at = (run_state == EXECUTION_STATE_FAILED).then_some(now);
+        seed_run(&engine, &id, run_state, ended_at, failed_nodes);
+
+        let body = match named {
+            Some(names) => json!({ "computeNodeNames": names }),
+            None => json!({}),
+        };
+        let (status, answer) = redrive(&router, WORKSPACE, PIPELINE, &id, body).await;
+        let Some(accepted) = accepted else {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected the modelled conflict, got {status} {answer}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "ConflictingOperationException",
+                "case {case:?}: unexpected error code in {answer}"
+            );
+            assert_eq!(
+                answer["resourceId"].as_str(),
+                Some(id.as_str()),
+                "case {case:?}: the conflict names the execution, got {answer}"
+            );
+            // A refused re-drive writes nothing: every node stands where it did.
+            let (_, read) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+            for node in ["extract", "load"] {
+                let expected = if failed_nodes.contains(&node) {
+                    EXECUTION_STATE_FAILED
+                } else {
+                    EXECUTION_STATE_NOT_STARTED
+                };
+                assert_eq!(
+                    reported_node(&read, node)["status"]["state"].as_str(),
+                    Some(expected),
+                    "case {case:?}: {node} must still be {expected}, got {read}"
+                );
+            }
+            continue;
+        };
+
+        assert_eq!(
+            status, 202,
+            "case {case:?}: a re-drive of failed nodes got {status} {answer}"
+        );
+        assert_eq!(
+            answer["pipelineExecutionId"].as_str(),
+            Some(id.as_str()),
+            "case {case:?}: the answer names the execution it re-drove, got {answer}"
+        );
+        let reported: Vec<String> = answer["computeNodeNames"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|name| name.as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            reported,
+            accepted
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the accepted nodes {accepted:?}, got {answer}"
+        );
+
+        // The accepted nodes left FAILED for a fresh attempt, the ones that did
+        // not fail are untouched, and the execution is running again.
+        let (_, read) = describe_execution(&router, WORKSPACE, PIPELINE, &id, "").await;
+        assert_eq!(
+            read["status"]["state"].as_str(),
+            Some(EXECUTION_STATE_RUNNING),
+            "case {case:?}: a re-driven execution is running again, got {read}"
+        );
+        for node in ["extract", "load"] {
+            let detail = reported_node(&read, node);
+            if accepted.contains(&node) {
+                assert_eq!(
+                    detail["status"]["state"].as_str(),
+                    Some(EXECUTION_STATE_QUEUED),
+                    "case {case:?}: {node} was accepted for re-drive, got {read}"
+                );
+                assert_eq!(
+                    detail["attemptNumber"].as_i64(),
+                    Some(2),
+                    "case {case:?}: {node}'s re-drive is the attempt past the one that \
+                     failed, got {read}"
+                );
+            } else {
+                let expected = if failed_nodes.contains(&node) {
+                    EXECUTION_STATE_FAILED
+                } else {
+                    EXECUTION_STATE_NOT_STARTED
+                };
+                assert_eq!(
+                    detail["status"]["state"].as_str(),
+                    Some(expected),
+                    "case {case:?}: {node} was not re-driven, got {read}"
+                );
+                // A node that failed carries the attempt that failed; one nothing has
+                // attempted carries none.
+                let attempts = failed_nodes.contains(&node).then_some(1);
+                assert_eq!(
+                    detail["attemptNumber"].as_i64(),
+                    attempts,
+                    "case {case:?}: expected {node} at attempt {attempts:?}, got {read}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_redrive_is_refused_where_the_execution_has_nothing_to_re_run_from() {
+    let (router, engine) = router_with_engine();
+    create_workspace(&router, WORKSPACE).await;
+    create_task(&router, WORKSPACE, "alpha", &[], &[]).await;
+    let nodes = [Node::new("only", "alpha")];
+    let (status, body) =
+        create_pipeline_retaining(&router, WORKSPACE, PIPELINE, &nodes, Some(1)).await;
+    assert_eq!(status, 200, "create pipeline got {status} {body}");
+    let now = SystemTime::now();
+
+    // A FAILED execution whose retained artifacts are gone — expired, or taken
+    // by a deletion — can no longer be re-driven, however many of its nodes are
+    // FAILED.
+    let expired = start_plain(&router, WORKSPACE, PIPELINE).await;
+    seed_run(
+        &engine,
+        &expired,
+        EXECUTION_STATE_FAILED,
+        Some(now - Duration::from_secs(2 * 3_600)),
+        &["only"],
+    );
+    let deleted = start_plain(&router, WORKSPACE, PIPELINE).await;
+    seed_run(&engine, &deleted, EXECUTION_STATE_FAILED, Some(now), &["only"]);
+    let (status, body) = delete_artifacts(&router, WORKSPACE, PIPELINE, &deleted).await;
+    assert_eq!(status, 202, "delete artifacts got {status} {body}");
+
+    for (case, id) in [("expired", &expired), ("being deleted", &deleted)] {
+        let (status, body) = redrive(&router, WORKSPACE, PIPELINE, id, json!({})).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected the modelled conflict, got {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!(
+                "The retained artifacts of the pipeline execution {id} are no longer \
+                 available, so it can no longer be re-driven."
+            ),
+            "case {case:?}: unexpected message in {body}"
+        );
+    }
+
+    // A name this execution holds no compute node under addresses nothing.
+    let failed = start_plain(&router, WORKSPACE, PIPELINE).await;
+    seed_run(&engine, &failed, EXECUTION_STATE_FAILED, Some(now), &["only"]);
+    let (status, body) = redrive(
+        &router,
+        WORKSPACE,
+        PIPELINE,
+        &failed,
+        json!({ "computeNodeNames": ["no-such-node"] }),
+    )
+    .await;
+    assert_eq!(status, 404, "a node nothing holds: got {status} {body}");
+    assert_eq!(
+        error_message(&body),
+        "Compute Node with ID no-such-node not found",
+        "a node nothing holds: unexpected message in {body}"
+    );
+
+    // `clientToken` makes the re-drive idempotent: the SAME request under that
+    // token replays the answer and re-drives nothing a second time, while a
+    // DIFFERENT request under it is the modelled conflict.
+    let token = "11111111-2222-3333-4444-555555555555";
+    let (status, first) = redrive(
+        &router,
+        WORKSPACE,
+        PIPELINE,
+        &failed,
+        json!({ "clientToken": token }),
+    )
+    .await;
+    assert_eq!(status, 202, "the first re-drive got {status} {first}");
+    let (status, replayed) = redrive(
+        &router,
+        WORKSPACE,
+        PIPELINE,
+        &failed,
+        json!({ "clientToken": token }),
+    )
+    .await;
+    assert_eq!(status, 202, "the retry got {status} {replayed}");
+    assert_eq!(
+        replayed, first,
+        "a retry under the same token replays the original answer"
+    );
+    let (_, read) = describe_execution(&router, WORKSPACE, PIPELINE, &failed, "").await;
+    assert_eq!(
+        reported_node(&read, "only")["attemptNumber"].as_i64(),
+        Some(2),
+        "a retry re-drives nothing a second time, got {read}"
+    );
+
+    let (status, body) = redrive(
+        &router,
+        WORKSPACE,
+        PIPELINE,
+        &failed,
+        json!({ "clientToken": token, "computeNodeNames": ["only"] }),
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "another request under a spent token: got {status} {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ConflictingOperationException",
+        "another request under a spent token: unexpected error code in {body}"
+    );
 }

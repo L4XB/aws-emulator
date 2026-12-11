@@ -92,10 +92,13 @@ pub(crate) const PROCESSING_UNITS: [&str; 14] = [
 /// (smithy_query query="shape" shape="StorageClass").
 const STORAGE_CLASSES: [&str; 4] = ["STANDARD_1", "STANDARD_2", "THROUGHPUT_1", "THROUGHPUT_2"];
 
-/// The published bounds of `timeoutSeconds` (`@range(min: 60, max: 86400)`).
+/// The published bound of `timeoutSeconds`: the model bounds it from BELOW only
+/// (`smithy_query(query="shape", shape="ContainerTaskConfiguration")` —
+/// `@range(min: 60)`), so a longer timeout is admitted however long it is.
 const TIMEOUT_MIN: i64 = 60;
-/// See [`TIMEOUT_MIN`].
-const TIMEOUT_MAX: i64 = 86_400;
+/// A timeout far above [`TIMEOUT_MIN`] — a whole day, the unit the member's own
+/// default is stated in ("Default: 3600 (1 hour)").
+const TIMEOUT_A_DAY: i64 = 86_400;
 
 /// The published bounds of `storageSizeInGiB` (`@range(min: 1, max: 16384)`).
 const STORAGE_SIZE_MIN: i64 = 1;
@@ -322,17 +325,33 @@ fn create_cases() -> Vec<CreateCase> {
             tags: None,
         },
         CreateCase {
-            label: "timeout-at-the-highest-bound",
+            label: "timeout-of-a-whole-day",
             configuration: json!({
                 "containerTaskConfiguration": {
                     "ecrUri": PRIVATE_IMAGE,
                     "taskExecutionRole": EXECUTION_ROLE,
                     "processingType": PROCESSING_TYPES[1],
                     "processingUnit": PROCESSING_UNITS[13],
-                    "timeoutSeconds": TIMEOUT_MAX,
+                    "timeoutSeconds": TIMEOUT_A_DAY,
                 }
             }),
             description: Some("a whole day"),
+            tags: None,
+        },
+        CreateCase {
+            label: "timeout-past-a-whole-day",
+            configuration: json!({
+                "containerTaskConfiguration": {
+                    "ecrUri": PRIVATE_IMAGE,
+                    "taskExecutionRole": EXECUTION_ROLE,
+                    "processingType": PROCESSING_TYPES[1],
+                    "processingUnit": PROCESSING_UNITS[13],
+                    // The member states no maximum, so a timeout past any round
+                    // figure is still admitted.
+                    "timeoutSeconds": TIMEOUT_A_DAY + 1,
+                }
+            }),
+            description: Some("longer than a day"),
             tags: None,
         },
         CreateCase {
@@ -564,7 +583,7 @@ async fn an_update_writes_a_new_version_and_preserves_the_members_it_omits() {
             "taskExecutionRole": EXECUTION_ROLE,
             "processingType": PROCESSING_TYPES[1],
             "processingUnit": PROCESSING_UNITS[13],
-            "timeoutSeconds": TIMEOUT_MAX,
+            "timeoutSeconds": TIMEOUT_A_DAY,
         }
     });
 
@@ -956,18 +975,6 @@ async fn a_write_the_modelled_constraints_refuse_changes_nothing() {
                     "processingType": PROCESSING_TYPES[0],
                     "processingUnit": PROCESSING_UNITS[0],
                     "timeoutSeconds": TIMEOUT_MIN - 1,
-                }
-            }),
-        ),
-        (
-            "a timeout one second above the highest bound",
-            json!({
-                "containerTaskConfiguration": {
-                    "ecrUri": PRIVATE_IMAGE,
-                    "taskExecutionRole": EXECUTION_ROLE,
-                    "processingType": PROCESSING_TYPES[0],
-                    "processingUnit": PROCESSING_UNITS[0],
-                    "timeoutSeconds": TIMEOUT_MAX + 1,
                 }
             }),
         ),

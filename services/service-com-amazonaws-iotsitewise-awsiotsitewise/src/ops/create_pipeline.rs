@@ -215,6 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.pipeline_name,
                 &input.description,
                 &crate::state::string_map_fingerprint(input.environment_variables.as_ref()),
+                &input.artifacts_persistence_configuration,
                 &crate::state::compute_nodes_fingerprint(&input.computations),
             ],
             input.tags.as_ref(),
@@ -333,6 +334,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 version: crate::state::FIRST_PIPELINE_VERSION,
                 description: input.description.clone(),
                 environment_variables: input.environment_variables.clone(),
+                artifacts_persistence_configuration: input
+                    .artifacts_persistence_configuration
+                    .clone(),
                 computations: input.computations.clone(),
                 recorded_at: now,
             },

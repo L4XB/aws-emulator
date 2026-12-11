@@ -85,6 +85,7 @@ impl PipelineRecord {
         &mut self,
         description: Option<String>,
         environment_variables: Option<HashMap<String, String>>,
+        artifacts_persistence_configuration: Option<ArtifactsPersistenceConfiguration>,
         computations: Vec<ComputeNode>,
         now: SystemTime,
     ) {
@@ -92,6 +93,7 @@ impl PipelineRecord {
             version: self.current.version + 1,
             description,
             environment_variables,
+            artifacts_persistence_configuration,
             computations,
             recorded_at: now,
         };

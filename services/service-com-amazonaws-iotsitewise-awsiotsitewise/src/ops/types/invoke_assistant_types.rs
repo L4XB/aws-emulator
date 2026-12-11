@@ -12,9 +12,13 @@
 //! by hand, and the event stream sits in `unsupported = [..]`, which keeps it out of the
 //! schema. The EVENTS the stream carries are declared here too, because the handler frames
 //! them itself.
+//!
+//! This module is HAND-WRITTEN, so it is declared from `src/ops/types_local/mod.rs` rather
+//! than from the `@generated` `types/mod.rs`, which a model update rewrites from the model
+//! and would drop it from.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotsitewise-awsiotsitewise.json");
 

@@ -34,6 +34,9 @@ pub struct DescribePipelineExecutionOutput {
     pub request_environment_variables: ExecutionEnvironmentVariables,
     pub request_mount_overrides: Option<MountOverrides>,
     pub execution_priority: Option<i32>,
+    pub artifacts_persistence_configuration: Option<ArtifactsPersistenceConfiguration>,
+    pub artifacts_persistence_status: Option<String>,
+    pub artifacts_persistence_expires_at: Option<::aws_smithy_types::DateTime>,
     pub compute_node_execution_details: Vec<ComputeNodeExecutionDetails>,
     pub next_token: Option<String>,
 }
@@ -45,6 +48,7 @@ pub struct ComputeNodeExecutionDetails {
     pub task_name: String,
     pub task_arn: String,
     pub task_version: String,
+    pub attempt_number: Option<i32>,
     pub depends_on: Vec<String>,
     pub status: ComputeNodeExecutionStatus,
     pub start_time: Option<::aws_smithy_types::DateTime>,

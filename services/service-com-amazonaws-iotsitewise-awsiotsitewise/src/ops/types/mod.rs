@@ -55,6 +55,7 @@ pub mod delete_computation_model_types;
 pub mod delete_dashboard_types;
 pub mod delete_dataset_types;
 pub mod delete_gateway_types;
+pub mod delete_pipeline_execution_artifacts_types;
 pub mod delete_pipeline_types;
 pub mod delete_portal_types;
 pub mod delete_project_types;
@@ -103,7 +104,6 @@ pub mod get_capture_data_types;
 pub mod get_interpolated_asset_property_values_types;
 pub mod get_query_results_types;
 pub mod get_search_results_types;
-pub mod invoke_assistant_types;
 pub mod list_access_policies_types;
 pub mod list_actions_types;
 pub mod list_applications_types;
@@ -143,6 +143,7 @@ pub mod put_asset_model_interface_relationship_types;
 pub mod put_default_encryption_configuration_types;
 pub mod put_logging_options_types;
 pub mod put_storage_configuration_types;
+pub mod redrive_pipeline_execution_types;
 pub mod shared_types;
 pub mod start_pipeline_execution_types;
 pub mod start_query_types;
@@ -248,6 +249,8 @@ pub use delete_dataset_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_pipeline_execution_artifacts_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_pipeline_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_portal_types::*;
@@ -344,8 +347,6 @@ pub use get_query_results_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_search_results_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use invoke_assistant_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_access_policies_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_actions_types::*;
@@ -423,6 +424,8 @@ pub use put_default_encryption_configuration_types::*;
 pub use put_logging_options_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_storage_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use redrive_pipeline_execution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

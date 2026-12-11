@@ -237,6 +237,12 @@ pub struct ComputeNodeExecutionRecord {
     pub depends_on: Vec<String>,
     /// A `ComputeNodeExecutionState` value.
     pub state: String,
+    /// How many times this node has been ATTEMPTED: 0 until something runs it,
+    /// 1 for its first attempt, and one more for each re-drive of it. Nothing
+    /// runs a compute node here, so it stays 0 and the modelled
+    /// `attemptNumber` — whose own range starts at 1 — is reported absent;
+    /// [`Self::details`] is where that reading lives.
+    pub attempts: u32,
     /// The fully resolved environment variables for this node.
     pub environment_variables: HashMap<String, String>,
     /// The fully resolved mounts for this node.
@@ -253,6 +259,10 @@ impl ComputeNodeExecutionRecord {
             task_name: self.task_name.clone(),
             task_arn: self.task_arn.clone(),
             task_version: self.task_version.clone(),
+            // "The first attempt is 1, and the value increases each time the
+            // compute node is re-driven", so a node nothing has attempted has
+            // no attempt number to report rather than a zeroth attempt.
+            attempt_number: (self.attempts > 0).then(|| i32::try_from(self.attempts).unwrap_or(i32::MAX)),
             depends_on: self.depends_on.clone(),
             status: ComputeNodeExecutionStatus {
                 state: self.state.clone(),
@@ -318,6 +328,18 @@ pub struct PipelineExecutionRecord {
     /// The compute nodes, in the DAG order
     /// [`compute_node_execution_order`] put them in.
     pub compute_nodes: Vec<ComputeNodeExecutionRecord>,
+    /// The artifacts persistence configuration the pipeline carried when this
+    /// execution was accepted: "the effective artifacts persistence
+    /// configuration captured when this execution was started. This value is
+    /// unaffected by subsequent updates to the pipeline", so it is COPIED here
+    /// rather than read back off the pipeline. `None` for an execution of a
+    /// pipeline that retains nothing.
+    pub artifacts_persistence_configuration: Option<ArtifactsPersistenceConfiguration>,
+    /// When a deletion of this execution's retained artifacts was recorded, if
+    /// one was. The deletion "is asynchronous", so from that instant the rest of
+    /// it is owed by the clock rather than by any call — see
+    /// [`Self::artifacts_persistence_status`].
+    pub artifacts_deletion_requested_at: Option<SystemTime>,
 }
 
 impl PipelineExecutionRecord {
@@ -408,6 +430,181 @@ impl PipelineExecutionRecord {
         self.cancel_requested_at = Some(now);
         self.cancel_reason = reason;
     }
+
+    /// The instant this execution's own RUN failed, and `None` while it has not
+    /// failed at all.
+    ///
+    /// A compute node runs its task's container image, which this emulator has
+    /// no runtime for, so no execution's run fails here and this is `None` for
+    /// every stored execution. It is derived from the record rather than
+    /// assumed, so the artifact lifecycle below follows the run wherever the run
+    /// gets to.
+    pub fn failed_at(&self) -> Option<SystemTime> {
+        self.end_time
+            .filter(|_| self.run_state == EXECUTION_STATE_FAILED)
+    }
+
+    /// When this execution's retained artifacts expire, and `None` when it has
+    /// none to expire: artifacts are retained for a FAILED execution of a
+    /// pipeline that configured a retention, for "the number of hours to retain
+    /// artifacts from a failed pipeline execution" counted from the failure.
+    ///
+    /// A retention of zero hours expires them at the failure itself, which is
+    /// what that member documents: "specify 0 to delete artifacts when the
+    /// execution fails".
+    pub fn retained_artifacts_expire_at(&self) -> Option<SystemTime> {
+        let hours = u64::try_from(
+            self.artifacts_persistence_configuration
+                .as_ref()?
+                .failed_execution_retention_in_hours,
+        )
+        .unwrap_or(0);
+        Some(self.failed_at()? + Duration::from_secs(hours * 3_600))
+    }
+
+    /// The `ArtifactsPersistenceStatus` of this execution's retained artifacts
+    /// at `now`, and `None` for an execution that "does not participate in
+    /// retained-artifact lifecycle management" — one that has not failed, or one
+    /// whose pipeline retains nothing, so there are no artifacts to report on.
+    ///
+    /// DERIVED rather than stored: what a recorded deletion owes after it is
+    /// recorded, and what the retention owes after the failure, are both owed by
+    /// the clock and not by any call, so two readers cannot disagree about where
+    /// the lifecycle has got to and a read can never move it on.
+    pub fn artifacts_persistence_status(&self, now: SystemTime) -> Option<&'static str> {
+        let expires_at = self.retained_artifacts_expire_at()?;
+        if let Some(requested) = self.artifacts_deletion_requested_at {
+            return Some(if now >= requested + ACTIVATION_DELAY {
+                ARTIFACTS_PERSISTENCE_DELETED
+            } else {
+                ARTIFACTS_PERSISTENCE_DELETING
+            });
+        }
+        Some(if now >= expires_at {
+            ARTIFACTS_PERSISTENCE_DELETED
+        } else {
+            ARTIFACTS_PERSISTENCE_AVAILABLE
+        })
+    }
+
+    /// Record at `now` that this execution's retained artifacts are to be
+    /// deleted. The due instant of the `DELETING` -> `DELETED` transition is
+    /// derived from the recorded one, never slept on, so the caller's own call
+    /// returns immediately and the transient status is still what a read taken
+    /// straight afterwards observes.
+    ///
+    /// The span is [`ACTIVATION_DELAY`], CHOSEN rather than documented: AWS
+    /// publishes no duration for the deletion, only that the call is accepted and
+    /// that the status reads DELETING "while the retained artifacts are being
+    /// deleted". It is this service's one settling span — the same one a recorded
+    /// cancellation of an execution is owed — so one asynchronous step of this
+    /// store is one span.
+    pub fn record_artifacts_deletion(&mut self, now: SystemTime) {
+        self.artifacts_deletion_requested_at = Some(now);
+    }
+
+    /// The compute nodes a re-drive of this execution would accept: "the compute
+    /// nodes that were FAILED at the time of the call", narrowed to `requested`
+    /// when the call named a set, in the execution's own DAG order.
+    pub fn failed_compute_nodes(&self, requested: Option<&[String]>) -> Vec<String> {
+        self.compute_nodes
+            .iter()
+            .filter(|node| node.state == EXECUTION_STATE_FAILED)
+            .filter(|node| {
+                requested.is_none_or(|named| named.contains(&node.compute_node_name))
+            })
+            .map(|node| node.compute_node_name.clone())
+            .collect()
+    }
+
+    /// Re-run `accepted` in place at `now`: each named node leaves FAILED for a
+    /// fresh attempt, and the execution itself is running again, since "compute
+    /// nodes that were blocked by a failure run after their parents succeed".
+    ///
+    /// RUNNING is a record of the lifecycle the re-drive owed rather than a claim
+    /// that something is running: the accepted nodes stand at
+    /// [`EXECUTION_STATE_QUEUED`], where a node waiting to be run stands, and
+    /// nothing in this emulator runs a compute node's container image
+    /// ([`crate::ops::start_pipeline_execution`] records a start and leaves the
+    /// execution NOT_STARTED for that reason). The operation accepts the call and
+    /// the execution is then no longer FAILED — it has been re-driven, and
+    /// `DescribePipelineExecution` is how the caller follows it — so reporting it
+    /// still FAILED would deny the re-drive this call accepted. No duration,
+    /// outcome or error is reported for any node.
+    ///
+    /// The nodes that SUCCEEDED are untouched — "compute nodes that succeeded
+    /// are not re-run" — and so are the execution's inputs, which "the execution
+    /// keeps".
+    pub fn record_redrive(&mut self, accepted: &[String], now: SystemTime) {
+        for node in self
+            .compute_nodes
+            .iter_mut()
+            .filter(|node| accepted.contains(&node.compute_node_name))
+        {
+            node.state = EXECUTION_STATE_QUEUED.to_string();
+            node.attempts = node.attempts.saturating_add(1);
+            node.start_time = None;
+            node.end_time = None;
+        }
+        self.run_state = EXECUTION_STATE_RUNNING.to_string();
+        self.start_time = self.start_time.or(Some(now));
+        self.end_time = None;
+    }
+}
+
+/// The `ArtifactsPersistenceStatus` of retained artifacts that are still there.
+///
+/// Source: `smithy_query(query="shape", shape="ArtifactsPersistenceStatus")` —
+/// AVAILABLE | DELETING | DELETED.
+pub const ARTIFACTS_PERSISTENCE_AVAILABLE: &str = "AVAILABLE";
+
+/// The `ArtifactsPersistenceStatus` of retained artifacts whose deletion has
+/// been recorded and is still in flight. See
+/// [`ARTIFACTS_PERSISTENCE_AVAILABLE`] for the source of the set.
+pub const ARTIFACTS_PERSISTENCE_DELETING: &str = "DELETING";
+
+/// The `ArtifactsPersistenceStatus` of retained artifacts that are gone, whether
+/// a deletion took them or their retention ran out. See
+/// [`ARTIFACTS_PERSISTENCE_AVAILABLE`] for the source of the set.
+pub const ARTIFACTS_PERSISTENCE_DELETED: &str = "DELETED";
+
+/// The `ComputeNodeExecutionState` of a node waiting to run: the state a node
+/// accepted for a re-drive stands in until something runs it.
+///
+/// Source: `smithy_query(query="shape", shape="ComputeNodeExecutionState")` —
+/// NOT_STARTED | QUEUED | RUNNING | SUCCEEDED | FAILED.
+pub const EXECUTION_STATE_QUEUED: &str = "QUEUED";
+
+/// How a re-drive is NAMED in the idempotency registry, which remembers one
+/// string per spent token: the answer a retry replays is the execution the
+/// re-drive ran on and the compute nodes it accepted, and neither is recoverable
+/// from the execution afterwards, so both go in.
+///
+/// `ID` is hexadecimal with dashes and `ResourceName` is bounded by
+/// `^[a-zA-Z0-9_-]+$`, so neither the `/` nor the `,` below occurs in either and
+/// one rendering reads back as exactly one answer.
+pub fn redrive_token_resource(pipeline_execution_id: &str, compute_node_names: &[String]) -> String {
+    format!("{pipeline_execution_id}/{}", compute_node_names.join(","))
+}
+
+/// The `(pipelineExecutionId, computeNodeNames)` answer a
+/// [`redrive_token_resource`] rendering names.
+///
+/// A string carrying no separator names no compute node, so it still names the
+/// execution the registry remembers.
+pub fn redrive_token_answer(resource: &str) -> (String, Vec<String>) {
+    let (pipeline_execution_id, names) = match resource.split_once('/') {
+        Some((pipeline_execution_id, names)) => (pipeline_execution_id, names),
+        None => (resource, ""),
+    };
+    (
+        pipeline_execution_id.to_string(),
+        names
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// The canonical ARN of a workspace in `region`.

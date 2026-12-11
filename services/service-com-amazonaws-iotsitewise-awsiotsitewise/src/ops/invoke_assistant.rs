@@ -27,7 +27,9 @@
 //! `serialize_as_event_stream<P>` needs a `Sized` protocol, which the object-safe `run`
 //! cannot hand it. So there is no `impl Operation` here and no centralized deserialize ->
 //! validate -> handle -> serialize sequence: the framing lives in
-//! `service_common::event_stream`, the shapes in `super::types::invoke_assistant_types`, the
+//! `service_common::event_stream`, the shapes in
+//! [`crate::service::types_local::invoke_assistant_types`] — declared there rather than in
+//! the `@generated` `types/mod.rs`, which a model update rewrites — the
 //! request half is read through the framework's own deserializer and constraint walk — and a
 //! violation is worded by this service's own refusal seam
 //! ([`crate::service::EmulatedService::override_refusal`]), so a refusal here reads exactly
@@ -68,6 +70,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// This operation's own shapes are hand-authored, so they are declared outside the
+// `@generated` type modules (see [`crate::service::types_local`]).
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::SerializableStruct;

@@ -97,6 +97,7 @@ pub enum UpdateTaskErrorModeled {
     ConflictingOperationException(ConflictingOperationException),
     InternalFailureException(InternalFailureException),
     InvalidRequestException(InvalidRequestException),
+    LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
 }

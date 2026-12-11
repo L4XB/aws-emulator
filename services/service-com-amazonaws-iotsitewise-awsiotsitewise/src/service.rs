@@ -61,6 +61,12 @@ mod unapplied_patterns;
 mod unset_string_members;
 pub mod validation;
 
+/// The declaration of this service's HAND-AUTHORED type modules, which the `@generated`
+/// `ops/types/mod.rs` cannot carry because a model update rewrites it. Declared here
+/// because this file is emitted once and never regenerated.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use crate::ops::invoke_assistant::InvokeAssistant;
 use service_common::event_stream::EventStreamRoute;
 use smithy_server_runtime::{

@@ -197,6 +197,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .environment_variables
             .clone()
             .or_else(|| record.current.environment_variables.clone());
+        // "Updated configuration for retaining artifacts from failed
+        // executions. If omitted, the existing configuration is preserved."
+        let artifacts_persistence_configuration = input
+            .artifacts_persistence_configuration
+            .clone()
+            .or_else(|| record.current.artifacts_persistence_configuration.clone());
         let computations = input
             .computations
             .clone()
@@ -210,7 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The accepted configuration becomes a NEW version — `version` is "The new
         // version of the pipeline created by this update" — and the one it replaces is
         // kept, so a later read naming it still answers from it.
-        record.record_update(description, environment_variables, computations, now);
+        record.record_update(
+            description,
+            environment_variables,
+            artifacts_persistence_configuration,
+            computations,
+            now,
+        );
 
         Ok(UpdatePipelineOutput {
             version: record.version_label(),

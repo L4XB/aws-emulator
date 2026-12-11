@@ -280,6 +280,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             request_environment_variables: execution.request_environment_variables.clone(),
             request_mount_overrides: execution.request_mount_overrides.clone(),
             execution_priority: Some(execution.execution_priority),
+            // "The effective artifacts persistence configuration captured when
+            // this execution was started. This value is unaffected by
+            // subsequent updates to the pipeline" — so it is the copy the
+            // execution holds, not the pipeline's current one.
+            artifacts_persistence_configuration: execution
+                .artifacts_persistence_configuration
+                .clone(),
+            // "Absent for executions that do not participate in
+            // retained-artifact lifecycle management", which is what the record
+            // derives: an execution with no retained artifacts has no status
+            // for them.
+            artifacts_persistence_status: execution
+                .artifacts_persistence_status(now)
+                .map(str::to_string),
+            // "Present after an expiration time has been assigned to the
+            // execution", which is when its retained artifacts start expiring.
+            artifacts_persistence_expires_at: execution
+                .retained_artifacts_expire_at()
+                .map(crate::state::to_resource_date),
             compute_node_execution_details,
             next_token,
         })

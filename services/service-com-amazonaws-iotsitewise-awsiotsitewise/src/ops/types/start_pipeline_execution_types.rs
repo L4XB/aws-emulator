@@ -19,6 +19,7 @@ pub struct StartPipelineExecutionInput {
     pub execution_environment_variable_overrides: Option<ExecutionEnvironmentVariables>,
     pub execution_mount_overrides: Option<MountOverrides>,
     pub execution_priority: Option<i32>,
+    pub execution_artifacts_persistence_configuration_overrides: Option<ArtifactsPersistenceConfiguration>,
     pub client_token: Option<String>,
 }
 

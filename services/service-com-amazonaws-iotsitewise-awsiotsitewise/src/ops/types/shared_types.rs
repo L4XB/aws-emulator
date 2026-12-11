@@ -566,6 +566,12 @@ pub struct SiemensIE {
     pub iot_core_thing_name: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.iotsitewise#ArtifactsPersistenceConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ArtifactsPersistenceConfiguration {
+    pub failed_execution_retention_in_hours: i32,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.iotsitewise#ComputeNode")]
 #[derive(Debug, Clone, Default)]
 pub struct ComputeNode {
@@ -947,6 +953,10 @@ pub const AGGREGATE_TYPE_VALUES: &[&str] = &["AVERAGE", "COUNT", "MAXIMUM", "MIN
 
 /// The values `ApplicationStatus` accepts on the wire.
 pub const APPLICATION_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETING"];
+
+
+/// The values `ArtifactsPersistenceStatus` accepts on the wire.
+pub const ARTIFACTS_PERSISTENCE_STATUS_VALUES: &[&str] = &["AVAILABLE", "DELETED", "DELETING"];
 
 
 /// The values `AssetErrorCode` accepts on the wire.

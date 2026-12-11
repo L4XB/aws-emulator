@@ -19,8 +19,9 @@
 //!   they hold;
 //! * a triple this control plane holds no vocabulary under — a bot it does not hold, a locale
 //!   that version has none of, or a locale holding no vocabulary at all — is refused with the
-//!   error this operation's model declares, naming the resource of the request path that does
-//!   not exist, and removes nothing.
+//!   error this operation's model declares, stating that the resource (or the parent it hangs
+//!   off) does not exist in fixed text that carries no identifier of the request, and removes
+//!   nothing.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
@@ -271,8 +272,8 @@ async fn a_delete_removes_the_vocabulary_of_the_locale_it_names() {
              {status} {refused:?}"
         );
 
-        // A second delete of the same triple finds nothing to remove, and says which
-        // resource of the request path does not exist.
+        // A second delete of the same triple finds nothing to remove, and says that the
+        // resource does not exist without naming anything the request carried.
         let (status, again) = call(
             &router,
             "DELETE",
@@ -289,10 +290,7 @@ async fn a_delete_removes_the_vocabulary_of_the_locale_it_names() {
             (
                 412,
                 "PreconditionFailedException".to_string(),
-                state::request_path_resource_missing(
-                    state::EXPORTED_CUSTOM_VOCABULARY_LABEL,
-                    &[("locale id", locale_id)]
-                )
+                "Failed to retrieve resource since it does not exist".to_string()
             ),
             "case {what:?}: deleting the vocabulary twice must be refused, got {status} \
              {again:?}"
@@ -396,10 +394,12 @@ async fn a_delete_touches_only_the_vocabulary_it_names() {
 /// nothing.
 ///
 /// RULE: the resources of the request path are resolved outside in — the bot and its version,
-/// then the locale of that version, then the vocabulary of that locale — so a request naming
+/// then the locale of that version, then the vocabulary of that locale — and a request naming
 /// one this control plane does not hold is answered with the modelled
-/// `PreconditionFailedException` (HTTP 412) stating the first resource that failed to resolve
-/// and the identifiers the request carried for it, and nothing is removed.
+/// `PreconditionFailedException` (HTTP 412) stating in fixed text that the resource the
+/// request addresses, or the parent it hangs off, does not exist; the message interpolates
+/// nothing the request carried, so it reads the same whichever bot, version or locale was
+/// addressed, and nothing is removed.
 #[tokio::test]
 async fn a_delete_naming_a_resource_this_service_does_not_hold_is_refused() {
     let router = emulator();
@@ -410,45 +410,47 @@ async fn a_delete_naming_a_resource_this_service_does_not_hold_is_refused() {
     // A locale of the same bot that holds no vocabulary at all.
     add_locale(&router, &bot_id, empty_locale).await;
     create_phrases(&router, &bot_id, locale, &["tulips", "roses"]).await;
+    // A second bot, so the rows differ in the bot addressed as well as in the locale.
+    let other_bot = bot_with_locale(&router, "VocabularyAbsentOtherBot", "de_DE").await;
+
+    // The two sentences this service states an absent resource with, both fixed text: the
+    // resource the request addresses, and the parent it hangs off.
+    let absent_resource = "Failed to retrieve resource since it does not exist";
+    let absent_parent = "Failed to retrieve parent resource since it does not exist";
 
     // A bot id satisfying the modelled `Id` shape (ten alphanumerics) that no bot carries.
     let unknown_bot = "ZZZZ999999";
-    let cases: [(&str, &str, &str, String); 4] = [
+    let cases: [(&str, &str, &str, &str); 6] = [
+        ("a bot id no bot carries", unknown_bot, locale, absent_parent),
         (
-            "a bot id no bot carries",
-            unknown_bot,
-            locale,
-            state::request_path_resource_missing(
-                state::EXPORTED_BOT_LABEL,
-                &[("id", unknown_bot), ("version", "DRAFT")],
-            ),
+            "another bot id no bot carries, with another locale",
+            "0000000000",
+            "de_DE",
+            absent_parent,
         ),
         (
             "a locale the bot version has none of",
             &bot_id,
             "nl_NL",
-            state::request_path_resource_missing(
-                state::EXPORTED_BOT_LOCALE_LABEL,
-                &[("id", "nl_NL")],
-            ),
+            absent_parent,
         ),
         (
             "a locale id no supported locale carries",
             &bot_id,
             "xx_XX",
-            state::request_path_resource_missing(
-                state::EXPORTED_BOT_LOCALE_LABEL,
-                &[("id", "xx_XX")],
-            ),
+            absent_parent,
         ),
         (
             "a locale of the bot that holds no vocabulary",
             &bot_id,
             empty_locale,
-            state::request_path_resource_missing(
-                state::EXPORTED_CUSTOM_VOCABULARY_LABEL,
-                &[("locale id", empty_locale)],
-            ),
+            absent_resource,
+        ),
+        (
+            "a locale of another bot that holds no vocabulary",
+            &other_bot,
+            "de_DE",
+            absent_resource,
         ),
     ];
 
@@ -460,19 +462,25 @@ async fn a_delete_naming_a_resource_this_service_does_not_hold_is_refused() {
             None,
         )
         .await;
+        let message = text(&refused, "message");
         assert_eq!(
-            (
-                status,
-                error_code(&refused).to_string(),
-                text(&refused, "message")
-            ),
+            (status, error_code(&refused).to_string(), message.clone()),
             (
                 412,
                 "PreconditionFailedException".to_string(),
-                expected.clone()
+                (*expected).to_string()
             ),
             "case {what:?}: expected the resource this service does not hold to be refused, got \
              {status} {refused:?}"
+        );
+        // Nothing the request carried is part of the sentence, so the text does not depend on
+        // which bot, version or locale was addressed.
+        assert!(
+            ![*bot, *locale_id, "DRAFT"]
+                .iter()
+                .any(|carried| message.contains(carried)),
+            "case {what:?}: the refusal must interpolate nothing the request carried, got \
+             {message:?}"
         );
     }
 

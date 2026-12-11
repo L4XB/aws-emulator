@@ -872,7 +872,7 @@ fn settle_status(status: &mut String, pending: &mut Option<(String, Instant)>) -
 /// OriginalValue | TopResolution | Concatenation) that names that strategy.
 pub const DEFAULT_RESOLUTION_STRATEGY: &str = "OriginalValue";
 
-/// What this control plane says when a read names a resource it does not hold.
+/// What this control plane says when a request names a resource it does not hold.
 ///
 /// The modelled `ResourceNotFoundException`
 /// (`smithy_query(query="doc",shape="ResourceNotFoundException")`) documents the
@@ -880,6 +880,12 @@ pub const DEFAULT_RESOLUTION_STRATEGY: &str = "OriginalValue";
 /// states it with this one sentence, which has no variable part: it names neither the
 /// kind of resource nor the identifier the request carried, so every read of this
 /// service answers a resource it cannot find with exactly this text.
+///
+/// Which modelled error carries the sentence is the operation's: an operation declaring
+/// `ResourceNotFoundException` reports it under that (HTTP 404), and `DeleteCustomVocabulary`,
+/// which declares none, reports it under `PreconditionFailedException` (HTTP 412) — the text
+/// is the same either way, because it is the service's statement that the resource is absent
+/// rather than one error shape's wording.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Failed to retrieve resource since it does not exist";
 
 /// What this control plane says when a listing is given a `nextToken` it did not issue.
@@ -893,14 +899,29 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Failed to retrieve resource since 
 /// a token it did not issue with exactly this text.
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The request contains an invalid next token";
 
-/// What the operations that CREATE, BUILD or UPDATE a resource inside another say when a
-/// request names a PARENT resource this control plane does not hold: the bot, bot
+/// What this control plane says when a listing is asked to sort by an attribute it does not
+/// support.
+///
+/// A `sortBy.attribute` names a member of the enum the listing's sort shape targets, but a
+/// listing sorts only by the attributes its own `attribute` member documents — see
+/// [`SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES`] for the one listing of this service whose
+/// documentation is narrower than its enum. A member the listing does not sort by is
+/// refused with the modelled `ValidationException` ("One of the input parameters in your
+/// request isn't valid") stated with this sentence: the fixed text is `SortBy attribute `
+/// and ` is not supported`, and the variable part is the attribute the request asked for,
+/// copied verbatim, so the caller reads back which value it has to replace.
+pub fn sort_by_attribute_not_supported(attribute: &str) -> String {
+    format!("SortBy attribute {attribute} is not supported")
+}
+
+/// What the operations that CREATE, BUILD, UPDATE or DELETE a resource inside another say
+/// when a request names a PARENT resource this control plane does not hold: the bot, bot
 /// version, locale, intent or slot type the resource has to hang off.
 ///
 /// The modelled `PreconditionFailedException` documents the condition — "Your request
 /// couldn't be completed because one or more request fields aren't valid" — and
-/// `CreateBotVersion`, `BuildBotLocale`, `CreateSlotType`, `CreateSlot`, `CreateIntent`
-/// and `UpdateIntent` state it with this one sentence, which, like
+/// `CreateBotVersion`, `BuildBotLocale`, `CreateSlotType`, `CreateSlot`, `CreateIntent`,
+/// `UpdateIntent` and `DeleteCustomVocabulary` state it with this one sentence, which, like
 /// [`RESOURCE_NOT_FOUND_MESSAGE`], has no variable part: it names neither the kind of
 /// parent nor the identifier that failed to resolve.
 ///

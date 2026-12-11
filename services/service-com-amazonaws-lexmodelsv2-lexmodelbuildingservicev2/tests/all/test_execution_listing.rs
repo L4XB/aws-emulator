@@ -16,16 +16,18 @@
 //!
 //! * a listing reports one entry per stored execution, every member of it read off that
 //!   record;
-//! * the listing is ordered by the modelled attribute the request names, with the
-//!   `testExecutionId` as the tiebreak, and `Descending` reverses that order;
+//! * the listing is ordered by the instant an execution was created — the attribute this
+//!   listing sorts by — with the `testExecutionId` as the tiebreak, and `Descending` reverses
+//!   that order;
 //! * the listing is paged: a page holds no more than `maxResults` entries and `nextToken`
 //!   resumes the same total order without losing or repeating an entry;
 //! * an account holding no execution lists none, and listing changes nothing a later caller
 //!   sees;
 //! * a page size, token or sort the model or this operation does not accept is refused with
-//!   the modelled `ValidationException`, and a `nextToken` this service did not issue is
-//!   refused with the one sentence this service states for it, whichever listing it was
-//!   sent to.
+//!   the modelled `ValidationException`, a modelled sort attribute this listing does not
+//!   support is refused naming the value asked for, and a `nextToken` this service did not
+//!   issue is refused with the one sentence this service states for it, whichever listing it
+//!   was sent to.
 
 use std::time::{Duration, SystemTime};
 
@@ -124,17 +126,9 @@ fn rows() -> [Row; 5] {
     ]
 }
 
-/// The ids of [`rows`] in the order a listing by `TestSetName` ascending returns them: by the
-/// set's name, and for the two executions of a set sharing a name by the execution id.
-const BY_TEST_SET_NAME: [&str; 5] = [
-    "EXEC000001",
-    "EXEC000004",
-    "EXEC000002",
-    "EXEC000003",
-    "EXEC000005",
-];
-
-/// The same, by `CreationDateTime` ascending: the oldest execution first.
+/// The ids of [`rows`] in the order a listing returns them: by the instant each execution
+/// was created, oldest first, and for two executions created at the same instant by the
+/// execution id.
 const BY_CREATION_DATE_TIME: [&str; 5] = [
     "EXEC000001",
     "EXEC000002",
@@ -210,23 +204,18 @@ fn epoch_seconds(at: SystemTime) -> f64 {
         .as_secs_f64()
 }
 
-/// The sort bodies this suite walks: no sort at all, and each modelled attribute under each
-/// modelled order, with the ids the listing must answer in.
+/// The sort bodies this suite walks: no sort at all, and each attribute this listing SUPPORTS
+/// ([`state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES`]) under each modelled order, with the
+/// ids the listing must answer in. Every supported attribute is the creation instant, which
+/// is what a listing asking for no order is returned in too.
 fn sorts() -> Vec<(String, Value, Vec<String>)> {
-    let mut cases: Vec<(String, Value, Vec<String>)> = vec![(
-        "no sort at all".to_string(),
-        json!({}),
-        BY_TEST_SET_NAME.iter().map(|id| (*id).to_string()).collect(),
-    )];
-    for attribute in state::TEST_EXECUTION_SORT_ATTRIBUTES {
-        let ascending: Vec<String> = if attribute == "TestSetName" {
-            BY_TEST_SET_NAME.iter().map(|id| (*id).to_string()).collect()
-        } else {
-            BY_CREATION_DATE_TIME
-                .iter()
-                .map(|id| (*id).to_string())
-                .collect()
-        };
+    let ascending: Vec<String> = BY_CREATION_DATE_TIME
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect();
+    let mut cases: Vec<(String, Value, Vec<String>)> =
+        vec![("no sort at all".to_string(), json!({}), ascending.clone())];
+    for attribute in state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES {
         for order in state::SORT_ORDERS {
             let mut expected = ascending.clone();
             if order == "Descending" {
@@ -258,7 +247,7 @@ async fn a_listing_reports_every_stored_execution_read_off_its_record() {
     );
     assert_eq!(
         listed_ids(&response),
-        BY_TEST_SET_NAME.to_vec(),
+        BY_CREATION_DATE_TIME.to_vec(),
         "the listing must report every stored execution, got {response:?}"
     );
 
@@ -481,8 +470,9 @@ async fn a_listing_request_outside_what_the_model_accepts_is_refused() {
         );
     }
 
-    // Each published bound and each modelled enum member is accepted, which is what makes
-    // the rows above a refusal of what lies outside them rather than of the bound itself.
+    // Each published bound and each sort this listing supports is accepted, which is what
+    // makes the rows above a refusal of what lies outside them rather than of the bound
+    // itself.
     let mut accepted: Vec<(String, Value)> = vec![
         (
             "the published minimum page size".to_string(),
@@ -545,5 +535,95 @@ async fn an_unissued_token_is_refused_with_the_service_wide_sentence() {
                  {status} {response:?}"
             );
         }
+    }
+}
+
+/// A modelled sort attribute this listing does not sort by is refused, naming the value the
+/// request asked for.
+///
+/// RULE: a listing sorts only by the attributes its own `sortBy.attribute` member documents,
+/// so a member of the enum outside them is not an order this service can serve: the request
+/// is refused with the modelled `ValidationException` (HTTP 400) whose message is `SortBy
+/// attribute ` and ` is not supported` around the value the request carried, and no listing
+/// is served.
+#[tokio::test]
+async fn a_sort_attribute_this_listing_does_not_support_is_refused() {
+    // Catalog source: every member of the modelled enum
+    // (`smithy_query(query="shape",shape="TestExecutionSortAttribute")`: TestSetName |
+    // CreationDateTime) this listing does not sort by — the sort member's own documentation
+    // (`smithy_query(query="doc",shape="TestExecutionSortBy",member="attribute")`) covers
+    // the creation instant alone.
+    let unsupported: Vec<&str> = state::TEST_EXECUTION_SORT_ATTRIBUTES
+        .iter()
+        .copied()
+        .filter(|attribute| {
+            !state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES.contains(attribute)
+        })
+        .collect();
+    assert_eq!(
+        unsupported,
+        vec!["TestSetName"],
+        "the modelled enum must carry an attribute this listing does not sort by, got \
+         {unsupported:?} against {:?}",
+        state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES
+    );
+
+    // Rows differ in the unsupported attribute, in the modelled order it is asked for under,
+    // in what else the request carries beside the sort, and in whether the store holds any
+    // execution at all: the refusal is about the attribute, so none of that changes it.
+    let (seeded_router, _) = seeded().await;
+    let (empty_router, _) = emulator_with_engine();
+    for (store, router) in [
+        ("a store holding executions", &seeded_router),
+        ("a store holding none", &empty_router),
+    ] {
+        for attribute in &unsupported {
+            for order in state::SORT_ORDERS {
+                for (carries, extra) in [
+                    ("nothing else", json!({})),
+                    ("the smallest page size", json!({ "maxResults": 1 })),
+                    (
+                        "the published maximum page size",
+                        json!({ "maxResults": state::MAX_LIST_PAGE }),
+                    ),
+                ] {
+                    let case = format!("{store}, {attribute} {order}, carrying {carries}");
+                    let mut body = json!({
+                        "sortBy": { "attribute": attribute, "order": order },
+                    });
+                    for (key, value) in extra.as_object().expect("the extras are an object") {
+                        body[key] = value.clone();
+                    }
+                    let (status, response) = list(router, body).await;
+                    assert_eq!(
+                        (
+                            status,
+                            error_code(&response),
+                            text(&response, "message"),
+                            member(&response, "testExecutions"),
+                        ),
+                        (
+                            400,
+                            "ValidationException",
+                            format!("SortBy attribute {attribute} is not supported"),
+                            Value::Null,
+                        ),
+                        "case {case:?}: the unsupported sort attribute must be refused \
+                         naming the value asked for, got {status} {response:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // The attribute this listing does sort by is served under each modelled order, which is
+    // what makes the refusals above about the attribute rather than about sorting at all.
+    for (case, body, expected) in sorts() {
+        let (status, response) = list(&seeded_router, body).await;
+        assert_eq!(
+            (status, listed_ids(&response)),
+            (200, expected),
+            "case {case:?}: a supported sort must be served, got {status} {response:?}"
+        );
     }
 }

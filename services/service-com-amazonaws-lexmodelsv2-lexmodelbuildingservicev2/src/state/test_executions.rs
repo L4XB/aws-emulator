@@ -26,10 +26,23 @@ use super::*;
 use crate::ops::types::{TestExecutionSummary, TestExecutionTarget};
 
 /// Every member of the modelled `TestExecutionSortAttribute` enum
-/// (`smithy_query(query="shape",shape="TestExecutionSortAttribute")`), which is what
-/// `ListTestExecutions` may be asked to sort by. The first is the attribute a listing that
-/// asks for no order is returned in.
+/// (`smithy_query(query="shape",shape="TestExecutionSortAttribute")`), which is what a
+/// `ListTestExecutions` request may name: a value outside this set is not a member of the
+/// enum at all. Which of them the listing actually sorts by is
+/// [`SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES`].
 pub const TEST_EXECUTION_SORT_ATTRIBUTES: [&str; 2] = ["TestSetName", "CreationDateTime"];
+
+/// The attributes `ListTestExecutions` SORTS BY — the subset of
+/// [`TEST_EXECUTION_SORT_ATTRIBUTES`] this listing supports, and the order a listing that
+/// asks for none is returned in (the first).
+///
+/// The sort member's own documentation is what bounds it:
+/// `smithy_query(query="doc",shape="TestExecutionSortBy",member="attribute")` says it
+/// "Specifies whether to sort the test set executions by the date and time at which the test
+/// sets were created" — the creation instant and nothing else — so the other member of the
+/// enum is a value the listing does not support, and asking for it is refused
+/// ([`sort_by_attribute_not_supported`]) rather than served in some arbitrary order.
+pub const SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES: [&str; 1] = ["CreationDateTime"];
 
 /// A test set execution, as the start recorded it and the test-execution reads serve it.
 #[derive(Debug, Clone)]

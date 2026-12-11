@@ -13,7 +13,11 @@
 //! `PreconditionFailedException` (HTTP 412): this operation declares no
 //! `ResourceNotFoundException`
 //! (`smithy_query(query="operation",operation="DeleteCustomVocabulary")`). The identifiers
-//! are resolved outside in, so the message names the first one that failed to resolve.
+//! are resolved outside in, and the refusal is the service's fixed sentence for the absent
+//! resource ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]) or for the absent parent the
+//! vocabulary hangs off ([`crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE`]): neither
+//! interpolates anything the request carried, so the text a caller matches on is the same
+//! whichever bot, version or locale it addressed.
 //!
 //! ## Shape of an operation
 //!
@@ -179,27 +183,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The identifiers are resolved OUTSIDE IN, the way every operation of this service
         // naming a resource inside another resolves them: the bot and the version of it
         // first, then the locale inside that version, then the vocabulary of that locale —
-        // which carries no identifier of its own, the locale being what identifies it.
-        if !store.bot_version_exists(&input.bot_id, &input.bot_version) {
-            return Err(missing(crate::state::request_path_resource_missing(
-                crate::state::EXPORTED_BOT_LABEL,
-                &[("id", &input.bot_id), ("version", &input.bot_version)],
-            )));
-        }
-        if !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id) {
-            return Err(missing(crate::state::request_path_resource_missing(
-                crate::state::EXPORTED_BOT_LOCALE_LABEL,
-                &[("id", &input.locale_id)],
-            )));
+        // which carries no identifier of its own, the locale being what identifies it. The
+        // bot version and the locale are the PARENTS the vocabulary hangs off; the
+        // vocabulary is the resource the request addresses.
+        if !store.bot_version_exists(&input.bot_id, &input.bot_version)
+            || !store.bot_locale_exists(&input.bot_id, &input.bot_version, &input.locale_id)
+        {
+            return Err(missing(
+                crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            ));
         }
 
         let Some(removed) =
             store.remove_custom_vocabulary(&input.bot_id, &input.bot_version, &input.locale_id)
         else {
-            return Err(missing(crate::state::request_path_resource_missing(
-                crate::state::EXPORTED_CUSTOM_VOCABULARY_LABEL,
-                &[("locale id", &input.locale_id)],
-            )));
+            return Err(missing(
+                crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            ));
         };
 
         // The record is gone with the phrases it held, so a later
@@ -220,7 +220,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// Refuse the request with the modelled `PreconditionFailedException` (HTTP 412): the
 /// resource the request path names is not one this control plane holds, and this operation
-/// models no `ResourceNotFoundException` to report it with.
+/// models no `ResourceNotFoundException` to report it with. The sentence is the service's
+/// fixed statement that a resource is absent — no identifier of the request is part of it.
 fn missing(message: String) -> DeleteCustomVocabularyError {
     DeleteCustomVocabularyErrorModeled::PreconditionFailedException(PreconditionFailedException {
         message: Some(message),

@@ -7,12 +7,12 @@
 //! Every member of an entry is read off the stored record
 //! ([`crate::state::TestExecution::summary`]), so a listing reports what the store holds and
 //! nothing a read invented — an account that has started no execution lists none. The order
-//! is one of the modelled sortable attributes — the name of the test set the execution ran,
-//! or the instant the execution was created
-//! ([`crate::state::TEST_EXECUTION_SORT_ATTRIBUTES`]) — with the `testExecutionId` as the
-//! tiebreak, which keeps the order total and the `nextToken` paging stable across calls. A
-//! value outside a modelled enum, a `maxResults` outside the modelled range and a
-//! `nextToken` this operation did not issue are refused rather than reinterpreted.
+//! is the instant the execution was created, which is the only attribute this listing sorts
+//! by ([`crate::state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES`]), with the
+//! `testExecutionId` as the tiebreak, which keeps the order total and the `nextToken` paging
+//! stable across calls. A value outside a modelled enum, a modelled sort attribute this
+//! listing does not support, a `maxResults` outside the modelled range and a `nextToken`
+//! this operation did not issue are refused rather than reinterpreted.
 //!
 //! Reads only: nothing a later caller can observe changes because this listing was called.
 //!
@@ -168,9 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `sortBy` carries modelled enums, which the wire renders as plain strings: refuse
         // a value outside the enum rather than silently ignoring it, the way the sibling
-        // listings of this service do. An absent `sortBy` orders by the first modelled
-        // attribute, ascending.
-        let mut by_test_set_name = true;
+        // listings of this service do.
         let mut descending = false;
         if let Some(sort_by) = &input.sort_by {
             if !crate::state::TEST_EXECUTION_SORT_ATTRIBUTES.contains(&sort_by.attribute.as_str()) {
@@ -187,8 +185,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     sort_by.order
                 )));
             }
-            by_test_set_name =
-                sort_by.attribute == crate::state::TEST_EXECUTION_SORT_ATTRIBUTES[0];
+            // A member of the enum is not by itself an attribute this listing sorts by: it
+            // sorts by the creation instant alone
+            // ([`crate::state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES`]), so any other
+            // member is refused instead of served in an order nobody asked for.
+            if !crate::state::SUPPORTED_TEST_EXECUTION_SORT_ATTRIBUTES
+                .contains(&sort_by.attribute.as_str())
+            {
+                return Err(invalid(crate::state::sort_by_attribute_not_supported(
+                    &sort_by.attribute,
+                )));
+            }
             descending = sort_by.order == "Descending";
         }
         let page_size = match input.max_results {
@@ -210,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .values()
             .map(|execution| {
                 (
-                    sort_key(execution, by_test_set_name),
+                    sort_key(execution),
                     execution.test_execution_id.clone(),
                     execution.summary(),
                 )
@@ -250,16 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// An entry's place in the total order being returned: the value of the attribute the
-/// request asked to sort by.
+/// An entry's place in the total order being returned: the instant the execution was
+/// created, which is the attribute this listing sorts by.
 ///
-/// `CreationDateTime` is rendered as zero-padded nanoseconds since the epoch, so comparing
-/// the keys as text orders them the way comparing the instants does — the same rendering the
-/// sibling listings of this service sort an instant with.
-fn sort_key(execution: &crate::state::TestExecution, by_test_set_name: bool) -> String {
-    if by_test_set_name {
-        return execution.test_set_name.clone();
-    }
+/// It is rendered as zero-padded nanoseconds since the epoch, so comparing the keys as text
+/// orders them the way comparing the instants does — the same rendering the sibling listings
+/// of this service sort an instant with.
+fn sort_key(execution: &crate::state::TestExecution) -> String {
     let since_epoch = execution
         .creation_date_time
         .duration_since(::std::time::SystemTime::UNIX_EPOCH)
@@ -276,8 +280,7 @@ fn render_cursor(entry: &(String, String, TestExecutionSummary)) -> String {
 /// The cursor a `nextToken` carries, or `None` when it is not a token this operation issued.
 ///
 /// Neither a padded instant nor a `testExecutionId` can contain `/` (the modelled `Id`
-/// pattern allows only alphanumerics), and neither can a test set's name (the modelled
-/// `Name` pattern allows alphanumerics with single separators), so the pair is unambiguous.
+/// pattern allows only alphanumerics), so the pair is unambiguous.
 fn parse_cursor(token: &str) -> Option<(String, String)> {
     let cursor = crate::state::decode_page_token(token)?;
     let (key, id) = cursor.rsplit_once('/')?;

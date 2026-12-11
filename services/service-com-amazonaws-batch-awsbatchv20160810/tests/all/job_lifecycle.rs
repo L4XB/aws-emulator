@@ -43,7 +43,7 @@ pub(crate) const REGION: &str = "us-east-1";
 /// (`smithy_query(query="shape", shape="JobStatus")`), which lists them in exactly this
 /// order: SUBMITTED, PENDING, RUNNABLE, STARTING, RUNNING, SUCCEEDED, FAILED — the last
 /// two being the terminal pair, so both get the same (final) rank here.
-const JOB_STATUS_ORDER: &[(&str, u8)] = &[
+pub(crate) const JOB_STATUS_ORDER: &[(&str, u8)] = &[
     ("SUBMITTED", 0),
     ("PENDING", 1),
     ("RUNNABLE", 2),
@@ -54,7 +54,10 @@ const JOB_STATUS_ORDER: &[(&str, u8)] = &[
 ];
 
 /// The rank of a status in [`JOB_STATUS_ORDER`].
-fn status_rank(status: &str) -> u8 {
+///
+/// `pub(crate)` because the suites that assert a job's status only ever moves FORWARD read
+/// the order through this one reader rather than keeping a table of their own.
+pub(crate) fn status_rank(status: &str) -> u8 {
     JOB_STATUS_ORDER
         .iter()
         .find(|(name, _)| *name == status)
@@ -521,6 +524,16 @@ pub(crate) fn assert_reads_agree(
     );
 }
 
+/// How long one look of a polling loop waits before the next, well under one clock-owed
+/// span ([`state::JOB_PHASE_MILLIS`]) so no transition is waited out rather than observed.
+///
+/// `pub(crate)` because every suite of this target that polls for a condition waits this
+/// long between its looks, through this one reader.
+pub(crate) fn poll_interval() -> Duration {
+    let span = u64::try_from(state::JOB_PHASE_MILLIS).unwrap_or(500);
+    Duration::from_millis((span / 10).max(5))
+}
+
 /// How many times [`until_status`] looks before it gives up.
 ///
 /// Each clock-owed move falls due [`state::JOB_PHASE_MILLIS`] after the one before it and
@@ -533,13 +546,12 @@ const STATUS_POLLS: usize = 240;
 /// The single polling helper this target shares: driven off OBSERVED state rather than a
 /// fixed sleep, so a suite never races the clock-owed transitions.
 pub(crate) async fn until_status(batch: &Batch, case: &str, job_id: &str, wanted: &str) -> Value {
-    let span = u64::try_from(state::JOB_PHASE_MILLIS).unwrap_or(500);
     for _ in 0..STATUS_POLLS {
         let detail = describe_job(batch, job_id).await;
         if detail["status"].as_str() == Some(wanted) {
             return detail;
         }
-        tokio::time::sleep(Duration::from_millis((span / 10).max(5))).await;
+        tokio::time::sleep(poll_interval()).await;
     }
     let detail = describe_job(batch, job_id).await;
     panic!("case {case}: expected the job to reach {wanted}, got {detail}");

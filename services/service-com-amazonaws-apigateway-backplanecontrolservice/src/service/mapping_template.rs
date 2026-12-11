@@ -886,7 +886,7 @@ impl Render<'_> {
     ) -> Result<::serde_json::Value, Unrendered> {
         use ::serde_json::Value;
         use ::service_common::velocity_template::{
-            arithmetic, equal, ordering, truthy, Operator,
+            arithmetic, comparable, equal, ordering, truthy, Operator,
         };
 
         if depth > MAX_EXPRESSION_DEPTH {
@@ -937,6 +937,18 @@ impl Render<'_> {
                 Operator::Equal | Operator::NotEqual => {
                     let left = self.value_of(left, depth + 1)?;
                     let right = self.value_of(right, depth + 1)?;
+                    // A comparison is made between two values that are THERE: an operand
+                    // naming no value — a path that selected nothing, a member a document
+                    // of the call does not carry — is compared with nothing, so it decides
+                    // nothing and BOTH spellings come to false
+                    // (`::service_common::velocity_template::comparable`). The inequality is
+                    // not the negation of the equality when neither comparison was made,
+                    // which is what makes a condition over a value this call may not carry
+                    // take its else branch — the same answer the ordering comparisons below
+                    // already give for a pair the language cannot compare.
+                    if !comparable(Some(&left), Some(&right)) {
+                        return Ok(Value::Bool(false));
+                    }
                     let same = equal(Some(&left), Some(&right));
                     Ok(Value::Bool(if *operator == Operator::Equal {
                         same
@@ -2700,6 +2712,140 @@ mod tests {
         ];
         let inputs = inputs();
         for (case, template, expected) in rows {
+            let actual = rendered(template, &inputs);
+            assert_eq!(
+                actual.as_deref().ok(),
+                Some(*expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a comparison is made between two values that are THERE, so a condition whose
+    /// operand names no value of the call — a path that selected nothing, a member a document
+    /// the call carries does not have, a member carried with no value — is decided by neither
+    /// `==` nor `!=`: both come to false and the conditional takes its else branch.
+    ///
+    /// A value the call DOES carry is compared as it always was, and a map of the call whose
+    /// lookup answers the empty value (a parameter the request did not send) carries a value
+    /// to compare, so it compares equal to the empty string.
+    ///
+    /// The rows differ along what the rule generalises over: how the operand comes to name no
+    /// value (a missing member, a member of an element of a list, a position past the end of a
+    /// list, a member carried as `null`, a member of a bound document), which SIDE of the
+    /// comparison it is written on, which of the two operators compares it, and which spelling
+    /// — the symbol or the word — that operator is written with.
+    #[test]
+    fn a_comparison_with_an_operand_that_names_no_value_decides_neither_way() {
+        /// (case, the payload the template reads, the template, what it renders to)
+        type Row<'a> = (&'a str, &'a str, &'a str, &'a str);
+        // A batch answer whose first row carries no id and whose second one does: the shape a
+        // template branches on to tell an accepted entry of a partial-failure batch from a
+        // refused one.
+        let batch = r#"{"Entries":[{"ErrorCode":"Refused"},{"EventId":"e-2"}],"Held":null}"#;
+        let rows: &[Row<'_>] = &[
+            (
+                "a member an element of a list does not carry, against the empty string",
+                batch,
+                "#if($input.path('$.Entries[0].EventId') != \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "the same member compared for EQUALITY, which is not performed either",
+                batch,
+                "#if($input.path('$.Entries[0].EventId') == \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "the element of that same list that DOES carry the member",
+                batch,
+                "#if($input.path('$.Entries[1].EventId') != \"\")[yes]#else[no]#end",
+                "[yes]",
+            ),
+            (
+                "the operand written on the LEFT of the comparison",
+                batch,
+                "#if(\"\" != $input.path('$.Entries[0].EventId'))[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "a member the document does not carry at all",
+                batch,
+                "#if($input.path('$.Absent') != \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "a position past the end of a list",
+                batch,
+                "#if($input.path('$.Entries[7]') != \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "a member the document carries with no value",
+                batch,
+                "#if($input.path('$.Held') != \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "a member of a BOUND document, read off the binding",
+                batch,
+                "#set($root = $input.path('$'))\
+                 #if($root.Entries[0].EventId != \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "the word spelling of the inequality",
+                batch,
+                "#if($input.path('$.Entries[0].EventId') ne \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "the word spelling of the equality",
+                batch,
+                "#if($input.path('$.Entries[0].EventId') eq \"\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "the comparison against a value that is not the empty string either",
+                batch,
+                "#if($input.path('$.Entries[0].EventId') != \"e-2\")[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "a NUMBER the document does not carry, against a number",
+                r#"{"qty":2}"#,
+                "#if($input.path('$.missing') != 2)[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "a number the document DOES carry, which is compared",
+                r#"{"qty":2}"#,
+                "#if($input.path('$.qty') != 2)[yes]#else[no]#end",
+                "[no]",
+            ),
+            (
+                "that same number against another one, which is compared",
+                r#"{"qty":2}"#,
+                "#if($input.path('$.qty') != 3)[yes]#else[no]#end",
+                "[yes]",
+            ),
+            (
+                "a parameter the request did not send, which is the EMPTY value of that map \
+                 rather than no value at all",
+                r#"{"qty":2}"#,
+                "#if($input.params('absent') == '')[yes]#else[no]#end",
+                "[yes]",
+            ),
+            (
+                "a value the call carries under both compared names",
+                r#"{"qty":2}"#,
+                "#if($input.params('tenant') == 'acme')[yes]#else[no]#end",
+                "[yes]",
+            ),
+        ];
+        for (case, payload, template, expected) in rows {
+            let mut inputs = inputs();
+            inputs.payload = Some(payload.as_bytes().to_vec());
             let actual = rendered(template, &inputs);
             assert_eq!(
                 actual.as_deref().ok(),

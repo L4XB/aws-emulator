@@ -21,7 +21,8 @@
 //! `not`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`), and whose list literal spells a RANGE
 //! (`[from..to]`) beside a list of elements — and
 //! the line break a directive's own line ends with — and the VALUE model its operators and
-//! METHODS are defined over ([`truthy`], [`equal`], [`ordering`], [`arithmetic`], [`rendered`],
+//! METHODS are defined over ([`truthy`], [`equal`], [`comparable`], [`ordering`],
+//! [`arithmetic`], [`rendered`],
 //! [`number`], [`range_elements`], [`method`]), which is JSON because a template's values are
 //! the ones its call carries.
 //!
@@ -1262,6 +1263,24 @@ pub fn equal(left: Option<&Json>, right: Option<&Json>) -> bool {
     }
 }
 
+/// Whether two values can be COMPARED at all.
+///
+/// The language compares two values that are THERE: a reference naming no value, and a
+/// method call answering none, are the `null` of its value model, and a relational operator
+/// with one on either side performs no comparison — it decides nothing. So `==` and `!=`
+/// over such a pair BOTH come to false: the inequality is not the negation of the equality
+/// when neither was performed, which is why a condition written over a value a call may not
+/// carry (`#if($absent != "")`) takes its else branch rather than its first one. It is the
+/// same answer [`ordering`] reports for a pair it cannot order.
+///
+/// An ABSENT value and a `null` one are one value here, as everywhere else in this reading:
+/// a member a document carries with no value names as little as one it does not carry.
+#[must_use]
+pub fn comparable(left: Option<&Json>, right: Option<&Json>) -> bool {
+    let there = |value: Option<&Json>| !matches!(value, None | Some(Json::Null));
+    there(left) && there(right)
+}
+
 /// How two values ORDER, for `<`, `<=`, `>` and `>=`: numbers numerically and strings
 /// lexicographically. Anything else cannot be ordered, which is a fault.
 pub fn ordering(left: Option<&Json>, right: Option<&Json>) -> Result<::std::cmp::Ordering, String> {
@@ -1884,6 +1903,42 @@ mod tests {
             "3",
             "case \"an integral number\": expected 3"
         );
+    }
+
+    /// RULE: a relational operator compares two values that are THERE, so a pair carrying a
+    /// value the call does not have on either side is compared by neither `==` nor `!=`: both
+    /// come to false.
+    ///
+    /// The rows differ along which side names no value, whether it names none because it is
+    /// absent or because it is `null`, and the kind of the value on the other side.
+    #[test]
+    fn a_pair_carrying_a_value_that_is_not_there_is_compared_by_neither_operator() {
+        let text = Json::String("a1".to_string());
+        let empty = Json::String(String::new());
+        let number = Json::Number(2.into());
+        let list = ::serde_json::json!([1, 2]);
+        /// (case, the left value, the right value, whether the two can be compared)
+        type Row<'a> = (&'a str, Option<&'a Json>, Option<&'a Json>, bool);
+        let rows: &[Row<'_>] = &[
+            ("two strings", Some(&text), Some(&empty), true),
+            ("a string and a number", Some(&text), Some(&number), true),
+            ("two collections", Some(&list), Some(&list), true),
+            ("an empty string on both sides", Some(&empty), Some(&empty), true),
+            ("nothing on the left", None, Some(&empty), false),
+            ("nothing on the right", Some(&empty), None, false),
+            ("a null on the left", Some(&Json::Null), Some(&empty), false),
+            ("a null on the right", Some(&text), Some(&Json::Null), false),
+            ("a null against a collection", Some(&list), Some(&Json::Null), false),
+            ("nothing on either side", None, None, false),
+            ("a null on either side", Some(&Json::Null), Some(&Json::Null), false),
+        ];
+        for (case, left, right, expected) in rows {
+            let actual = comparable(*left, *right);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected comparable {expected}, got {actual}"
+            );
+        }
     }
 
     /// RULE: `[from..to]` is read as the RANGE of the two ends written around the separator —

@@ -12,8 +12,8 @@
 //!
 //! An `AcmeEndpointArn` with no record behind it is refused `ResourceNotFoundException`,
 //! and an endpoint ACM is still acting on — any `AcmeEndpointStatus` other than
-//! `ACTIVE`, which for a freshly created endpoint is the `CREATING` the activation
-//! `CreateAcmeEndpoint` owes it has not yet moved — is refused `ConflictException`.
+//! `ACTIVE`, which is the status `CreateAcmeEndpoint` stores — is refused
+//! `ConflictException`.
 //!
 //! ## Shape of an operation
 //!

@@ -6,8 +6,8 @@
 //!
 //! Reporting, not mutating: the only write it makes is
 //! [`crate::state::ComAmazonawsAcmCertificatemanagerState::materialize_due`], which
-//! applies the status transition the clock already owed a `CREATING` endpoint at this
-//! instant whether or not anybody polled for it.
+//! applies the status transitions the clock already owed the store at this
+//! instant whether or not anybody polled for them.
 //!
 //! ## Shape of an operation
 //!
@@ -190,9 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A read of one record, except for the transitions the clock already owes: an
-        // endpoint whose activation fell due before this call is reported as it stands
-        // now, which is what makes a poll for `ACTIVE` terminate.
+        // A read of one record, except for the transitions the clock already owes the
+        // store: whatever fell due before this call is reported as it stands now, which
+        // is what makes a poll for a settled status terminate.
         let mut store = state.lock();
         store.materialize_due(::std::time::SystemTime::now());
         // Where this caller is told to reach the ACME surface: the socket it is served on

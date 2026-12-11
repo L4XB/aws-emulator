@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which POSITIONS a constraint clause QUOTES the submitted value at, and which ones it
-//! states without it.
+//! What a constraint clause STATES in place of the value at the position it names.
 //!
 //! A constraint clause reports the value that broke the constraint as the request carried
 //! it — `Value '<the submitted text>' at '<member path>' failed to satisfy constraint:
@@ -10,29 +9,28 @@
 //! ([`super::VALIDATION_EXCEPTION`]), so a client that echoes the offending value back, or
 //! corrects the parameter and resends, has nothing else to read it from. An empty value is
 //! quoted as the empty text (`Value '' at …`), which is what distinguishes a member sent
-//! empty from one that was never sent at all ([`super::ABSENT_SUBJECT`]).
+//! empty from one that was never sent at all ([`super::ABSENT_SUBJECT`]). Which member
+//! carries the value decides NOTHING here: an identifier, a token, a tag, a value outside
+//! an enum's set — each is text the request carried, so each is quoted at the position it
+//! arrived at.
 //!
-//! Two kinds of position state the requirement WITHOUT a quoted value
-//! ([`super::SUBJECT`]).
+//! The one thing that decides otherwise is whether there IS submitted text to state, which
+//! is a property of the member's TYPE rather than of its name:
 //!
-//! The first is the positions whose text this service does not reflect back, each of them
-//! a class rather than one member:
-//!
-//! * a member that NAMES A RESOURCE — an ARN, whose text carries the account the caller
-//!   addressed as well as the id it asked about;
-//! * a REQUEST TOKEN member, which a caller mints rather than composes;
-//! * the TAG surface's collections, keys and values, which are the caller's own labels for
-//!   its resources rather than parameters of the operation;
-//! * a VALUE SET violation, whose requirement already lists every value the member admits,
-//!   so the one that arrived adds nothing to it.
-//!
-//! The second is a position the validating walk recorded no submitted TEXT for, because
-//! what it keeps there is a bounded rendering of its own rather than the caller's bytes: a
-//! collection, rendered as its element count, a blob, rendered as its byte count, a
-//! document, rendered as the word `<document>`, and a value past the walk's echo ceiling,
-//! kept as a prefix plus the count of what was dropped
-//! (`vendor/smithy-schema-server/src/constraints.rs`). None of those is anything a caller
-//! sent, so none of them may be quoted as one.
+//! * a BLOB has no text rendering at all — the member declares itself one
+//!   ([`names_a_blob`]), and the validating walk records its byte count in place of a value
+//!   ([`::service_common::validation_message::blob_byte_count`]), which is the size of what
+//!   arrived and no part of it — so its clause states the position with NOTHING
+//!   standing in for the value ([`super::VALUELESS_SUBJECT`]), which is also the form a
+//!   `@sensitive` member's clause takes (the walk withholds that value before this is
+//!   asked, so the two reach the same subject for the same reason: no submitted text).
+//! * the remaining positions the walk recorded no submitted TEXT for, because what it
+//!   keeps there is a bounded rendering of its own: a collection, rendered as its element
+//!   count, a document, rendered as the word `<document>`, and a value past the walk's echo
+//!   ceiling, kept as a prefix plus the count of what was dropped
+//!   (`vendor/smithy-schema-server/src/constraints.rs`). None of those is anything a caller
+//!   sent, so none of them may be quoted as one, and a clause about one states the position
+//!   alone ([`super::SUBJECT`]).
 //!
 //! The readings of those renderings are the tree's shared ones — the collection summaries
 //! and the blob's byte count
@@ -45,85 +43,76 @@
 //! this service's refusals needs today — every member whose text a clause quotes is bounded
 //! by its own `@length` maximum far below that ceiling.
 
-use super::ViolationKind;
-
 /// How the validating walk renders a document member it length-checked: the word, not the
 /// document.
 const DOCUMENT_RENDERING: &str = "<document>";
 
-/// The tag collections this service's inputs bind, by the name a member path spells them
-/// with: a tag list and a tag key list. A qualified member ending in one of these names
-/// binds the same collection ([`names_collection`]).
-const TAG_COLLECTIONS: [&str; 2] = ["tags", "tagKeys"];
-
-/// Whether a clause about the position `path` quotes `stored` — the text the validating
-/// walk recorded for it — or states the requirement alone.
-///
-/// `kind` is the constraint that was broken: a value set states which values the member
-/// admits and never which one arrived.
-pub(super) fn quotes_submitted_text(path: &str, kind: &ViolationKind, stored: &str) -> bool {
-    !withheld_position(path, kind) && is_submitted_text(stored)
+/// What a clause states where the request DID carry a value at the position it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StatedValue {
+    /// The text the request carried, quoted in front of the position
+    /// ([`super::quoted_subject`]).
+    Submitted,
+    /// Nothing at all: the position, with no token standing in for the value
+    /// ([`super::valueless_subject`]) — a blob member, which has no text rendering.
+    Valueless,
+    /// The position alone ([`super::withheld_subject`]) — the walk kept a bounded
+    /// rendering of its own here rather than the caller's bytes.
+    PositionOnly,
 }
 
-/// Whether `path` is one of the positions this service states without the text submitted
-/// there (see the module docs for the classes and why each withholds).
-fn withheld_position(path: &str, kind: &ViolationKind) -> bool {
-    names_a_resource(path)
-        || names_a_request_token(path)
-        || names_tag_content(path)
-        || matches!(kind, ViolationKind::EnumValue(_))
-}
-
-/// The member a clause is about: the LAST step of a member path, since the steps before it
-/// name the structures, unions and collections it was reached through.
-///
-/// A clause about a collection's own ELEMENT never reaches here: it is reported against the
-/// collection member and stated without the element's text (`super::constraint_clause`), so a
-/// member of any class held as a bare element is withheld before this is asked.
-fn member(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or_default()
-}
-
-/// Whether the member at `path` names a resource by ARN.
-///
-/// Read off the member's own name, which a member path spells in lower camel
-/// (`resourceArn`, `certificateArn`, `acmeEndpointArn`, `certificateAuthorityArn`): a
-/// violation carries the member path and the constraint that was broken, not the shape that
-/// declared it, and an ARN member's violated constraint is not always the ARN `@pattern` —
-/// a value short of the shape's `@length` minimum breaks that bound alone.
-fn names_a_resource(path: &str) -> bool {
-    let member = member(path);
-    member == "arn" || member.ends_with("Arn")
-}
-
-/// Whether the member at `path` carries a token minted for one request — an idempotency
-/// token, a pagination token — which the same naming convention names.
-fn names_a_request_token(path: &str) -> bool {
-    member(path).ends_with("Token")
-}
-
-/// Whether `path` is reached through the tag surface — a tag collection, or a key or value
-/// inside one — at whatever depth the operation binds it.
-fn names_tag_content(path: &str) -> bool {
-    path.split('.').any(|step| {
-        TAG_COLLECTIONS
-            .iter()
-            .any(|collection| names_collection(step, collection))
-    })
-}
-
-/// Whether the member name `step` names `collection` — that name itself, or a QUALIFIED
-/// name ending in it (`certificateTags` names `tags`).
-fn names_collection(step: &str, collection: &str) -> bool {
-    if step == collection {
-        return true;
+/// What a clause about a position the request carried `stored` at states there — `stored`
+/// being the text the validating walk recorded for that position.
+pub(super) fn stated_value(path: &str, stored: &str) -> StatedValue {
+    // A blob: it has no text rendering, so neither the walk's `<n> bytes` nor anything
+    // else stands in for what arrived. The member's own declaration says so wherever it
+    // can be resolved, and the walk's rendering says so for the rest.
+    if names_a_blob(path)
+        || ::service_common::validation_message::blob_byte_count(stored).is_some()
+    {
+        return StatedValue::Valueless;
     }
-    let mut characters = collection.chars();
-    let qualified_suffix = match characters.next() {
-        Some(first) => first.to_ascii_uppercase().to_string() + characters.as_str(),
-        None => return false,
-    };
-    step.len() > qualified_suffix.len() && step.ends_with(&qualified_suffix)
+    if is_submitted_text(stored) {
+        StatedValue::Submitted
+    } else {
+        StatedValue::PositionOnly
+    }
+}
+
+/// Whether the member at `path` targets a BLOB, read off the model-derived input schemas
+/// codegen produced ([`super::input_schemas`]) — the same source the element constraint
+/// set is read from, and the only runtime source for what a member declares.
+///
+/// Resolved by member NAME across every operation input, because `override_refusal` is
+/// handed the violations and not the operation they came from: a violation carries the
+/// member path and the constraint that was broken, not the shape that declared it. A name
+/// one input declares as a blob and another as something else is declined, so no clause
+/// can withhold a value the member being called does carry.
+///
+/// Only a TOP-LEVEL member resolves: a member schema carries its own traits and not the
+/// members of the shape it targets, so a blob nested inside a structure is not reachable
+/// here and is read off the walk's own rendering of it instead
+/// ([`::service_common::validation_message::blob_byte_count`]).
+fn names_a_blob(path: &str) -> bool {
+    if path.contains('.') {
+        return false;
+    }
+    let mut blob = false;
+    for input in super::input_schemas() {
+        for member in input.members() {
+            if member
+                .member_name()
+                .is_some_and(|declared| super::lower_camel(declared) == path)
+            {
+                if matches!(member.shape_type(), ::aws_smithy_schema::ShapeType::Blob) {
+                    blob = true;
+                } else {
+                    return false;
+                }
+            }
+        }
+    }
+    blob
 }
 
 /// Whether `stored` is TEXT THE CALLER SENT, rather than one of the bounded renderings the
@@ -143,102 +132,108 @@ fn is_submitted_text(stored: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// RULE: a clause quotes the text the request carried at the position it names, except
-    /// at the positions this service withholds and where the walk kept no submitted text.
+    /// RULE: a clause quotes the text the request carried at the position it names,
+    /// whichever member that is, and states no value where the walk kept a rendering of
+    /// its own there — nothing for a blob, the position alone for the rest.
     ///
-    /// The rows span the withheld classes (an ARN member at two depths, a token member, a
-    /// tag key list, a tag value inside a list element, a qualified tag member, a value
-    /// set), the walk's own renderings (a list, a map, a blob, a document, an elision) and
-    /// the positions that quote (a top-level string, a string under a union member, a
-    /// number, a member of a list element, the empty string, and a string that merely ENDS
-    /// like one of the walk's renderings).
+    /// The rows span the member classes that used to be withheld by NAME (an ARN member, a
+    /// token member, a tag key list, a tag value inside a list element, a qualified tag
+    /// member) and by constraint kind (a value outside an enum's set), the walk's own
+    /// renderings (a list, a map, a blob, a document, an elision), the blob members this
+    /// service declares (the `@sensitive` one and the two that are not) and the plain
+    /// positions (a top-level string, a string under a union member, a number, a member of
+    /// a list element, the empty string, and a string that merely ENDS like one of the
+    /// walk's renderings).
     #[test]
-    fn a_position_quotes_the_submitted_text_unless_it_is_withheld() {
-        let pattern = ViolationKind::Pattern("^Z[A-Z0-9]+$".to_string());
-        let min_length = ViolationKind::MinLength(1);
-        let max_length = ViolationKind::MaxLength(32);
-        let range = ViolationKind::MinValue("1".to_string());
-        let value_set = ViolationKind::EnumValue(vec!["ISSUED".to_string()]);
-        let cases: Vec<(&str, &str, &ViolationKind, &str, bool)> = vec![
-            ("a top-level string member", "domainName", &pattern, "nope_1", true),
+    fn a_clause_quotes_the_submitted_text_unless_the_walk_kept_none() {
+        let cases: Vec<(&str, &str, &str, StatedValue)> = vec![
+            ("a top-level string member", "domainName", "nope_1", StatedValue::Submitted),
             (
                 "a string under a union member",
                 "prevalidationOptions.dnsPrevalidation.hostedZoneId",
-                &min_length,
                 "",
-                true,
+                StatedValue::Submitted,
             ),
-            ("a number", "maxItems", &range, "0", true),
+            ("a number", "maxItems", "0", StatedValue::Submitted),
             (
                 "a string member of a list element",
                 "domainValidationOptions.1.member.domainName",
-                &pattern,
                 "nope_2",
-                true,
+                StatedValue::Submitted,
             ),
-            ("a top-level ARN member", "resourceArn", &pattern, "not-an-arn", false),
+            ("a resource identifier", "resourceArn", "not-an-arn", StatedValue::Submitted),
             (
-                "an ARN member reached through a structure",
+                "an identifier reached through a structure",
                 "options.certificateAuthorityArn",
-                &min_length,
                 "arn:aws:acm:x",
-                false,
-            ),
-            ("a request token member", "idempotencyToken", &pattern, "has-dashes", false),
-            ("a tag key list", "tagKeys", &max_length, "{nope}", false),
-            ("a tag value inside a list element", "tags.1.member.value", &pattern, "x", false),
-            (
-                "a value of a qualified tag member",
-                "certificateTags.1.member.value",
-                &pattern,
-                "x",
-                false,
+                StatedValue::Submitted,
             ),
             (
-                "a member whose name merely contains a tag collection's",
-                "notTagsAtAll",
-                &pattern,
-                "x",
-                true,
+                "a request token member",
+                "idempotencyToken",
+                "has-dashes",
+                StatedValue::Submitted,
             ),
-            ("a value set", "certificateType", &value_set, "NOT_A_TYPE", false),
-            ("a list, rendered as its element count", "tagKeys", &max_length, "51 items", false),
-            ("a map, rendered as its entry count", "expiryEvents", &max_length, "7 entries", false),
-            ("a blob, rendered as its byte count", "certificate", &max_length, "4096 bytes", false),
-            // A caller's own string that reads like that summary but states a count no
-            // longer than itself is still the caller's text.
+            ("a tag key", "tags.1.member.key", "{nope}", StatedValue::Submitted),
+            ("a tag value", "tags.1.member.value", "x", StatedValue::Submitted),
             (
-                "a string that merely ends like a byte-count summary",
+                "a value outside an enum's set",
+                "certificateType",
+                "NOT_A_TYPE",
+                StatedValue::Submitted,
+            ),
+            // A caller's own string that reads like one of the walk's summaries but states
+            // a count no longer than itself is still the caller's text.
+            (
+                "a string that merely ends like a byte count",
                 "domainName",
-                &pattern,
                 "5 bytes",
-                true,
+                StatedValue::Submitted,
             ),
-            ("a document, rendered as a word", "policy", &max_length, "<document>", false),
-            (
-                "a value past the walk's echo ceiling",
-                "domainName",
-                &max_length,
-                "aaaa... [1012 bytes]",
-                false,
-            ),
-            // A caller's own string that ends like one of those renderings but states a
-            // count no longer than itself is still the caller's text.
             (
                 "a string that merely ends like an elision",
                 "domainName",
-                &pattern,
                 "a-very-long-prefix-here... [3 bytes]",
-                true,
+                StatedValue::Submitted,
+            ),
+            // The three blob members this service declares, by name: the two that are not
+            // `@sensitive` read exactly like the one that is.
+            ("a non-sensitive blob member", "certificateChain", "2097153 bytes", StatedValue::Valueless),
+            ("the other non-sensitive blob member", "certificate", "32769 bytes", StatedValue::Valueless),
+            ("the @sensitive blob member", "privateKey", "8193 bytes", StatedValue::Valueless),
+            // An EMPTY blob, whose rendering states a count no longer than itself: the
+            // member's own declaration is what says it is a blob.
+            ("an empty blob member", "certificate", "0 bytes", StatedValue::Valueless),
+            // A blob this service does not declare at a resolvable position, read off the
+            // walk's rendering alone.
+            (
+                "a blob reached through a structure",
+                "material.body",
+                "4096 bytes",
+                StatedValue::Valueless,
+            ),
+            ("a list, rendered as its element count", "tagKeys", "51 items", StatedValue::PositionOnly),
+            (
+                "a map, rendered as its entry count",
+                "expiryEvents",
+                "7 entries",
+                StatedValue::PositionOnly,
+            ),
+            ("a document, rendered as a word", "policy", "<document>", StatedValue::PositionOnly),
+            (
+                "a value past the walk's echo ceiling",
+                "domainName",
+                "aaaa... [1012 bytes]",
+                StatedValue::PositionOnly,
             ),
         ];
 
-        for (what, path, kind, stored, expected) in cases {
-            let actual = quotes_submitted_text(path, kind, stored);
+        for (what, path, stored, expected) in cases {
+            let actual = stated_value(path, stored);
             assert_eq!(
                 actual, expected,
-                "case {what:?} ({path} = {stored:?}): expected quotes_submitted_text == \
-                 {expected}, got {actual}"
+                "case {what:?} ({path} = {stored:?}): expected stated_value == {expected:?}, \
+                 got {actual:?}"
             );
         }
     }

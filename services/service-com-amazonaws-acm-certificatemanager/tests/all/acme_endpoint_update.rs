@@ -23,15 +23,13 @@
 //! algorithm list, one algorithm, every published algorithm, an empty list, the same
 //! algorithms in another order) — not the single configuration the stub issue quoted.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::acme_directory_endpoint::{activate_endpoints_now, hold_endpoints_creating};
 use crate::acme_endpoint_lifecycle::{
-    create_endpoint, describe_endpoint, hold_activations, restore_activations, wait_until,
-    AUTHORIZATION_BEHAVIORS, CONTACTS, PUBLIC_KEY_ALGORITHMS,
+    create_endpoint, describe_endpoint, AUTHORIZATION_BEHAVIORS, CONTACTS, PUBLIC_KEY_ALGORITHMS,
 };
 use crate::certificate_lifecycle::{
     call, error_code, error_message, router, router_with_engine, ACCOUNT, REGION,
@@ -241,14 +239,12 @@ async fn update_persists_the_members_the_request_names() {
     let router = router();
     let cases = update_cases();
 
-    // One endpoint per row, all created first so the activation the creates owe them
-    // can be waited out once on the real clock: this operation applies to a settled
-    // (`ACTIVE`) endpoint, which is the state these rows are about.
+    // One endpoint per row: a created endpoint is `ACTIVE` from the create on, which is
+    // the state these rows are about.
     let mut arns = Vec::new();
     for case in &cases {
         arns.push(create_endpoint(&router, case.case, &case.create).await);
     }
-    std::thread::sleep(state::ACME_ENDPOINT_ACTIVATION_DELAY + Duration::from_millis(100));
 
     for (case, arn) in cases.iter().zip(&arns) {
         let label = case.case;
@@ -256,7 +252,7 @@ async fn update_persists_the_members_the_request_names() {
         assert_eq!(
             before["Status"].as_str(),
             Some(state::ACME_ENDPOINT_STATUS_ACTIVE),
-            "case {label:?}: the endpoint must have settled before the update, got {before}"
+            "case {label:?}: the endpoint must be serving before the update, got {before}"
         );
         let tags_before = resource_tags(&router, label, arn).await;
 
@@ -441,9 +437,9 @@ async fn update_of_an_unknown_endpoint_is_not_found() {
 }
 
 /// RULE: an endpoint whose configuration ACM is still acting on — any status other than
-/// `ACTIVE`, which for a freshly created endpoint is the `CREATING` the activation has
-/// not yet moved — is refused `ConflictException` (HTTP 400) and keeps the
-/// configuration it carries; once the activation falls due the same update is accepted.
+/// `ACTIVE` — is refused `ConflictException` (HTTP 400) and keeps the
+/// configuration it carries; the same update on the `ACTIVE` endpoint a create stores is
+/// accepted.
 #[tokio::test]
 async fn update_of_an_unsettled_endpoint_is_a_conflict() {
     let (router, engine) = router_with_engine();
@@ -460,14 +456,14 @@ async fn update_of_an_unsettled_endpoint_is_a_conflict() {
 
     for (case, update) in rows {
         let arn = create_endpoint(&router, case, &create_body(CONTACTS[0], json!({}))).await;
-        // Pin the transient status: the activation this create owes the endpoint is
-        // pushed out of the test's way, so `CREATING` cannot race the wall clock.
-        hold_activations(&engine);
+        // A create stores an endpoint that is already serving, so the status this row is
+        // about is written into the store directly.
+        hold_endpoints_creating(&engine);
         let creating = describe_endpoint(&router, case, &arn).await;
         assert_eq!(
             creating["Status"].as_str(),
             Some(state::ACME_ENDPOINT_STATUS_CREATING),
-            "case {case:?}: the endpoint must still be CREATING, got {creating}"
+            "case {case:?}: the endpoint under test must be CREATING, got {creating}"
         );
 
         let (status, response) = update_endpoint(&router, &arn, &update).await;
@@ -492,9 +488,9 @@ async fn update_of_an_unsettled_endpoint_is_a_conflict() {
             "case {case:?}: a refused update must leave the record alone, got {unchanged}"
         );
 
-        // Put the activation back where the create fixed it, let the span pass, and the
-        // very same update is accepted.
-        wait_until(restore_activations(&engine));
+        // Put the endpoint back in the status a create stores it in, and the very same
+        // update is accepted.
+        activate_endpoints_now(&engine);
         let (status, response) = update_endpoint(&router, &arn, &update).await;
         assert_eq!(
             status, 200,

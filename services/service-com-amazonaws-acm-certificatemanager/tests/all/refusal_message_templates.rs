@@ -8,16 +8,16 @@
 //!
 //! 1. A constraint clause names THE POSITION in the input that failed and the text the
 //!    request carried there — `Value '<the submitted text>' at '<member path>' failed to
-//!    satisfy constraint: <requirement>`, the empty string quoted as `''` — except at the
-//!    positions this service states without that text (`Value of the input at
-//!    '<member path>' …`): a resource identifier (an `…Arn` member), a request token (a
-//!    `…Token` member), tag content, a position the validating walk holds no submitted text
-//!    for (a collection, whose only rendering is its element count, and a value past the
-//!    walk's own echo cap), and a clause collapsed onto a collection member. The rows span
+//!    satisfy constraint: <requirement>`, the empty string quoted as `''` — except where
+//!    the validating walk holds no submitted text for that position (`Value of the input at
+//!    '<member path>' …`): a collection, whose only rendering is its element count, a value
+//!    past the
+//!    walk's own echo cap, and a clause collapsed onto a collection member. The rows span
 //!    the constraint kinds (`@length` minimum and maximum, `@pattern`, `@range`), the
 //!    member depth (a top-level member, a member of a structure under a UNION member, a
-//!    collection element) and the value forms (empty, short, out of charset, at a bound,
-//!    past a bound, far past the echo cap). A refused create writes nothing and a
+//!    collection element), the member classes (a plain string, a resource identifier, a
+//!    request token, tag content) and the value forms (empty, short, out of charset, at a
+//!    bound, past a bound, far past the echo cap). A refused create writes nothing and a
 //!    well-formed one is still served, so a quoted clause is the modelled constraint's
 //!    refusal rather than a handler turning requests away.
 //! 2. A tag whose key or value begins with the `aws:` prefix AWS reserves is refused
@@ -259,8 +259,8 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             submitted: "{nope}".to_string(),
             quoted: false,
         },
-        // Tag content, which this service states without the caller's text wherever it is
-        // reached ([`crate::tag_surface_refusal_subject`] is that rule's own suite).
+        // Tag content, which is text the caller composed at a position of its own, so it
+        // is quoted like any other.
         SubjectCase {
             what: "a tag value outside its pattern",
             operation: "TagResource",
@@ -271,7 +271,7 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "tags.1.member.value",
             requirements: vec![pattern(TAG_VALUE_PATTERN)],
             submitted: "prod#1".to_string(),
-            quoted: false,
+            quoted: true,
         },
         // A resource identifier, on a THIRD ARN shape beside the `Arn` and `PcaArn` the
         // other suite covers.
@@ -288,7 +288,7 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
                 "arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:acme-endpoint/[a-zA-Z0-9-]+",
             )],
             submitted: "arn:aws:acm:us-west-2:000000000000:not-an-endpoint".to_string(),
-            quoted: false,
+            quoted: true,
         },
         // A request token.
         SubjectCase {
@@ -298,7 +298,7 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "idempotencyToken",
             requirements: vec![pattern("\\w+")],
             submitted: "token-with-dashes".to_string(),
-            quoted: false,
+            quoted: true,
         },
         // A COLLECTION, whose only rendering is its element count.
         SubjectCase {
@@ -329,8 +329,8 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
 }
 
 /// RULE: a constraint clause names the position that failed, the text the request carried
-/// there and the requirement it failed — and at the positions this service states without
-/// that text, the position and the requirement alone, never a rendering the validating
+/// there and the requirement it failed — and where the validating walk holds no submitted
+/// text for that position, the position and the requirement alone, never a rendering the
 /// walk holds in its place.
 #[tokio::test]
 async fn a_clause_names_the_position_and_the_text_it_states() {

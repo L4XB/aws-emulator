@@ -15,8 +15,9 @@
 //! so a response that is not computed from the persisted store cannot pass.
 //!
 //! The tables below span the classes the rule generalises over: every create
-//! configuration [`crate::acme_endpoint_lifecycle::endpoint_cases`] covers, both
-//! statuses an endpoint can be listed in, every page size from one row to the model's
+//! configuration [`crate::acme_endpoint_lifecycle::endpoint_cases`] covers, the status a
+//! created endpoint is listed in and another `AcmeEndpointStatus` a record may carry,
+//! every page size from one row to the model's
 //! own `MaxResults` maximum (and one value past each published bound), and tokens of
 //! several malformed shapes.
 
@@ -27,9 +28,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::acme_directory_endpoint::hold_endpoints_creating;
 use crate::acme_endpoint_lifecycle::{
-    create_endpoint, describe_endpoint, endpoint_cases, hold_activations, restore_activations,
-    wait_until, AUTHORIZATION_BEHAVIORS, CONTACTS, PUBLIC_KEY_ALGORITHMS,
+    create_endpoint, describe_endpoint, endpoint_cases, AUTHORIZATION_BEHAVIORS, CONTACTS,
+    PUBLIC_KEY_ALGORITHMS,
 };
 use crate::certificate_lifecycle::{call, error_code, router, router_with_engine};
 
@@ -127,10 +129,8 @@ async fn create_every_case(router: &MultiServiceRouter) -> Vec<String> {
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#AcmeEndpointSummary")`).
 #[tokio::test]
 async fn list_reports_what_create_acme_endpoint_stored() {
-    let (router, engine) = router_with_engine();
+    let router = router();
     let created = create_every_case(&router).await;
-    // Pin the transient status, so the listed `CREATING` cannot race the wall clock.
-    hold_activations(&engine);
 
     let case = "every create configuration";
     let summaries = list_all(&router, case, None).await;
@@ -158,9 +158,9 @@ async fn list_reports_what_create_acme_endpoint_stored() {
         );
         assert_eq!(
             summary["Status"].as_str(),
-            Some(state::ACME_ENDPOINT_STATUS_CREATING),
-            "case {case:?}: a freshly created endpoint must be listed as {}, got {summary}",
-            state::ACME_ENDPOINT_STATUS_CREATING
+            Some(state::ACME_ENDPOINT_STATUS_ACTIVE),
+            "case {case:?}: a created endpoint must be listed as {}, got {summary}",
+            state::ACME_ENDPOINT_STATUS_ACTIVE
         );
     }
 
@@ -172,10 +172,12 @@ async fn list_reports_what_create_acme_endpoint_stored() {
     );
 }
 
-/// RULE: the listed `Status` is the one the clock has already made due — an endpoint
-/// whose activation has fallen due is listed `ACTIVE`, and `DescribeAcmeEndpoint` agrees.
+/// RULE: the listed `Status` is the one the record carries — a created endpoint is listed
+/// `ACTIVE` by the first call after the create, a record carrying another
+/// `AcmeEndpointStatus` is listed under that one, and `DescribeAcmeEndpoint` agrees with
+/// the listing either way.
 #[tokio::test]
-async fn list_reports_the_status_the_clock_owes() {
+async fn list_reports_the_status_each_record_carries() {
     let (router, engine) = router_with_engine();
     // Three endpoints differing along the members the rule generalises over, so the
     // transition is observed on more than one configuration.
@@ -204,38 +206,53 @@ async fn list_reports_the_status_the_clock_owes() {
         create_endpoint(&router, &format!("endpoint #{index}"), body).await;
     }
 
-    hold_activations(&engine);
-    let creating = list_all(&router, "activation held", None).await;
-    for summary in &creating {
-        assert_eq!(
-            summary["Status"].as_str(),
-            Some(state::ACME_ENDPOINT_STATUS_CREATING),
-            "case activation held: expected {}, got {summary}",
-            state::ACME_ENDPOINT_STATUS_CREATING
-        );
-    }
-
-    // Put the activations back where the creates fixed them and let that span pass.
-    wait_until(restore_activations(&engine));
-    let active = list_all(&router, "activation due", None).await;
+    // Every endpoint is serving from the create on: the first listing reports ACTIVE,
+    // without any span having to pass.
+    let active = list_all(&router, "created", None).await;
     assert_eq!(
-        arns(&active, "activation due"),
-        arns(&creating, "activation held"),
-        "case activation due: the same endpoints must be listed, got {active:?}"
+        active.len(),
+        bodies.len(),
+        "case created: expected {} endpoints listed, got {active:?}",
+        bodies.len()
     );
     for summary in &active {
         let arn = summary["AcmeEndpointArn"].as_str().unwrap_or_default();
         assert_eq!(
             summary["Status"].as_str(),
             Some(state::ACME_ENDPOINT_STATUS_ACTIVE),
-            "case activation due: expected {} once the activation fell due, got {summary}",
+            "case created: expected {}, got {summary}",
             state::ACME_ENDPOINT_STATUS_ACTIVE
         );
-        let described = describe_endpoint(&router, "activation due", arn).await;
+        let described = describe_endpoint(&router, "created", arn).await;
         assert_eq!(
             *summary, described,
-            "case activation due: list and describe must report one record for {arn}, \
+            "case created: list and describe must report one record for {arn}, \
              got {summary} vs {described}"
+        );
+    }
+
+    // A record carrying another of the four `AcmeEndpointStatus` values is listed under
+    // that one, and the two views still agree.
+    hold_endpoints_creating(&engine);
+    let creating = list_all(&router, "records carrying CREATING", None).await;
+    assert_eq!(
+        arns(&creating, "records carrying CREATING"),
+        arns(&active, "created"),
+        "case records carrying CREATING: the same endpoints must be listed, got {creating:?}"
+    );
+    for summary in &creating {
+        let arn = summary["AcmeEndpointArn"].as_str().unwrap_or_default();
+        assert_eq!(
+            summary["Status"].as_str(),
+            Some(state::ACME_ENDPOINT_STATUS_CREATING),
+            "case records carrying CREATING: expected {}, got {summary}",
+            state::ACME_ENDPOINT_STATUS_CREATING
+        );
+        let described = describe_endpoint(&router, "records carrying CREATING", arn).await;
+        assert_eq!(
+            *summary, described,
+            "case records carrying CREATING: list and describe must report one record for \
+             {arn}, got {summary} vs {described}"
         );
     }
 }
@@ -245,9 +262,8 @@ async fn list_reports_the_status_the_clock_owes() {
 /// once in the same order one unpaged call reports.
 #[tokio::test]
 async fn max_results_bounds_each_page_and_next_token_resumes() {
-    let (router, engine) = router_with_engine();
+    let router = router();
     let created = create_every_case(&router).await;
-    hold_activations(&engine);
 
     let unpaged = arns(&list_all(&router, "unpaged", None).await, "unpaged");
     assert_eq!(
@@ -320,9 +336,8 @@ async fn max_results_bounds_each_page_and_next_token_resumes() {
 /// `ValidationException`, and each published bound itself is accepted.
 #[tokio::test]
 async fn max_results_outside_its_modelled_range_is_refused() {
-    let (router, engine) = router_with_engine();
+    let router = router();
     create_every_case(&router).await;
-    hold_activations(&engine);
 
     for refused in [MAX_RESULTS_RANGE.0 - 1, MAX_RESULTS_RANGE.1 + 1] {
         let (status, response) = call(
@@ -357,7 +372,6 @@ async fn max_results_outside_its_modelled_range_is_refused() {
 async fn a_next_token_this_service_did_not_issue_is_refused() {
     let (router, engine) = router_with_engine();
     let created = create_every_case(&router).await;
-    hold_activations(&engine);
 
     // Tokens of several malformed shapes: not hex at all, odd-length hex, hex of text
     // that is no ARN, and hex of an ARN naming another ACM resource type.

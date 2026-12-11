@@ -110,17 +110,18 @@ use ::aws_smithy_schema_server::constraints::{
 /// and a message without its matching code is worse than leaving both alone.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// How ACM names the subject of a constraint clause at a position it states WITHOUT the
-/// value submitted there: the POSITION in the input that failed, and nothing else.
+/// How ACM names the subject of a constraint clause at a position whose submitted text
+/// the validating walk kept a bounded rendering of its OWN in place of: the POSITION in
+/// the input that failed, and nothing else.
 ///
 /// The phrase is FIXED text — the member path is the only part of such a clause that comes
-/// from the request. It is the subject of the positions this service does not reflect a
-/// caller's text back from — a resource identifier, a request token, a tag key or value, a
-/// value set — and of the positions the validating walk kept no submitted text for, a
-/// collection among them; [`clause_values`] owns that reading and states why each class
-/// withholds. Every OTHER position quotes the text the request carried there
-/// ([`quoted_subject`]), and a member the request never sent reads as absent
-/// ([`ABSENT_SUBJECT`]), there being no submitted text at it to state either way.
+/// from the request. It is the subject of a collection, a document and a value past the
+/// walk's echo ceiling, none of which the walk holds any of the caller's bytes for;
+/// [`clause_values`] owns that reading. Every position the walk DID record submitted text
+/// for quotes it ([`quoted_subject`]) whichever member carried it, a position with no text
+/// rendering at all states no value ([`VALUELESS_SUBJECT`]), and a member the request never
+/// sent reads as absent ([`ABSENT_SUBJECT`]), there being no submitted text at it to state
+/// either way.
 const SUBJECT: &str = "Value of the input at";
 
 /// How the subject reads when the member was ABSENT, which is the cross-service
@@ -130,15 +131,20 @@ const SUBJECT: &str = "Value of the input at";
 /// caller sent.
 const ABSENT_SUBJECT: &str = "Value null at";
 
-/// How the subject reads when the request DID carry a value at the position and the
-/// validating walk withheld it because the member is `@sensitive`: `Value`, then the
-/// position, with NOTHING standing in for the value — not the submitted text, which a
-/// sensitive member's never is, and no placeholder token either.
+/// How the subject reads when the request DID carry a value at the position and there is
+/// no submitted TEXT of it to state: `Value`, then the position, with NOTHING standing in
+/// for the value — neither the submitted text nor a placeholder token.
 ///
-/// A withheld secret is not an absent member ([`ABSENT_SUBJECT`]): the request carried a
-/// value there, so stating `null` of it would report a different request than the one
-/// that was made.
-const SENSITIVE_SUBJECT: &str = "Value at";
+/// Two positions read this way, for the one reason. A `@sensitive` member's value is
+/// withheld by the validating walk itself, and a BLOB has no text rendering at all — the
+/// walk records its byte count, which is the size of what arrived and no part of it
+/// ([`clause_values`]). The member's TYPE decides it, not its `@sensitive` trait: both
+/// blob members of one operation read alike.
+///
+/// A value stated this way is not an absent member ([`ABSENT_SUBJECT`]): the request
+/// carried a value there, so stating `null` of it would report a different request than
+/// the one that was made.
+const VALUELESS_SUBJECT: &str = "Value at";
 
 /// The requirement one violation states, as ACM phrases it.
 ///
@@ -212,16 +218,19 @@ fn enum_value_set<S: AsRef<str>>(allowed: &[S]) -> String {
 ///
 /// Built from the same subject, the same requirement and the same envelope as a
 /// refusal the framework raised, so one violation class reads as one message
-/// whichever of the two refused the request: the position alone ([`SUBJECT`]), and the
-/// value set in the order this service states it in ([`enum_value_set`]).
+/// whichever of the two refused the request: the text the request carried at that
+/// position, quoted ([`quoted_subject`]), and the value set in the order this service
+/// states it in ([`enum_value_set`]).
 ///
 /// `path` is the member path of the position that failed, in the wire spelling a clause
 /// names it with ([`lower_camel`] per step, dot-joined from the input root), which is
-/// the spelling the framework's own walk writes.
-pub(crate) fn enum_value_refusal(path: &str, allowed: &[&str]) -> String {
+/// the spelling the framework's own walk writes, and `submitted` is the text the request
+/// carried there — a union member's value is plain text of the caller's, so the clause
+/// quotes it exactly as the framework's own walk would have at any other position.
+pub(crate) fn enum_value_refusal(path: &str, submitted: &str, allowed: &[&str]) -> String {
     one_error_envelope(&format!(
         "{} failed to satisfy constraint: {}",
-        withheld_subject(path),
+        quoted_subject(path, submitted),
         enum_value_set(allowed)
     ))
 }
@@ -270,27 +279,30 @@ pub(crate) fn cross_account_arn_in_request_refusal() -> String {
 /// there.
 ///
 /// * nothing at all — the absent-member form ([`ABSENT_SUBJECT`]);
-/// * a value at a position this service states without it, or one the validating walk kept
-///   no submitted text for ([`clause_values`]) — the position alone ([`SUBJECT`]);
+/// * a value with no text rendering, a blob's ([`clause_values`]) — the position with no
+///   value stated ([`VALUELESS_SUBJECT`]);
+/// * a value the validating walk kept a bounded rendering of its own for
+///   ([`clause_values`]) — the position alone ([`SUBJECT`]);
 /// * anything else — the text the request carried, quoted ([`quoted_subject`]), which is
 ///   the only report a caller gets of which of its values was rejected.
 ///
 /// A `@sensitive` member's value is withheld by the validating walk itself (it records the
 /// violation without it), so this never has one to quote: that redaction is the
-/// framework's and is not undone here — it reads as the sensitive position's own subject
-/// ([`SENSITIVE_SUBJECT`]) rather than as an absent member, since the request did carry a
+/// framework's and is not undone here — it reads as the valueless subject
+/// ([`VALUELESS_SUBJECT`]) rather than as an absent member, since the request did carry a
 /// value there.
 fn clause_subject(path: &str, violation: &Violation) -> String {
     if violation.sensitive {
-        return sensitive_subject(path);
+        return valueless_subject(path);
     }
     let Some(stored) = violation.value.as_deref() else {
         return absent_subject(path);
     };
-    if !clause_values::quotes_submitted_text(path, &violation.kind, stored) {
-        return withheld_subject(path);
+    match clause_values::stated_value(path, stored) {
+        clause_values::StatedValue::Submitted => quoted_subject(path, stored),
+        clause_values::StatedValue::Valueless => valueless_subject(path),
+        clause_values::StatedValue::PositionOnly => withheld_subject(path),
     }
-    quoted_subject(path, stored)
 }
 
 /// The subject of a clause about a member the request never sent ([`ABSENT_SUBJECT`]).
@@ -303,10 +315,10 @@ fn withheld_subject(path: &str) -> String {
     format!("{SUBJECT} '{path}'")
 }
 
-/// The subject of a clause about a position whose value is withheld because the member is
-/// `@sensitive` ([`SENSITIVE_SUBJECT`]).
-fn sensitive_subject(path: &str) -> String {
-    format!("{SENSITIVE_SUBJECT} '{path}'")
+/// The subject of a clause about a position the request carried a value at that has no
+/// submitted text to state — a blob, or a `@sensitive` member ([`VALUELESS_SUBJECT`]).
+fn valueless_subject(path: &str) -> String {
+    format!("{VALUELESS_SUBJECT} '{path}'")
 }
 
 /// The subject of a clause that quotes what the request carried: the submitted text in
@@ -337,7 +349,7 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
             match (violation.sensitive, &violation.value) {
                 // A sensitive element's value is withheld, not absent: the collection
                 // carried one, so the clause states the position with no token for it.
-                (true, _) => sensitive_subject(collection),
+                (true, _) => valueless_subject(collection),
                 (false, Some(_)) => withheld_subject(collection),
                 (false, None) => absent_subject(collection),
             },
@@ -675,8 +687,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // ACM states a member-constraint failure against the INPUT POSITION that
         // failed, the text the request carried there, and the constraint it failed
         // — a member the request did not send reads as absent instead
-        // ([`ABSENT_SUBJECT`]), and the positions this service states without the
-        // submitted text keep the position-only subject ([`SUBJECT`],
+        // ([`ABSENT_SUBJECT`]), a position with no text rendering of its own states
+        // no value ([`VALUELESS_SUBJECT`]) and a position the walk kept its own
+        // rendering for keeps the position-only subject ([`SUBJECT`],
         // [`clause_values`]). A `@pattern`
         // requirement names the expression without the model's `^` / `$`
         // anchoring, and an enum's value set is listed in the order this service

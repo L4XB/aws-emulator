@@ -447,9 +447,9 @@ impl<Eng: Send + Sync + 'static> AcmeHttpSurface<Eng> {
         let now = SystemTime::now();
         let mut store = store.lock();
         // Serving an endpoint's ACME surface means serving it from the endpoint's own
-        // record, up to date with the clock: the `CREATING` -> `ACTIVE` transition the
-        // create owed it was due at this instant whether or not anybody called, which
-        // is what makes a client that waited for activation able to enrol.
+        // record, up to date with the clock: every transition the store was owed was due
+        // at this instant whether or not anybody called, which is what makes a client
+        // that waited for a domain validation able to enrol.
         store.materialize_due(now);
         // The Region the addressed endpoint lives in: the one an enrollment host NAMES, for
         // a caller that resolves AWS's own hostnames, and otherwise the one the record of

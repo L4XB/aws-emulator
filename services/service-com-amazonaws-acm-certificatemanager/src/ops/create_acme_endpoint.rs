@@ -2,17 +2,18 @@
 
 //! @op CreateAcmeEndpoint
 //! IMPLEMENTED: mints an ACME endpoint ARN and its server-managed ACME directory URL,
-//! persists the endpoint record (status `CREATING`) with the authorization behavior,
+//! persists the endpoint record (status `ACTIVE`) with the authorization behavior,
 //! contact requirement, certificate authority and certificate tags the request
 //! configured plus the resource tags it carries, and returns the ARN. An
 //! `IdempotencyToken` re-sent (in the same Region) with the same parameters resolves
 //! to the endpoint it already created; re-sent with different parameters it is refused
 //! as a conflict.
 //!
-//! `CREATING` is not where the endpoint stays: "after creation, ACME clients can use
-//! the endpoint URL" (`CreateAcmeEndpoint` doc), so the call records the `ACTIVE`
-//! transition the clock owes it ([`crate::state::PendingAcmeEndpointStatus`]) and the
-//! instant it falls due, which whichever call next touches the store materialises.
+//! The endpoint is SERVING by the time the call returns: "after creation, ACME clients
+//! can use the endpoint URL" (`CreateAcmeEndpoint` doc), and the recorded traffic shows
+//! the first `DescribeAcmeEndpoint` after a create reporting `ACTIVE`, so the record is
+//! stored in that status rather than in one the clock has to leave behind. The other
+//! `AcmeEndpointStatus` values describe an endpoint this operation does not produce.
 //!
 //! ## Shape of an operation
 //!
@@ -325,7 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Server-managed: derived from the endpoint's own id and Region, never
             // from anything the caller sent.
             endpoint_url: crate::state::acme_endpoint_url(&region, &endpoint_id),
-            status: crate::state::ACME_ENDPOINT_STATUS_CREATING.to_string(),
+            status: crate::state::ACME_ENDPOINT_STATUS_ACTIVE.to_string(),
             // Nothing has failed: `FailureReason` is "the reason the ACME endpoint
             // failed, if applicable" (`AcmeEndpoint$FailureReason` doc).
             failure_reason: None,
@@ -336,10 +337,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             certificate_authority: input.certificate_authority.clone(),
             certificate_tags,
             tags,
-            // ACM stands the managed ACME server up on its own, so the `ACTIVE`
-            // transition is owed from here on; the instant it falls due is fixed now
-            // and materialised by whichever call next touches the store.
-            pending_status: Some(crate::state::PendingAcmeEndpointStatus::activating_at(now)),
             // Nothing has asked this endpoint's ACME server for a nonce yet, and a nonce
             // is issued only by that server answering a client
             // (`crate::service::acme_http`).

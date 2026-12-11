@@ -724,18 +724,23 @@ fn certificate_chain(
     body: &[u8],
 ) -> Result<(String, Vec<X509Certificate>), ImportCertificateError> {
     let text = ::std::str::from_utf8(body).map_err(|_| chain_not_pem())?;
+    // The message the body frames, without the whitespace padding the member carried
+    // around it ([`pem_document`]) — which is what both readings below are taken from, so
+    // the type labels and the content are read off one and the same document.
+    let document = pem_document(text);
 
     // Read the type labels before the content: a body framing a PEM message of another
     // type (a private key, say) is refused for being the wrong object, and only a body
     // that frames certificates is then held to decoding as certificates.
-    let labels = pem_labels(text);
+    let labels = pem_labels(&document);
     if labels.is_empty() {
         return Err(chain_not_pem());
     }
     if labels.iter().any(|label| *label != CERTIFICATE_PEM_LABEL) {
         return Err(validation_exception("Passed PEM is not a certificate chain."));
     }
-    let authorities = X509Certificate::load_pem_chain(body).map_err(|_| chain_not_pem())?;
+    let authorities =
+        X509Certificate::load_pem_chain(document.as_bytes()).map_err(|_| chain_not_pem())?;
 
     Ok((stored_pem(text), authorities))
 }
@@ -780,14 +785,35 @@ fn one_certificate(body: &[u8]) -> Result<X509Certificate, ImportCertificateErro
     // 7468 section 2 puts on a line of its own — so only a line that IS the boundary
     // opens a message, and a body that is not text frames none at all.
     let boundary = format!("{PEM_BEGIN}{CERTIFICATE_PEM_LABEL}-----");
-    let certificates = String::from_utf8_lossy(body)
-        .lines()
-        .filter(|line| *line == boundary)
-        .count();
+    let text = String::from_utf8_lossy(body);
+    let document = pem_document(&text);
+    let certificates = document.lines().filter(|line| *line == boundary).count();
     if certificates != 1 {
         return Err(not_one_certificate());
     }
-    X509Certificate::from_pem(body).map_err(|_| certificate_not_pem())
+    X509Certificate::from_pem(document.as_bytes()).map_err(|_| certificate_not_pem())
+}
+
+/// One PEM body as the DECODER is given it: the message it frames, with the whitespace
+/// surrounding its armor dropped and the line ending its last boundary sits on restored.
+///
+/// A PEM message is its armor and the base64 between it (RFC 7468 section 2), so the
+/// whitespace a body carries BEFORE the pre-encapsulation boundary or AFTER the
+/// post-encapsulation one is no part of the message — it is padding of the member that
+/// carried it, which material read from a file or a secret store routinely ends with. ACM
+/// reads the message such a body frames; whether the member it arrived in is within its
+/// own `@length` bound is a separate verdict, reached before this one, so padding past
+/// that bound is still refused for its length rather than for its encoding.
+///
+/// The boundary RFC 7468 puts on a line of its own keeps that line ending, so a reader
+/// that takes the whole encapsulation as a LINE still reads the last one.
+///
+/// The one place that reading is decided, for the certificate, the chain and the private
+/// key alike: all three members carry PEM ("the certificate, private key, and certificate
+/// chain must be PEM-encoded", `ImportCertificate` doc), so one body's padding cannot be
+/// read differently from another's.
+fn pem_document(text: &str) -> String {
+    format!("{}\n", text.trim())
 }
 
 /// The refusal for a `Certificate` body that does not frame exactly one PEM certificate
@@ -974,7 +1000,9 @@ fn check_private_key(
     let mismatched = || validation_exception("Key provided does not match the certificate.");
 
     let text = ::std::str::from_utf8(private_key).map_err(|_| malformed())?;
-    let (label, document) = ::pkcs8::SecretDocument::from_pem(text).map_err(|_| malformed())?;
+    let document = pem_document(text);
+    let (label, document) =
+        ::pkcs8::SecretDocument::from_pem(&document).map_err(|_| malformed())?;
     let (algorithm, key) = match label {
         "PRIVATE KEY" => {
             let info =

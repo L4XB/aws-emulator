@@ -13,8 +13,10 @@
 //!    handler. For every other enum the clause states the modelled values in the order
 //!    it was handed them, so the set is the model's wherever no order is published.
 //! 2. The clause names the input position that failed in the WIRE spelling of its path
-//!    — the lowerCamel member names, dot-joined from the input root — and never the
-//!    value submitted there, nor the model's own casing of the path.
+//!    — the lowerCamel member names, dot-joined from the input root — beside the text the
+//!    request carried there, and never the model's own casing of the path. A clause
+//!    collapsed onto a COLLECTION member names that position alone: the request carried
+//!    many values there rather than the one the violation was recorded for.
 //! 3. A value INSIDE the set is served, so the refusals above are the value set's doing
 //!    rather than a member the emulator cannot take at all. Each row is driven with the
 //!    LAST value its enum declares, which is an entry no trace cites.
@@ -32,8 +34,8 @@ use serde_json::{json, Value};
 
 use crate::certificate_lifecycle::{call, error_code, error_message, router};
 
-/// How ACM names the subject of a constraint clause: the input position, never the
-/// submitted value.
+/// How ACM names the subject of a clause collapsed onto a COLLECTION member: the input
+/// position alone, the walk holding only its own rendering of a collection.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
 
 /// Every `CertificateStatus` the model declares, in the order it declares them
@@ -367,10 +369,21 @@ fn expected_message(row: &Row, set: &str) -> String {
         }
     };
     format!(
-        "1 validation error detected: {WITHHOLDING_SUBJECT} '{}' failed to satisfy constraint: \
-         {requirement}",
-        row.path
+        "1 validation error detected: {} failed to satisfy constraint: {requirement}",
+        expected_subject(row)
     )
+}
+
+/// The subject a row's clause opens with: the text the request carried at the position,
+/// quoted in front of it, and for a clause collapsed onto a collection member the
+/// position alone.
+fn expected_subject(row: &Row) -> String {
+    match row.form {
+        Form::Member => format!("Value '{}' at '{}'", row.submitted, row.path),
+        Form::ElementSet | Form::ElementAlone => {
+            format!("{WITHHOLDING_SUBJECT} '{}'", row.path)
+        }
+    }
 }
 
 /// The value set `message` states, as the comma-separated text between the brackets of
@@ -399,7 +412,8 @@ fn model_casing(path: &str) -> String {
 /// RULE: a clause about a value outside an enum's value set states that set in the order
 /// this service states the enum's values in — the published order verbatim where there
 /// is one, and the modelled values as presented where there is not — against the WIRE
-/// path of the position that failed, with nothing the request submitted echoed into it.
+/// path of the position that failed, with the text the request carried there quoted in
+/// front of it (and the position alone where the clause is collapsed onto a collection).
 #[tokio::test]
 async fn an_enum_clause_states_the_service_order_against_the_wire_path() {
     let router = router();
@@ -453,8 +467,7 @@ async fn an_enum_clause_states_the_service_order_against_the_wire_path() {
             }
         }
 
-        // The position is named in the wire spelling and nothing else: not the model's
-        // casing of the path, and not the value submitted there.
+        // The position is named in the wire spelling, not the model's casing of the path.
         assert!(
             stated.contains(&format!("'{}'", row.path)),
             "case {:?} ({}): expected the wire member path {:?}, got {stated:?}",
@@ -470,15 +483,16 @@ async fn an_enum_clause_states_the_service_order_against_the_wire_path() {
             row.operation,
             model_casing(row.path)
         );
-        if !row.submitted.is_empty() {
-            assert!(
-                !stated.contains(row.submitted),
-                "case {:?} ({}): the submitted value {:?} must not be stated, got {stated:?}",
-                row.what,
-                row.operation,
-                row.submitted
-            );
-        }
+        // The subject: the submitted text quoted at the position it arrived at, or — for a
+        // clause collapsed onto a collection member — the position with no value, since
+        // the collection carried many values rather than the one that failed.
+        assert!(
+            stated.contains(&expected_subject(&row)),
+            "case {:?} ({}): expected the subject {:?}, got {stated:?}",
+            row.what,
+            row.operation,
+            expected_subject(&row)
+        );
     }
 }
 

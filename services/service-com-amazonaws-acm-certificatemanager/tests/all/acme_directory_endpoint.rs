@@ -32,7 +32,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -204,33 +203,31 @@ fn header(response: &::http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// Make the activation every stored ACME endpoint is still owed fall due, so the next
-/// request materialises `ACTIVE` without this test waiting out
-/// [`state::ACME_ENDPOINT_ACTIVATION_DELAY`] on the wall clock.
+/// Put every stored ACME endpoint in `ACTIVE`, the status `CreateAcmeEndpoint` stores
+/// and the one the ACME data plane serves on.
 ///
-/// Writes only the due instant the emulator itself stores: the transition is still
-/// applied by `materialize_due` on the next request, exactly as in production.
+/// A created endpoint already carries it, so this only matters after a test has written
+/// another status into the store ([`hold_endpoints_creating`]).
 pub(crate) fn activate_endpoints_now(engine: &Arc<engine::InMemoryEngine>) {
-    let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
-    let mut store = store.lock();
-    let past = SystemTime::now() - Duration::from_millis(1);
-    for endpoint in store.acme_endpoints.values_mut() {
-        if let Some(pending) = endpoint.pending_status.as_mut() {
-            pending.due_at = past;
-        }
-    }
+    set_endpoint_status(engine, state::ACME_ENDPOINT_STATUS_ACTIVE);
 }
 
-/// Hold every stored ACME endpoint in `CREATING` for the rest of the test by moving the
-/// activation it is owed an hour out.
+/// Hold every stored ACME endpoint in `CREATING`, the `AcmeEndpointStatus` of an endpoint
+/// ACM is still standing up.
+///
+/// No operation of this emulator stores that status — a create stores `ACTIVE` — so a test
+/// that exercises what the handlers answer for an endpoint that is not serving writes it
+/// into the store itself, and nothing moves it again.
 pub(crate) fn hold_endpoints_creating(engine: &Arc<engine::InMemoryEngine>) {
+    set_endpoint_status(engine, state::ACME_ENDPOINT_STATUS_CREATING);
+}
+
+/// Write `status` onto every stored ACME endpoint record.
+fn set_endpoint_status(engine: &Arc<engine::InMemoryEngine>, status: &str) {
     let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
     let mut store = store.lock();
-    let held = SystemTime::now() + Duration::from_secs(3600);
     for endpoint in store.acme_endpoints.values_mut() {
-        if let Some(pending) = endpoint.pending_status.as_mut() {
-            pending.due_at = held;
-        }
+        endpoint.status = status.to_string();
     }
 }
 

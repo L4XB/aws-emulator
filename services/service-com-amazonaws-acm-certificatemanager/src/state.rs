@@ -21,8 +21,8 @@
 //! ARN, plus the idempotency index `CreateAcmeEndpoint` consults
 //! ([`AcmeEndpointIdempotency`]). `DescribeAcmeEndpoint` projects that record through
 //! [`acme_endpoint_detail`] and `ListAcmeEndpoints` through [`acme_endpoint_summary`],
-//! and a freshly created endpoint is `CREATING` until the
-//! transition the clock owes it falls due, exactly as a pending certificate is.
+//! and a created endpoint is `ACTIVE` from the create on — the recorded traffic reports
+//! it serving by the first read after the create returns.
 //!
 //! Beside the endpoints, one [`AcmeAccountRecord`] per ACME account registered with
 //! one of them, keyed by the (endpoint ARN, account URL) pair every ACME-account
@@ -44,7 +44,7 @@
 //! `ListAcmeDomainValidations` through [`acme_domain_validation_summary`], including the
 //! DNS record the service minted for it ([`acme_prevalidation_resource_record`]), and a freshly
 //! created validation is `VALIDATING` until the transition the clock owes it falls due,
-//! exactly as a freshly created endpoint is `CREATING`.
+//! exactly as a pending certificate is.
 //!
 //! Beside them, one [`AcmeExternalAccountBindingRecord`] per external account binding an
 //! endpoint holds, keyed by its own ARN — which is, like a domain validation's, a PATH
@@ -728,15 +728,18 @@ pub const SORT_ORDER_DESCENDING: &str = "DESCENDING";
 /// (`CertificateSummary$HasAdditionalSubjectAlternativeNames` doc).
 pub const SUMMARY_SAN_LIMIT: usize = 100;
 
-/// `AcmeEndpointStatus` of an ACME endpoint ACM is still standing up: an endpoint is
-/// "a managed ACME server with a unique endpoint URL" (`CreateAcmeEndpoint` doc), and
-/// `AcmeEndpointStatus` models `CREATING` beside `ACTIVE` precisely because the server
-/// is not serving the instant the call returns.
+/// `AcmeEndpointStatus` of an ACME endpoint ACM is still standing up, one of the four
+/// values the enum declares. An endpoint CREATED here never carries it: the recorded
+/// traffic reports a freshly created endpoint as [`ACME_ENDPOINT_STATUS_ACTIVE`] on the
+/// first read, so nothing in this emulator leaves an endpoint standing up. It is the
+/// status the operations gated on `ACTIVE` state in their refusal.
 pub const ACME_ENDPOINT_STATUS_CREATING: &str = "CREATING";
 
 /// `AcmeEndpointStatus` of an ACME endpoint that is serving: "After creation, ACME
 /// clients can use the endpoint URL to automate certificate issuance"
-/// (`CreateAcmeEndpoint` doc).
+/// (`CreateAcmeEndpoint` doc), which is the status `CreateAcmeEndpoint` stores — the
+/// recorded traffic reports an endpoint as serving by the first read after the create
+/// returns, so the endpoint is ready rather than owed a transition.
 pub const ACME_ENDPOINT_STATUS_ACTIVE: &str = "ACTIVE";
 
 /// The most ACME endpoint records this emulator stores, across every Region.
@@ -746,21 +749,10 @@ pub const ACME_ENDPOINT_STATUS_ACTIVE: &str = "ACTIVE";
 /// bound the CALLER can partition by signing each request for another Region string.
 /// This cap is keyed on nothing in the request, so it bounds
 /// [`ComAmazonawsAcmCertificatemanagerState::acme_endpoints`] (and with it the
-/// per-request `materialize_due` pass over those records) however the request varies.
+/// per-request pass over those records) however the request varies.
 /// `CreateAcmeEndpoint` checks it before inserting and answers its modelled quota error
 /// past it.
 pub const ACME_ENDPOINT_STORE_LIMIT: usize = 1_000;
-
-/// How long after `CreateAcmeEndpoint` the endpoint reaches
-/// [`ACME_ENDPOINT_STATUS_ACTIVE`].
-///
-/// A CHOSEN span, not a documented one: neither the model nor ACM's documentation
-/// states how long standing an ACME endpoint up takes. It is never zero, so a caller
-/// that describes the endpoint straight after creating it still observes `CREATING`,
-/// and it is never slept on: the due instant is stored on the record and materialised
-/// by whichever call next touches the store (see
-/// [`ComAmazonawsAcmCertificatemanagerState::materialize_due`]).
-pub const ACME_ENDPOINT_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 
 /// `AcmeDomainValidationStatus` of a domain validation whose prevalidation ACM is
 /// still working through: `AcmeDomainValidationStatus` models `VALIDATING` beside
@@ -1814,30 +1806,6 @@ impl Certificate {
     }
 }
 
-/// The status transition the clock already owes an ACME endpoint.
-///
-/// Stored, never slept on: the instant it falls due is fixed by the call that started
-/// the transition, so the endpoint reaches that status at that instant whether or not
-/// anybody calls again.
-#[derive(Debug, Clone)]
-pub struct PendingAcmeEndpointStatus {
-    /// When the transition falls due.
-    pub due_at: SystemTime,
-    /// The `AcmeEndpointStatus` the endpoint carries from then on.
-    pub status: String,
-}
-
-impl PendingAcmeEndpointStatus {
-    /// The transition owed to an endpoint created at `created_at`: it becomes
-    /// [`ACME_ENDPOINT_STATUS_ACTIVE`] [`ACME_ENDPOINT_ACTIVATION_DELAY`] later.
-    pub fn activating_at(created_at: SystemTime) -> Self {
-        Self {
-            due_at: created_at + ACME_ENDPOINT_ACTIVATION_DELAY,
-            status: ACME_ENDPOINT_STATUS_ACTIVE.to_string(),
-        }
-    }
-}
-
 /// One stored ACME endpoint. Every field `DescribeAcmeEndpoint` reports is read from
 /// here, so no response echoes its own request.
 #[derive(Debug, Clone)]
@@ -1862,9 +1830,6 @@ pub struct AcmeEndpointRecord {
     /// Tag key -> value on the endpoint resource itself, as `ListTagsForResource`
     /// reports them.
     pub tags: BTreeMap<String, String>,
-    /// The status transition the clock owes this endpoint. `None` once it has
-    /// reached a status the clock owes nothing beyond.
-    pub pending_status: Option<PendingAcmeEndpointStatus>,
     /// The anti-replay nonces this endpoint's ACME data plane has issued and not yet seen
     /// back, newest last and at most [`ACME_NONCE_WINDOW`] of them.
     ///
@@ -1906,28 +1871,6 @@ impl AcmeEndpointRecord {
         self.issued_nonces.remove(position);
         true
     }
-
-    /// Apply the status transition the clock already owes this endpoint at `now`.
-    ///
-    /// An endpoint ACM reports as `CREATING` is waiting on work ACM does on its own;
-    /// the instant that work completes was fixed when the endpoint was created, so
-    /// applying it here materialises a change the clock already made rather than a
-    /// side effect of whoever happened to call.
-    pub fn materialize_due(&mut self, now: SystemTime) {
-        let Some(pending) = self
-            .pending_status
-            .clone()
-            .filter(|pending| now >= pending.due_at)
-        else {
-            return;
-        };
-        self.pending_status = None;
-        self.status = pending.status;
-        // The endpoint changed at the instant the transition fell due, which is what
-        // `UpdatedAt` ("the time at which the ACME endpoint was last updated") reports
-        // — not the instant somebody happened to read it.
-        self.updated_at = pending.due_at;
-    }
 }
 
 /// Which call started the work an ACME domain validation is still in the middle of.
@@ -1947,7 +1890,7 @@ pub enum AcmeDomainValidationWork {
 
 /// The status transition the clock already owes an ACME domain validation.
 ///
-/// Stored, never slept on, for the same reason [`PendingAcmeEndpointStatus`] is: the
+/// Stored, never slept on: the
 /// instant it falls due is fixed by the call that started the prevalidation, so the
 /// validation reaches that status at that instant whether or not anybody calls again.
 #[derive(Debug, Clone)]
@@ -2469,9 +2412,6 @@ impl ComAmazonawsAcmCertificatemanagerState {
     pub fn materialize_due(&mut self, now: SystemTime) {
         for certificate in self.certificates.values_mut() {
             certificate.materialize_due(now);
-        }
-        for endpoint in self.acme_endpoints.values_mut() {
-            endpoint.materialize_due(now);
         }
         for validation in self.acme_domain_validations.values_mut() {
             validation.materialize_due(now);

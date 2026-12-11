@@ -6,7 +6,7 @@
 //! RULE: `CreateAcmeEndpoint` persists one ACME endpoint per call — minting its ARN
 //! and its server-managed directory URL, recording the authorization behavior, the
 //! contact requirement, the certificate authority and the certificate tags the request
-//! configured, and starting it in `CREATING` — and `DescribeAcmeEndpoint` reports that
+//! configured, and storing it `ACTIVE` — and `DescribeAcmeEndpoint` reports that
 //! stored record rather than echoing any request of its own.
 //!
 //! Every assertion goes through [`MultiServiceRouter::dispatch`], the same path the
@@ -21,13 +21,12 @@
 //! quoted.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_acm_certificatemanager::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::acme_directory_endpoint::hold_endpoints_creating;
 use crate::certificate_lifecycle::{
     call, call_in_region, error_code, error_message, router, router_with_engine, ACCOUNT, REGION,
 };
@@ -124,51 +123,6 @@ fn tag_pairs(tags: &Value) -> Vec<(String, String)> {
     pairs
 }
 
-/// Hold every stored ACME endpoint in `CREATING` for the rest of the test by moving the
-/// instant its activation falls due an hour out.
-///
-/// This writes only the due instant the emulator itself stores; the transition is still
-/// materialised by `materialize_due` on the next request, exactly as in production. A
-/// test about the transient state therefore cannot be made flaky by the
-/// [`state::ACME_ENDPOINT_ACTIVATION_DELAY`] span elapsing mid-test.
-pub(crate) fn hold_activations(engine: &Arc<engine::InMemoryEngine>) {
-    let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
-    let mut store = store.lock();
-    let held = SystemTime::now() + Duration::from_secs(3600);
-    for endpoint in store.acme_endpoints.values_mut() {
-        if let Some(pending) = endpoint.pending_status.as_mut() {
-            pending.due_at = held;
-        }
-    }
-}
-
-/// Put every stored ACME endpoint's activation back where the create fixed it:
-/// [`state::ACME_ENDPOINT_ACTIVATION_DELAY`] after the endpoint was created, which is
-/// the instant the handler itself stored. Answers the latest instant one of them falls
-/// due, so a caller can wait the real span out.
-pub(crate) fn restore_activations(engine: &Arc<engine::InMemoryEngine>) -> SystemTime {
-    let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
-    let mut store = store.lock();
-    let mut latest = SystemTime::UNIX_EPOCH;
-    for endpoint in store.acme_endpoints.values_mut() {
-        let created_at = endpoint.created_at;
-        if let Some(pending) = endpoint.pending_status.as_mut() {
-            pending.due_at = created_at + state::ACME_ENDPOINT_ACTIVATION_DELAY;
-            latest = latest.max(pending.due_at);
-        }
-    }
-    latest
-}
-
-/// Wait until `due` has passed on the real clock. The emulator never sleeps for a due
-/// instant — this is the test standing in for the time a caller would let pass before
-/// polling again.
-pub(crate) fn wait_until(due: SystemTime) {
-    if let Ok(remaining) = due.duration_since(SystemTime::now()) {
-        std::thread::sleep(remaining + Duration::from_millis(50));
-    }
-}
-
 /// One request body for each row of the table.
 pub(crate) fn endpoint_cases() -> Vec<EndpointCase<'static>> {
     // 50 is `TagList`'s modelled maximum length, so this row sits exactly on the bound.
@@ -245,19 +199,16 @@ pub(crate) fn endpoint_cases() -> Vec<EndpointCase<'static>> {
 }
 
 /// RULE: `DescribeAcmeEndpoint` reports the endpoint `CreateAcmeEndpoint` persisted —
-/// its minted ARN, its server-managed URL, the `CREATING` status it starts in and every
+/// its minted ARN, its server-managed URL, the `ACTIVE` status it is stored in and every
 /// configuration member the request carried — for every row of the table above.
 #[tokio::test]
 async fn describe_reports_what_create_acme_endpoint_stored() {
-    let (router, engine) = router_with_engine();
+    let router = router();
     let mut seen_arns: BTreeSet<String> = BTreeSet::new();
     let mut seen_urls: BTreeSet<String> = BTreeSet::new();
 
     for (case, body, expected_contact) in endpoint_cases() {
         let arn = create_endpoint(&router, case, &body).await;
-        // Pin the transient status: the activation the create owes this endpoint is
-        // pushed out of the test's way, so `CREATING` cannot race the wall clock.
-        hold_activations(&engine);
 
         assert!(
             is_well_formed_endpoint_arn(&arn),
@@ -276,9 +227,9 @@ async fn describe_reports_what_create_acme_endpoint_stored() {
         );
         assert_eq!(
             endpoint["Status"].as_str(),
-            Some(state::ACME_ENDPOINT_STATUS_CREATING),
-            "case {case:?}: expected a freshly created endpoint to be {}, got {endpoint}",
-            state::ACME_ENDPOINT_STATUS_CREATING
+            Some(state::ACME_ENDPOINT_STATUS_ACTIVE),
+            "case {case:?}: expected a created endpoint to be {}, got {endpoint}",
+            state::ACME_ENDPOINT_STATUS_ACTIVE
         );
         assert!(
             endpoint["FailureReason"].is_null(),
@@ -397,22 +348,15 @@ async fn endpoint_url_is_server_managed() {
     );
 }
 
-/// RULE: an endpoint starts in `CREATING` and reaches `ACTIVE` when the activation the
-/// create owed it falls due — a transition the clock makes, which the next read
-/// materialises, and which no read undoes.
+/// RULE: a created endpoint is SERVING by the first read after the create returns — the
+/// create stores it `ACTIVE`, no wall-clock span has to pass for a caller to see it, and
+/// a read neither moves that status nor the instants the record carries. The status a
+/// read reports is the one the record holds: a record carrying another `AcmeEndpointStatus`
+/// is reported under it.
 #[tokio::test]
-async fn creating_endpoint_becomes_active_when_the_clock_owes_it() {
-    // The span is chosen, but it must be observable: a caller that describes the
-    // endpoint straight after creating it has to be able to see `CREATING`.
-    let observable = Duration::from_millis(250)..=Duration::from_millis(750);
-    assert!(
-        observable.contains(&state::ACME_ENDPOINT_ACTIVATION_DELAY),
-        "case activation span: expected a span in {observable:?}, got {:?}",
-        state::ACME_ENDPOINT_ACTIVATION_DELAY
-    );
-
+async fn a_created_endpoint_is_active_on_the_first_read() {
     let (router, engine) = router_with_engine();
-    let case = "creating -> active";
+    let case = "active on the first read";
     let body = json!({
         "AuthorizationBehavior": AUTHORIZATION_BEHAVIORS[0],
         "Contact": CONTACTS[1],
@@ -422,40 +366,45 @@ async fn creating_endpoint_becomes_active_when_the_clock_owes_it() {
     });
     let arn = create_endpoint(&router, case, &body).await;
 
-    hold_activations(&engine);
-    let creating = describe_endpoint(&router, case, &arn).await;
-    assert_eq!(
-        creating["Status"].as_str(),
-        Some(state::ACME_ENDPOINT_STATUS_CREATING),
-        "case {case:?}: before the activation falls due the endpoint must still be CREATING, got {creating}"
-    );
-
-    // Put the activation back where the create fixed it and let the real span pass:
-    // nothing in the emulator sleeps for it, so the transition has to be materialised
-    // by the next request alone.
-    wait_until(restore_activations(&engine));
     let active = describe_endpoint(&router, case, &arn).await;
     assert_eq!(
         active["Status"].as_str(),
         Some(state::ACME_ENDPOINT_STATUS_ACTIVE),
-        "case {case:?}: once the activation is due the endpoint must be ACTIVE, got {active}"
+        "case {case:?}: the first read after the create must report ACTIVE, got {active}"
     );
-    assert!(
-        active["UpdatedAt"].as_f64().unwrap_or_default()
-            > active["CreatedAt"].as_f64().unwrap_or_default(),
-        "case {case:?}: the activation must move UpdatedAt past CreatedAt, got {active}"
+    assert_eq!(
+        active["UpdatedAt"].as_f64().unwrap_or_default(),
+        active["CreatedAt"].as_f64().unwrap_or_default(),
+        "case {case:?}: an endpoint nothing has changed must report CreatedAt as its UpdatedAt, got {active}"
     );
     assert_eq!(
         active["AcmeEndpointArn"].as_str(),
         Some(arn.as_str()),
-        "case {case:?}: the transition must not change the endpoint's identity, got {active}"
+        "case {case:?}: the read must report the endpoint it addressed, got {active}"
     );
 
-    // Terminal for the clock: a later read reports the same status, not a further one.
+    // Reading changes nothing: a later read reports the same record.
     let again = describe_endpoint(&router, case, &arn).await;
     assert_eq!(
         again, active,
         "case {case:?}: an ACTIVE endpoint must stay as it is across reads, got {again}"
+    );
+
+    // And the reported status is READ from the record rather than stated by the handler:
+    // a record put in another of the four `AcmeEndpointStatus` values is reported under
+    // it, unchanged by the read.
+    let case = "a record carrying CREATING";
+    hold_endpoints_creating(&engine);
+    let creating = describe_endpoint(&router, case, &arn).await;
+    assert_eq!(
+        creating["Status"].as_str(),
+        Some(state::ACME_ENDPOINT_STATUS_CREATING),
+        "case {case:?}: expected the stored status to be reported, got {creating}"
+    );
+    let again = describe_endpoint(&router, case, &arn).await;
+    assert_eq!(
+        again, creating,
+        "case {case:?}: a read must not move the stored status, got {again}"
     );
 }
 

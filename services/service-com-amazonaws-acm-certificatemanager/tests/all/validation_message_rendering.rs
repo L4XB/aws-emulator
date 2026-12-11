@@ -10,10 +10,10 @@
 //!    `<subject> failed to satisfy constraint: <modelled requirement>`, joined into
 //!    the AWS envelope (`N validation error(s) detected: `). The subject names the
 //!    input POSITION that failed and the text the request carried there
-//!    (`Value '<the submitted text>' at '<member path>'`) — except at the positions this
-//!    service states without that text (`Value of the input at '<member path>'`): a
-//!    resource identifier, a request token, tag content, a value set, and a position the
-//!    validating walk kept no submitted text for, a collection among them. A member the
+//!    (`Value '<the submitted text>' at '<member path>'`) — except where the validating
+//!    walk kept a bounded rendering of its own in place of that text
+//!    (`Value of the input at '<member path>'`): a collection, a document and a value past
+//!    the walk's echo cap. A member the
 //!    request never sent reads `Value null at '<path>'` instead.
 //!    A `@pattern` requirement
 //!    reports the expression without the model's `^` / `$` anchoring, an enum's value
@@ -56,8 +56,8 @@ const ABSENT_SUBJECT: &str = "Value null at";
 /// Which of the three subjects a row's clauses open with.
 #[derive(Clone, Copy)]
 enum Subject {
-    /// The position alone, which is what the positions this service states without a
-    /// submitted text read as.
+    /// The position alone, which is what a position the walk kept its own rendering for
+    /// reads as.
     Withheld,
     /// The absent-member form, for a member the request never sent.
     Absent,
@@ -234,23 +234,23 @@ fn cases() -> Vec<Case<'static>> {
             what: "a malformed resourceArn on a read operation",
             operation: "ListTagsForResource",
             body: json!({ "ResourceArn": "not-a-valid-arn-at-all" }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("not-a-valid-arn-at-all"),
             clauses: vec![("resourceArn", pattern_requirement(ARN_PATTERN))],
-            withheld: vec!["not-a-valid-arn-at-all"],
+            withheld: vec![],
         },
         Case {
             what: "the same malformed resourceArn on a write operation",
             operation: "UntagResource",
             body: json!({ "ResourceArn": "not-a-valid-arn-at-all", "TagKeys": ["Env"] }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("not-a-valid-arn-at-all"),
             clauses: vec![("resourceArn", pattern_requirement(ARN_PATTERN))],
-            withheld: vec!["not-a-valid-arn-at-all"],
+            withheld: vec![],
         },
         Case {
             what: "a resourceArn that is both too short and malformed",
             operation: "UntagResource",
             body: json!({ "ResourceArn": "arn:aws:acm:x", "TagKeys": ["Env"] }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("arn:aws:acm:x"),
             clauses: vec![
                 (
                     "resourceArn",
@@ -258,7 +258,7 @@ fn cases() -> Vec<Case<'static>> {
                 ),
                 ("resourceArn", pattern_requirement(ARN_PATTERN)),
             ],
-            withheld: vec!["arn:aws:acm:x"],
+            withheld: vec![],
         },
         Case {
             what: "a malformed certificateAuthorityArn (a different ARN pattern)",
@@ -268,18 +268,18 @@ fn cases() -> Vec<Case<'static>> {
                 "ValidationMethod": "DNS",
                 "CertificateAuthorityArn": "not-a-valid-certificate-authority-arn-at-all",
             }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("not-a-valid-certificate-authority-arn-at-all"),
             clauses: vec![(
                 "certificateAuthorityArn",
                 pattern_requirement(PCA_ARN_PATTERN),
             )],
-            withheld: vec!["not-a-valid-certificate-authority-arn-at-all"],
+            withheld: vec![],
         },
         Case {
             what: "an idempotencyToken over the maximum length AND outside its pattern",
             operation: "PutAccountConfiguration",
             body: json!({ "IdempotencyToken": "edcf2492-b054-4720-b528-4e3096c39531" }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("edcf2492-b054-4720-b528-4e3096c39531"),
             clauses: vec![
                 (
                     "idempotencyToken",
@@ -290,13 +290,14 @@ fn cases() -> Vec<Case<'static>> {
                     pattern_requirement(IDEMPOTENCY_TOKEN_PATTERN),
                 ),
             ],
-            withheld: vec!["edcf2492-b054-4720-b528-4e3096c39531"],
+            withheld: vec![],
         },
         Case {
             what: "an idempotencyToken under the minimum length AND outside its pattern",
             operation: "PutAccountConfiguration",
             body: json!({ "IdempotencyToken": "" }),
-            subject: Subject::Withheld,
+            // The empty text, which quotes as `''`.
+            subject: Subject::Quoted(""),
             clauses: vec![
                 (
                     "idempotencyToken",
@@ -313,12 +314,12 @@ fn cases() -> Vec<Case<'static>> {
             what: "an idempotencyToken of a legal length but outside its pattern",
             operation: "PutAccountConfiguration",
             body: json!({ "IdempotencyToken": "token-with-dashes" }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("token-with-dashes"),
             clauses: vec![(
                 "idempotencyToken",
                 pattern_requirement(IDEMPOTENCY_TOKEN_PATTERN),
             )],
-            withheld: vec!["token-with-dashes"],
+            withheld: vec![],
         },
         Case {
             what: "an integer member below its @range minimum",
@@ -374,10 +375,8 @@ fn cases() -> Vec<Case<'static>> {
             )],
             withheld: vec![],
         },
-        // A member of a list element, reported at its nested path — and on the TAG
-        // surface, whose text ACM withholds wherever it is reached, so the clause
-        // names the nested position alone. [`crate::tag_surface_refusal_subject`]
-        // is that rule's own suite.
+        // A member of a list element, reported at its nested path — an input position of
+        // its own, so the clause quotes the text the request carried there.
         Case {
             what: "a member of a list element, reported at its nested path",
             operation: "AddTagsToCertificate",
@@ -385,9 +384,9 @@ fn cases() -> Vec<Case<'static>> {
                 "CertificateArn": arn,
                 "Tags": [{ "Key": "{not-a-legal-key}", "Value": "ok" }],
             }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("{not-a-legal-key}"),
             clauses: vec![("tags.1.member.key", pattern_requirement(TAG_KEY_PATTERN))],
-            withheld: vec!["{not-a-legal-key}"],
+            withheld: vec![],
         },
         Case {
             what: "a list ELEMENT outside its enum value set",
@@ -446,7 +445,7 @@ fn cases() -> Vec<Case<'static>> {
                     "Filter": { "AcmCertificateMetadataFilter": { "Status": "NOT_A_STATUS" } },
                 },
             }),
-            subject: Subject::Withheld,
+            subject: Subject::Quoted("NOT_A_STATUS"),
             clauses: vec![(
                 "filterStatement.filter.acmCertificateMetadataFilter.status",
                 format!(
@@ -454,7 +453,7 @@ fn cases() -> Vec<Case<'static>> {
                     STATED_CERTIFICATE_STATUSES.join(", ")
                 ),
             )],
-            withheld: vec!["NOT_A_STATUS"],
+            withheld: vec![],
         },
     ]
 }
@@ -481,17 +480,17 @@ async fn a_whole_envelope_is_pinned_as_a_literal() {
         (
             "ListTagsForResource",
             json!({ "ResourceArn": "not-a-valid-arn-at-all" }),
-            "1 validation error detected: Value of the input at 'resourceArn' failed to satisfy \
-             constraint: Member must satisfy regular expression pattern: \
+            "1 validation error detected: Value 'not-a-valid-arn-at-all' at 'resourceArn' failed \
+             to satisfy constraint: Member must satisfy regular expression pattern: \
              arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*",
         ),
         (
             "PutAccountConfiguration",
             json!({ "IdempotencyToken": "edcf2492-b054-4720-b528-4e3096c39531" }),
-            "2 validation errors detected: Value of the input at 'idempotencyToken' failed to \
-             satisfy constraint: Member must have length less than or equal to 32; Value of the \
-             input at 'idempotencyToken' failed to satisfy constraint: Member must satisfy \
-             regular expression pattern: \\w+",
+            "2 validation errors detected: Value 'edcf2492-b054-4720-b528-4e3096c39531' at \
+             'idempotencyToken' failed to satisfy constraint: Member must have length less than \
+             or equal to 32; Value 'edcf2492-b054-4720-b528-4e3096c39531' at 'idempotencyToken' \
+             failed to satisfy constraint: Member must satisfy regular expression pattern: \\w+",
         ),
         // An ABSENT member has no submitted value to withhold, so the clause opens
         // with the absent-member subject the tree states cross-service

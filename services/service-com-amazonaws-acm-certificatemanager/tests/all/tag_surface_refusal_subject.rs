@@ -3,13 +3,15 @@
 //! How ACM words a constraint failure on its TAG surface, over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE: a constraint clause about an input position that carries TAG METADATA — a tag
-//! collection, or anything reached through one: a pair's key, a pair's value, an entry of
-//! a key list — names that position and NOT the text submitted there
-//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`),
-//! so no tag text a caller composed reaches a message wherever it came from. A position
-//! OFF the tag surface quotes what the request carried there, which is
-//! [`crate::refusal_message_templates`]'s rule and the contrast this one stands against.
+//! RULE: a constraint clause about an input position that carries TAG METADATA — a pair's
+//! key, a pair's value, an entry of a key list — names that position and the text the
+//! request carried there
+//! (`Value '<the submitted text>' at '<member path>' failed to satisfy constraint:
+//! <requirement>`), exactly as a clause about any other member does: a tag's text is text
+//! the caller sent at a position of its own. The two positions the walk holds no submitted
+//! text for read as the position alone (`Value of the input at '<member path>'`): the tag
+//! COLLECTION itself, whose only rendering is its element count, and a value past the
+//! walk's own 256-byte echo cap, which survives only as an elision.
 //!
 //! The tables below span what the rule generalises over rather than the one request a
 //! trace recorded:
@@ -26,8 +28,7 @@
 //! * every constraint a tag shape declares: the shared `@pattern`, `TagKey`'s and
 //!   `TagValue`'s `@length` maxima, and `TagList`'s own maximum;
 //! * the text classes the `@pattern` excludes, including one that is not renderable at
-//!   all (an emoji, Unicode category `So`) and a control character — the values whose
-//!   echo would land in a log.
+//!   all (an emoji, Unicode category `So`) and a control character.
 //!
 //! The envelope itself (`N validation error(s) detected: `), the unanchored `@pattern`
 //! rendering and the absent-member subject have their own suite in
@@ -40,9 +41,14 @@ use crate::certificate_lifecycle::{
 };
 use crate::resource_tagging::{create_endpoint, stored_tags, tag_resource};
 
-/// How ACM names the subject of a clause at a position whose submitted text it
-/// withholds.
+/// How ACM names the subject of a clause at a position the validating walk holds no
+/// submitted text for.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
+
+/// The walk's own echo cap: a value longer than this survives on a violation only as an
+/// elision, which is nothing the caller sent
+/// (`vendor/smithy-schema-server/src/constraints.rs`).
+const ECHO_CAP: usize = 256;
 
 /// The `@pattern` both tag shapes declare, as a clause reports it: the expression
 /// without the `^` / `$` the model anchors it with
@@ -76,7 +82,8 @@ fn out_of_charset_texts() -> Vec<(&'static str, String)> {
 
 /// One row: what it exercises, the operation, the request body, the member path the
 /// clause names, the requirement it states, and the text the request submitted at that
-/// position — which the clause must NOT carry.
+/// position — which the clause quotes unless the position is the collection itself or the
+/// text is past the walk's echo cap ([`quotes_submitted`]).
 struct Row {
     what: String,
     operation: &'static str,
@@ -96,11 +103,26 @@ fn max_length_requirement(max: usize) -> String {
     format!("Member must have length less than or equal to {max}")
 }
 
+/// Whether the clause of `row` quotes the text the request carried.
+///
+/// It does at every tag position, except the two the walk holds no submitted text for: a
+/// clause about the COLLECTION itself (a `@length` bound on the list, and an element
+/// clause collapsed onto it), whose only rendering is the element count, and a value past
+/// the walk's echo cap, which survives as an elision.
+fn quotes_submitted(row: &Row) -> bool {
+    row.path.contains(".member.") && row.submitted.len() <= ECHO_CAP
+}
+
 /// The whole single-clause envelope a row must answer with.
 fn expected_message(row: &Row) -> String {
+    let subject = if quotes_submitted(row) {
+        format!("Value '{}' at '{}'", row.submitted, row.path)
+    } else {
+        format!("{WITHHOLDING_SUBJECT} '{}'", row.path)
+    };
     format!(
-        "1 validation error detected: {WITHHOLDING_SUBJECT} '{}' failed to satisfy constraint: {}",
-        row.path, row.requirement
+        "1 validation error detected: {subject} failed to satisfy constraint: {}",
+        row.requirement
     )
 }
 
@@ -305,10 +327,10 @@ fn rows(endpoint: &str, certificate: &str) -> Vec<Row> {
     rows
 }
 
-/// RULE: a clause about a position on ACM's tag surface names the position and withholds
-/// the text submitted there.
+/// RULE: a clause about a position on ACM's tag surface names the position and the text
+/// submitted there, and states no value where the walk holds none.
 #[tokio::test]
-async fn a_tag_surface_clause_names_the_position_and_withholds_the_text() {
+async fn a_tag_surface_clause_names_the_position_and_the_text_it_states() {
     let router = router();
     let case = "the tag subject rule";
     let endpoint = create_endpoint(&router, case).await;
@@ -344,14 +366,19 @@ async fn a_tag_surface_clause_names_the_position_and_withholds_the_text() {
             row.what,
             row.operation
         );
-        assert!(
-            !stated.contains(&row.submitted),
-            "case {:?} ({}): the submitted text {:?} must not appear in the message, \
-             got {stated:?}",
-            row.what,
-            row.operation,
-            row.submitted
-        );
+        // A position stated WITHOUT its text states no rendering of the value either:
+        // neither the text submitted, nor the walk's count summary, nor its elision
+        // marker.
+        if !quotes_submitted(&row) {
+            assert!(
+                !stated.contains(&row.submitted) && !stated.contains(" bytes]"),
+                "case {:?} ({}): the submitted text {:?} must not appear in the message, \
+                 got {stated:?}",
+                row.what,
+                row.operation,
+                row.submitted
+            );
+        }
     }
 
     // Every refused call above left the stored map exactly as the one legal pair left
@@ -396,11 +423,11 @@ async fn an_in_charset_tag_value_round_trips_unchanged() {
     }
 }
 
-/// RULE: the withholding subject is the tag surface's wherever that surface is reached,
-/// so a refusal naming an ACM resource of this account's own Region states it too — the
-/// ARN the row addresses is well formed, which keeps the clause the tag member's.
+/// RULE: the tag clause is the tag member's wherever that surface is reached, so a refusal
+/// naming an ACM resource of this account's own Region states it too — the ARN the row
+/// addresses is well formed, which keeps the clause the tag member's.
 #[tokio::test]
-async fn a_tag_clause_withholds_the_text_for_a_resource_that_does_not_exist() {
+async fn a_tag_clause_states_the_text_for_a_resource_that_does_not_exist() {
     let router = router();
     // A syntactically well-formed ARN of this account and Region with no record behind
     // it: the walk refuses the tag before any lookup, so the answer is the tag clause
@@ -422,10 +449,10 @@ async fn a_tag_clause_withholds_the_text_for_a_resource_that_does_not_exist() {
     assert_eq!(
         stated,
         format!(
-            "1 validation error detected: {WITHHOLDING_SUBJECT} 'tags.1.member.value' failed to \
+            "1 validation error detected: Value 'prod?1' at 'tags.1.member.value' failed to \
              satisfy constraint: {}",
             pattern_requirement()
         ),
-        "case an absent resource: expected the withholding tag clause, got {stated:?}"
+        "case an absent resource: expected the tag clause, got {stated:?}"
     );
 }

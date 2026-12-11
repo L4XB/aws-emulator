@@ -162,6 +162,84 @@ impl Task {
     }
 }
 
+/// The five ids the model's paths reach one task by — `farmId`, `queueId`, `jobId`,
+/// `stepId`, `taskId` — carried as one addressing.
+///
+/// A task is nested under all five (see this module's header), and an update of a task is
+/// addressed by exactly that set whether the request spells the ids in its path
+/// (`UpdateTask`) or in one entry of a list (`BatchUpdateTask`), so the store takes the
+/// addressing rather than five separate strings.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskAddress<'a> {
+    pub farm_id: &'a str,
+    pub queue_id: &'a str,
+    pub job_id: &'a str,
+    pub step_id: &'a str,
+    pub task_id: &'a str,
+}
+
+/// Why an update addressed at ONE task did not land.
+///
+/// Two things can refuse such an update: the addressing, when a level of
+/// `farm -> queue -> job -> step -> task` is one this service does not hold, and the status
+/// the job holding the task is in, when that status accepts no update at all. The refusal
+/// is carried back as the modeled error a single-task update answers with, so a batch —
+/// which reports the outcome of each of its entries on its own rather than failing the
+/// whole call — states the same class and the same sentence in the entry for that task.
+#[derive(Debug, Clone)]
+pub enum TaskUpdateRefusal {
+    /// A level of the task's path this service does not hold, named by that level.
+    NotFound(crate::ops::types::ResourceNotFoundException),
+    /// The status the job holding the task is in does not permit the update.
+    Conflict(crate::ops::types::ConflictException),
+}
+
+impl TaskUpdateRefusal {
+    /// The refusal for a level of the task's path this service does not hold.
+    ///
+    /// Boxed, as every refusal this type carries is where it is returned: the modeled error
+    /// shapes are far larger than the success this update answers with, so a `Result`
+    /// carrying one inline would size every call by its unhappy path.
+    fn missing(resource_type: &str, resource_id: &str) -> Box<Self> {
+        Box::new(Self::NotFound(super::not_found(
+            resource_type,
+            resource_id,
+        )))
+    }
+
+    /// The refusal for a job whose own status accepts no update of the work under it.
+    fn job_archived(job_id: &str) -> Box<Self> {
+        Box::new(Self::Conflict(super::job_archived(job_id)))
+    }
+
+    /// The error code a batch entry reports this refusal under.
+    ///
+    /// The member of `BatchUpdateTaskErrorCode` for the refusal's class, from
+    /// `smithy_query(query="shape", shape="BatchUpdateTaskErrorCode")`: `ConflictException`,
+    /// `InternalServerErrorException`, `ResourceNotFoundException`, `ValidationException`,
+    /// `AccessDeniedException`, `ThrottlingException` — the codes are spelled as the
+    /// modeled error shapes are, so an entry's code is the error the same refusal carries
+    /// when it is answered on its own.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound(_) => "ResourceNotFoundException",
+            Self::Conflict(_) => "ConflictException",
+        }
+    }
+
+    /// The sentence this refusal states.
+    ///
+    /// Read off the modeled error itself, so the wording of each class lives in the one
+    /// place this crate builds that class (`super::not_found`, `super::job_archived`) and a
+    /// batch entry cannot word it differently from the single call.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::NotFound(error) => &error.message,
+            Self::Conflict(error) => &error.message,
+        }
+    }
+}
+
 /// One step of a job: the work its template declared under a `steps` entry.
 #[derive(Debug, Clone)]
 pub struct Step {
@@ -360,6 +438,91 @@ impl ComAmazonawsDeadlineDeadlineState {
             });
         }
         steps
+    }
+
+    /// Apply an update of ONE task's run status, as `by` asked for it at `at`.
+    ///
+    /// `target` is a `TaskTargetRunStatus` — "the run status with which to start the task"
+    /// (`smithy_query(query="doc", shape="UpdateTaskRequest", member="targetRunStatus")`) —
+    /// so the task the addressing names carries it from here on. An update addressed at ONE
+    /// task is applied to that task, as opposed to the sweep an update of a step or a job
+    /// makes over every task under it, which moves only the tasks it can
+    /// ([`Step::apply_task_run_status`]). A task already carrying the asked-for status has
+    /// nothing to move, so nothing is written for it and the instants it reports stay as
+    /// they were.
+    ///
+    /// The task and the step holding it date the change and name the principal that asked
+    /// for it, and the job's own run status is re-settled from its tasks afterwards, so
+    /// every reader of the job reports the run its tasks are actually in.
+    pub fn update_task_run_status(
+        &mut self,
+        address: TaskAddress<'_>,
+        target: &str,
+        by: &str,
+        at: SystemTime,
+    ) -> Result<(), Box<TaskUpdateRefusal>> {
+        // A task is reached only through its own step, job, queue and farm, so each level
+        // this store does not hold refuses the update as that level and nothing is written.
+        if self.farm(address.farm_id).is_none() {
+            return Err(TaskUpdateRefusal::missing(
+                super::RESOURCE_TYPE_FARM,
+                address.farm_id,
+            ));
+        }
+        if self.queue(address.farm_id, address.queue_id).is_none() {
+            return Err(TaskUpdateRefusal::missing(
+                super::RESOURCE_TYPE_QUEUE,
+                address.queue_id,
+            ));
+        }
+        // The update changes the job as it stands NOW, so every move the clock already made
+        // due is materialised first — each was owed at this instant whether or not anybody
+        // called — and this update is applied on top of the result.
+        self.settle_jobs(address.farm_id, address.queue_id);
+        let Some(job) = self.job_mut(address.farm_id, address.queue_id, address.job_id) else {
+            return Err(TaskUpdateRefusal::missing(
+                super::RESOURCE_TYPE_JOB,
+                address.job_id,
+            ));
+        };
+        // An archived job is at the end of its life — it can't be scheduled and can't be
+        // recovered — so no update of the work under it is accepted either.
+        if job.archived() {
+            return Err(TaskUpdateRefusal::job_archived(address.job_id));
+        }
+        let moved = {
+            let Some(step) = job.step_mut(address.step_id) else {
+                return Err(TaskUpdateRefusal::missing(
+                    super::RESOURCE_TYPE_STEP,
+                    address.step_id,
+                ));
+            };
+            let Some(task) = step
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == address.task_id)
+            else {
+                return Err(TaskUpdateRefusal::missing(
+                    RESOURCE_TYPE_TASK,
+                    address.task_id,
+                ));
+            };
+            if task.run_status == target {
+                false
+            } else {
+                task.record_run_status(target, by, at);
+                // The run of a task that has reached an end state is over, and a task asked
+                // back out of one is waiting again rather than finished: the same rule the
+                // store applies when a worker reports what it did with a task.
+                task.ended_at = task.terminal().then_some(at);
+                step.stamp_update(by, at);
+                true
+            }
+        };
+        if moved {
+            job.settle_run_status_from_tasks();
+        }
+        Ok(())
     }
 
     /// Mint the steps of a job created FROM another job: the same work under ids of its

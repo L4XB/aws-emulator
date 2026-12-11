@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchUpdateTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchUpdateTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchUpdateTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies one update per entry of the list it is given: the task an entry addresses
+//! carries the run status that entry asked for, and an entry this service cannot apply is
+//! reported in the response's `errors` rather than failing the call. The call answers HTTP
+//! 200 even when every entry failed, so a caller reads `errors` as well as the status code.
 //!
 //! ## Shape of an operation
 //!
@@ -113,6 +108,27 @@ impl From<BatchUpdateTaskErrorModeled> for BatchUpdateTaskError {
     }
 }
 
+/// The entry a batch reports for a task whose update this service refused.
+///
+/// It names the task exactly as the request's own entry did — the five ids the model reaches
+/// a task by — and states the class and the sentence of the refusal a single-task update
+/// would have answered with (see [`crate::state::TaskUpdateRefusal`]), so a caller reads one
+/// entry's outcome without the other entries' outcomes changing it.
+fn error_entry(
+    item: &BatchUpdateTaskItem,
+    refusal: &crate::state::TaskUpdateRefusal,
+) -> BatchUpdateTaskError2 {
+    BatchUpdateTaskError2 {
+        farm_id: item.farm_id.clone(),
+        queue_id: item.queue_id.clone(),
+        job_id: item.job_id.clone(),
+        step_id: item.step_id.clone(),
+        task_id: item.task_id.clone(),
+        code: refusal.code().to_string(),
+        message: refusal.message().to_string(),
+    }
+}
+
 /// The `BatchUpdateTask` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -149,18 +165,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchUpdateTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchUpdateTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchUpdateTask"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(BatchUpdateTaskErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        // One instant for the whole call: the entries are applied by one request, so every
+        // task and step it moves dates the change to the same moment.
+        let at = ::std::time::SystemTime::now();
+
+        let mut errors = Vec::new();
+        // One outcome per entry, in the order asked for: each entry is applied against the
+        // task it addresses on its own, so an entry this service cannot apply neither hides
+        // the updates that did land nor fails the whole call. `clientToken` needs no record
+        // of its own for that: an entry asking a task for the status it already carries
+        // writes nothing, so a retry of the same request leaves the same state behind.
+        for item in &input.tasks {
+            let address = crate::state::TaskAddress {
+                farm_id: &item.farm_id,
+                queue_id: &item.queue_id,
+                job_id: &item.job_id,
+                step_id: &item.step_id,
+                task_id: &item.task_id,
+            };
+            if let Err(refusal) =
+                store.update_task_run_status(address, &item.target_run_status, &updated_by, at)
+            {
+                errors.push(error_entry(item, &refusal));
+            }
+        }
+
+        Ok(BatchUpdateTaskOutput { errors })
     }
 }

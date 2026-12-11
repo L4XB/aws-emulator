@@ -37,6 +37,11 @@ pub enum TaggedResource {
     BrandProfile(String),
     /// A notify code configuration, by its `notifyCodeConfigurationId`.
     NotifyCodeConfiguration(String),
+    /// An agreement acceptance, by its `acceptanceId`. The acceptance carries tags
+    /// (`AgreementAcceptance$tags`, and `CreateAgreementAcceptance` takes them), so an
+    /// ARN naming one reaches its tags here like any other taggable resource of this
+    /// service.
+    AgreementAcceptance(String),
 }
 
 /// Why an identifier a request gave reaches no stored resource, as the refusal the
@@ -186,6 +191,13 @@ impl ComAmazonawsEndusermessagingEndusermessagingState {
         {
             return Ok(TaggedResource::NotifyCodeConfiguration(record.id.clone()));
         }
+        if let Some(record) = self
+            .agreement_acceptances
+            .values()
+            .find(|record| record.arn == resource_arn)
+        {
+            return Ok(TaggedResource::AgreementAcceptance(record.id.clone()));
+        }
         let resource_type = arn.resource_type();
         Err(UnreachableResource::NotFound(resource_not_found(
             resource_type,
@@ -210,6 +222,10 @@ impl ComAmazonawsEndusermessagingEndusermessagingState {
                 .notify_code_configurations
                 .get(id)
                 .map(|record| record.tags.as_slice()),
+            TaggedResource::AgreementAcceptance(id) => self
+                .agreement_acceptances
+                .get(id)
+                .map(|record| record.tags.as_slice()),
         }
     }
 
@@ -225,6 +241,10 @@ impl ComAmazonawsEndusermessagingEndusermessagingState {
             }
             TaggedResource::NotifyCodeConfiguration(id) => self
                 .notify_code_configurations
+                .get_mut(id)
+                .map(|record| &mut record.tags),
+            TaggedResource::AgreementAcceptance(id) => self
+                .agreement_acceptances
                 .get_mut(id)
                 .map(|record| &mut record.tags),
         }

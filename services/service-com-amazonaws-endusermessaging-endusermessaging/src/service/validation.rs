@@ -429,8 +429,9 @@ static NESTED_WINDOWS: LazyLock<HashMap<(&'static str, String), Windows>> = Lazy
 ///
 /// Source: the nested structures of this model's operation inputs, from
 /// `smithy_query(query="shape", shape="<each input>")` — the tag pair every create and the
-/// tagging write carries, the passcode-policy and per-channel parameter structures of the
-/// notify-code operations (with their update-only twins), and the attribute entry of
+/// tagging write carries, the filter each agreement list operation takes, the
+/// passcode-policy and per-channel parameter structures of the notify-code operations
+/// (with their update-only twins), and the attribute entry of
 /// `CreateBrandProfileAttributes`. Every other input of this service declares no structure
 /// member at all.
 fn nested_shapes() -> Vec<(&'static str, &'static str, &'static Schema)> {
@@ -438,8 +439,15 @@ fn nested_shapes() -> Vec<(&'static str, &'static str, &'static Schema)> {
     /// Where a `TagList` element's own members sit: the list member, the element's position
     /// (normalised by [`nested_key`]) and the collection step.
     const TAGS: &str = "tags.*.member";
+    /// Where a `FilterList` element's own members sit, spelled the same way.
+    const FILTERS: &str = "filters.*.member";
     vec![
+        ("CreateAgreementAcceptance", TAGS, &t::Tag::SCHEMA),
         ("CreateBrandProfile", TAGS, &t::Tag::SCHEMA),
+        // The filter each list operation of the agreement surface takes, whose own
+        // members the walk reports under the list member and the element's position.
+        ("ListAgreementAcceptances", FILTERS, &t::Filter::SCHEMA),
+        ("ListAgreements", FILTERS, &t::Filter::SCHEMA),
         ("CreateBrandProfileFromRegistration", TAGS, &t::Tag::SCHEMA),
         ("CreateNotifyCodeConfiguration", TAGS, &t::Tag::SCHEMA),
         ("TagResource", TAGS, &t::Tag::SCHEMA),
@@ -546,7 +554,7 @@ fn nested_shapes() -> Vec<(&'static str, &'static str, &'static Schema)> {
 
 /// The modelled-refusal wrapper for EVERY operation this service serves.
 ///
-/// `ValidationException` is a COMMON error of this service — the model declares it on all 27
+/// `ValidationException` is a COMMON error of this service — the model declares it on all 34
 /// operations — so every operation states a request refused before its handler ran the same
 /// way, and there is no operation whose boundary refusal may answer in the framework's
 /// envelope instead. An operation added to the model later is wrapped by adding one line
@@ -554,6 +562,9 @@ fn nested_shapes() -> Vec<(&'static str, &'static str, &'static Schema)> {
 pub(super) fn modelled_validation_table<Eng: Send + Sync + 'static>(
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut refusals: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
+    register::<crate::ops::create_agreement_acceptance::CreateAgreementAcceptance<Eng>>(
+        &mut refusals,
+    );
     register::<crate::ops::create_brand_profile::CreateBrandProfile<Eng>>(&mut refusals);
     register::<crate::ops::create_brand_profile_attributes::CreateBrandProfileAttributes<Eng>>(
         &mut refusals,
@@ -569,6 +580,9 @@ pub(super) fn modelled_validation_table<Eng: Send + Sync + 'static>(
             Eng,
         >,
     >(&mut refusals);
+    register::<crate::ops::delete_agreement_acceptance::DeleteAgreementAcceptance<Eng>>(
+        &mut refusals,
+    );
     register::<crate::ops::delete_brand_profile::DeleteBrandProfile<Eng>>(&mut refusals);
     register::<crate::ops::delete_brand_profile_attribute::DeleteBrandProfileAttribute<Eng>>(
         &mut refusals,
@@ -576,6 +590,8 @@ pub(super) fn modelled_validation_table<Eng: Send + Sync + 'static>(
     register::<crate::ops::delete_notify_code_configuration::DeleteNotifyCodeConfiguration<Eng>>(
         &mut refusals,
     );
+    register::<crate::ops::get_agreement::GetAgreement<Eng>>(&mut refusals);
+    register::<crate::ops::get_agreement_acceptance::GetAgreementAcceptance<Eng>>(&mut refusals);
     register::<crate::ops::get_brand_profile::GetBrandProfile<Eng>>(&mut refusals);
     register::<crate::ops::get_brand_profile_attribute::GetBrandProfileAttribute<Eng>>(
         &mut refusals,
@@ -584,6 +600,10 @@ pub(super) fn modelled_validation_table<Eng: Send + Sync + 'static>(
     register::<crate::ops::get_notify_code_configuration::GetNotifyCodeConfiguration<Eng>>(
         &mut refusals,
     );
+    register::<crate::ops::list_agreement_acceptances::ListAgreementAcceptances<Eng>>(
+        &mut refusals,
+    );
+    register::<crate::ops::list_agreements::ListAgreements<Eng>>(&mut refusals);
     register::<crate::ops::list_brand_profile_attributes::ListBrandProfileAttributes<Eng>>(
         &mut refusals,
     );
@@ -601,6 +621,9 @@ pub(super) fn modelled_validation_table<Eng: Send + Sync + 'static>(
     );
     register::<crate::ops::tag_resource::TagResource<Eng>>(&mut refusals);
     register::<crate::ops::untag_resource::UntagResource<Eng>>(&mut refusals);
+    register::<crate::ops::update_agreement_acceptance::UpdateAgreementAcceptance<Eng>>(
+        &mut refusals,
+    );
     register::<crate::ops::update_brand_profile::UpdateBrandProfile<Eng>>(&mut refusals);
     register::<crate::ops::update_brand_profile_attribute::UpdateBrandProfileAttribute<Eng>>(
         &mut refusals,

@@ -11,11 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-endusermessaging-endusermessaging.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#Tag")]
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#Agreement")]
 #[derive(Debug, Clone, Default)]
-pub struct Tag {
-    pub key: String,
-    pub value: String,
+pub struct Agreement {
+    pub agreement_name: String,
+    pub agreement_version: String,
+    pub agreement_url: Option<String>,
+    pub agreement_status: String,
+    pub archived_at: Option<::aws_smithy_types::DateTime>,
+    pub effective_at: Option<::aws_smithy_types::DateTime>,
+    pub expires_at: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#AccessDeniedException")]
@@ -24,23 +29,9 @@ pub struct AccessDeniedException {
     pub message: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#ConflictException")]
-#[derive(Debug, Clone, Default)]
-pub struct ConflictException {
-    pub message: String,
-    pub resource_id: Option<String>,
-    pub resource_type: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#InternalServerException")]
 #[derive(Debug, Clone, Default)]
 pub struct InternalServerException {
-    pub message: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#ServiceQuotaExceededException")]
-#[derive(Debug, Clone, Default)]
-pub struct ServiceQuotaExceededException {
     pub message: String,
 }
 
@@ -64,6 +55,14 @@ pub struct ValidationExceptionField {
     pub message: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#JobResource")]
+#[derive(Debug, Clone, Default)]
+pub struct JobResource {
+    pub resource_type: String,
+    pub resource_id: String,
+    pub resource_arn: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#ResourceNotFoundException")]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceNotFoundException {
@@ -72,27 +71,22 @@ pub struct ResourceNotFoundException {
     pub resource_type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#JobResult")]
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#Filter")]
 #[derive(Debug, Clone, Default)]
-pub struct JobResult {
-    pub job_id: String,
-    pub resource_identifier: String,
+pub struct Filter {
+    pub name: String,
+    pub values: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#CodeConfigurationParameters")]
-// `PartialEq`/`Eq`: a repeat of a create's `@idempotencyToken` is served the resource that
-// token minted only when the request repeats the one it served, which is a comparison of
-// these parameter structures member for member (`crate::state::idempotency_mismatch`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CodeConfigurationParameters {
-    pub code_type: Option<String>,
-    pub code_length: Option<i32>,
-    pub validity_period_minutes: Option<i32>,
-    pub max_attempts: Option<i32>,
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#Tag")]
+#[derive(Debug, Clone, Default)]
+pub struct Tag {
+    pub key: String,
+    pub value: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#ChannelParameters")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ChannelParameters {
     pub text: Option<TextParameters>,
     pub voice: Option<VoiceParameters>,
@@ -101,14 +95,14 @@ pub struct ChannelParameters {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#TextParameters")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct TextParameters {
     pub inline_template_body: Option<String>,
     pub destination_country_parameters: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#VoiceParameters")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct VoiceParameters {
     pub inline_template_body: Option<String>,
     pub language_code: Option<String>,
@@ -117,17 +111,63 @@ pub struct VoiceParameters {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#NotifyParameters")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct NotifyParameters {
     pub notify_template_id: Option<String>,
     pub voice_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#WhatsAppParameters")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct WhatsAppParameters {
     pub whats_app_template_name: Option<String>,
     pub language_code: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#CodeConfigurationParameters")]
+#[derive(Debug, Clone, Default)]
+pub struct CodeConfigurationParameters {
+    pub code_type: Option<String>,
+    pub code_length: Option<i32>,
+    pub validity_period_minutes: Option<i32>,
+    pub max_attempts: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: String,
+    pub resource_id: Option<String>,
+    pub resource_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#ServiceQuotaExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceQuotaExceededException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#AgreementAcceptance")]
+#[derive(Debug, Clone)]
+pub struct AgreementAcceptance {
+    pub acceptance_id: String,
+    pub acceptance_arn: String,
+    pub account_id: String,
+    pub home_region: Option<String>,
+    pub acceptance_status: String,
+    pub agreement_name: String,
+    pub accepted_agreement_version: String,
+    pub agreement: Option<Agreement>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#JobResult")]
+#[derive(Debug, Clone, Default)]
+pub struct JobResult {
+    pub job_id: String,
+    pub resource_identifier: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#NotifyCodeConfiguration")]
@@ -143,17 +183,13 @@ pub struct NotifyCodeConfiguration {
     pub updated_at: ::aws_smithy_types::DateTime,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.endusermessaging#JobResource")]
-// `PartialEq`/`Eq`: a repeat of an `@idempotencyToken` is served the job that token
-// started only when the request repeats the one it served, which is a comparison of the
-// work that job records (`crate::state::JobWork`) — the resources a decided outcome
-// carries among it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct JobResource {
-    pub resource_type: String,
-    pub resource_id: String,
-    pub resource_arn: String,
-}
+/// The values `AcceptanceStatus` accepts on the wire.
+pub const ACCEPTANCE_STATUS_VALUES: &[&str] = &["ACCEPTED", "REVOKED", "WITHDRAWN"];
+
+
+/// The values `AgreementStatus` accepts on the wire.
+pub const AGREEMENT_STATUS_VALUES: &[&str] = &["ACTIVE", "ARCHIVED", "INACTIVE"];
+
 
 /// The values `BrandProfileAttributeType` accepts on the wire.
 pub const BRAND_PROFILE_ATTRIBUTE_TYPE_VALUES: &[&str] = &["DOCUMENT", "IMAGE", "TEXT"];

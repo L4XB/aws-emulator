@@ -14,18 +14,24 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod create_agreement_acceptance_types;
 pub mod create_brand_profile_attributes_types;
 pub mod create_brand_profile_from_registration_types;
 pub mod create_brand_profile_types;
 pub mod create_notify_code_configuration_types;
 pub mod create_registrations_from_brand_profile_types;
+pub mod delete_agreement_acceptance_types;
 pub mod delete_brand_profile_attribute_types;
 pub mod delete_brand_profile_types;
 pub mod delete_notify_code_configuration_types;
+pub mod get_agreement_acceptance_types;
+pub mod get_agreement_types;
 pub mod get_brand_profile_attribute_types;
 pub mod get_brand_profile_types;
 pub mod get_job_types;
 pub mod get_notify_code_configuration_types;
+pub mod list_agreement_acceptances_types;
+pub mod list_agreements_types;
 pub mod list_brand_profile_attributes_types;
 pub mod list_brand_profiles_types;
 pub mod list_jobs_types;
@@ -36,6 +42,7 @@ pub mod send_notify_code_verification_types;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
+pub mod update_agreement_acceptance_types;
 pub mod update_brand_profile_attribute_types;
 pub mod update_brand_profile_from_registration_types;
 pub mod update_brand_profile_types;
@@ -43,6 +50,8 @@ pub mod update_notify_code_configuration_types;
 pub mod update_registrations_from_brand_profile_types;
 pub mod validate_notify_code_verification_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_agreement_acceptance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_brand_profile_attributes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -54,11 +63,17 @@ pub use create_notify_code_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_registrations_from_brand_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_agreement_acceptance_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_brand_profile_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_brand_profile_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_notify_code_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_agreement_acceptance_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_agreement_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_brand_profile_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -67,6 +82,10 @@ pub use get_brand_profile_types::*;
 pub use get_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_notify_code_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_agreement_acceptances_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_agreements_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_brand_profile_attributes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -87,6 +106,8 @@ pub use shared_types::*;
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_agreement_acceptance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_brand_profile_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

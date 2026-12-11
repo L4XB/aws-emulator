@@ -13,8 +13,9 @@
 //! The model binds no operation to those paths — attribute media is not an API call, it is
 //! the artifact an attribute points at — so the route is claimed through
 //! [`smithy_server_runtime::Service::override_operation`] rather than through the generated
-//! routing table. It is claimed only for a PRESIGNED request ([`is_presigned`]), whose
-//! signature and one-hour window the framework verifies before the route runs; WHICH
+//! routing table. It is claimed only for a PRESIGNED request (the one reading every
+//! published address of this service shares, [`super::published_address`]), whose signature
+//! and one-hour window the framework verifies before the route runs; WHICH
 //! attribute an address reaches is then read back off the path by the one reader of that
 //! form (`crate::state::parse_attribute_media_path`), so an attribute's media has exactly
 //! the address its own URL named.
@@ -31,13 +32,12 @@
 
 use std::sync::Arc;
 
-use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
+use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
 
-/// The method attribute media is fetched on, as the URL is signed for.
-const DOWNLOAD_METHOD: &str = "GET";
+use super::published_address::{decoded_segments, is_presigned, FETCH_METHOD};
 
 /// The media type the one answer of this route that is not attribute media is served as.
 const PLAIN_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
@@ -71,7 +71,7 @@ impl<Eng: Send + Sync + 'static> AttributeMediaRoute<Eng> {
     /// store — and the SigV4 query authentication of a presigned request
     /// ([`is_presigned`]).
     pub fn claims(&self, req: &RtRequest) -> Option<(String, String)> {
-        if req.method() != DOWNLOAD_METHOD || !is_presigned(req.uri()) {
+        if req.method() != FETCH_METHOD || !is_presigned(req.uri()) {
             return None;
         }
         crate::state::parse_attribute_media_path(&decoded_segments(req.uri()))
@@ -192,41 +192,4 @@ fn content_disposition(attribute_name: &str, media_type: &str) -> String {
 /// cannot fail.
 fn media_status(code: u16) -> StatusCode {
     StatusCode::try_from(code).expect("an attribute media download answers constant statuses")
-}
-
-/// Whether `uri` carries the SigV4 query authentication of a presigned request: the
-/// credential scope and the signature [`smithy_server_runtime::UrlSigner`] puts on a URL it
-/// signs.
-///
-/// Presence is all this reads, and all it has to: the framework's own request
-/// authentication is what VERIFIES such a request before any route runs — the signature
-/// over the method, the path and the query, and the `X-Amz-Expires` window the signer
-/// wrote, a URL past which is refused. What this test adds is that nothing which is not a
-/// presigned request is served from these paths at all, so an attribute's media has no
-/// address but the URL this service signed for it.
-fn is_presigned(uri: &str) -> bool {
-    const PRESIGNED_FIELDS: [&str; 2] = ["X-Amz-Credential", "X-Amz-Signature"];
-    let query = uri.split_once('?').map(|(_, query)| query).unwrap_or("");
-    PRESIGNED_FIELDS.iter().all(|field| {
-        query.split('&').any(|pair| {
-            pair.split_once('=')
-                .is_some_and(|(name, _)| name.eq_ignore_ascii_case(field))
-        })
-    })
-}
-
-/// The path segments of `uri`, percent-decoded — the same view of a path the signer built
-/// the URL from.
-fn decoded_segments(uri: &str) -> Vec<String> {
-    uri.parse::<http::Uri>()
-        .map(|parsed| {
-            parsed
-                .path()
-                .strip_prefix('/')
-                .unwrap_or_default()
-                .split('/')
-                .map(smithy_server_runtime::percent_decode)
-                .collect()
-        })
-        .unwrap_or_default()
 }

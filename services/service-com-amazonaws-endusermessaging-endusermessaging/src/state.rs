@@ -18,6 +18,22 @@ pub use brand_profile_attributes::*;
 mod tags;
 pub use tags::*;
 
+/// Value equality for the modelled shapes the store compares member for member.
+mod parameter_equality;
+
+/// The agreements this service publishes, and the document each of them points at.
+mod agreements;
+pub use agreements::*;
+
+/// The agreement acceptances an account holds, which values name one, and which
+/// requests the status it is in refuses.
+mod agreement_acceptances;
+pub use agreement_acceptances::*;
+
+/// Which filter names a list operation supports, and which records its filters keep.
+mod list_filters;
+pub use list_filters::*;
+
 /// How an update is applied to a stored notify code configuration: which members it
 /// replaces, which it clears, and which it leaves alone.
 mod notify_code_configuration_updates;
@@ -227,6 +243,11 @@ pub struct ComAmazonawsEndusermessagingEndusermessagingState {
     /// recipient is in a stable order. Bounded by [`MAX_VERIFICATIONS`], and
     /// pruned of elapsed validity windows by [`Self::expire_verifications`].
     pub verifications: BTreeMap<String, Verification>,
+    /// Every agreement acceptance this account holds, keyed by `acceptanceId`. A
+    /// `BTreeMap` so `ListAgreementAcceptances` pages in a stable, resumable order.
+    /// Bounded by the published catalog: the account holds at most one acceptance per
+    /// agreement in [`AGREEMENTS`], so no create loop can grow it.
+    pub agreement_acceptances: BTreeMap<String, AgreementAcceptanceRecord>,
     /// `CreateBrandProfile` idempotency: `clientToken` -> the profile it minted and
     /// the request it served ([`CreatedBrandProfile`]). Bounded by
     /// [`MAX_CREATE_TOKENS`]; write it through [`Self::record_create_token`], never

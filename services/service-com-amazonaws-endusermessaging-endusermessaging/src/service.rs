@@ -42,9 +42,10 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! One data plane is mounted here as well: the presigned `mediaDownloadUrl` an attribute
-//! read hands out names no modelled operation, so it is claimed through
-//! [`Service::override_operation`] and served by [`brand_profile_attribute_media`].
+//! Two data planes are mounted here as well: the presigned `mediaDownloadUrl` an
+//! attribute read hands out and the presigned `agreementUrl` `GetAgreement` hands out name
+//! no modelled operation, so they are claimed through [`Service::override_operation`] and
+//! served by [`brand_profile_attribute_media`] and [`agreement_document`].
 //!
 //! Every MODELLED operation is claimed through that same seam too, so a request refused
 //! before its handler runs is stated in this service's own modelled shape — see
@@ -56,7 +57,9 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+mod agreement_document;
 mod brand_profile_attribute_media;
+mod published_address;
 mod validation;
 
 /// The `com-amazonaws-endusermessaging-endusermessaging` emulated service: the generated [`ServiceDefinition`] plus
@@ -70,6 +73,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// media. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`brand_profile_attribute_media`]).
     attribute_media: brand_profile_attribute_media::AttributeMediaRoute<Eng>,
+    /// Serves the presigned addresses `GetAgreement` hands out for an agreement's
+    /// document. Claimed through [`Service::override_operation`] the same way, and holds
+    /// nothing: an agreement is service content rather than account state (see
+    /// [`agreement_document`]).
+    agreement_document: agreement_document::AgreementDocumentRoute,
     /// One modelled-refusal wrapper per modelled operation, keyed by the routing key the
     /// model names that operation by ([`smithy_server_runtime::Operation::NAME`], the same
     /// key the generated routing table uses). Built once here, never per request; each
@@ -87,6 +95,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             attribute_media: brand_profile_attribute_media::AttributeMediaRoute::new(engine),
+            agreement_document: agreement_document::AgreementDocumentRoute,
             refusals: validation::modelled_validation_table::<Eng>(),
         }
     }
@@ -125,6 +134,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // [`brand_profile_attribute_media`]).
         if self.attribute_media.claims(req).is_some() {
             return Some(&self.attribute_media as &dyn ErasedOperation);
+        }
+        // The fetch of an agreement's DOCUMENT, which the generated table cannot serve
+        // either, for the same reason (see [`agreement_document`]).
+        if self.agreement_document.claims(req).is_some() {
+            return Some(&self.agreement_document as &dyn ErasedOperation);
         }
         // Every MODELLED operation is served through its modelled-refusal wrapper, so a
         // request this service refuses before the handler runs is stated in the service's

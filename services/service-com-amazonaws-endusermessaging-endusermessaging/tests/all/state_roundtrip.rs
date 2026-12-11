@@ -25,6 +25,13 @@ mod job_listing;
 #[path = "state_roundtrip/registration_import.rs"]
 mod registration_import;
 
+// The agreement surface, driven over the same wire: what a create persists and a read
+// reports back off the store for an agreement acceptance, and the published agreements
+// those acceptances name. Another child module of this suite, declared the same way
+// `job_listing` is.
+#[path = "state_roundtrip/agreement_surface.rs"]
+mod agreement_surface;
+
 /// A probe type owned by this test. `state::<T>()` is keyed by TYPE, so a test can use
 /// its own without touching `ComAmazonawsEndusermessagingEndusermessagingState`.
 #[derive(Default)]

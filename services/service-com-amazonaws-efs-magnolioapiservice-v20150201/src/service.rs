@@ -43,13 +43,55 @@
 //! `override_protocol` is the seam this service DOES take, for one thing the generic
 //! renderer cannot express: an error document whose `Message` member is present and
 //! `null` for an error class that carries no sentence. See [`wire`].
+//!
+//! `override_operation` is the other seam it takes, and the key and the handler stay the
+//! generated ones: every modelled operation is served behind
+//! [`service_common::quoted_refusals::QuotedRefusals`], so a request refused before any
+//! handler ran states the value the REQUEST carried. See [`MAX_QUOTED_VALUE`].
 
+use service_common::quoted_refusals::QuotedRefusals;
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 pub mod wire;
+
+/// The largest `@length` maximum any member of this service's model declares: `Policy`, the
+/// `FileSystemPolicy` document a file system carries
+/// (`smithy_query(query="shape",shape="Policy")` gives `@length` 1..20000, and
+/// `PutFileSystemPolicy`'s own documentation states the same bound twice — "EFS file system
+/// policies have a 20,000 character limit").
+const LARGEST_DECLARED_LENGTH: usize = 20_000;
+
+/// The largest single value one constraint clause of this service quotes.
+///
+/// An AWS constraint clause states the value that broke the constraint as the request
+/// carried it — `Value '<the submitted value>' at '<member>' failed to satisfy constraint:
+/// …` — and a value that BREAKS a declared maximum is longer than that maximum, so a
+/// ceiling able to quote the refusal of this model's largest member has to sit above
+/// [`LARGEST_DECLARED_LENGTH`]. Twice it: a value some way past that member's bound is still
+/// quoted whole while one clause can never carry request-sized content, which makes this a
+/// MODEL constant rather than a request-sized one. Past it the framework's own bounded
+/// rendering stands, which is the fail-safe direction.
+const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
+
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each built from the
+/// SHARED engine and served behind [`QuotedRefusals`], keyed by its operation shape name —
+/// the routing key `ServerHttpProtocol::routing_key` resolves and the generated table is
+/// keyed by.
+macro_rules! quoting_submitted_values {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                stringify!($operation),
+                ::std::boxed::Box::new(QuotedRefusals::quoting_up_to::<MAX_QUOTED_VALUE, _>(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+}
 
 /// The `com-amazonaws-efs-magnolioapiservice-v20150201` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -62,6 +104,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// document of [`wire`]. Built once here because [`Service::override_protocol`]
     /// hands back a borrow of it.
     protocol: wire::MessagePresentRestJson,
+    /// The same modelled operations the generated table holds, each served behind
+    /// [`QuotedRefusals`] so a constraint refusal quotes the value the request carried.
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a wrapped operation reads and writes the
+    /// one store.
+    quoting_submitted_values: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -70,9 +118,57 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            quoting_submitted_values: Self::quoting_submitted_values(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(engine),
             protocol: wire::MessagePresentRestJson::new(),
         }
+    }
+
+    /// Every modelled operation of this service, served behind [`QuotedRefusals`].
+    ///
+    /// One line per operation of the model, so an operation added to the model and left out
+    /// here keeps the generated table's own refusal wording rather than silently losing its
+    /// handler: [`Service::override_operation`] falls back to that table for a key this one
+    /// does not hold.
+    fn quoting_submitted_values(engine: Arc<Eng>) -> OperationRoutingTable {
+        let mut table = OperationRoutingTable::new();
+        quoting_submitted_values!(
+            table,
+            engine,
+            create_access_point::CreateAccessPoint,
+            create_file_system::CreateFileSystem,
+            create_mount_session::CreateMountSession,
+            create_mount_target::CreateMountTarget,
+            create_replication_configuration::CreateReplicationConfiguration,
+            create_tags::CreateTags,
+            delete_access_point::DeleteAccessPoint,
+            delete_file_system::DeleteFileSystem,
+            delete_file_system_policy::DeleteFileSystemPolicy,
+            delete_mount_target::DeleteMountTarget,
+            delete_replication_configuration::DeleteReplicationConfiguration,
+            delete_tags::DeleteTags,
+            describe_access_points::DescribeAccessPoints,
+            describe_account_preferences::DescribeAccountPreferences,
+            describe_backup_policy::DescribeBackupPolicy,
+            describe_file_system_policy::DescribeFileSystemPolicy,
+            describe_file_systems::DescribeFileSystems,
+            describe_lifecycle_configuration::DescribeLifecycleConfiguration,
+            describe_mount_target_security_groups::DescribeMountTargetSecurityGroups,
+            describe_mount_targets::DescribeMountTargets,
+            describe_replication_configurations::DescribeReplicationConfigurations,
+            describe_tags::DescribeTags,
+            list_tags_for_resource::ListTagsForResource,
+            modify_mount_target_security_groups::ModifyMountTargetSecurityGroups,
+            put_account_preferences::PutAccountPreferences,
+            put_backup_policy::PutBackupPolicy,
+            put_file_system_policy::PutFileSystemPolicy,
+            put_lifecycle_configuration::PutLifecycleConfiguration,
+            tag_resource::TagResource,
+            untag_resource::UntagResource,
+            update_file_system::UpdateFileSystem,
+            update_file_system_protection::UpdateFileSystemProtection,
+        );
+        table
     }
 }
 
@@ -98,12 +194,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // The key and the handler stay the generated ones: this seam hands back the SAME
+        // modelled operation the routing table would, wrapped so that a request refused
+        // before the handler ran states the value the request carried rather than the
+        // framework's bounded rendering of it (`MAX_QUOTED_VALUE`). A key this table does
+        // not hold falls back to the generated one.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.quoting_submitted_values.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

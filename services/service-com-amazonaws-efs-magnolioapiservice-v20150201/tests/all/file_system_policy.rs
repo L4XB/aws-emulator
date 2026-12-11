@@ -7,13 +7,21 @@
 //!
 //! * a `FileSystemPolicy` is a document a file system CARRIES — a file system none was
 //!   ever stored on answers the read with 404 `PolicyNotFound` and no sentence;
-//! * a set stores the submitted document, in the one canonical layout every AWS API that
-//!   takes a policy reports a policy in, and the read observes it;
+//! * the WRITE echoes the document the request submitted, byte for byte, while what is
+//!   STORED — and so what the read reports — is that document re-serialized in the one
+//!   canonical layout an attached policy is reported in, with every value inside a
+//!   statement's `Condition` written as the string the policy language defines a condition
+//!   value as;
 //! * a document that is not an IAM resource-based policy is refused 400
-//!   `InvalidPolicyException`, and so is one whose explicit `Deny` would leave the calling
-//!   principal unable to make a future `PutFileSystemPolicy` request on this file system —
-//!   the POLICY LOCKOUT SAFETY CHECK — unless the request sets
-//!   `BypassPolicyLockoutSafetyCheck`;
+//!   `InvalidPolicyException` with AWS's fixed sentence for that class, and so is one whose
+//!   explicit `Deny` would leave the calling principal unable to make a future
+//!   `PutFileSystemPolicy` request on this file system — the POLICY LOCKOUT SAFETY CHECK —
+//!   unless the request sets `BypassPolicyLockoutSafetyCheck`;
+//! * that check asks the question of THIS request, so a `Deny` whose condition
+//!   demonstrably does not hold for a `PutFileSystemPolicy` call locks nobody out and is
+//!   stored without a bypass;
+//! * a value outside a modelled constraint is refused before the handler runs, with the
+//!   value the request carried quoted in the clause;
 //! * a delete returns the file system to the default policy, which is where one that never
 //!   carried an explicit policy already is, so it is idempotent;
 //! * every refusal stores nothing.
@@ -39,6 +47,20 @@ const LOCKOUT_MESSAGE: &str =
 /// The IAM action a file system's own policy can withhold — the one that replaces that
 /// policy.
 const POLICY_MANAGEMENT_ACTION: &str = "elasticfilesystem:PutFileSystemPolicy";
+
+/// The sentence a document that is not a readable IAM resource-based policy is refused
+/// with, as AWS words it: fixed text for the whole class, quoting neither the document, nor
+/// a parse position, nor the member name — which is why one sentence covers every clause of
+/// the grammar a document can break (the model declares ONE error for a malformed document
+/// and for "a parameter value that is not valid or a missing required parameter", and the
+/// recorded sentence names no defect, element or position).
+const INVALID_POLICY_MESSAGE: &str = "Invalid policy JSON structure.";
+
+/// `com.amazonaws.efs#Policy`'s modelled `@length` maximum
+/// (`smithy_query(query="shape",shape="Policy")`: `@length` 1..20000), which
+/// `PutFileSystemPolicy`'s own documentation states twice — "EFS file system policies have
+/// a 20,000 character limit".
+const POLICY_MAX_LENGTH: usize = 20_000;
 
 /// The account segment of an ARN: `arn:<partition>:<service>:<region>:<account>:<rest>`.
 fn account_of(arn: &str) -> String {
@@ -80,7 +102,7 @@ fn assert_policy_not_found(case: &str, reply: &Reply) {
 ///
 /// Its body carries the sentence alone: this class's `ErrorCode` member is optional in
 /// the model and EFS leaves it out, the class travelling in `x-amzn-errortype` instead.
-fn assert_invalid_policy(case: &str, reply: &Reply, expected_message: Option<&str>) {
+fn assert_invalid_policy(case: &str, reply: &Reply, expected_message: &str) {
     assert_eq!(
         reply.status, 400,
         "case {case:?}: expected HTTP 400, got {} {:?}",
@@ -99,16 +121,10 @@ fn assert_invalid_policy(case: &str, reply: &Reply, expected_message: Option<&st
         reply.body
     );
     let message = reply.string("Message");
-    assert!(
-        message.ends_with('.'),
-        "case {case:?}: the sentence is terminated with a period, got {message:?}"
+    assert_eq!(
+        message, expected_message,
+        "case {case:?}: unexpected Message, got {message:?}"
     );
-    if let Some(expected) = expected_message {
-        assert_eq!(
-            message, expected,
-            "case {case:?}: unexpected Message, got {message:?}"
-        );
-    }
 }
 
 /// One row of the lockout table: the case, and the document BUILDER it applies — a
@@ -307,7 +323,7 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
     for (case, document) in accepted_documents(&file_system_arn) {
         let submitted = document.to_string();
         let put = efs
-            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted }))
+            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
             .await;
         assert_eq!(
             put.status, 200,
@@ -320,28 +336,32 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
             "case {case:?}: the acceptance names the file system it applies to, got {:?}",
             put.get("FileSystemId")
         );
-        // The reported document IS the submitted one: same policy, whatever the layout.
-        let reported = put.string("Policy");
-        let parsed: Value = serde_json::from_str(&reported)
-            .unwrap_or_else(|error| panic!("case {case:?}: reported Policy is JSON: {error}"));
+        // The WRITE echoes the submitted document, byte for byte.
         assert_eq!(
-            parsed, document,
-            "case {case:?}: the reported policy parses equal to the submitted one, got \
-             {reported:?}"
+            put.string("Policy"),
+            submitted,
+            "case {case:?}: the write echoes the submitted document, got {:?}",
+            put.get("Policy")
         );
 
-        // ROUND TRIP: an independent read observes the stored document.
+        // ROUND TRIP: an independent read observes the STORED document — the submitted one
+        // re-serialized in the canonical layout.
         let described = efs.describe_file_system_policy(&file_system_id).await;
         assert_eq!(
             described.status, 200,
             "case {case:?}: DescribeFileSystemPolicy expected 200, got {} {:?}",
             described.status, described.body
         );
+        let reported = described.string("Policy");
+        // Whatever the layout, it is the same POLICY: the read's document parses equal to
+        // the submitted one. WHICH layout the read reports is pinned, text for text, by
+        // `the_read_reports_the_stored_document_in_aws_layout`.
+        let parsed: Value = serde_json::from_str(&reported)
+            .unwrap_or_else(|error| panic!("case {case:?}: reported Policy is JSON: {error}"));
         assert_eq!(
-            described.string("Policy"),
-            reported,
-            "case {case:?}: the read observes the stored document, got {:?}",
-            described.get("Policy")
+            parsed, document,
+            "case {case:?}: the read's document parses equal to the submitted one, got \
+             {reported:?}"
         );
         assert_eq!(
             described.string("FileSystemId"),
@@ -350,16 +370,23 @@ async fn a_stored_policy_round_trips_and_its_rendering_is_a_fixed_point() {
             described.get("FileSystemId")
         );
 
-        // The rendering is a fixed point: a client that puts back what it read sees no
-        // drift, so a store/read loop terminates.
+        // The stored rendering is a fixed point: a client that puts back what it read sees
+        // no drift, so a store/read loop terminates.
         let again = efs
             .put_file_system_policy(&file_system_id, json!({ "Policy": reported.clone() }))
             .await;
         assert_eq!(
             again.string("Policy"),
             reported,
-            "case {case:?}: re-storing the reported document changes nothing, got {:?}",
+            "case {case:?}: re-storing the reported document echoes it unchanged, got {:?}",
             again.get("Policy")
+        );
+        assert_eq!(
+            efs.describe_file_system_policy(&file_system_id)
+                .await
+                .string("Policy"),
+            reported,
+            "case {case:?}: re-storing the reported document stores it unchanged"
         );
     }
 }
@@ -484,7 +511,7 @@ async fn the_lockout_safety_check_refuses_a_deny_of_future_policy_updates() {
         let refused = efs
             .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
             .await;
-        assert_invalid_policy(case, &refused, Some(LOCKOUT_MESSAGE));
+        assert_invalid_policy(case, &refused, LOCKOUT_MESSAGE);
         // Effect-free: the refusal left no policy behind.
         assert_policy_not_found(case, &efs.describe_file_system_policy(&file_system_id).await);
 
@@ -495,7 +522,7 @@ async fn the_lockout_safety_check_refuses_a_deny_of_future_policy_updates() {
         let bypassed = efs
             .put_file_system_policy(
                 &file_system_id,
-                json!({ "Policy": submitted, "BypassPolicyLockoutSafetyCheck": true }),
+                json!({ "Policy": submitted.clone(), "BypassPolicyLockoutSafetyCheck": true }),
             )
             .await;
         assert_eq!(
@@ -503,20 +530,19 @@ async fn the_lockout_safety_check_refuses_a_deny_of_future_policy_updates() {
             "case {case:?}: the bypassing request expected 200, got {} {:?}",
             bypassed.status, bypassed.body
         );
-        let reported = bypassed.string("Policy");
+        assert_eq!(
+            bypassed.string("Policy"),
+            submitted,
+            "case {case:?}: the bypassing write echoes the submitted document, got {:?}",
+            bypassed.get("Policy")
+        );
+        let described = efs.describe_file_system_policy(&file_system_id).await;
+        let reported = described.string("Policy");
         let parsed: Value = serde_json::from_str(&reported)
             .unwrap_or_else(|error| panic!("case {case:?}: reported Policy is JSON: {error}"));
         assert_eq!(
             parsed, document,
-            "case {case:?}: the bypassing request stores the submitted document, got \
-             {reported:?}"
-        );
-        let described = efs.describe_file_system_policy(&file_system_id).await;
-        assert_eq!(
-            described.string("Policy"),
-            reported,
-            "case {case:?}: the read observes the bypassed document, got {:?}",
-            described.get("Policy")
+            "case {case:?}: the read observes the bypassed document, got {reported:?}"
         );
     }
 }
@@ -598,7 +624,9 @@ async fn a_document_that_is_not_a_resource_policy_is_refused_and_stores_nothing(
                     json!({ "Policy": document, "BypassPolicyLockoutSafetyCheck": bypass }),
                 )
                 .await;
-            assert_invalid_policy(&row, &refused, None);
+            // AWS words this class with ONE fixed sentence, whichever clause of the policy
+            // grammar the document broke: it quotes nothing of the document.
+            assert_invalid_policy(&row, &refused, INVALID_POLICY_MESSAGE);
             assert_policy_not_found(
                 &row,
                 &efs.describe_file_system_policy(&file_system_id).await,
@@ -678,4 +706,365 @@ async fn the_file_system_policy_operations_refuse_what_they_cannot_serve() {
         "the read after a set refused for the lifecycle state",
         &efs.describe_file_system_policy(&creating_id).await,
     );
+}
+
+/// RULE: `DescribeFileSystemPolicy` reports the STORED document — the submitted one
+/// re-serialized in the one layout an attached policy is reported in: each member of an
+/// object on its own line indented two spaces per enclosing object, a space on BOTH sides
+/// of the key/value colon, an array laid out inline so a statement list reads `[ {` … `} ]`,
+/// a one-value list of the elements the policy language documents as "a string or an array
+/// of strings" written as that string alone, and every value inside a statement's
+/// `Condition` written as a string, which is what the language defines a condition value as.
+///
+/// The rows differ along what that rule generalises over: the whitespace the document was
+/// submitted with, the JSON type of a condition's value, the arity of a value list, the
+/// nesting of an object, and the number of statements. The last row is the rendering itself,
+/// re-submitted: the layout is a FIXED POINT, so a client that stores what it read sees no
+/// drift.
+#[tokio::test]
+async fn the_read_reports_the_stored_document_in_aws_layout() {
+    // (case, the document as the request submits it, the text the read reports)
+    let rows: [(&str, String, String); 5] = [
+        (
+            "a compact document with a nested principal and a string condition value",
+            r#"{"Version":"2012-10-17","Statement":[{"Sid":"AllowMount","Effect":"Allow","Principal":{"AWS":"*"},"Action":"elasticfilesystem:ClientMount","Resource":"*","Condition":{"StringEquals":{"aws:PrincipalTag/team":"red"}}}]}"#
+                .to_string(),
+            AWS_LAYOUT.to_string(),
+        ),
+        (
+            "the reported rendering submitted back, which changes nothing",
+            AWS_LAYOUT.to_string(),
+            AWS_LAYOUT.to_string(),
+        ),
+        (
+            "a condition value written as the JSON boolean the language gives a string form",
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"elasticfilesystem:ClientMount","Condition":{"Bool":{"aws:SecureTransport":true}}}]}"#
+                .to_string(),
+            [
+                "{",
+                "  \"Version\" : \"2012-10-17\",",
+                "  \"Statement\" : [ {",
+                "    \"Effect\" : \"Allow\",",
+                "    \"Principal\" : \"*\",",
+                "    \"Action\" : \"elasticfilesystem:ClientMount\",",
+                "    \"Condition\" : {",
+                "      \"Bool\" : {",
+                "        \"aws:SecureTransport\" : \"true\"",
+                "      }",
+                "    }",
+                "  } ]",
+                "}",
+            ]
+            .join("\n"),
+        ),
+        (
+            "a one-value list collapsed, a many-value list inline, and a numeric condition \
+             value",
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::210987654321:root"]},"Action":["elasticfilesystem:ClientMount","elasticfilesystem:ClientWrite"],"Condition":{"NumericLessThan":{"aws:MultiFactorAuthAge":3600}}}]}"#
+                .to_string(),
+            [
+                "{",
+                "  \"Version\" : \"2012-10-17\",",
+                "  \"Statement\" : [ {",
+                "    \"Effect\" : \"Allow\",",
+                "    \"Principal\" : {",
+                "      \"AWS\" : \"arn:aws:iam::210987654321:root\"",
+                "    },",
+                "    \"Action\" : [ \"elasticfilesystem:ClientMount\", \
+                 \"elasticfilesystem:ClientWrite\" ],",
+                "    \"Condition\" : {",
+                "      \"NumericLessThan\" : {",
+                "        \"aws:MultiFactorAuthAge\" : \"3600\"",
+                "      }",
+                "    }",
+                "  } ]",
+                "}",
+            ]
+            .join("\n"),
+        ),
+        (
+            "two statements, so the list keeps its brackets around both",
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"elasticfilesystem:ClientMount"},{"Effect":"Deny","Principal":"*","Action":"elasticfilesystem:ClientWrite"}]}"#
+                .to_string(),
+            [
+                "{",
+                "  \"Version\" : \"2012-10-17\",",
+                "  \"Statement\" : [ {",
+                "    \"Effect\" : \"Allow\",",
+                "    \"Principal\" : \"*\",",
+                "    \"Action\" : \"elasticfilesystem:ClientMount\"",
+                "  }, {",
+                "    \"Effect\" : \"Deny\",",
+                "    \"Principal\" : \"*\",",
+                "    \"Action\" : \"elasticfilesystem:ClientWrite\"",
+                "  } ]",
+                "}",
+            ]
+            .join("\n"),
+        ),
+    ];
+
+    let efs = Emulator::new();
+    let file_system_id = efs.available_file_system("policy-rendering").await;
+
+    for (case, submitted, expected) in rows {
+        let put = efs
+            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
+            .await;
+        assert_eq!(
+            put.status, 200,
+            "case {case:?}: PutFileSystemPolicy expected 200, got {} {:?}",
+            put.status, put.body
+        );
+        // The WRITE echoes the submitted document, byte for byte, whatever layout it was
+        // written in.
+        assert_eq!(
+            put.string("Policy"),
+            submitted,
+            "case {case:?}: expected the write to echo the submitted document, got {:?}",
+            put.get("Policy")
+        );
+
+        let described = efs.describe_file_system_policy(&file_system_id).await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: DescribeFileSystemPolicy expected 200, got {} {:?}",
+            described.status, described.body
+        );
+        let reported = described.string("Policy");
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the stored rendering {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The layout the read reports a policy in, for the first row of
+/// [`the_read_reports_the_stored_document_in_aws_layout`] — written out as the recorded
+/// response of an attached EFS file-system policy shows it, and re-submitted by the row
+/// after it to pin the rendering as a fixed point.
+const AWS_LAYOUT: &str = "{\n  \"Version\" : \"2012-10-17\",\n  \"Statement\" : [ {\n    \
+                          \"Sid\" : \"AllowMount\",\n    \"Effect\" : \"Allow\",\n    \
+                          \"Principal\" : {\n      \"AWS\" : \"*\"\n    },\n    \"Action\" : \
+                          \"elasticfilesystem:ClientMount\",\n    \"Resource\" : \"*\",\n    \
+                          \"Condition\" : {\n      \"StringEquals\" : {\n        \
+                          \"aws:PrincipalTag/team\" : \"red\"\n      }\n    }\n  } ]\n}";
+
+/// RULE: the lockout safety check asks whether the candidate document would prevent the
+/// principal MAKING THIS REQUEST from a future `PutFileSystemPolicy` call on this file
+/// system, so the document is evaluated in the condition context that request itself
+/// carries — `aws:SecureTransport` is true for it, the API being reached over TLS. A `Deny`
+/// whose condition demonstrably does not hold for such a request applies to it not at all
+/// and locks nobody out; one whose condition holds, and one over a key this request cannot
+/// answer, still refuses, because a refusal is never weakened on a value that could not be
+/// established.
+///
+/// The rows differ along what the rule generalises over: whether the clause holds for this
+/// request, how the condition's value is spelled (the JSON string the policy language
+/// defines, the JSON boolean naming the same value, a list of them, another letter case),
+/// which operator reads the key (`Bool`, its `IfExists` spelling, `Null` over its presence)
+/// and whether the key is one this request answers at all.
+#[tokio::test]
+async fn the_lockout_check_decides_a_condition_this_request_answers() {
+    // (case, the `Condition` the denying statement carries, whether the document is stored)
+    let rows: [(&str, Value, bool); 9] = [
+        (
+            "a deny of everything that did not arrive over TLS, the value as a string",
+            json!({ "Bool": { "aws:SecureTransport": "false" } }),
+            true,
+        ),
+        (
+            "the same deny with the value as the JSON boolean naming it",
+            json!({ "Bool": { "aws:SecureTransport": false } }),
+            true,
+        ),
+        (
+            "the same deny with the value as a one-element list",
+            json!({ "Bool": { "aws:SecureTransport": ["false"] } }),
+            true,
+        ),
+        (
+            "a deny that holds exactly for a request over TLS, so it locks the caller out",
+            json!({ "Bool": { "aws:SecureTransport": "true" } }),
+            false,
+        ),
+        (
+            "the same deny with the value in another letter case, which the operator \
+             compares case-insensitively",
+            json!({ "Bool": { "aws:SecureTransport": "TRUE" } }),
+            false,
+        ),
+        (
+            "a deny conditioned on the key being ABSENT, which this request carries a value \
+             for",
+            json!({ "Null": { "aws:SecureTransport": "true" } }),
+            true,
+        ),
+        (
+            "a deny conditioned on the key being PRESENT, which it is",
+            json!({ "Null": { "aws:SecureTransport": "false" } }),
+            false,
+        ),
+        (
+            "a deny whose IfExists spelling reads the value this request carries",
+            json!({ "BoolIfExists": { "aws:SecureTransport": "false" } }),
+            true,
+        ),
+        (
+            "a deny over a key this request cannot answer, which it is never weakened by",
+            json!({ "StringEquals": { "aws:PrincipalTag/team": "red" } }),
+            false,
+        ),
+    ];
+
+    let efs = Emulator::new();
+    let created = efs
+        .create_file_system(json!({ "CreationToken": "policy-lockout-conditions" }))
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "CreateFileSystem: expected 201, got {} {:?}",
+        created.status, created.body
+    );
+    let file_system_id = created.string("FileSystemId");
+    // The ARN the statements name is the one the create reported, so no row writes an ARN
+    // of its own.
+    let file_system_arn = created.string("FileSystemArn");
+    let account = account_of(&file_system_arn);
+    efs.wait_until_available(&file_system_id).await;
+
+    for (case, condition, stored) in rows {
+        // Each row is decided by the request alone, so the file system carries no policy
+        // when the row is submitted.
+        let deleted = efs.delete_file_system_policy(&file_system_id).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: DeleteFileSystemPolicy expected 200, got {} {:?}",
+            deleted.status, deleted.body
+        );
+
+        let document = policy(json!({
+            "Sid": "DenyUnderACondition",
+            "Effect": "Deny",
+            "Principal": { "AWS": format!("arn:aws:iam::{account}:root") },
+            "Action": "*",
+            "Resource": file_system_arn,
+            "Condition": condition,
+        }));
+        let submitted = document.to_string();
+        let put = efs
+            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
+            .await;
+
+        if stored {
+            assert_eq!(
+                put.status, 200,
+                "case {case:?}: expected the document to be stored without a bypass, got {} \
+                 {:?}",
+                put.status, put.body
+            );
+            assert_eq!(
+                put.string("Policy"),
+                submitted,
+                "case {case:?}: the write echoes the submitted document, got {:?}",
+                put.get("Policy")
+            );
+            let described = efs.describe_file_system_policy(&file_system_id).await;
+            assert_eq!(
+                described.status, 200,
+                "case {case:?}: the read of the stored document expected 200, got {} {:?}",
+                described.status, described.body
+            );
+        } else {
+            assert_invalid_policy(case, &put, LOCKOUT_MESSAGE);
+            // Effect-free: the refusal left no policy behind.
+            assert_policy_not_found(
+                case,
+                &efs.describe_file_system_policy(&file_system_id).await,
+            );
+        }
+    }
+}
+
+/// RULE: a `Policy` longer than the modelled maximum is refused at the request-validation
+/// layer — before the operation reads anything — with HTTP 400 and AWS's
+/// constraint-violation sentence: the count of violations, the value THE REQUEST CARRIED
+/// quoted whole however long it is, the member path the model names it at and the clause
+/// the broken `@length` maximum states. A document AT the maximum breaks nothing and is
+/// stored.
+///
+/// The rows differ along what the rule generalises over: the submitted length, at the
+/// published bound, one character past it, and far past it — each far past the length at
+/// which a refusal that quoted a bounded rendering of the value would elide it.
+#[tokio::test]
+async fn an_over_long_policy_is_refused_quoting_the_whole_submitted_document() {
+    let efs = Emulator::new();
+    let file_system_id = efs.available_file_system("policy-length").await;
+
+    // (case, the submitted length)
+    for (case, length) in [
+        ("at the modelled maximum", POLICY_MAX_LENGTH),
+        ("one character past it", POLICY_MAX_LENGTH + 1),
+        ("far past it", POLICY_MAX_LENGTH + 10_000),
+    ] {
+        let submitted = padded_policy(length);
+        assert_eq!(
+            submitted.len(),
+            length,
+            "case {case:?}: the case's own document must be {length} characters"
+        );
+        let reply = efs
+            .put_file_system_policy(&file_system_id, json!({ "Policy": submitted.clone() }))
+            .await;
+
+        if length <= POLICY_MAX_LENGTH {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: expected 200, got {} {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                reply.string("Policy"),
+                submitted,
+                "case {case:?}: the write echoes the submitted document"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400, got {} {:?}",
+            reply.status, reply.body
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{submitted}' at 'policy' failed to satisfy \
+             constraint: Member must have length less than or equal to {POLICY_MAX_LENGTH}"
+        );
+        let stated = reply.string("message");
+        assert_eq!(
+            stated.len(),
+            expected.len(),
+            "case {case:?}: expected a {} character sentence quoting the whole document, got \
+             {} characters",
+            expected.len(),
+            stated.len()
+        );
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: unexpected validation sentence"
+        );
+    }
+}
+
+/// A valid resource-based policy document of exactly `length` characters: one `Allow`
+/// statement whose `Sid` is padded out to the length the case asked for.
+fn padded_policy(length: usize) -> String {
+    let document = |pad: &str| {
+        format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Sid":"{pad}","Effect":"Allow","Principal":"*","Action":"elasticfilesystem:ClientMount","Resource":"*"}}]}}"#
+        )
+    };
+    let empty = document("");
+    let pad = "A".repeat(length.saturating_sub(empty.len()));
+    document(&pad)
 }

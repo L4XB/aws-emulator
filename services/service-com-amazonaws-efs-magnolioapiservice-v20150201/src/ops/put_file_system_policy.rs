@@ -9,6 +9,12 @@
 //! documented default being false. A refused request stores nothing, so the file system
 //! goes on carrying the policy (or the absence of one) the refusal found.
 //!
+//! The write and the read report the accepted document in DIFFERENT text: this operation
+//! echoes the document the request submitted, byte for byte, while what is stored — and so
+//! what `DescribeFileSystemPolicy` reports — is the document re-serialized in the one
+//! canonical layout an attached policy is reported in
+//! ([`service_common::iam_policy::canonical_document_with_condition_values_as_strings`]).
+//!
 //! ## Reaching this service's state
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request — so
@@ -193,11 +199,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // length and its characters, leaving the IAM JSON policy grammar to be judged
         // here: a body outside it is "malformed", and storing it would leave the file
         // system carrying a document no policy evaluation could read.
-        if let Some(defect) = ::service_common::iam_policy::resource_policy_defect(&input.policy) {
-            return Err(invalid_policy(format!(
-                "The FileSystemPolicy is not a valid IAM resource-based policy document: \
-                 {defect}."
-            )));
+        if ::service_common::iam_policy::resource_policy_defect(&input.policy).is_some() {
+            return Err(invalid_policy(INVALID_POLICY_MESSAGE));
         }
 
         // THE POLICY LOCKOUT SAFETY CHECK. "The lockout safety check determines whether
@@ -212,19 +215,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "A file system always has exactly one file system policy", so an accepted
-        // document REPLACES whatever the file system carried. What is stored is the
-        // document's canonical rendering rather than the caller's bytes, which is the one
-        // layout every AWS API that takes a policy reports it in, so two callers who
-        // submit the same policy written differently read the same text back.
-        let stored = ::service_common::iam_policy::canonical_document(&input.policy);
+        // document REPLACES whatever the file system carried. What is STORED — and so what
+        // the read reports — is the document's CANONICAL rendering: the file system carries
+        // the document this service's policy engine parsed, re-serialized in one layout,
+        // with every value inside a statement's `Condition` written as the string the policy
+        // language defines a condition value as. So two callers who submit the same policy
+        // written differently read the same text back.
+        let stored =
+            ::service_common::iam_policy::canonical_document_with_condition_values_as_strings(
+                &input.policy,
+            );
         let Some(file_system) = state.file_systems.get_mut(&file_system_id) else {
             return Err(internal_server_error());
         };
-        file_system.file_system_policy = Some(stored.clone());
+        file_system.file_system_policy = Some(stored);
 
+        // The WRITE reports the document the REQUEST submitted, byte for byte: "The JSON
+        // formatted FileSystemPolicy for the EFS file system" is echoed back on the write as
+        // the caller wrote it, so a client that compares the response against the document
+        // it attached — or hashes both to confirm the write landed — finds its own text. The
+        // re-serialized rendering is what the READ reports.
         Ok(PutFileSystemPolicyOutput {
             file_system_id: Some(file_system_id),
-            policy: Some(stored),
+            policy: Some(input.policy),
         })
     }
 }
@@ -234,6 +247,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// every AWS API action is named. "This operation requires permissions for the
 /// elasticfilesystem:PutFileSystemPolicy action."
 const POLICY_MANAGEMENT_ACTION: &str = "elasticfilesystem:PutFileSystemPolicy";
+
+/// The sentence a document that is not a readable IAM resource-based policy is refused
+/// with: `InvalidPolicyException`, "Returned if the FileSystemPolicy is malformed or
+/// contains an error such as a parameter value that is not valid or a missing required
+/// parameter."
+///
+/// FIXED text for the whole class — it quotes neither the document, nor a parse position,
+/// nor the member name, so nothing of the request or of the shared grammar's own defect
+/// vocabulary reaches it. One sentence rather than one per clause of the grammar, because
+/// the model declares ONE error for both halves the documentation names (a malformed
+/// document and "a parameter value that is not valid or a missing required parameter"), and
+/// the sentence recorded for a document that is not JSON at all names no defect, no element
+/// and no position — a wording that is the same whichever clause the document broke.
+/// Which clause that was is therefore read off the document and not off the refusal.
+const INVALID_POLICY_MESSAGE: &str = "Invalid policy JSON structure.";
 
 /// The sentence the policy-lockout safety check refuses a request with. It is FIXED text:
 /// it interpolates nothing from the request or from state (no file-system id, no
@@ -258,15 +286,43 @@ const POLICY_LOCKOUT_MESSAGE: &str =
 /// The caller is judged under every spelling a resource policy may name it by: its own
 /// principal ARN, and the account-wide spellings a `Deny` over its account would refuse
 /// it through.
+///
+/// And it is judged as THIS REQUEST: the question the check asks is whether the document
+/// would prevent "the IAM principal that is making the request from making future
+/// PutFileSystemPolicy requests on this file system", so the candidate is evaluated in the
+/// condition context that request itself carries ([`REQUEST_CONDITION_CONTEXT`]), declared
+/// as the keys this request MODELS. A statement whose condition demonstrably does not hold
+/// for such a request therefore does not apply to it and locks nobody out — which is what
+/// makes the commonest resource policy there is, a `Deny` of everything that did not arrive
+/// over TLS, storable without a bypass. A clause over any OTHER key stays undecided, and an
+/// undecided `Deny` still refuses: a refusal is never weakened on a value this gate could
+/// not establish.
 fn locks_out_policy_updates(document: &str, file_system_arn: &str) -> bool {
     use ::service_common::iam_authorization as iam;
 
     let caller = ::service_common::caller_principal::ambient_user_arn();
     let mut principals = vec![caller.clone()];
     principals.extend(iam::account_principals(&caller));
-    let request = iam::Request::new(POLICY_MANAGEMENT_ACTION, file_system_arn, &principals);
+    let context = REQUEST_CONDITION_CONTEXT
+        .map(|(key, value)| (key.to_string(), value.to_string()));
+    let published = REQUEST_CONDITION_CONTEXT.map(|(key, _)| key);
+    let request = iam::Request::new(POLICY_MANAGEMENT_ACTION, file_system_arn, &principals)
+        .with_context(&context)
+        .with_published_keys(&published);
     iam::resource_decision(document, &request) == iam::Decision::Denied
 }
+
+/// The global condition keys a `PutFileSystemPolicy` request of this API answers, with the
+/// values it carries for them — the condition context the policy-lockout safety check
+/// evaluates a candidate document in.
+///
+/// One entry, and it is the one this endpoint DECIDES rather than guesses:
+/// `aws:SecureTransport` — "whether the request was sent using SSL" (AWS General Reference,
+/// *Global condition context keys*) — is `true` for every request judged here, because the
+/// Amazon EFS API is reached over TLS and so is this emulator's own endpoint. Every other
+/// global key is left out, which leaves a clause over it undecided: this gate states only
+/// what the request it is asked about really carries.
+const REQUEST_CONDITION_CONTEXT: [(&str, &str); 1] = [("aws:SecureTransport", "true")];
 
 /// A 400 `InvalidPolicyException`: "Returned if the FileSystemPolicy is malformed or
 /// contains an error such as a parameter value that is not valid or a missing required

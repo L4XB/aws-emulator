@@ -96,6 +96,30 @@ impl QuotedRefusals {
         }
     }
 
+    /// [`Self::new`], with the largest single value one clause may quote stated by the
+    /// SERVICE rather than taken from [`crate::validation::MAX_RESTORED_ECHO`].
+    ///
+    /// What it is for: the shared ceiling is sized for the members most models declare, and
+    /// a model that declares a `@length` maximum ABOVE it — a policy document, a template —
+    /// has refusals whose value could never be quoted in full, which is the one thing an AWS
+    /// constraint clause always does. A service whose model declares such a member states its
+    /// own ceiling here, from that member's declared maximum, so the ceiling is a MODEL
+    /// constant and no response is sized by the request. Everything else is [`Self::new`]'s:
+    /// the same collecting walk, the same violations, the same per-message total, and the same
+    /// wording through the service's own refusal channel.
+    ///
+    /// The ceiling is named FIRST, so a caller spells it and leaves the operation's own type
+    /// to be inferred from the argument as it is for [`Self::new`]:
+    /// `QuotedRefusals::quoting_up_to::<MAX, _>(operation)`.
+    pub fn quoting_up_to<const MAX_ECHO: usize, O: Operation + ErasedOperation + 'static>(
+        operation: O,
+    ) -> Self {
+        Self {
+            operation: Box::new(operation),
+            collect: violations_quoting_up_to::<O, MAX_ECHO>,
+        }
+    }
+
     /// The same wrapper, restoring ONLY the clause whose stored text IS the framework's
     /// elision of the submitted value ([`crate::validation_message::quoting_the_whole_submitted_value`]).
     ///
@@ -179,6 +203,20 @@ impl QuotedRefusals {
         let chosen = svc.override_refusal(&Refusal::Invalid(violations.clone()));
         Some(definition.refusal_response(ProtocolError::Invalid(violations), chosen, req))
     }
+}
+
+/// The violations that refuse one request against `O`'s input schema, with each clause's
+/// value echo restored up to the ceiling the SERVICE stated
+/// ([`QuotedRefusals::quoting_up_to`]).
+///
+/// A function rather than a closure because [`Collect`] is a plain function pointer: the
+/// ceiling travels as a const generic argument, so it is part of the function the wrapper
+/// holds rather than data beside it.
+fn violations_quoting_up_to<O: Operation, const MAX_ECHO: usize>(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    crate::validation::refusing_violations_quoting_up_to::<O>(protocol, req, MAX_ECHO)
 }
 
 /// The violations that refuse one request against `O`'s input schema, with the value half of

@@ -799,6 +799,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             start_time_ms: None,
             stop_time_ms: None,
             status_due_at_ms: None,
+            // Nothing of this run's logs is published yet: the group is owed from here and
+            // its streams from the instants its own steps fall due
+            // (`crate::state::deliver_due_run_logs`).
+            logs: crate::state::RunLogs::default(),
             // A duplicate inherits the source run's tags only when this request sets
             // none of its own; tags are replaced as a whole, never merged.
             tags: match input.tags.clone() {
@@ -869,6 +873,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(settled_at_ms + crate::state::TRANSITION_DELAY.as_millis() as i64);
             }
         }
+
+        // The log group this run's logs are published in is owed from HERE: the run is
+        // accepted with a log level that logs, so a client enumerating that group's streams
+        // straight away finds the group rather than nothing. The run's own streams are owed
+        // by its later steps and published by its readers
+        // (`crate::state::deliver_due_run_logs`).
+        crate::state::deliver_due_run_logs(&*self.engine, ctx).await;
 
         Ok(StartRunOutput {
             arn: Some(arn),

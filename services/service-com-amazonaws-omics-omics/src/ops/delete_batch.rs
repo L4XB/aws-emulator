@@ -192,6 +192,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now_ms = crate::state::now_epoch_millis();
+        // The run logs the clock already made due, published into the CloudWatch Logs group
+        // this service publishes them in BEFORE this call reclaims the batch: the streams
+        // belong to the service that holds them, so a reclaimed batch leaves its own stream
+        // behind exactly as the real service does. The store is not held across that call.
+        crate::state::deliver_due_run_logs(&*self.engine, ctx).await;
+
         let mut store = state.lock();
         // Settle first, so the state this call is judged against is the one every other
         // reader would report: a batch the clock has already settled is deletable.

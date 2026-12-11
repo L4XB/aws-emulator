@@ -195,6 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key = crate::state::numeric_id(&input.id);
         let now_ms = crate::state::now_epoch_millis();
+        // The run logs the clock already made due, published into the CloudWatch Logs group
+        // this service publishes them in BEFORE this call reclaims the run: the streams
+        // belong to the service that holds them, so a deleted run leaves them behind exactly
+        // as the real service does. The store is not held across that call.
+        crate::state::deliver_due_run_logs(&*self.engine, ctx).await;
+
         let mut store = state.lock();
         // Settle first, so a run the clock has already finished is deletable even though
         // nobody has read it since — and so the status this call judges is the one every

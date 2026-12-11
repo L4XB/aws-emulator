@@ -654,6 +654,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     start_time_ms: None,
                     stop_time_ms: None,
                     status_due_at_ms: None,
+                    // Nothing of this run's logs is published yet; see
+                    // `crate::state::deliver_due_run_logs`.
+                    logs: crate::state::RunLogs::default(),
                     // "These tags are not inherited by individual runs. To tag individual
                     // runs, use defaultRunSetting.runTags" — and a run setting's own
                     // `runTags` replace the batch's as a whole, never merge with them.
@@ -701,6 +704,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 failed_time_ms: None,
                 failure_reason: None,
                 status_due_at_ms,
+                // Nothing of this batch's log is published yet; see
+                // `crate::state::deliver_due_run_logs`.
+                logs: crate::state::RunLogs::default(),
             };
             let status = batch.status.clone();
             let tags = batch.tags_output();
@@ -793,6 +799,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
+
+        // The log group this batch's runs publish into is owed from HERE, for the same reason
+        // a single run's is (`crate::state::deliver_due_run_logs`): the batch is accepted, so
+        // a client enumerating that group's streams finds the group rather than nothing.
+        crate::state::deliver_due_run_logs(&*self.engine, ctx).await;
 
         Ok(StartRunBatchOutput {
             arn: Some(arn),

@@ -123,6 +123,11 @@ pub struct RunTask {
     pub status_message: Option<String>,
     /// Why the task did not succeed, inside the modelled `TaskFailureReason` length.
     pub failure_reason: Option<String>,
+    /// What this task's command wrote to its two standard streams, line by line and in the
+    /// order the session collected them (standard output first): the task's OWN output, which
+    /// is what its CloudWatch log stream carries ([`super::task_log_stream_name`]). Bounded by
+    /// [`TASK_OUTPUT_LIMITS`], because that is what the session kept of those streams.
+    pub command_output: Vec<String>,
 }
 
 impl RunTask {
@@ -224,6 +229,8 @@ pub fn perform_task(
         gpus: requirements.gpus,
         status_message: None,
         failure_reason: None,
+        // What the command really wrote, kept so the task's own log stream carries it.
+        command_output: collected_output(&performed.files),
     };
     // A command naming something the session resolved nothing for did not run at all, so
     // nothing is reported about it as if it had.
@@ -257,6 +264,21 @@ pub fn perform_task(
         }
     }
     Ok(PerformedTask { task, outputs })
+}
+
+/// The lines a task's command left on its two standard streams, standard output first.
+///
+/// Read out of the execution directory the command wrote into, where each stream is collected
+/// under the name the standard library gives it — so these are the bytes the command really
+/// wrote, bounded by what the session kept of them ([`TASK_OUTPUT_LIMITS`]).
+fn collected_output(files: &FileSpace) -> Vec<String> {
+    let mut lines = Vec::new();
+    for path in [TASK_STDOUT_PATH, TASK_STDERR_PATH] {
+        if let Some(text) = files.files.get(path) {
+            lines.extend(text.lines().map(ToString::to_string));
+        }
+    }
+    lines
 }
 
 /// The compute a task's `runtime` or `requirements` section declared, as the run task

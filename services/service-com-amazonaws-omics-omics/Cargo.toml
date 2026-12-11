@@ -105,6 +105,10 @@ automod = { workspace = true }
 # run LEAVES at its output location: the objects are read back through the service that owns
 # them, so what those suites read is what a client reads.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# CloudWatch Logs itself, mounted beside this service in the suite that asserts where a run's
+# LOGS land: the streams are enumerated, read and deleted through the service that owns them,
+# so what that suite reads is what a client reads.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # Percent-encoding for the `@httpLabel` and `@httpQuery` values this crate's tagging
 # suite puts in a request path, so no test hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"

@@ -73,6 +73,10 @@ pub use workflow_execution::*;
 mod run_outputs;
 pub use run_outputs::*;
 
+/// The logs a run owes the CloudWatch Logs group this service publishes them in.
+mod run_logs;
+pub use run_logs::*;
+
 /// The batch of runs one call starts, and how its own status, its submissions and the runs
 /// it starts are kept.
 mod run_batches;
@@ -1467,6 +1471,9 @@ pub struct Run {
     /// put the run on the stopping path; `None` once the run has reached a terminal
     /// status.
     pub status_due_at_ms: Option<i64>,
+    /// What of this run's CloudWatch Logs streams has been published so far
+    /// ([`deliver_due_run_logs`]), which is also what its `logLocation` reports.
+    pub logs: RunLogs,
     pub tags: BTreeMap<String, String>,
 }
 

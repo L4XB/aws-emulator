@@ -276,6 +276,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is what puts the objects in place before this read reports the run complete. The
         // store is not held across the call into the service that owns the bucket.
         crate::state::deliver_run_outputs(&*self.engine, ctx.callback(), &region, &input.id).await;
+        // The run logs each run's own steps owe the CloudWatch Logs group this service
+        // publishes them in, owed from the instants those steps fell due — so this read
+        // reports a `logLocation` naming streams that service really holds.
+        crate::state::deliver_due_run_logs(&*self.engine, ctx).await;
 
         let mut store = state.lock();
         store.settle(now_ms);
@@ -345,11 +349,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requester_pays_enabled: Some(run.requester_pays_enabled),
 
             log_level: run.log_level.clone(),
-            // `resourceDigests` reports the digests of the container images the run pulled
-            // and `logLocation` the CloudWatch log streams it wrote — the engine's, the
-            // run's and the run manifest's alike. This emulator pulls no image and creates
-            // no log group or stream for a run — a task's command is performed in this
-            // process — so neither member is reported.
+            // `resourceDigests` reports the digests of the container images the run pulled.
+            // This emulator pulls no image — a task's command is performed in this process —
+            // so the member is not reported.
             resource_digests: None,
             // `startedBy` is the principal that started the run. The emulator verifies
             // every signature but models no principal resolution for this service, so
@@ -363,7 +365,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             accelerators: run.accelerators.clone(),
             retention_mode: Some(run.retention_mode.clone()),
             failure_reason: run.failure_reason.clone(),
-            log_location: None,
+            // `logLocation` names the CloudWatch log streams this run's logs are published
+            // in — the run's own, the engine's and the run manifest's — each reported only
+            // once the stream it names is one CloudWatch Logs really holds
+            // (`crate::state::run_log_location`).
+            log_location: crate::state::run_log_location(run, &region),
             uuid: Some(run.uuid.clone()),
             run_output_uri: Some(run.run_output_uri.clone()),
             storage_type: Some(run.storage_type.clone()),

@@ -347,6 +347,9 @@ pub struct RunBatch {
     /// that start finished performing its runs, so no reader can observe a submission made
     /// from an unfinished performance.
     pub status_due_at_ms: Option<i64>,
+    /// What of this batch's own CloudWatch Logs stream has been published so far
+    /// ([`super::deliver_due_run_logs`]).
+    pub logs: super::RunLogs,
 }
 
 impl RunBatch {

@@ -1202,6 +1202,14 @@ struct DeviceSeed {
     documentation_section: &'static str,
     /// `deviceDocumentation.imageUrl`: the device's published image asset, the other
     /// link the catalog entry carries and the Braket SDK surfaces.
+    ///
+    /// The published URL of that asset, COMPLETE and carried verbatim: an asset published
+    /// under a content-addressed name states the fingerprint of the published file's bytes
+    /// between the asset name and the extension (`<name>.<fingerprint>.png`), and that
+    /// fingerprint is what decides which published file the URL resolves to. It is part of
+    /// the published link rather than a digest over bytes anything here holds, so a row
+    /// carries the link its catalog entry was published with and nothing truncates,
+    /// rebuilds or derives it — a link missing a segment resolves to no asset at all.
     image_url: &'static str,
     /// `service.updatedAt`: when this catalog entry was last published, in the
     /// `yyyy-mm-ddThh:mm:ss` form the device-service-properties document carries it in.
@@ -1252,12 +1260,10 @@ const DEVICE_SEEDS: &[DeviceSeed] = &[
         cost: (0.075, "minute"),
         summary: "Amazon Braket state vector simulator",
         documentation_section: SIMULATOR_SECTION,
-        // The asset this entry is published with, carried verbatim as data of the row.
-        // A published asset URL may also carry a content fingerprint of the asset file
-        // between its name and its extension; that digest is taken over bytes this
-        // emulator neither serves nor holds, so nothing here can compute one and the row
-        // carries the asset's own path.
-        image_url: "https://d1.awsstatic.com/about-aws/whats-new/lpm-assets/services/SiteMerch_Qx_Editorial-reInvent.png",
+        // The asset this entry is published with, carried verbatim as data of the row:
+        // a content-addressed asset, so its published name states the fingerprint of the
+        // published file between the asset name and the extension.
+        image_url: "https://d1.awsstatic.com/about-aws/whats-new/lpm-assets/services/SiteMerch_Qx_Editorial-reInvent.d5a91c3e3fa666a2c33b8a912c21d1cb4ef270fb.png",
         published_at: "2022-06-22T10:18:00",
     },
     DeviceSeed {

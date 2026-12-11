@@ -695,6 +695,140 @@ async fn a_published_catalog_entry_is_the_same_document_after_a_restart() {
     );
 }
 
+/// The hex-digest lengths a content fingerprint is published in: the hex form of the
+/// content hashes an asset pipeline addresses a file by (128, 160 and 256 bits).
+const FINGERPRINT_HEX_LENGTHS: &[usize] = &[32, 40, 64];
+
+/// Whether `segment` is a content fingerprint — the lowercase hex form of a content hash
+/// of the published file, which is what stands between a content-addressed asset's name
+/// and its extension.
+fn is_content_fingerprint(segment: &str) -> bool {
+    FINGERPRINT_HEX_LENGTHS.contains(&segment.len())
+        && segment
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+}
+
+/// The published documentation asset link of a parsed capability document.
+fn image_url(document: &Value, case: &str) -> String {
+    let service = document
+        .get("service")
+        .unwrap_or_else(|| panic!("case {case}: no service section: {document}"));
+    let documentation = service
+        .get("deviceDocumentation")
+        .unwrap_or_else(|| panic!("case {case}: no deviceDocumentation: {service}"));
+    member(documentation, "imageUrl").to_string()
+}
+
+/// RULE: the documentation asset link a device's capability document publishes is data of
+/// that device's catalog entry and is served WHOLE — the content fingerprint a
+/// content-addressed asset states between its name and its extension included — so
+/// nothing on the serving side derives, rebuilds or drops a segment of it, and the same
+/// device answers with the same link on a later read and on a later boot.
+///
+/// The table is the inventory itself: its rows differ in provider, device type, status and
+/// asset path, and — the form this rule generalises over — in whether the entry's asset is
+/// published under a content-addressed name or a plain one. Both forms are asserted to be
+/// present, so the suite spans the class rather than one row, and a link whose segments
+/// were trimmed to what the emulator could recompute fails here.
+#[tokio::test]
+async fn a_published_documentation_asset_link_is_served_whole() {
+    let published_by = Braket::new();
+    let republished_by = Braket::new();
+    let inventory = published_by.inventory().await;
+    assert!(
+        inventory.len() >= 2,
+        "the seeded inventory must hold at least two devices to span the rule, got {}",
+        inventory.len()
+    );
+
+    let mut content_addressed: Vec<String> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
+
+    for summary in &inventory {
+        let arn = member(summary, "deviceArn");
+        let case = format!("device {arn}");
+        let url = image_url(&capabilities(&published_by, arn).await, &case);
+
+        // A published asset is an absolute location whose path ends in the asset's file
+        // name: that file name is what the fingerprint belongs to.
+        let location = url.strip_prefix("https://").unwrap_or_else(|| {
+            panic!("case {case}: expected a published https asset link, got {url:?}")
+        });
+        let (asset_path, file_name) = location.rsplit_once('/').unwrap_or_else(|| {
+            panic!("case {case}: expected an asset path ending in the asset's file name, got {url:?}")
+        });
+        assert!(
+            !asset_path.is_empty() && !file_name.is_empty(),
+            "case {case}: expected a host, an asset path and a file name, got {url:?}"
+        );
+
+        // The file name is <asset name>(.<fingerprint>)*.<extension>: the extension and
+        // the name are the asset's own, and anything between them identifies the
+        // published file by the hash of its bytes. A truncated digest, or a name whose
+        // fingerprint segment was dropped altogether where the catalog publishes one,
+        // resolves to no asset.
+        let mut segments: Vec<&str> = file_name.split('.').collect();
+        assert!(
+            segments.len() >= 2,
+            "case {case}: expected the asset's file name to carry an extension, got {file_name:?}"
+        );
+        let extension = segments.pop().expect("the name has at least two segments");
+        assert!(
+            !extension.is_empty() && extension.chars().all(|ch| ch.is_ascii_alphanumeric()),
+            "case {case}: expected an asset file extension, got {extension:?} in {url:?}"
+        );
+        let asset_name = segments.remove(0);
+        assert!(
+            !asset_name.is_empty(),
+            "case {case}: expected the asset's own name before its extension, got {url:?}"
+        );
+        for segment in &segments {
+            assert!(
+                is_content_fingerprint(segment),
+                "case {case}: every segment between the asset name and the extension is \
+                 the published file's content fingerprint, in lowercase hex of \
+                 {FINGERPRINT_HEX_LENGTHS:?} digits, got {segment:?} in {url:?}"
+            );
+        }
+        if segments.is_empty() {
+            plain.push(url.clone());
+        } else {
+            content_addressed.push(url.clone());
+        }
+
+        // Data of the entry, not of the emulator serving it: the same link on a second
+        // read, and the same link from an emulator that seeded its catalog from scratch.
+        let read_again = image_url(&capabilities(&published_by, arn).await, &case);
+        assert_eq!(
+            url, read_again,
+            "case {case}: a published asset link must not change between reads, got \
+             {url:?} then {read_again:?}"
+        );
+        let republished = image_url(&capabilities(&republished_by, arn).await, &case);
+        assert_eq!(
+            url, republished,
+            "case {case}: a later boot must publish the same asset link, got {url:?} \
+             then {republished:?}"
+        );
+    }
+
+    assert!(
+        !content_addressed.is_empty(),
+        "the catalog publishes content-addressed assets: expected at least one device \
+         whose asset link carries the published file's fingerprint between the asset \
+         name and its extension, got none across {} devices (plain links: {plain:?})",
+        inventory.len()
+    );
+    assert!(
+        !plain.is_empty(),
+        "the catalog also publishes assets under a plain name: expected at least one \
+         device whose asset link carries no fingerprint segment, got none across {} \
+         devices (content-addressed links: {content_addressed:?})",
+        inventory.len()
+    );
+}
+
 /// One `date-time` member of a reported structure, as epoch seconds, so two instants can
 /// be compared. A `Timestamp` of this service travels as an RFC 3339 STRING
 /// (`@timestampFormat("date-time")`).

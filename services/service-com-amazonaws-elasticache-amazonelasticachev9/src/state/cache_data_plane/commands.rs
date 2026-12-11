@@ -177,6 +177,16 @@ pub const CATALOG: &[CommandSpec] = &[
     CommandSpec { name: "xrevrange", arity: -4, write: false, keys: Some((1, 1, 1)), categories: &["read", "stream", "slow"] },
     CommandSpec { name: "xdel", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
     CommandSpec { name: "xtrim", arity: -4, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "slow"] },
+    // The CONSUMER GROUPS over a stream: the work-queue half of the family, which delivers an
+    // entry to one consumer of a group, tracks what that consumer still owes and hands an idle
+    // delivery on to another ([`streams`]). `XREADGROUP` names its keys after a `STREAMS`
+    // keyword rather than at a fixed position, which is what [`command_keys`] reads for it.
+    CommandSpec { name: "xgroup", arity: -2, write: true, keys: Some((2, 2, 1)), categories: &["write", "stream", "slow"] },
+    CommandSpec { name: "xreadgroup", arity: -7, write: true, keys: None, categories: &["write", "stream", "slow"] },
+    CommandSpec { name: "xack", arity: -4, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
+    CommandSpec { name: "xpending", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "stream", "slow"] },
+    CommandSpec { name: "xclaim", arity: -6, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
+    CommandSpec { name: "xautoclaim", arity: -6, write: true, keys: Some((1, 1, 1)), categories: &["write", "stream", "fast"] },
     // Transactions, which are the CONNECTION's own: the session serves these, since what a
     // block holds is the connection's and not the keyspace's ([`super::transactions`]).
     CommandSpec { name: "multi", arity: 1, write: false, keys: None, categories: &["fast", "transaction"] },
@@ -277,6 +287,13 @@ pub fn spec(name: &str) -> Option<&'static CommandSpec> {
 /// The keys the command `spec` names among `arguments` (the command's own name included,
 /// as the engine counts them).
 pub fn command_keys(spec: &CommandSpec, arguments: &[Vec<u8>]) -> Vec<String> {
+    // A command whose keys are not at a fixed position names them after a keyword, so what
+    // the request itself says is read for it. The session decides this command's permissions
+    // and its slot on these keys, so they are read HERE rather than inside the command, and
+    // one reading answers both questions.
+    if MOVABLE_KEYS.contains(&spec.name) {
+        return keys_after_streams(arguments);
+    }
     let Some((first, last, step)) = spec.keys else {
         return Vec::new();
     };
@@ -295,6 +312,42 @@ pub fn command_keys(spec: &CommandSpec, arguments: &[Vec<u8>]) -> Vec<String> {
         index = index.saturating_add(step);
     }
     keys
+}
+
+/// The commands whose keys are named after a `STREAMS` keyword rather than at a fixed
+/// position among their arguments — the engine's own `movablekeys` commands of this catalog.
+const MOVABLE_KEYS: &[&str] = &["xreadgroup"];
+
+/// The keys a `STREAMS` section names.
+///
+/// The keyword is looked for PAST the command's own fixed prefix (`XREADGROUP GROUP <group>
+/// <consumer>`) and the options between them are stepped over by the arguments each takes, so
+/// a group, a consumer or an option value that is itself the word `STREAMS` is read as the
+/// name it is rather than as the keyword. Everything after the keyword is a list of keys
+/// followed by a list of ids, one id per key, so the first half of it is the keys.
+fn keys_after_streams(arguments: &[Vec<u8>]) -> Vec<String> {
+    // Past `XREADGROUP GROUP <group> <consumer>`, which is where this command's options
+    // begin.
+    let mut index = 4;
+    let keyword = loop {
+        let Some(option) = arguments.get(index) else {
+            return Vec::new();
+        };
+        match String::from_utf8_lossy(option).to_ascii_uppercase().as_str() {
+            "STREAMS" => break index,
+            // The options that carry a value of their own, and the one that carries none.
+            "COUNT" | "BLOCK" => index = index.saturating_add(2),
+            "NOACK" => index = index.saturating_add(1),
+            // An option this command does not have: the request names no key the session can
+            // read, and the command itself answers the engine's own syntax error for it.
+            _unknown => return Vec::new(),
+        }
+    };
+    let written = &arguments[keyword.saturating_add(1).min(arguments.len())..];
+    written[..written.len() / 2]
+        .iter()
+        .map(|key| String::from_utf8_lossy(key).to_string())
+        .collect()
 }
 
 /// Whether `arguments` satisfies the command's documented arity.
@@ -789,7 +842,7 @@ pub fn execute(
             sorted_sets::execute(spec, arguments, &key, keyspace, limits, now)
         }
         _typed if spec.categories.contains(&"stream") => {
-            streams::execute(spec, arguments, &key, keyspace, limits, now)
+            streams::execute(spec, arguments, &keys, keyspace, limits, now)
         }
         // Every command in the catalog is either answered above or by the session; a name
         // that reaches here is one the catalog carries and nothing serves, which is an

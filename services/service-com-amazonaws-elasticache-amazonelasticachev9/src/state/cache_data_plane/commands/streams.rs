@@ -15,9 +15,14 @@ use super::super::keyspace::streams::{
     Bound, RequestedId, StreamAdd, StreamEntry, StreamId, StreamWrite, TrimBy,
 };
 use super::super::keyspace::{HashFieldList, Keyspace, Limits};
-use super::super::resp_frame::Reply;
 use super::super::keyspace::MAX_REPLY_BYTES;
+use super::super::resp_frame::Reply;
 use super::{integer, refusal_reply, text, wrong_arity, CommandSpec};
+
+/// The CONSUMER-GROUP commands of the family (`XGROUP`, `XREADGROUP`, `XACK`, `XPENDING`,
+/// `XCLAIM`, `XAUTOCLAIM`), which read and write the groups a stream carries rather than its
+/// entries.
+mod groups;
 
 /// The engine's own answer for an argument that is not a stream id at all.
 const INVALID_ID: &str = "ERR Invalid stream ID specified as stream command argument";
@@ -25,15 +30,17 @@ const INVALID_ID: &str = "ERR Invalid stream ID specified as stream command argu
 /// Run the stream command `spec` over `keyspace`.
 ///
 /// Reached only for a command the catalog records in the `@stream` family, so every name below
-/// is one this plane serves.
+/// is one this plane serves. `keys` is what the command names — one key for all of them but
+/// `XREADGROUP`, which names one per stream it reads.
 pub(super) fn execute(
     spec: &CommandSpec,
     arguments: &[Vec<u8>],
-    key: &str,
+    keys: &[String],
     keyspace: &mut Keyspace,
     limits: &Limits,
     now: SystemTime,
 ) -> Reply {
+    let key: &str = keys.first().map(String::as_str).unwrap_or_default();
     match spec.name {
         "xadd" => add_command(arguments, key, keyspace, limits, now),
         "xlen" => match keyspace.stream_len(key, now) {
@@ -72,7 +79,7 @@ pub(super) fn execute(
                 Err(refusal) => refusal_reply(refusal),
             }
         }
-        _unserved => super::unknown_command(arguments),
+        _group_family => groups::execute(spec, arguments, keys, keyspace, limits, now),
     }
 }
 
@@ -196,11 +203,33 @@ fn range_command(
 /// Bounded by what one reply may carry ([`MAX_REPLY_BYTES`]), which the stream itself is
 /// already under — a range cannot ask for more than the key holds.
 fn entry_replies(entries: Vec<StreamEntry>) -> Reply {
+    rendered_entries(
+        entries
+            .into_iter()
+            .map(|entry| (entry.id, Some(entry.fields)))
+            .collect(),
+    )
+}
+
+/// One reply element per entry: its id, followed by its flat field / value list — or the null
+/// reply for an entry the stream no longer holds the fields of, which is what a read of a
+/// consumer's pending history answers for an entry deleted since it was delivered.
+///
+/// Bounded by what one reply may carry ([`MAX_REPLY_BYTES`]), which the stream itself is
+/// already under — a range cannot ask for more than the key holds.
+fn rendered_entries(entries: Vec<(StreamId, Option<HashFieldList>)>) -> Reply {
     let mut answers = Vec::with_capacity(entries.len());
     let mut carried = 0usize;
-    for entry in entries {
-        let mut flat = Vec::with_capacity(entry.fields.len().saturating_mul(2));
-        for (field, value) in entry.fields {
+    for (id, fields) in entries {
+        let Some(fields) = fields else {
+            answers.push(Reply::Array(vec![
+                Reply::Bulk(id.rendered().into_bytes()),
+                Reply::Nil,
+            ]));
+            continue;
+        };
+        let mut flat = Vec::with_capacity(fields.len().saturating_mul(2));
+        for (field, value) in fields {
             carried = carried.saturating_add(field.len().saturating_add(value.len()));
             flat.push(Reply::Bulk(field));
             flat.push(Reply::Bulk(value));
@@ -209,7 +238,7 @@ fn entry_replies(entries: Vec<StreamEntry>) -> Reply {
             return refusal_reply(super::super::keyspace::WriteRefusal::ReplyTooLarge);
         }
         answers.push(Reply::Array(vec![
-            Reply::Bulk(entry.id.rendered().into_bytes()),
+            Reply::Bulk(id.rendered().into_bytes()),
             Reply::Array(flat),
         ]));
     }

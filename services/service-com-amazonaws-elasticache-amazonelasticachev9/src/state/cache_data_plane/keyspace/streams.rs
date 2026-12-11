@@ -19,9 +19,16 @@
 //! ([`super::MAX_VALUE_BYTES`]): a key cannot be grown past it one `XADD` at a time, and a
 //! range read over a whole stream is bounded by that same ceiling.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use super::{HashFieldList, Keyspace, Limits, Value, WriteRefusal};
+
+/// The CONSUMER GROUPS over a stream: the cursor each reads it by, and the pending entries a
+/// delivery owes an acknowledgement for.
+pub mod groups;
+
+use groups::ConsumerGroup;
 
 /// One entry's ID: the millisecond it was taken at and the sequence number inside that
 /// millisecond, which is how the engine orders a stream and how a client names a position in
@@ -92,20 +99,35 @@ pub struct StreamEntry {
     pub fields: HashFieldList,
 }
 
-/// One whole stream: its entries in id order, and the last id handed out over it.
+/// One whole stream: its entries in id order, the last id handed out over it, and the
+/// consumer groups read over it.
 #[derive(Debug, Clone, Default)]
 pub struct StreamLog {
     pub entries: Vec<StreamEntry>,
     /// The id of the last entry ever added, kept past that entry's own deletion so no id is
     /// handed out twice.
     pub last_id: StreamId,
+    /// The consumer groups over this log, by the name each was created under. They belong to
+    /// the stream, so they are copied, snapshotted and restored with it.
+    pub groups: BTreeMap<String, ConsumerGroup>,
 }
 
 impl StreamLog {
     /// The bytes this log occupies, which is what the keyspace accounts for: every entry's id,
     /// every field name and field value of it, and what each of those costs to hold
-    /// ([`super::ELEMENT_OVERHEAD_BYTES`]).
+    /// ([`super::ELEMENT_OVERHEAD_BYTES`]) — plus what the consumer groups over it carry, so a
+    /// client cannot grow one key past the per-value ceiling by adding groups, consumers or
+    /// undelivered work either.
     pub(super) fn bytes(&self) -> usize {
+        let groups = self
+            .groups
+            .iter()
+            .map(|(name, group)| {
+                name.len()
+                    .saturating_add(group.bytes())
+                    .saturating_add(super::ELEMENT_OVERHEAD_BYTES)
+            })
+            .fold(0usize, usize::saturating_add);
         self.entries
             .iter()
             .map(|entry| {
@@ -120,7 +142,7 @@ impl StreamLog {
                     })
                     .fold(ID_BYTES, usize::saturating_add)
             })
-            .fold(0usize, usize::saturating_add)
+            .fold(groups, usize::saturating_add)
     }
 }
 
@@ -165,7 +187,11 @@ pub enum Bound {
 impl Bound {
     /// The id this bound stands at: the smallest an entry may carry, the largest one can, or
     /// the one it names.
-    fn id(self) -> StreamId {
+    ///
+    /// Public because a command that takes the SAME bounds over something other than the log
+    /// — the pending entries of a consumer group, which carry the ids of entries — reads them
+    /// through this one reading of what a written bound means.
+    pub fn id(self) -> StreamId {
         match self {
             Self::Smallest => StreamId::default(),
             Self::Largest => StreamId {
@@ -198,6 +224,10 @@ pub struct StreamWrite {
 
 impl Keyspace {
     /// The STREAM `key` holds, BORROWED, refusing a key that holds another type.
+    ///
+    /// Visible to the whole stream type, groups included: a command of the consumer-group
+    /// family reaches the log it is over through this one reader, so there is one reading of
+    /// "this key holds a stream" rather than a copy per family.
     fn stream_held(
         &mut self,
         key: &str,

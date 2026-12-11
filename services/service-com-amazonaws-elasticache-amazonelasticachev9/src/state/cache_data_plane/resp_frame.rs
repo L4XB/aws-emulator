@@ -41,6 +41,11 @@ pub enum Reply {
     Bulk(Vec<u8>),
     /// The null bulk reply: a key that holds nothing.
     Nil,
+    /// The null MULTI-BULK reply (`*-1`), which is not the same answer as the null bulk one
+    /// above and not the same as an empty array: it is what a command that reads a
+    /// COLLECTION answers for "nothing at all", and a client's parser reads it as no result
+    /// rather than as a value.
+    NilArray,
     /// A multi-bulk reply, each element one of the above.
     Array(Vec<Reply>),
 }
@@ -67,7 +72,7 @@ impl Reply {
             // A number is answered as its decimal form, which is at most this many digits.
             Self::Integer(_) => INTEGER_REPLY_BYTES,
             Self::Bulk(bytes) => bytes.len(),
-            Self::Nil => 0,
+            Self::Nil | Self::NilArray => 0,
             Self::Array(elements) => elements
                 .iter()
                 .map(|element| element.carried_bytes().saturating_add(ELEMENT_OVERHEAD_BYTES))
@@ -75,7 +80,8 @@ impl Reply {
         }
     }
 
-    /// This reply as the RESP frame it is.
+    /// This reply as the RESP frame it is — for every reply but the two AGGREGATES, which
+    /// [`encoded`] frames itself.
     fn frame(self) -> OwnedFrame {
         match self {
             Self::Status(status) => OwnedFrame::SimpleString(status.into_bytes()),
@@ -83,12 +89,17 @@ impl Reply {
             Self::Integer(value) => OwnedFrame::Integer(value),
             Self::Bulk(bytes) => OwnedFrame::BulkString(bytes),
             Self::Nil => OwnedFrame::Null,
+            // Unreachable: [`encoded`] answers both aggregates before it asks for a frame.
+            Self::NilArray => OwnedFrame::Null,
             Self::Array(elements) => {
                 OwnedFrame::Array(elements.into_iter().map(Reply::frame).collect())
             }
         }
     }
 }
+
+/// The null multi-bulk reply on the wire.
+const NULL_ARRAY: &[u8] = b"*-1\r\n";
 
 /// What one element of an array reply costs beside the bytes it carries: the length header
 /// the frame puts in front of it, so an array of empty elements is not accounted as nothing.
@@ -116,6 +127,21 @@ fn one_line(message: String) -> String {
 /// An integer reply is encoded as RESP's own integer (`:1`) rather than as a bulk string,
 /// which is what every command that answers a count answers with.
 pub fn encoded(reply: Reply) -> Vec<u8> {
+    // The two AGGREGATE forms are framed here rather than handed to the crate's frame, which
+    // carries RESP2's one null and so cannot tell the null MULTI-BULK from the null bulk. An
+    // array's own framing is its count and then its elements, each encoded as the reply it is,
+    // so a null array nested inside one (an `EXEC` answering for a queued command that read
+    // no collection) goes on the wire as the null array too.
+    if reply == Reply::NilArray {
+        return NULL_ARRAY.to_vec();
+    }
+    if let Reply::Array(elements) = reply {
+        let mut encoding = format!("*{}\r\n", elements.len()).into_bytes();
+        for element in elements {
+            encoding.extend(encoded(element));
+        }
+        return encoding;
+    }
     let frame = reply.frame();
     let mut buffer = vec![0u8; frame.encode_len(false)];
     match encode(&mut buffer, &frame, false) {
@@ -263,4 +289,62 @@ fn inline_command(buffer: &[u8]) -> Result<Option<DecodedCommand>, FrameError> {
         .map(<[u8]>::to_vec)
         .collect();
     Ok(Some((arguments, end + 1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: every reply goes on the wire as the RESP form of its own type, and the three
+    /// answers a client's parser reads differently — the null MULTI-BULK, the null bulk string
+    /// and the EMPTY array — are three different frames, wherever in a reply they sit.
+    ///
+    /// The rows span the types a reply carries and the nesting it carries them at, because an
+    /// array's elements are encoded as the replies they are: a transaction block answers one
+    /// element per command it ran, so a null array is reachable inside another array.
+    #[test]
+    fn every_reply_goes_on_the_wire_as_its_own_resp_form() {
+        let rows: Vec<(&str, Reply, &[u8])> = vec![
+            ("a status reply", Reply::ok(), b"+OK\r\n"),
+            (
+                "an error reply",
+                Reply::Error("NOGROUP no such group".to_string()),
+                b"-NOGROUP no such group\r\n",
+            ),
+            ("an integer reply", Reply::Integer(2), b":2\r\n"),
+            ("a bulk reply", Reply::text("1-1"), b"$3\r\n1-1\r\n"),
+            ("an empty bulk reply", Reply::Bulk(Vec::new()), b"$0\r\n\r\n"),
+            ("the null bulk reply", Reply::Nil, b"$-1\r\n"),
+            ("the null array reply", Reply::NilArray, b"*-1\r\n"),
+            ("the empty array", Reply::Array(Vec::new()), b"*0\r\n"),
+            (
+                "an array of two bulk replies",
+                Reply::Array(vec![Reply::text("a"), Reply::text("b")]),
+                b"*2\r\n$1\r\na\r\n$1\r\nb\r\n",
+            ),
+            (
+                "an array carrying the null array",
+                Reply::Array(vec![Reply::NilArray, Reply::Nil]),
+                b"*2\r\n*-1\r\n$-1\r\n",
+            ),
+            (
+                "an array of arrays",
+                Reply::Array(vec![Reply::Array(vec![
+                    Reply::text("1-1"),
+                    Reply::Array(vec![Reply::text("order"), Reply::text("first")]),
+                ])]),
+                b"*1\r\n*2\r\n$3\r\n1-1\r\n*2\r\n$5\r\norder\r\n$5\r\nfirst\r\n",
+            ),
+        ];
+        for (case, reply, expected) in rows {
+            let written = encoded(reply.clone());
+            assert_eq!(
+                written,
+                expected.to_vec(),
+                "case {case:?}: {reply:?} must go on the wire as {:?}, got {:?}",
+                String::from_utf8_lossy(expected),
+                String::from_utf8_lossy(&written)
+            );
+        }
+    }
 }

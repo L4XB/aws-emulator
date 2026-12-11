@@ -1,0 +1,73 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: supplychain-data-integration-events
+Issue-Step: task#4
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: supplychain-data-integration-events
+Issue-Shape-Id: com.amazonaws.supplychain#GalaxyPublicAPIGateway
+Issue-Key: scn|GetDataIntegrationEvent|2xx->2xx|$.event.datasetTargetDetails.datasetLoadExecution.message
+Issue-Key: scn|GetDataIntegrationEvent|2xx->2xx|$.event.datasetTargetDetails.datasetLoadExecution.status
+Issue-Key: scn|ListDataIntegrationEvents|2xx->2xx|$.events[*]
+Issue-Finder-Service: com.amazonaws.supplychain#GalaxyPublicAPIGateway
+Issue-Trace-Services: com.amazonaws.supplychain#GalaxyPublicAPIGateway
+Issue-Commit: c695ee8b0786e880cf9cab1444d24dbfb4190608
+
+# scn entity-type data-integration event reports FAILED dataset load because the asc namespace's service-kept datasets are never present
+
+> _Note: this issue was identified against the code base at commit `c695ee8b0786e880cf9cab1444d24dbfb4190608`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetDataIntegrationEvent
+
+## Description
+TWO (2) net-new divergence clusters on AWS Supply Chain (service token `scn`, sdkId `SupplyChain`, endpointPrefix/sigv4Name `scn`; the bootstrap crate `service-com-amazonaws-supplychain-galaxypublicapigateway` is RESOLVED and the service answers 112 of 114 replayed steps, so these are fidelity findings, not a bootstrap gap). Both clusters are reads of ONE recorded data-integration event of an ENTITY event type (`scn.data.inventorylevel`, i.e. an eventType that names NO `datasetTarget` of its own), and in both the emulator reports the event's `datasetTargetDetails.datasetLoadExecution` as `FAILED` with a dataset-not-found failure message where AWS reports `SUCCEEDED` with no message. They share a single root cause in the SEND-side state projection, but they are two separate replay clusters on two different operations, so a fixer MUST re-replay and close BOTH before submitting.
+
+Shared root cause (what the emulator does): for every eventType other than `scn.data.dataset`, `SendDataIntegrationEvent` derives the recorded load from `ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`, which looks up `(instanceId, namespace=asc, name=<the dataset ENTITY_EVENT_DATASETS keeps for that eventType>)` in the store's `datasets` map and reports `SUCCEEDED` only while that key is present, otherwise `FAILED` with `dataset_not_found_message(name, namespace)`. The store never materialises the `asc` namespace's data-entity datasets for an instance, and no client can be expected to create them, so the lookup ALWAYS misses and EVERY entity-type send is recorded as a failed load. The load is read once at send time and stored on the event record, so both reads answer the same wrong projection.
+
+Cause 1 of 2: GetDataIntegrationEvent returns a FAILED dataset load for an entity-type event (fixture `supplychain-data-integration-events`, step `task#4`, operation GetDataIntegrationEvent).
+AWS: Smithy GetDataIntegrationEvent is GET /api-data/data-integration/instance/{instanceId}/data-integration-events/{eventId}, code 200, output `event` (DataIntegrationEvent, @required). `DataIntegrationEvent.datasetTargetDetails` -> DataIntegrationEventDatasetTargetDetails -> `datasetLoadExecution` (@required) -> DataIntegrationEventDatasetLoadExecutionDetails{ `status` @required, enum DataIntegrationEventDatasetLoadStatus = SUCCEEDED | IN_PROGRESS | FAILED; `message` optional, documented as "The failure message (if any) of failed event load execution to dataset" }. `SendDataIntegrationEventRequest.eventType`'s own documentation gives one destination per entity type ("scn.data.inventorylevel - Send data to inv_level dataset"), and `CreateDataLakeDatasetRequest.name`/`DeleteDataLakeNamespaceRequest.name` document `asc` as a PRE-DEFINED namespace whose data-entity datasets exist with the instance and "are only deleted through instance deletion" (they also carry internal fields "not allowed to be provided by client directly"). The recording shows the service answering 200 with `datasetLoadExecution.status = SUCCEEDED` and NO `message` member for an entity-type send that created no dataset of its own. Hypothesis: on AWS the asc-namespace entity datasets are provisioned with the instance, so an entity-type send always has a destination to load into; the emulator requires a caller to have created it.
+Emulator: 200 (status code correct) but `$.event.datasetTargetDetails.datasetLoadExecution.status` = `FAILED` (expected `SUCCEEDED`) and `$.event.datasetTargetDetails.datasetLoadExecution.message` = `Dataset inv_level not exist in namespace asc` where AWS emits the member not at all. In that emulator sentence the FIXED text is `Dataset ` + ` not exist in namespace ` and the VARIABLE parts are the dataset name taken from ENTITY_EVENT_DATASETS for the request's eventType (`inv_level` here) and the namespace (`asc`); none of it belongs in a SUCCEEDED load's response, where `message` must be absent. The replay's readiness poll on this field also aborts, because `FAILED` is a terminal fail state for a caller waiting on `SUCCEEDED`.
+Why: the dataset load execution is the only signal a client has that the data it sent reached the data lake. A client that polls GetDataIntegrationEvent until `status == SUCCEEDED` never converges and instead reads a terminal `FAILED`; an ingestion pipeline built on the emulator concludes every entity-type event was rejected, retries or alerts, and surfaces a failure message about a missing `asc` dataset that AWS would never produce. No entity-type ingestion workflow can be exercised at all.
+Fix: the send-side state projection in the supplychain crate — `ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load` and the `asc`-namespace seeding it reads — must treat the service-kept data-entity datasets of the pre-defined `asc` namespace as present for every instance (provisioned with the instance, as AWS does), so an entity-type send records `SUCCEEDED` with `message` absent; the `FAILED` + `dataset_not_found_message(..)` branch should remain only for a destination that genuinely cannot exist. No change is needed in the read handlers themselves: they faithfully replay the record the send stored.
+Traces: supplychain-data-integration-events#task#4.
+
+Cause 2 of 2: ListDataIntegrationEvents returns the same entity-type event with a FAILED dataset load (fixture `supplychain-data-integration-events`, step `task#5`, operation ListDataIntegrationEvents).
+AWS: Smithy ListDataIntegrationEvents is GET /api-data/data-integration/instance/{instanceId}/data-integration-events, code 200, output `events` (DataIntegrationEventList, @required) of the SAME DataIntegrationEvent shape, paginated (nextToken/maxResults, items=events). AWS's recorded list entry for this event carries `datasetTargetDetails.operationType = APPEND` and `datasetLoadExecution = { status: SUCCEEDED }` with no `message`, i.e. the list projection of an event agrees member-for-member with its single-event read.
+Emulator: 200, and the listed element `$.events[0]` diverges as a whole object because its nested `datasetTargetDetails.datasetLoadExecution` carries `status = FAILED` and `message = Dataset inv_level not exist in namespace asc` instead of `status = SUCCEEDED` with no message. All other members of the element (instanceId, eventId, eventType, eventGroupId, operationType) match; eventTimestamp is not asserted.
+Why: a client that lists an instance's events to audit which sends loaded successfully sees every entity-type event as a failed load, so list-driven reconciliation (count failures, re-send the failed ones) is wrong in exactly the same way as the single-event read, and a client cross-checking the list against the read gets a consistent but consistently wrong answer.
+Fix: same component as Cause 1 — the stored load projection produced at send time; once `entity_event_dataset_load` reports a succeeded load for the asc-namespace entity dataset, the list serializer needs no change.
+Traces: supplychain-data-integration-events#task#5.
+
+Ownership: neither cluster carried a `stub_path` or an `owned_by`, so neither is already filed. The one open scn issue, `scn refusal messages are emulator-authored prose instead of AWS's not-found and validation wording` (20261029T180412Z-scn-refusal-messages-are-emulator-authored-prose-instead.md), covers only the $.message wording of GetInstance's 404 and CreateDataLakeNamespace's 400 ValidationException and does NOT cover these two clusters: here the divergence is a 200-response load STATUS, not an error message template.
+
+## Evidence
+Replay summary: trace_set_id=simparity-wire-aws-v1, emulator_up=true, bootstrap_signal=false, steps_total=114, passed=112, mismatched=2, errored=0, blocked=0, divergence_count=2, score_pct=98.2.
+
+Cause 1 - supplychain-data-integration-events#task#4, GetDataIntegrationEvent, expected 200 / actual 200 (divergence_key service=scn|GetDataIntegrationEvent|status=200->200|keys=$.event.datasetTargetDetails.datasetLoadExecution.message,$.event.datasetTargetDetails.datasetLoadExecution.status; affected_count=1):
+  $.event.datasetTargetDetails.datasetLoadExecution.status: value_mismatch (expected 'SUCCEEDED', got 'FAILED')
+  $.event.datasetTargetDetails.datasetLoadExecution.message: type_mismatch (expected None/absent, got 'Dataset inv_level not exist in namespace asc')
+  $.event.datasetTargetDetails.datasetLoadExecution.status: poll: 'FAILED' is in fail_on after 1 attempt(s) (expected 'SUCCEEDED')
+  Emulator message anatomy: fixed text "Dataset " + " not exist in namespace "; variable parts = dataset name from ENTITY_EVENT_DATASETS for the request's eventType ('inv_level' for scn.data.inventorylevel) and the namespace ('asc'). AWS emits NO message member for a SUCCEEDED load.
+
+Cause 2 - supplychain-data-integration-events#task#5, ListDataIntegrationEvents, expected 200 / actual 200 (divergence_key service=scn|ListDataIntegrationEvents|status=200->200|keys=$.events[0]; affected_count=1):
+  $.events[0]: missing/extra - expected element datasetTargetDetails = {operationType: 'APPEND', datasetLoadExecution: {status: 'SUCCEEDED', message: None}}; got datasetTargetDetails = {operationType: 'APPEND', datasetLoadExecution: {status: 'FAILED', message: 'Dataset inv_level not exist in namespace asc'}}. instanceId/eventId/eventType/eventGroupId match; eventTimestamp is <shaped-not-asserted>.
+
+Model evidence (services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json):
+- GetDataIntegrationEvent: GET /api-data/data-integration/instance/{instanceId}/data-integration-events/{eventId}, code 200, @readonly, output {event: DataIntegrationEvent @required}.
+- ListDataIntegrationEvents: GET /api-data/data-integration/instance/{instanceId}/data-integration-events, code 200, @readonly, @paginated{inputToken nextToken, outputToken nextToken, pageSize maxResults, items events}, output {events: DataIntegrationEventList @required, nextToken}.
+- DataIntegrationEventDatasetTargetDetails: {datasetIdentifier (DataIntegrationDatasetArn, @required), operationType (@required enum), datasetLoadExecution (@required)}.
+- DataIntegrationEventDatasetLoadExecutionDetails: {status @required enum DataIntegrationEventDatasetLoadStatus [SUCCEEDED, IN_PROGRESS, FAILED], message (String, optional) doc "The failure message (if any) of failed event load execution to dataset"}.
+- SendDataIntegrationEventRequest.eventType doc: "scn.data.inventorylevel - Send data to inv_level dataset" (one service-kept destination per entity type); `data` doc: "for AWS Supply Chain dataset under asc namespace, it has a connection_id internal field that is not allowed to be provided by client directly".
+
+Emulator code the projection comes from:
+- services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/ops/send_data_integration_event.rs line 345: the non-`scn.data.dataset` arm is `store.entity_event_dataset_load(&input.instance_id, &input.event_type)`, whose result is stored on the event record (line 389) and replayed by both reads.
+- services/service-com-amazonaws-supplychain-galaxypublicapigateway/src/state.rs lines 1930-1955: `entity_event_dataset_load` sets `status` to SUCCEEDED only when `self.datasets.contains_key(&dataset_key(instance_id, SERVICE_DATASET_NAMESPACE, dataset_name))`, else FAILED with `dataset_not_found_message` (state.rs line 594). ENTITY_EVENT_DATASETS (state.rs lines 912-931) maps scn.data.inventorylevel -> inv_level. Nothing seeds those asc-namespace datasets when an instance is created, so the lookup can never hit for an untouched instance.
+
+## Steps to Reproduce
+1. git clone the mockforge-aws-emulator repo for this run and boot the emulator built from that checkout.
+2. Replay the simparity-wire-aws-v1 wire corpus (replay_wire_corpus); fixture `supplychain-data-integration-events` is the one that exercises this.
+3. Reproduce the setup the fixture performs: CreateInstance, wait for state Active, then POST /api-data/data-integration/instance/{instanceId}/data-integration-events with eventType `scn.data.inventorylevel`, a well-formed JSON `data` payload, an eventGroupId, and NO `datasetTarget` (the entity-type form). The send is accepted and returns an eventId.
+4. Cause 1 - replay step `task#4`: GET /api-data/data-integration/instance/{instanceId}/data-integration-events/{eventId}. Observe 200 with $.event.datasetTargetDetails.datasetLoadExecution = {"status":"FAILED","message":"Dataset inv_level not exist in namespace asc"}; AWS's recording has {"status":"SUCCEEDED"} with no message member. A poll waiting for SUCCEEDED aborts on the terminal FAILED.
+5. Cause 2 - replay step `task#5`: GET /api-data/data-integration/instance/{instanceId}/data-integration-events. Observe 200 whose $.events[0].datasetTargetDetails.datasetLoadExecution carries the same FAILED + failure message, where AWS's recorded element carries status SUCCEEDED and no message.
+6. Diff each response against the fixture's expected body: in both the HTTP status and every other member match, so the datasetLoadExecution status (and the extra message member) is the whole divergence. Repeating steps 3-5 with any other entity eventType (e.g. scn.data.forecast -> forecast) reproduces it identically, confirming the cause is the missing asc-namespace service-kept datasets rather than anything specific to inv_level.

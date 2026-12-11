@@ -83,6 +83,24 @@ pub fn cluster_endpoint_suffix(engine_domain: &str) -> String {
     engine_domain.to_string()
 }
 
+/// The DNS SUFFIX a name this emulator SERVES the resource behind sits under: the endpoint LABEL
+/// of the control plane that owns the resource's engine — the first label of `engine_domain`,
+/// `rds` for Amazon RDS — under `zone`, the zone this emulator may announce a name of its own in
+/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`]).
+///
+/// The control plane's label is KEPT, because it is what tells one engine's published names from
+/// another's; the rest of the domain is REPLACED, because a name a client is handed has to lead
+/// back to this process and a name under the zone AWS serves resolves away from it. The
+/// unserved counterpart is [`cluster_endpoint_suffix`], which keeps the whole domain AWS
+/// publishes.
+#[must_use]
+pub fn served_cluster_endpoint_suffix(engine_domain: &str, zone: &str) -> String {
+    let label = engine_domain
+        .split_once('.')
+        .map_or(engine_domain, |(label, _rest)| label);
+    format!("{label}.{zone}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +185,60 @@ mod tests {
                 ::service_common::data_plane_addressing::addresses_an_aws_endpoint(&name),
                 "case {case:?}: expected a name in the zone AWS publishes the endpoint in, got \
                  {name:?}"
+            );
+        }
+    }
+
+    /// RULE: the suffix of a name this emulator SERVES the resource behind keeps the endpoint
+    /// label of the control plane that owns its engine and sits in the zone this process
+    /// announces names in, so such a name leads back here rather than into a zone AWS serves.
+    #[test]
+    fn a_served_suffix_keeps_the_control_plane_label_under_the_announced_zone() {
+        // The rows span the endpoint domain of each control plane an engine belongs to, crossed
+        // with the zones this emulator announces a name in: the one RFC 6761 reserves for the
+        // loopback interface and one an operator serves this emulator at — plus a domain of a
+        // single label, which has no AWS zone to drop.
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "the relational control plane on the loopback",
+                "rds.amazonaws.com",
+                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "rds.localhost",
+            ),
+            (
+                "the document control plane on the loopback",
+                "docdb.amazonaws.com",
+                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "docdb.localhost",
+            ),
+            (
+                "the graph control plane on the loopback",
+                "neptune.amazonaws.com",
+                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "neptune.localhost",
+            ),
+            (
+                "a zone an operator serves this emulator at",
+                "rds.amazonaws.com",
+                "emulator.internal",
+                "rds.emulator.internal",
+            ),
+            (
+                "a domain of one label",
+                "rds",
+                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "rds.localhost",
+            ),
+        ];
+        for (case, domain, zone, expected) in rows {
+            let suffix = served_cluster_endpoint_suffix(domain, zone);
+            assert_eq!(
+                &suffix, expected,
+                "case {case:?}: expected the suffix {expected:?}, got {suffix:?}"
+            );
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&suffix),
+                "case {case:?}: a served name sits in no zone AWS serves, got {suffix:?}"
             );
         }
     }

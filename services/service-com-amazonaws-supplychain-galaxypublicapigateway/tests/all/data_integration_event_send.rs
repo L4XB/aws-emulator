@@ -171,6 +171,14 @@ impl Emulator {
                     "schema": {
                         "name": "SimSchema",
                         "fields": [{ "name": "id", "type": "STRING", "isRequired": true }],
+                        // A primary key is declared so that EVERY value of `operationType`
+                        // names a load this dataset admits: the loads that act on records by
+                        // primary key are refused for a dataset declaring none, which is a
+                        // rule of its own (`data_integration_event_dataset_primary_keys`)
+                        // and would otherwise turn this suite's UPSERT and DELETE rows into
+                        // refusals about something other than the target resolution under
+                        // test here.
+                        "primaryKeys": [{ "name": "id" }],
                     }
                 })),
             )

@@ -6,7 +6,9 @@
 //! reads then answer from. The gateway authorizes the call against the addressed INSTANCE
 //! first, so an `instanceId` naming no instance of this account is an
 //! `AccessDeniedException` (403); a `datasetTarget` naming a dataset this instance's data
-//! lake does not hold is a `ResourceNotFoundException` (404) and records nothing; a request
+//! lake does not hold is a `ResourceNotFoundException` (404) and records nothing; a
+//! `datasetTarget` asking a load that acts on records by primary key against a dataset whose
+//! schema declares none is the modelled `ValidationException` (400) and records nothing; a request
 //! whose `eventType` and `datasetTarget` do not go together — the one type that names its
 //! own target dataset without one, or any other type with one — is the modelled
 //! `ValidationException` (400); a send past the per-instance event cap is the modelled
@@ -291,20 +293,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.dataset_target,
         ) {
             (true, Some(target)) => {
-                if store
+                // The resolved dataset is judged by its own SCHEMA, not only by existing: a
+                // load the schema does not admit is no load this dataset can perform, so the
+                // send is refused with the modelled 400 rather than recorded as a load that
+                // succeeded.
+                let primary_key_problem = match store
                     .instance_dataset(&input.instance_id, &target.dataset_identifier)
-                    .is_none()
                 {
-                    return Err(
-                        SendDataIntegrationEventErrorModeled::ResourceNotFoundException(
-                            ResourceNotFoundException {
-                                message: Some(crate::state::dataset_target_not_valid_message(
-                                    &target.dataset_identifier,
-                                )),
-                            },
-                        )
-                        .into(),
-                    );
+                    Some(dataset) => crate::state::dataset_load_primary_key_problem(
+                        &target.operation_type,
+                        &dataset.schema,
+                        &target.dataset_identifier,
+                    ),
+                    None => {
+                        return Err(
+                            SendDataIntegrationEventErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: Some(crate::state::dataset_target_not_valid_message(
+                                        &target.dataset_identifier,
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                };
+                if let Some(message) = primary_key_problem {
+                    return Err(SendDataIntegrationEventErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
+                        },
+                    )
+                    .into());
                 }
                 Some(DataIntegrationEventDatasetTargetDetails {
                     dataset_identifier: Some(target.dataset_identifier),

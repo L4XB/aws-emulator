@@ -818,6 +818,72 @@ pub const DATASET_LOAD_STATUS_SUCCEEDED: &str = "SUCCEEDED";
 /// [`DATA_INTEGRATION_EVENT_TYPE_DATASET`], whose request carries the operation itself.
 pub const DATASET_LOAD_OPERATION_TYPE_APPEND: &str = "APPEND";
 
+/// The `UPSERT` value of `DataIntegrationEventDatasetOperationType`: the load that modifies
+/// the records of the target dataset whose primary keys the event's data matches
+/// ([`dataset_load_needs_primary_keys`] states what such a load needs of the dataset).
+pub const DATASET_LOAD_OPERATION_TYPE_UPSERT: &str = "UPSERT";
+
+/// The `DELETE` value of that enum: the load that removes the records of the target dataset
+/// whose primary keys the event's data matches.
+pub const DATASET_LOAD_OPERATION_TYPE_DELETE: &str = "DELETE";
+
+/// Whether a dataset load of this `DataIntegrationEventDatasetOperationType` is one only a
+/// dataset with primary keys admits.
+///
+/// SOURCE: the operation type's own documentation, which gives UPSERT as "Modify existing
+/// records in the dataset with primary key configured, events for datasets without primary
+/// keys are not allowed" and DELETE as "Remove existing records in the dataset with primary
+/// key configured, events for datasets without primary keys are not allowed", while APPEND
+/// "will just try to append records as-is without any primary key or partition constraints"
+/// — read beside the dataset schema's `primaryKeys` member, which says the same from the
+/// dataset's side ("SendDataIntegrationEvent's UPSERT and DELETE can only work with dataset
+/// with primary keys"). Both loads identify the records they act on BY primary key, so a
+/// dataset declaring none gives them nothing to match against.
+pub fn dataset_load_needs_primary_keys(operation_type: &str) -> bool {
+    matches!(
+        operation_type,
+        DATASET_LOAD_OPERATION_TYPE_UPSERT | DATASET_LOAD_OPERATION_TYPE_DELETE
+    )
+}
+
+/// Whether a dataset's schema declares primary keys at all.
+///
+/// The member is optional and its list is `@length(min: 1)`, so a schema that carries no
+/// list and one that carries an empty one both declare NO primary key field — neither gives
+/// a load anything to match records by.
+pub fn dataset_schema_has_primary_keys(schema: &DataLakeDatasetSchema) -> bool {
+    schema
+        .primary_keys
+        .as_ref()
+        .is_some_and(|fields| !fields.is_empty())
+}
+
+/// Whether the load a send asks for is one the target dataset's schema admits, and the
+/// sentence the send is refused with when it is not (`ValidationException`, HTTP 400) —
+/// `None` when the operation and the schema go together.
+///
+/// The judgement is [`dataset_load_needs_primary_keys`] about the operation asked, read
+/// against [`dataset_schema_has_primary_keys`] of the dataset the identifier resolved to: a
+/// load that acts on records BY primary key cannot be performed on a dataset that declares
+/// none, so the send is refused rather than recorded as a load that succeeded. No recording
+/// fixes AWS's own wording for this refusal, so a later reader re-verifies the sentence
+/// against one; its variable parts are the operation the request asked and the identifier it
+/// named, and the fixed part names the ARN the same way the service's other target refusal
+/// does ([`dataset_target_not_valid_message`]).
+pub fn dataset_load_primary_key_problem(
+    operation_type: &str,
+    schema: &DataLakeDatasetSchema,
+    dataset_identifier: &str,
+) -> Option<String> {
+    if !dataset_load_needs_primary_keys(operation_type) || dataset_schema_has_primary_keys(schema) {
+        return None;
+    }
+    Some(format!(
+        "operationType {operation_type} is not allowed for target dataset resource arn: \
+         {dataset_identifier} without primary keys configured"
+    ))
+}
+
 /// The `DataIntegrationEventDatasetLoadStatus` the load of an accepted event reports when
 /// the data lake holds no dataset for it to load into.
 ///

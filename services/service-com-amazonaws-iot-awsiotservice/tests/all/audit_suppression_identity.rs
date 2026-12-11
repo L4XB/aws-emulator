@@ -82,3 +82,14 @@ pub fn already_exists_message(check_name: &str, identifier: &Value) -> String {
         ordered_json(identifier, RESOURCE_IDENTIFIER_MEMBERS)
     )
 }
+
+/// How this service states that a pair names NO audit suppression this account holds: the
+/// mirror of [`already_exists_message`] — both halves of the pair, the check by name and the
+/// identifier as the JSON object of the members the request named, so a caller holding many
+/// suppressions under one check is told which resource was missing.
+pub fn not_found_message(check_name: &str, identifier: &Value) -> String {
+    format!(
+        "Audit Suppression with CheckName={check_name} and ResourceIdentifier={} does not exist",
+        ordered_json(identifier, RESOURCE_IDENTIFIER_MEMBERS)
+    )
+}

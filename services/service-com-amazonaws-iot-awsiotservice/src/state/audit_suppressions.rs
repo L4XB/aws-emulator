@@ -50,9 +50,11 @@
 //! states either member states the whole definition — which is why an update replaces both
 //! members together ([`RegisteredAuditSuppression::apply_update`]).
 //!
-//! A suppression's identity is also what a refusal about it REPORTS, and only one half of
-//! the pair is a name: the other is a structure, which a message states as the JSON object
-//! of the members it names ([`resource_identifier_json`]).
+//! A suppression's identity is also what a refusal about it REPORTS, and BOTH halves of the
+//! pair are stated: a caller that holds many suppressions under one audit check is told
+//! which resource the refusal is about ([`missing_audit_suppression_message`]). Only one
+//! half is a name; the other is a structure, which a message states as the JSON object of
+//! the members it names ([`resource_identifier_json`]).
 
 use std::collections::BTreeMap;
 
@@ -70,13 +72,10 @@ use crate::ops::types::{
 /// bound.
 pub const MAX_AUDIT_SUPPRESSIONS: usize = 1000;
 
-/// The input member every operation of this family carries the audit check at —
-/// `smithy_query(query="operation",operation="DescribeAuditSuppression")`: `checkName`,
-/// `@required` — which is what this family's not-found sentence names.
-pub const AUDIT_SUPPRESSION_CHECK_NAME_MEMBER: &str = "checkName";
-
-/// The input member every operation of this family carries the suppressed resource at:
-/// `resourceIdentifier`, `@required`, the other half of a suppression's identity.
+/// The input member every operation of this family carries the suppressed resource at —
+/// `smithy_query(query="operation",operation="DescribeAuditSuppression")`:
+/// `resourceIdentifier`, `@required`, the half of a suppression's identity that is a
+/// structure rather than a name.
 pub const AUDIT_SUPPRESSION_RESOURCE_MEMBER: &str = "resourceIdentifier";
 
 /// A `ResourceIdentifier` as a message states it: the JSON object of the members it names.
@@ -481,14 +480,21 @@ pub fn audit_suppression_key(
 /// How this service states that the pair a request named is no audit suppression this
 /// account holds.
 ///
-/// A suppression is a DEVICE DEFENDER configuration resource, so the miss is stated in that
-/// family's sentence ([`super::unresolved_resource_message`]): the fixed word `Resource`,
-/// the input member the request carried the resource's name at, and ` was not found`, with
-/// neither the account nor a terminating period. The member it names is the one half of
-/// this family's identity that IS a name — the audit check — since the other half is a
-/// structure rather than a name a sentence can state.
-pub fn missing_audit_suppression_message(check_name: &str) -> String {
-    super::unresolved_resource_message(AUDIT_SUPPRESSION_CHECK_NAME_MEMBER, check_name)
+/// A suppression has no name, id or ARN of its own: its identity is the PAIR of the audit
+/// check and the resource identifier ([`AuditSuppressionKey`]), so BOTH halves of the pair
+/// the request addressed are the sentence's variable parts — a caller that suppresses one
+/// check over many resources is told WHICH resource was missing. The check is a name, stated
+/// as it arrived; the identifier is a structure, stated as the JSON object of the members it
+/// names ([`resource_identifier_json`]), which is how the wire carries it. The clause is this
+/// family's own, the mirror of the collision one its create refuses with
+/// ([`super::existing_audit_suppression_message`]), rather than the single-key sentence a
+/// resource identified by one name is missed in.
+pub fn missing_audit_suppression_message(key: &AuditSuppressionKey) -> String {
+    format!(
+        "Audit Suppression with CheckName={} and ResourceIdentifier={} does not exist",
+        key.check_name,
+        resource_identifier_json(&key.resource_identifier())
+    )
 }
 
 /// One audit suppression in the store, as this service persists it.
@@ -988,6 +994,67 @@ mod tests {
             assert!(
                 ::serde_json::from_str::<::serde_json::Value>(&rendered).is_ok(),
                 "case {case}: expected JSON, got {rendered}"
+            );
+        }
+    }
+
+    /// RULE: a suppression the account does not hold is stated as the PAIR that addresses it
+    /// — the audit check by name AND the resource identifier as its JSON object — so a
+    /// caller holding many suppressions under one check learns which resource was missing.
+    #[test]
+    fn a_missing_suppression_is_stated_as_the_pair() {
+        // The rows span what the identity generalises over: which check, which flat member
+        // names the resource, several members at once, and a nested identifier.
+        let cases: Vec<(&str, &str, ResourceIdentifier, &str)> = vec![
+            (
+                "one member",
+                a_check(),
+                by_certificate("0123abcd"),
+                r#"{"deviceCertificateId":"0123abcd"}"#,
+            ),
+            (
+                "another check, another member",
+                crate::state::AUDIT_CHECK_NAMES[1],
+                ResourceIdentifier {
+                    client_id: Some("gateway-1".to_string()),
+                    ..ResourceIdentifier::default()
+                },
+                r#"{"clientId":"gateway-1"}"#,
+            ),
+            (
+                "several members, in model order",
+                a_check(),
+                ResourceIdentifier {
+                    ca_certificate_id: Some("abcdef".to_string()),
+                    account: Some("000000000000".to_string()),
+                    ..by_certificate("0123abcd")
+                },
+                r#"{"deviceCertificateId":"0123abcd","caCertificateId":"abcdef","account":"000000000000"}"#,
+            ),
+            (
+                "a nested identifier",
+                a_check(),
+                ResourceIdentifier {
+                    policy_version_identifier: Some(PolicyVersionIdentifier {
+                        policy_name: Some("a-policy".to_string()),
+                        policy_version_id: Some("2".to_string()),
+                    }),
+                    ..ResourceIdentifier::default()
+                },
+                r#"{"policyVersionIdentifier":{"policyName":"a-policy","policyVersionId":"2"}}"#,
+            ),
+        ];
+
+        for (case, check_name, identifier, identifier_json) in cases {
+            let key = AuditSuppressionKey::of(check_name, &identifier);
+            let message = missing_audit_suppression_message(&key);
+            let expected = format!(
+                "Audit Suppression with CheckName={check_name} and \
+                 ResourceIdentifier={identifier_json} does not exist"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case}: expected {expected}, got {message}"
             );
         }
     }

@@ -56,7 +56,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // What identifies a suppression, and the sentence a collision over one is stated in, live in
 // the sibling module both suppression suites read them from.
-use crate::audit_suppression_identity::{already_exists_message, RESOURCE_IDENTIFIER_MEMBERS};
+use crate::audit_suppression_identity::{
+    already_exists_message, not_found_message, RESOURCE_IDENTIFIER_MEMBERS,
+};
 
 /// The region this suite signs for.
 const REGION: &str = "eu-west-2";
@@ -336,13 +338,6 @@ impl Row {
         }
         Value::Object(expected)
     }
-}
-
-/// How this service states that a pair names no audit suppression this account holds: the
-/// Device Defender configuration families' sentence, which names the input member the
-/// request carried the check at.
-fn not_found_message(check_name: &str) -> String {
-    format!("Resource checkName={check_name} was not found")
 }
 
 /// How this service states that the account already holds a suppression under a token.
@@ -956,7 +951,7 @@ async fn a_pair_with_no_suppression_is_not_found() {
         let read = emulator
             .describe(&json!({
                 "checkName": check_name,
-                "resourceIdentifier": identifier,
+                "resourceIdentifier": identifier.clone(),
             }))
             .await;
         assert_eq!(
@@ -973,7 +968,7 @@ async fn a_pair_with_no_suppression_is_not_found() {
         );
         assert_eq!(
             read.error_message(),
-            not_found_message(check_name),
+            not_found_message(check_name, &identifier),
             "case {case}: expected this family's not-found sentence, got {:?}",
             read.error_message()
         );

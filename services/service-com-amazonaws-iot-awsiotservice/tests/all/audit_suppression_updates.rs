@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // What identifies a suppression, and the sentence a collision over one is stated in, live in
 // the sibling module both suppression suites read them from.
-use crate::audit_suppression_identity::already_exists_message;
+use crate::audit_suppression_identity::{already_exists_message, not_found_message};
 
 /// The region this suite signs for.
 const REGION: &str = "eu-west-2";
@@ -264,11 +264,6 @@ fn merge(body: &mut Map<String, Value>, members: &Value) {
     {
         body.insert(name.clone(), value.clone());
     }
-}
-
-/// How this service states that a pair names no audit suppression this account holds.
-fn not_found_message(check_name: &str) -> String {
-    format!("Resource checkName={check_name} was not found")
 }
 
 /// One emulator: the shared engine plus a router with this service mounted.
@@ -558,7 +553,7 @@ async fn an_update_of_a_pair_with_no_suppression_is_not_found() {
         );
         assert_eq!(
             refused.error_message(),
-            not_found_message(check_name),
+            not_found_message(check_name, &identifier),
             "case {case}: expected this family's not-found sentence, got {:?}",
             refused.error_message()
         );

@@ -44,6 +44,8 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::audit_suppression_identity::not_found_message;
+
 /// The region this suite signs for.
 const REGION: &str = "eu-west-2";
 
@@ -62,11 +64,6 @@ const UNIDENTIFIED_RESOURCE_MESSAGE: &str = "resourceIdentifier must identify a 
 /// How this service states that a `checkName` names no audit check.
 fn unknown_check_message(check_name: &str) -> String {
     format!("Invalid audit check name: {check_name}")
-}
-
-/// How this service states that a pair names no audit suppression this account holds.
-fn not_found_message(check_name: &str) -> String {
-    format!("Resource checkName={check_name} was not found")
 }
 
 /// One row of the table: a suppression the account holds, and the pair that addresses it.
@@ -258,6 +255,11 @@ impl Emulator {
             .await
     }
 
+    async fn update(&self, body: &Value) -> Reply {
+        self.dispatch("PATCH", "/audit/suppressions/update", body)
+            .await
+    }
+
     /// Create `row`'s suppression and require it to succeed.
     async fn created(&self, row: &Row) {
         let reply = self.create(&row.create_body()).await;
@@ -395,10 +397,42 @@ async fn a_delete_removes_the_record_the_pair_addresses_and_leaves_the_others() 
         );
         assert_eq!(
             reply.error_message(),
-            not_found_message(deleted.check_name),
+            not_found_message(deleted.check_name, &deleted.identifier),
             "case {}: expected this family's miss sentence, got {}",
             deleted.case,
             reply.text()
+        );
+
+        // The WRITER of the pair states the same miss the same way: a suppression that is
+        // gone is gone for every operation the pair addresses, and the sentence names both
+        // halves of the identity whichever operation reports it.
+        let mut mutation = deleted.pair();
+        mutation.insert(
+            "description".to_string(),
+            json!("an update of a suppression that is gone"),
+        );
+        let refused = emulator.update(&Value::Object(mutation)).await;
+        assert_eq!(
+            refused.status, 404,
+            "case {}: expected UpdateAuditSuppression to answer 404 after the delete, got {} \
+             body {}",
+            deleted.case,
+            refused.status,
+            refused.text()
+        );
+        assert_eq!(
+            refused.error_code(),
+            "ResourceNotFoundException",
+            "case {}: expected the modelled ResourceNotFoundException, got {}",
+            deleted.case,
+            refused.text()
+        );
+        assert_eq!(
+            refused.error_message(),
+            not_found_message(deleted.check_name, &deleted.identifier),
+            "case {}: expected the reader's miss sentence from the writer too, got {}",
+            deleted.case,
+            refused.text()
         );
 
         // Every suppression the delete did not address is still reported, member for member.

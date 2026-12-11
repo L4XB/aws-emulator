@@ -205,9 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let suppression = store.audit_suppressions.get_mut(&key).ok_or_else(|| {
             UpdateAuditSuppressionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::missing_audit_suppression_message(
-                        &key.check_name,
-                    )),
+                    message: Some(crate::state::missing_audit_suppression_message(&key)),
                 },
             )
         })?;

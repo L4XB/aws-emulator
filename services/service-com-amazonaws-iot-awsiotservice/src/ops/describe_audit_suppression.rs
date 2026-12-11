@@ -185,9 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 DescribeAuditSuppressionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::missing_audit_suppression_message(
-                            &key.check_name,
-                        )),
+                        message: Some(crate::state::missing_audit_suppression_message(&key)),
                     },
                 )
                 .into()

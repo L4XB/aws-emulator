@@ -45,12 +45,16 @@ use super::run_command_in_the_guest::finished;
 
 /// The step of the published shell document a Linux node runs, which is what
 /// `GetCommandInvocation`'s `PluginName` reports.
-const LINUX_STEP: &str = "aws:runShellScript";
+///
+/// `pub(crate)`, like the harness below it: the suite about a wait only the test can END drives
+/// the same rule through the same front doors ([`crate::send_command_answers_while_the_script_runs`]),
+/// so it reads this one rather than keeping a second copy.
+pub(crate) const LINUX_STEP: &str = "aws:runShellScript";
 
 /// The statuses an invocation whose run has NOT finished reports, from the modelled enum
 /// (`smithy_query(query="shape",shape="CommandInvocationStatus")`): the one a send answers with,
 /// and the one an invocation whose agent has taken the script reports while it performs it.
-const STILL_RUNNING: &[&str] = &["Pending", "InProgress"];
+pub(crate) const STILL_RUNNING: &[&str] = &["Pending", "InProgress"];
 
 /// The last line of every script here, so what the invocation reports is the script's OWN
 /// writing rather than an absence that any outcome would satisfy.
@@ -83,7 +87,7 @@ const GUEST_COMES_UP_IN: Duration = Duration::from_secs(6);
 
 /// Launch an instance that becomes a managed node, running as a role that may receive from the
 /// queues of this suite, and answer its id.
-async fn node(emulator: &Emulator, case: &str, role: &str) -> String {
+pub(crate) async fn node(emulator: &Emulator, case: &str, role: &str) -> String {
     let profile = emulator
         .profile(case, role, &Grant::Attached(SSM_CORE_POLICY_ARN))
         .await;
@@ -124,7 +128,7 @@ async fn node(emulator: &Emulator, case: &str, role: &str) -> String {
 /// Create the queue `name` and answer its URL. Nothing is ever sent onto it: a receive on an
 /// empty queue is what makes a script WAIT, for as long as the call asked the service to wait
 /// for a message to arrive (`ReceiveMessage$WaitTimeSeconds`).
-async fn empty_queue(emulator: &Emulator, case: &str, name: &str) -> String {
+pub(crate) async fn empty_queue(emulator: &Emulator, case: &str, name: &str) -> String {
     let created = emulator
         .sqs(case, "CreateQueue", &json!({"QueueName": name}))
         .await;
@@ -135,7 +139,7 @@ async fn empty_queue(emulator: &Emulator, case: &str, name: &str) -> String {
 }
 
 /// Send `commands` to `instance` with CloudWatch output enabled, and answer the command id.
-async fn sent_with_streamed_output(
+pub(crate) async fn sent_with_streamed_output(
     emulator: &Emulator,
     case: &str,
     instance: &str,
@@ -169,7 +173,7 @@ async fn sent_with_streamed_output(
 }
 
 /// One `GetCommandInvocation` — the read a client makes to learn what the script came to.
-async fn invocation(emulator: &Emulator, case: &str, command_id: &str, instance: &str) -> Value {
+pub(crate) async fn invocation(emulator: &Emulator, case: &str, command_id: &str, instance: &str) -> Value {
     let (status, answered) = emulator
         .ssm(
             REGION,

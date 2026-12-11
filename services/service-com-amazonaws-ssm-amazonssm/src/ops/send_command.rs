@@ -789,8 +789,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The agent in each node's guest RUNS the script: performed with this store's guard
         // released, since the run reaches the store that owns the guest. What it answered is
         // recorded on the invocation, whose move off `Pending` the clock then owes
-        // (`commands::INVOCATION_COMPLETES_AFTER`) — so the send itself still answers
-        // `Pending`, the status Run Command answers a send with.
+        // (`commands::INVOCATION_COMPLETES_AFTER`).
+        //
+        // Performed AFTER this call has answered, from a task of its own: the script is the
+        // node's own work and lasts as long as it lasts — a worker that takes its work off a
+        // queue with a long poll, a step that waits for a peer node — so a send that waited
+        // for it would leave its caller's request unanswered for the whole run instead of
+        // reporting the `Pending` command Run Command answers a send with.
         //
         // A node nothing could deliver to — one this emulator holds no running, booted guest
         // for, one the document declares no step its platform runs, and one past the guests
@@ -954,10 +959,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             //
             // A node whose guest is not up YET is one whose agent has not picked the command
             // up: the script it is to run is kept on the invocation, which the clock then owes
-            // a delivery once that guest has come up
-            // (`crate::state::command_deliveries::settle_due_deliveries`). The invocation is
-            // still left as a send leaves an undelivered one below, so a guest that never
-            // comes up times out at the command's own delivery timeout.
+            // a delivery once that guest has come up. The invocation is still left as a send
+            // leaves an undelivered one below, so a guest that never comes up times out at the
+            // command's own delivery timeout.
             let Some(run) = performed.ok().flatten() else {
                 if let Some(invocation) = invocations.get_mut(&id) {
                     invocation.awaits_delivery(crate::state::commands::AwaitedDelivery {

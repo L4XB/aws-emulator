@@ -12,8 +12,27 @@
 //! the meeting, so the record itself is built in one place: a second copy of the `Meeting`
 //! literal would let one create carry a member the other drops, and a second copy of the
 //! tag write would let one create lose the tags it was given.
+//!
+//! WHETHER a meeting may be minted at all is stated here for the same reason
+//! ([`meeting_capacity_refusal`]): the store's ceiling is one verdict both creates read, so
+//! neither can admit a meeting the other would refuse.
 
 use super::*;
+
+/// `None` when this store may admit another meeting, or the refusal when it already holds
+/// as many as it ever holds at once ([`MAX_MEETINGS`]).
+///
+/// The ceiling is a limit on the STORE, so a create is judged BEFORE anything is minted:
+/// one that would take the store past it mints nothing, stores nothing and is refused with
+/// the modelled `LimitExceededException` ([`meeting_limit_reached`]), leaving the store
+/// exactly as it was. Every operation that mints a meeting reads this one verdict, so none
+/// of them can admit a meeting another would refuse — which collection is counted and how
+/// its size is compared with the ceiling are stated here and nowhere else.
+pub fn meeting_capacity_refusal(
+    store: &ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState,
+) -> Option<LimitExceededException> {
+    (store.meetings.len() >= MAX_MEETINGS).then(meeting_limit_reached)
+}
 
 /// What a create operation supplies for the meeting it mints: every caller-owned member of
 /// the stored record, and the create-time tags.
@@ -66,8 +85,8 @@ pub struct MeetingCreate {
 /// ([`lock_store_and_tag_directory`]): the meeting and the tags it was created with are
 /// published as ONE fact, so nothing observes the stored meeting as a resource carrying
 /// none of them. The caller must have established that the create may proceed — the
-/// identifier rules, the replay and the meeting ceiling are the whole call's to judge
-/// before anything is minted.
+/// identifier rules, the replay and the store's meeting ceiling
+/// ([`meeting_capacity_refusal`]) are the whole call's to judge before anything is minted.
 pub fn create_meeting(
     store: &mut ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState,
     tags: &mut ::service_common::chime_tags::ChimeTagDirectory,

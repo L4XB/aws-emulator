@@ -247,13 +247,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // The ceiling is checked BEFORE anything is minted or stored, so a refused create
-        // leaves the store exactly as it was.
-        if store.meetings.len() >= crate::state::MAX_MEETINGS {
-            return Err(CreateMeetingErrorModeled::LimitExceededException(
-                crate::state::meeting_limit_reached(),
-            )
-            .into());
+        // Whether the store may admit another meeting at all, from the one place that
+        // verdict is stated for both creates (`crate::state::meeting_capacity_refusal`), so
+        // neither can mint a meeting the other would refuse. It is read BEFORE anything is
+        // minted or stored, so a refused create leaves the store exactly as it was; this
+        // handler only lifts the payload into its own modelled error.
+        if let Some(refusal) = crate::state::meeting_capacity_refusal(&store) {
+            return Err(CreateMeetingErrorModeled::LimitExceededException(refusal).into());
         }
 
         // The meeting, minted and stored exactly as `CreateMeetingWithAttendees` mints and

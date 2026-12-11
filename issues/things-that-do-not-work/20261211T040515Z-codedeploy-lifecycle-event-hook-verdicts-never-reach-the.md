@@ -1,0 +1,65 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: codedeploy.lifecycle-event-hook-status-gates-deployment-progress codedeploy.lifecycle-hook-failed-status-denied-traffic-shift codedeploy.after-allow-traffic-hook-failure-triggers-deployment-failure-rollback codedeploy.concurrent-deployment-same-group-rejected-while-active
+Issue-Shape-Id: com.amazonaws.codedeploy#CodeDeploy_20141006
+Issue-Key: codedeploy.lifecycle-event-hook-status-gates-deployment-progress|run#37|AssertionError|assert ok_info["status"] == "Succeeded", (
+Issue-Key: codedeploy.lifecycle-hook-failed-status-denied-traffic-shift|run#12|AssertionError|assert ok.get("status") == "Succeeded", (
+Issue-Key: codedeploy.after-allow-traffic-hook-failure-triggers-deployment-failure-rollback|run#14|AssertionError|assert control.get("status") == "Succeeded", (
+Issue-Key: codedeploy.concurrent-deployment-same-group-rejected-while-active|run#21|AssertionError|assert dep1_state["status"] == "InProgress", f"expected dep1 {dep1_id!r} InProgress, got {dep1_state}"
+Issue-Finder-Service: com.amazonaws.codedeploy#CodeDeploy_20141006
+Issue-Trace-Services: com.amazonaws.codedeploy#CodeDeploy_20141006
+Issue-Commit: 452fa99ea45ece474da47cb642b9ded43b8c1f5e
+
+# CodeDeploy lifecycle-event hook verdicts never reach the deployment: a hook that reports Succeeded still fails the deployment with HOOK_EXECUTION_FAILURE 'reported no result' (1 cause)
+
+> _Note: this issue was identified against the code base at commit `452fa99ea45ece474da47cb642b9ded43b8c1f5e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateDeployment
+
+## Description
+Cause 1 of 1: a Lambda-platform deployment whose AppSpec declares a BeforeAllowTraffic or AfterAllowTraffic validation function is settled Failed with errorInformation.code 'HOOK_EXECUTION_FAILURE' and the message 'The <LifecycleEvent> lifecycle event failed: the validation function <function> reported no result for it' even when that function DOES report 'Succeeded' through PutLifecycleEventHookExecutionStatus. The verdict the function reports is never joined to the deployment's hook execution, so every hook-gated deployment ends Failed regardless of the reported status, and it does so almost immediately after start (in the concurrency check the deployment's createTime and completeTime are ~0.3 s apart), leaving no InProgress window at all. Failing checks for this cause: codedeploy.lifecycle-event-hook-status-gates-deployment-progress, codedeploy.lifecycle-hook-failed-status-denied-traffic-shift, codedeploy.after-allow-traffic-hook-failure-triggers-deployment-failure-rollback, codedeploy.concurrent-deployment-same-group-rejected-while-active.
+
+AWS: Smithy (services/service-com-amazonaws-codedeploy-codedeploy-20141006/smithy-model/com-amazonaws-codedeploy-codedeploy-20141006.json, com.amazonaws.codedeploy#CodeDeploy_20141006) documents PutLifecycleEventHookExecutionStatus as 'Sets the result of a Lambda validation function. The function validates lifecycle hooks during a deployment that uses the Lambda or Amazon ECS compute platform. For Lambda deployments, the available lifecycle hooks are BeforeAllowTraffic and AfterAllowTraffic ... Lambda validation functions return Succeeded or Failed.' Its input is (deploymentId, lifecycleEventHookExecutionId, status: LifecycleEventStatus) and its output echoes lifecycleEventHookExecutionId. CodeDeploy invokes the function named by the AppSpec hooks section with an event carrying DeploymentId and LifecycleEventHookExecutionId; the status the function reports under that pair IS the lifecycle event's result. Consequently: a hook reporting 'Succeeded' lets the deployment proceed — the BeforeAllowTraffic hook's Succeeded report releases the traffic shift and, with no further failure, GetDeployment reports deploymentInfo.status 'Succeeded' with no errorInformation and the Lambda alias on the AppSpec TargetVersion; a hook reporting 'Failed' fails the deployment with errorInformation.code 'HOOK_EXECUTION_FAILURE'. While a hook has been dispatched and has not reported, the deployment is non-terminal ('InProgress'), which is the window in which a second CreateDeployment on the same deployment group is refused. The HOOK_EXECUTION_FAILURE wording is recorded behavior only (the model does not state message text): its fixed text is the sentence class above, with the lifecycle event name and the validation function name as the variable parts taken from the deployment's own AppSpec.
+
+Emulator: both legs of each check end identically. Replay output: 'deployment <id> whose BeforeAllowTraffic hook reported Succeeded ended Failed, expected Succeeded'; 'positive control: the deployment whose BeforeAllowTraffic hook reports Succeeded ended Failed with errorInformation {code: HOOK_EXECUTION_FAILURE, message: The BeforeAllowTraffic lifecycle event failed: the validation function <fn> reported no result for it}'; the same for AfterAllowTraffic; and in the concurrency check the first deployment is already {status: Failed, errorInformation: {code: HOOK_EXECUTION_FAILURE, message: 'The BeforeAllowTraffic lifecycle event failed: the validation function <fn> reported no result for it'}} with deploymentOverview Failed=1 when the check expected it to still be InProgress. The function names and deployment ids in those lines are per-run values, not part of the requirement. Hypothesis: the dispatched hook invocation never produces a recorded report — either the in-process Invoke of the validation function does not succeed, or the report the function makes through PutLifecycleEventHookExecutionStatus is written somewhere the unreported-settlement check does not read — so the 'no result' settlement always wins. Note the per-deployment hook state has two homes in the emulator: hook_executions (what claim/dispatch and settle_unreported consult) and lifecycle_hook_executions (what the operation handler pushes); a report recorded only in the latter would reproduce exactly this.
+
+Why: no hook-gated CodeDeploy deployment can ever succeed against this emulator. A client's validation function is effectively ignored: a pipeline that gates a release on a validation Lambda sees every release fail with HOOK_EXECUTION_FAILURE, a rollback/traffic-shift flow cannot be exercised because the shift never happens, and the negative semantics these checks exist to pin become unfalsifiable — 'Failed because the hook said Failed' is indistinguishable from 'Failed because hooks always fail'. Because the deployment also reaches a terminal status within a fraction of a second, there is no InProgress window, so the per-group concurrency refusal (a second CreateDeployment while one is active) can never be observed either.
+
+Fix: the deployment lifecycle engine of the codedeploy service — the hook dispatch/settlement path in services/service-com-amazonaws-codedeploy-codedeploy-20141006/src/state/hook_invocation.rs together with the report recording in src/ops/put_lifecycle_event_hook_execution_status.rs and the gate in src/state/lifecycle_hook.rs: a dispatched hook must actually be invoked, the status it reports must be recorded on the SAME hook execution the dispatch/settlement path inspects, and the deployment must remain non-terminal while a dispatched hook has not reported, failing with HOOK_EXECUTION_FAILURE only on a reported Failed or on a genuinely unreported run.
+
+Traces: codedeploy.lifecycle-event-hook-status-gates-deployment-progress (fails at its Succeeded-hook leg), codedeploy.lifecycle-hook-failed-status-denied-traffic-shift and codedeploy.after-allow-traffic-hook-failure-triggers-deployment-failure-rollback (both fail in their positive control), codedeploy.concurrent-deployment-same-group-rejected-while-active (fails asserting the first deployment is InProgress; its DeploymentLimitExceededException leg is therefore still unverified). Related open issue 20261107T224322Z-codedeploy-lambda-deployments-reach-succeeded-without-shifting-the.md describes Lambda deployments that reach Succeeded without moving the alias; it does not carry these checks' replay keys and the suite did not mark these failures as owned by it. Fixed issues 20261029T180825Z-codedeploy-deployments-settle-to-succeeded-instantly-no-inprogress.md and 20261109T135826Z-codedeploy-traffic-shifting-is-not-clock-paced-or.md touched this area; the symptom is now the opposite polarity (every hook-gated deployment Fails).
+
+## Evidence
+Suite simparity-behavioral-aws-v1: 151/160 passed; codedeploy 140/148 (95%), 8 failed.
+
+[mismatch] codedeploy.lifecycle-event-hook-status-gates-deployment-progress
+  check_...py line 117: assert ok_info["status"] == "Succeeded"
+  AssertionError: deployment 'd-BILDIM1TC' whose BeforeAllowTraffic hook reported 'Succeeded' ended 'Failed', expected 'Succeeded'
+
+[mismatch] codedeploy.lifecycle-hook-failed-status-denied-traffic-shift
+  check_...py line 61: assert ok.get("status") == "Succeeded"
+  AssertionError: positive control: the deployment whose BeforeAllowTraffic hook reports 'Succeeded' ended 'Failed' with errorInformation {'code': 'HOOK_EXECUTION_FAILURE', 'message': 'The BeforeAllowTraffic lifecycle event failed: the validation function <fn> reported no result for it'}
+
+[mismatch] codedeploy.after-allow-traffic-hook-failure-triggers-deployment-failure-rollback
+  check_...py line 75: assert control.get("status") == "Succeeded"
+  AssertionError: positive control: the deployment whose AfterAllowTraffic hook reports 'Succeeded' ended 'Failed' with errorInformation {'code': 'HOOK_EXECUTION_FAILURE', 'message': 'The AfterAllowTraffic lifecycle event failed: the validation function <fn> reported no result for it'}
+
+[mismatch] codedeploy.concurrent-deployment-same-group-rejected-while-active
+  check_...py line 53: assert dep1_state["status"] == "InProgress"
+  AssertionError: expected dep1 'd-VYVISFPWT' InProgress, got {... 'status': 'Failed', 'errorInformation': {'code': 'HOOK_EXECUTION_FAILURE', 'message': 'The BeforeAllowTraffic lifecycle event failed: the validation function <fn> reported no result for it'}, 'createTime': 04:00:09.748, 'startTime': 04:00:09.998, 'completeTime': 04:00:10.060, 'deploymentOverview': {'Pending': 0, 'InProgress': 0, 'Succeeded': 0, 'Failed': 1, ...}, 'deploymentStyle': {'deploymentType': 'BLUE_GREEN', 'deploymentOption': 'WITH_TRAFFIC_CONTROL'}}
+
+Expected (AWS): the validation function invoked for the hook calls PutLifecycleEventHookExecutionStatus(deploymentId=<event DeploymentId>, lifecycleEventHookExecutionId=<event LifecycleEventHookExecutionId>, status='Succeeded'); GetDeployment then reports deploymentInfo.status 'Succeeded' with no errorInformation (and the alias on the AppSpec TargetVersion), and the lifecycle event reads 'Succeeded'. Only a reported 'Failed' (or a run that genuinely reports nothing) yields status 'Failed' with errorInformation.code 'HOOK_EXECUTION_FAILURE'. Until a dispatched hook reports, the deployment is non-terminal 'InProgress'.
+
+Observed (emulator): both the Succeeded-reporting and the Failed-reporting leg end 'Failed' with errorInformation.code 'HOOK_EXECUTION_FAILURE' and message 'The <event> lifecycle event failed: the validation function <fn> reported no result for it'; the deployment settles terminal ~0.3 s after creation, so no InProgress window is observable.
+
+## Steps to Reproduce
+1. Boot the emulator. Create a Lambda function F with an execution role, publish versions V1 and V2, and create alias 'live' -> V1.
+2. Create a second Lambda function named 'CodeDeployHook_<stem>' whose handler calls codedeploy.put_lifecycle_event_hook_execution_status(deploymentId=event['DeploymentId'], lifecycleEventHookExecutionId=event['LifecycleEventHookExecutionId'], status='Succeeded') and returns.
+3. codedeploy CreateApplication(computePlatform='Lambda'); CreateDeploymentGroup with a CodeDeploy service role and deploymentConfigName='CodeDeployDefault.LambdaAllAtOnce'.
+4. CreateDeployment with an inline AppSpecContent revision naming F / alias 'live' / CurrentVersion V1 / TargetVersion V2 and a hooks section 'BeforeAllowTraffic: CodeDeployHook_<stem>'.
+5. Poll GetDeployment. AWS: the deployment stays 'InProgress' until the hook reports, then reaches 'Succeeded' with no errorInformation and the alias at V2. Emulator: within ~0.3 s it is 'Failed' with errorInformation {'code': 'HOOK_EXECUTION_FAILURE', 'message': 'The BeforeAllowTraffic lifecycle event failed: the validation function CodeDeployHook_<stem> reported no result for it'}.
+6. Repeat with the hook declared under 'AfterAllowTraffic' — same result.
+7. While step 5's deployment should still be InProgress, issue a second CreateDeployment on the same deployment group: AWS refuses it while one is active; here the first deployment is already terminal, so that refusal is unreachable.
+8. Re-replay the four checks in trace_ids.

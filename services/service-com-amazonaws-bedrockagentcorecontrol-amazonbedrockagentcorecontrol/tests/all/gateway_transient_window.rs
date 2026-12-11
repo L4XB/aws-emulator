@@ -55,11 +55,14 @@ const REGION: &str = "us-east-1";
 /// delete a client issues after it has gone off to set a role up for its gateway and read the
 /// gateway back, so the window must be over by the time such a client comes back — of the
 /// order of a REQUEST to this endpoint, not of the handful of calls a client makes in
-/// between. It is a transition a client reaches by polling, not a wait it has to sleep out.
+/// between. Against this emulator that handful of calls is tens of milliseconds, so the bound
+/// is well inside it: a span that had to be measured in hundreds of milliseconds would swallow
+/// the whole of that sequence. It is a transition a client reaches by polling, not a wait it
+/// has to sleep out.
 ///
 /// The bound is compared against the instant the arming call was ANSWERED, so a host slower
 /// than this one only loosens it: only a span the service itself arms too wide can fail it.
-const MAX_TRANSIENT_WINDOW: Duration = Duration::from_millis(100);
+const MAX_TRANSIENT_WINDOW: Duration = Duration::from_millis(50);
 
 /// How long the clock-driven round trip keeps looking for the condition it waits on. The
 /// transition is the clock's, so the wait is for the CONDITION; the deadline is generous
@@ -742,6 +745,180 @@ async fn the_clock_settles_a_gateway_on_its_own_and_the_tear_down_round_trip_com
             ),
             "case {case:?}: the deleted gateway reads back as the modelled 404, got {status} \
              ({gone})"
+        );
+    }
+}
+
+/// Read a target of `gateway` until it reports `wanted`, or the deadline passes: the
+/// transition is the clock's, so the wait looks for the CONDITION rather than for a fixed time.
+async fn target_reporting(
+    router: &MultiServiceRouter,
+    gateway: &str,
+    target: &str,
+    wanted: &str,
+) -> (u16, Value) {
+    let started = Instant::now();
+    loop {
+        let answer = send(
+            router,
+            "GET",
+            &format!("/gateways/{gateway}/targets/{target}/"),
+            None,
+        )
+        .await;
+        if text(&answer.1, "status") == wanted || started.elapsed() > POLL_DEADLINE {
+            return answer;
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
+}
+
+/// An `UpdateGatewayTarget` body. `credentialProviderConfigurations` is `@required` with one
+/// entry on the response, so every update body carries one — the gateway's own IAM role
+/// (`smithy_query(query="shape",shape="CredentialProviderType")`).
+fn target_update_body(name: &str) -> Value {
+    json!({
+        "name": name,
+        "targetConfiguration": {
+            "mcp": {"openApiSchema": {"inlinePayload": "{\"openapi\":\"3.1.0\"}"}}
+        },
+        "credentialProviderConfigurations": [{"credentialProviderType": "GATEWAY_IAM_ROLE"}],
+    })
+}
+
+/// The stored target of `gateway`, as the handlers see it.
+fn target_record(
+    engine: &Arc<engine::InMemoryEngine>,
+    gateway: &str,
+    target: &str,
+) -> state::GatewayTargetRecord {
+    gateway_record(engine, gateway)
+        .targets
+        .get(target)
+        .cloned()
+        .unwrap_or_else(|| panic!("the gateway holds the target {target:?} this test created"))
+}
+
+/// RULE, on the transitions a client reaches only THROUGH a gateway's child: the window a
+/// target's own update arms, and the window the removal its delete owes arms, are bounded
+/// exactly as the gateway's own are — open when the call that armed one answers, and over
+/// within [`MAX_TRANSIENT_WINDOW`] of that answer, because the whole family shares the one
+/// span.
+///
+/// The rows are those two transitions, which
+/// [`every_gateway_family_transition_arms_a_bounded_window_a_caller_can_observe`] does not
+/// reach: between the two tables every transition of the family is bounded, so no span of it
+/// can grow into a wait a client has to sleep out.
+#[tokio::test]
+async fn a_targets_own_transitions_arm_the_same_bounded_window() {
+    let (router, engine) = router();
+
+    let (status, created) = create_gateway(&router, &gateway_body("windowchild", "AWS_IAM", None)).await;
+    assert_eq!(
+        status, 202,
+        "setup: CreateGateway must be accepted, got {status} ({created})"
+    );
+    let gateway = text(&created, "gatewayId");
+    // A gateway serves a change to its targets only from the status it settles into, and the
+    // transition is the clock's: the wait is for that CONDITION.
+    let (status, ready) = gateway_reporting(&router, &gateway, "READY").await;
+    assert_eq!(
+        (status, text(&ready, "status").as_str()),
+        (200, "READY"),
+        "setup: the gateway must settle before a target change is served, got {status} {} \
+         ({ready})",
+        text(&ready, "status")
+    );
+
+    let (status, target) = send(
+        &router,
+        "POST",
+        &format!("/gateways/{gateway}/targets/"),
+        Some(&target_body("windowchildtarget")),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup: CreateGatewayTarget must be accepted, got {status} ({target})"
+    );
+    let target_id = text(&target, "targetId");
+
+    // (case, the instant the call that armed the window was ISSUED, the instant it was
+    // ANSWERED, the due instant it armed)
+    let mut armed: Vec<(&str, SystemTime, SystemTime, SystemTime)> = Vec::new();
+
+    let (status, settled) = target_reporting(&router, &gateway, &target_id, "READY").await;
+    assert_eq!(
+        (status, text(&settled, "status").as_str()),
+        (200, "READY"),
+        "setup: the target must settle before its own update is served, got {status} {} \
+         ({settled})",
+        text(&settled, "status")
+    );
+    let issued = SystemTime::now();
+    let (status, updated) = send(
+        &router,
+        "PUT",
+        &format!("/gateways/{gateway}/targets/{target_id}/"),
+        Some(&target_update_body("windowchildtarget")),
+    )
+    .await;
+    let answered = SystemTime::now();
+    assert_eq!(
+        status, 202,
+        "setup: UpdateGatewayTarget must be accepted, got {status} ({updated})"
+    );
+    armed.push((
+        "UpdateGatewayTarget arms the target's UPDATING transition",
+        issued,
+        answered,
+        target_record(&engine, &gateway, &target_id).settles_at,
+    ));
+
+    let (status, settled) = target_reporting(&router, &gateway, &target_id, "READY").await;
+    assert_eq!(
+        (status, text(&settled, "status").as_str()),
+        (200, "READY"),
+        "setup: the updated target must settle before its delete is served, got {status} {} \
+         ({settled})",
+        text(&settled, "status")
+    );
+    let issued = SystemTime::now();
+    let (status, deleted) = send(
+        &router,
+        "DELETE",
+        &format!("/gateways/{gateway}/targets/{target_id}/"),
+        None,
+    )
+    .await;
+    let answered = SystemTime::now();
+    assert_eq!(
+        status, 202,
+        "setup: DeleteGatewayTarget must be accepted, got {status} ({deleted})"
+    );
+    let removal_due = target_record(&engine, &gateway, &target_id)
+        .removal_due_at
+        .expect("an accepted target deletion owes the target's removal");
+    armed.push((
+        "DeleteGatewayTarget arms the target's removal",
+        issued,
+        answered,
+        removal_due,
+    ));
+
+    for (case, issued, answered, due) in armed {
+        assert!(
+            due > issued,
+            "case {case:?}: the window must still be open when the call that armed it is made, \
+             so the caller acting straight after it observes the transient status; the due \
+             instant {due:?} is not after {issued:?}"
+        );
+        let bound = answered + MAX_TRANSIENT_WINDOW;
+        assert!(
+            due <= bound,
+            "case {case:?}: the window must be over by the time the client that armed it comes \
+             back from other work, so it is at most {MAX_TRANSIENT_WINDOW:?}; the due instant \
+             {due:?} is past {bound:?}"
         );
     }
 }

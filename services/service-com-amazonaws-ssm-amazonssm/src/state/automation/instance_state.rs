@@ -305,7 +305,8 @@ pub async fn drive_due<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
 }
 
 /// The next step of `region` that is waiting on Amazon EC2, as
-/// `(execution id, step execution id, what it asked for)`.
+/// `(execution id, step execution id, what it asked for, whether THIS caller is the one to
+/// ask for it)`.
 ///
 /// Everything the clock owes is materialised first, so a step that has only just come due is
 /// among the ones this reports. `driven` names the steps this call has already asked about.
@@ -347,7 +348,7 @@ fn next_waiting(
                 // driven here, so its call is never made against an instance the step
                 // before it left in transition. The next call drives this step again, and
                 // the one after it only once this one has reached the state it waits for.
-                break;
+                continue 'executions;
             }
             waiting = Some((key.0, key.1, change.clone()));
             break 'executions;
@@ -365,8 +366,10 @@ fn next_waiting(
 /// Ask Amazon EC2 for the state change the step wants, then read back what state it reports
 /// the named instances in.
 ///
-/// The change is asked for once ([`InstanceStateChange::asked`]) and the read happens every
-/// time: the transition is that service's, so what ends the step's wait is its own answer.
+/// The change is asked for once — by the caller whose read of the step reserved the call
+/// ([`super::AutomationExecutionRecord::reserve_instance_state_ask`]) — and the read happens
+/// every time: the transition is that service's, so what ends the step's wait is its own
+/// answer.
 async fn perform(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,

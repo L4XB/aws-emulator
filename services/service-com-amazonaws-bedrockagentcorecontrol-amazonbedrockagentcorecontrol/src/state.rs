@@ -4304,23 +4304,26 @@ pub fn inline_tool_definitions(configuration: &TargetConfiguration) -> Option<&[
 ///   it has gone off to set a role up for the gateway and read the gateway back,
 ///   so by then the gateway has settled; a span a whole client sequence runs
 ///   inside of would refuse that delete for a wait this emulator invented, with
-///   no remedy the client controls.
+///   no remedy the client controls. Against this emulator that half-dozen calls
+///   is tens of milliseconds, not the hundreds a remote endpoint takes, so the
+///   span has to be read in calls rather than copied off a remote service's
+///   latency.
 ///
-/// Between those two bounds the span is the WIDEST the upper one admits, and not
-/// the narrowest: a window of the order of a single call makes which answer a
-/// client hears depend on how fast its calls are dispatched, so a caller that
-/// mutates a child of the gateway a few calls after the create would be refused
-/// on one host and served on another. Taking the whole width the upper bound
-/// allows makes every precondition keyed on a gateway's status decided the same
-/// way on a fast host and on a slow one, while still being over before a client
-/// that went off to do other work comes back to the gateway. It is no wait a
-/// caller has to sleep out, and each resource family of this service chooses its
-/// own ([`RUNTIME_SETTLE_DELAY`], [`MEMORY_SETTLE_DELAY`],
-/// [`REGISTRY_SETTLE_DELAY`]).
+/// Between those two bounds the span is sized against the CALLS a client makes,
+/// because that is the only thing either bound is expressed in: the lower bound
+/// is one call (the mutation issued in the same breath as the create), while the
+/// upper bound is the half-dozen a client spends setting a role up for the
+/// gateway and reading the gateway back before it comes back to delete it. A
+/// span that covers the whole of that second sequence refuses a delete the
+/// recorded service answers, so this one is a small multiple of a single round
+/// trip to this endpoint and an order of magnitude below the sequence it must
+/// not outlive. It is no wait a caller has to sleep out, and each resource
+/// family of this service chooses its own ([`RUNTIME_SETTLE_DELAY`],
+/// [`MEMORY_SETTLE_DELAY`], [`REGISTRY_SETTLE_DELAY`]).
 ///
 /// It is stored as a due instant and never slept on
 /// ([`GatewayRecord::status_at`]), so no handler blocks on it.
-pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(100);
+pub const GATEWAY_SETTLE_DELAY: Duration = Duration::from_millis(25);
 
 /// The ARN resource type of a capacity provider: `CapacityProviderArn` is
 /// `arn:aws…:bedrock-agentcore:…:capacity-provider/{capacityProviderId}`

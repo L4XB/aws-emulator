@@ -31,11 +31,12 @@
 //! answering it, exactly as the layer in front of it and the handler behind it do for the
 //! requests they answer: the record is emitted once per answered request, by whichever
 //! layer answered it. Which requests those are is decided here rather than left to what the
-//! walk happens to be able to describe: the channel reference is held to its member's
-//! modelled expression before the payload is read, and a body the codec cannot build the
-//! input from at all is answered here too — the operation behind this wrapper would fail
-//! the same read, so leaving such a request to it answers it with no layer of this service
-//! aware it was answered.
+//! walk happens to be able to describe: the channel reference is RESOLVED before the
+//! payload is read — held both to its member's modelled expression and to this service's
+//! own reading of a reference, which are the two spellings of one fault — and a body the
+//! codec cannot build the input from at all is answered here too — the operation behind
+//! this wrapper would fail the same read, so leaving such a request to it answers it with
+//! no layer of this service aware it was answered.
 
 use super::channel_arn_refusal;
 use crate::ops::put_audit_events::{record_access, CHANNEL_ARN_MEMBER, CHANNEL_ARN_PATTERN};
@@ -112,10 +113,12 @@ const MAX_ECHO_POSITIONS: usize =
 const MAX_QUOTED_BATCH: usize = 2 * 1024 * 1024;
 
 /// What the access record of a request refused for its channel reference states: the value
-/// the request carried is outside the expression every channel reference is modelled with,
-/// so it names no channel at all.
-const INVALID_CHANNEL_ARN_DETAIL: &str =
-    "channelArn is outside the pattern a channel reference is modelled with";
+/// the request carried names no channel of this service, whichever of the two spellings of
+/// that fault it took — outside the expression every channel reference is modelled with, or
+/// inside it and still naming no channel. ONE detail for one fault, as the wire carries one
+/// error for it; the handler behind this layer states the same of a reference it reads
+/// itself.
+const INVALID_CHANNEL_ARN_DETAIL: &str = "channelArn names no channel";
 
 /// What the access record of every other pre-handler refusal states: the request broke one
 /// of the model's own constraints, so nothing of its payload was read and nothing was
@@ -152,16 +155,16 @@ where
     ) -> smithy_server_runtime::BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
             // The channel reference comes FIRST, and before the payload is read at all: it
-            // is read off the request's own query binding and held to the member's modelled
-            // expression here, so this service answers that fault under the error its model
-            // declares for it whatever the request's body carried — including a body no
-            // codec can build an input from, which leaves the walk below no member to
-            // report a violation at.
-            if let Some(violation) = channel_arn_violation(req) {
-                let collected = vec![(violation, SubmittedEcho::Unrendered)];
-                if let Some(refusal) = refusal_of(&collected) {
-                    return answered(svc, req, ctx, collected, refusal);
-                }
+            // is read off the request's own query binding and RESOLVED here, so this service
+            // answers that fault under the error its model declares for it whatever the
+            // request's body carried — including a body no codec can build an input from,
+            // which leaves the walk below no member to report a violation at.
+            if let Some(ChannelReferenceRefusal {
+                collected,
+                refusal,
+            }) = unresolved_channel_reference(req)
+            {
+                return answered(svc, req, ctx, collected, refusal);
             }
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
@@ -241,29 +244,79 @@ fn answered(
     )
 }
 
-/// The violation a channel reference the member's modelled expression does not admit IS, or
-/// `None` for a request whose reference that expression admits or which binds none at all.
+/// What this layer answers a request whose channel reference names no channel: the
+/// violations the answer carries, and the answer itself.
+struct ChannelReferenceRefusal {
+    /// The violations, each with the rendering of the value the request submitted, the
+    /// framework's refusal channel is handed beside the answer.
+    collected: Vec<(Violation, SubmittedEcho)>,
+    /// The wire error and the access-record detail.
+    refusal: PreHandlerRefusal,
+}
+
+/// How this layer answers a channel reference that names NO channel of this service, or
+/// `None` for a request whose reference it resolves and for one that binds none at all.
 ///
-/// The value is the one the request's query BINDS ([`super::authorization`] reads it the same
-/// way for the decision in front of this layer), and the check is the model's own expression
-/// evaluated by the engines every request of this tree is held to a `@pattern` by
-/// (`service_common::unapplied_patterns`), so the requirement this states is the one the
-/// validating walk states for the same value — no second reading of the expression and no
-/// second spelling of the fault.
-fn channel_arn_violation(req: &aws_smithy_runtime_api::http::Request) -> Option<Violation> {
+/// The value is the one the request's query BINDS ([`super::authorization`] reads it the
+/// same way for the decision in front of this layer, percent-decoded as the protocol's own
+/// deserializer decodes a query-bound member), so what is resolved here is the very value
+/// the handler behind this layer would read.
+///
+/// Resolving it is BOTH readings this service holds a reference to, because they are two
+/// spellings of one fault: the member's modelled expression, evaluated by the engines every
+/// request of this tree is held to a `@pattern` by (`service_common::unapplied_patterns`),
+/// and then [`crate::state::parse_channel_ref`] — the one place this crate decides whether
+/// a value names a channel at all, which is what the handler resolves a reference with. So
+/// the error class a caller meets for a value that is not a channel reference depends
+/// neither on which spelling its request used nor on what else that request got wrong: the
+/// payload is not read for either, and the answer is the one [`super::invalid_channel_arn`]
+/// builds.
+fn unresolved_channel_reference(
+    req: &aws_smithy_runtime_api::http::Request,
+) -> Option<ChannelReferenceRefusal> {
     let bound = super::authorization::channel_reference_bound(req.uri())?;
-    if ::service_common::unapplied_patterns::modelled_pattern_admits(CHANNEL_ARN_PATTERN, &bound) {
+    let outside_expression =
+        !::service_common::unapplied_patterns::modelled_pattern_admits(CHANNEL_ARN_PATTERN, &bound);
+    if !outside_expression && crate::state::parse_channel_ref(&bound).is_some() {
         return None;
     }
-    Some(Violation {
+    Some(ChannelReferenceRefusal {
+        // A value the member's modelled expression rejects breaks a modelled CONSTRAINT, so
+        // it travels as the violation of that expression the validating walk would have
+        // reported for it. A value that expression ADMITS breaks none — it is this service's
+        // own reading of the reference that refuses it — so there is no constraint violation
+        // to carry and the answer below is the whole of it. Either way the answer is the
+        // same, which is the rule; the violations only decide what the framework's refusal
+        // channel is handed beside it.
+        collected: if outside_expression {
+            vec![(
+                channel_arn_pattern_violation(&bound),
+                SubmittedEcho::Unrendered,
+            )]
+        } else {
+            Vec::new()
+        },
+        refusal: PreHandlerRefusal {
+            refused: super::invalid_channel_arn(),
+            detail: INVALID_CHANNEL_ARN_DETAIL,
+        },
+    })
+}
+
+/// The violation a channel reference the member's modelled expression does not admit IS.
+///
+/// The requirement it states is the one the validating walk states for the same value — no
+/// second reading of the expression and no second spelling of the fault.
+fn channel_arn_pattern_violation(bound: &str) -> Violation {
+    Violation {
         path: ::aws_smithy_schema_server::constraints::path::member(CHANNEL_ARN_MEMBER),
         kind: ::smithy_server_runtime::ViolationKind::Pattern(CHANNEL_ARN_PATTERN.to_string()),
         // Quoted under the one ceiling this tree quotes a submitted value to, as the walk's
         // own clauses are: this refusal's sentence carries no caller value, but a violation
         // that states one must not state an unbounded one.
-        value: Some(::service_common::validation::quoted_echo(&bound).into_owned()),
+        value: Some(::service_common::validation::quoted_echo(bound).into_owned()),
         sensitive: false,
-    })
+    }
 }
 
 /// One refusal this wrapper states: the error the wire carries, and what this request's
@@ -285,9 +338,10 @@ struct PreHandlerRefusal {
 /// decision, and the answer it carries, are taken by [`super::channel_arn_refusal`] —
 /// the one place this service builds that refusal, shared with the
 /// [`Service::override_refusal`] seam, so a refusal of the same fault cannot be stated
-/// two ways. The reference is held to that expression before the payload is read at all
-/// ([`channel_arn_violation`]); this path states the same rule for such a violation
-/// wherever the validating walk reports one.
+/// two ways. The reference is resolved before the payload is read at all
+/// ([`unresolved_channel_reference`]), so a request that carries that fault never reaches
+/// this path; this path states the same rule for such a violation wherever the validating
+/// walk reports one.
 ///
 /// Everything else is the constraint envelope AWS states on this service's JSON protocol,
 /// with the three renderings it differs from the framework in — a `@pattern` requirement

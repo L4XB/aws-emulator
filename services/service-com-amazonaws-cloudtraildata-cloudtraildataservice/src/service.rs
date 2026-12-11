@@ -29,7 +29,8 @@
 //!   statement allows is refused before any value it submitted is read, so the error class
 //!   it meets does not depend on which spelling of a fault its request carried.
 //! - `override_refusal` — EDITED HERE. A refusal ABOUT a channel reference is answered
-//!   under the error this service's model declares for that fault; every other
+//!   under the error this service's model declares for that fault, whichever spelling the
+//!   fault took and whatever else the same request carried; every other
 //!   pre-handler refusal is stated by the wrapper in [`validation`], which serves this
 //!   service's operation and can read the request the violations were found in. See the
 //!   inline note on that method.
@@ -73,12 +74,27 @@ fn refuses_channel_arn(violation: &Violation) -> bool {
     matches!(&violation.kind, ViolationKind::Pattern(pattern) if pattern == CHANNEL_ARN_PATTERN)
 }
 
-/// The answer a pre-handler refusal ABOUT a channel reference takes — the error this
-/// service's model declares for that fault and the sentence it documents — or `None` when
-/// no violation in `violations` is [`refuses_channel_arn`].
+/// The answer a value this service cannot resolve to a channel reference takes: the error
+/// this service's model declares for that fault and the sentence it documents.
 ///
-/// The ONE place that decision is taken and that answer is built. Both paths a refusal of
-/// this service can arrive on reach the same fault: the wrapper that serves its operation
+/// The ONE place that answer is BUILT, for either spelling of the fault — a value the
+/// member's modelled expression rejects and a value it admits that still names no channel
+/// — so the error class a caller meets does not depend on which spelling its request
+/// carried.
+pub(crate) fn invalid_channel_arn() -> Refused {
+    Refused {
+        code: INVALID_CHANNEL_ARN_CODE.to_string(),
+        message: INVALID_CHANNEL_ARN_MESSAGE.to_string(),
+    }
+}
+
+/// The answer a pre-handler refusal ABOUT a channel reference takes — the error this
+/// service's model declares for that fault and the sentence it documents
+/// ([`invalid_channel_arn`]) — or `None` when no violation in `violations` is
+/// [`refuses_channel_arn`].
+///
+/// The ONE place that decision is taken from a violation SET. Both paths such a refusal
+/// can arrive on reach the same fault: the wrapper that serves this service's operation
 /// ([`validation`]) and the [`Service::override_refusal`] seam below. They ask here rather
 /// than each scanning the violations and naming the code and the sentence again, so the
 /// two cannot answer one fault two ways.
@@ -92,10 +108,7 @@ pub(crate) fn channel_arn_refusal<'v>(
     violations
         .into_iter()
         .any(refuses_channel_arn)
-        .then(|| Refused {
-            code: INVALID_CHANNEL_ARN_CODE.to_string(),
-            message: INVALID_CHANNEL_ARN_MESSAGE.to_string(),
-        })
+        .then(invalid_channel_arn)
 }
 
 /// The `com-amazonaws-cloudtraildata-cloudtraildataservice` emulated service: the generated [`ServiceDefinition`] plus

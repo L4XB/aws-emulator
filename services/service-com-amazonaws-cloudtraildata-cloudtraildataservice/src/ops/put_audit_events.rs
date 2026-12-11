@@ -651,13 +651,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `channelArn` is "The ARN or ID (the ARN suffix) of a channel"; a value that
-        // names neither is not a channel ARN. A value that does not even start with
-        // `arn:` fails the member's modelled `@pattern` at the boundary and is answered
-        // as this same refusal there (see `crate::service`'s refusal override), so the
-        // two spellings of "not a channel ARN" reach the caller as one error — and both
-        // of them only after the authorization gate in front of this operation has
-        // allowed the call, so neither spelling can reach an unentitled caller as a
-        // different error class.
+        // names neither is not a channel ARN. Both spellings of that fault — a value the
+        // member's modelled `@pattern` rejects and one it admits that still names no
+        // channel — are RESOLVED before this handler runs, by the layer in front of it
+        // (see `crate::service`'s `validation`), which answers them with this same
+        // refusal through the one place this service builds it; this reading is the same
+        // one, through the same function, for a caller of this operation that does not
+        // pass that layer. So the two spellings reach the caller as one error whatever
+        // else the same request got wrong — and both of them only after the authorization
+        // gate in front of this operation has allowed the call, so neither spelling can
+        // reach an unentitled caller as a different error class.
         let Some(channel_ref) = crate::state::parse_channel_ref(&input.channel_arn) else {
             record_access(
                 ctx,

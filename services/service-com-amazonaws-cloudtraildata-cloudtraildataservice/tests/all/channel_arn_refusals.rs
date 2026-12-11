@@ -33,6 +33,9 @@
 //!    past the account boundary, so the SERVICE answers it: the modelled
 //!    `ChannelInsufficientPermission`, because the caller's account is not the channel
 //!    owner's. One nothing attached grants is still the gate's 403.
+//! 7. A value this service resolves to no channel is ONE fault however it is spelled and
+//!    whatever else the same request got wrong: it is answered under the error the model
+//!    declares for it, so the class a caller meets never flips on an unrelated violation.
 //!
 //! The client is this crate's one test harness, reached from the suite that owns it.
 
@@ -1258,5 +1261,227 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
         "case \"the caller's own account\": the accepted event must be in the ingest log, \
          got {:?}",
         harness.ingest_log(&own)
+    );
+}
+
+/// One spelling of "this value names no channel of this service".
+struct NoChannel {
+    case: &'static str,
+    value: String,
+}
+
+/// One other thing the same request got wrong: a constraint of this operation the
+/// validating walk reports, at the member it names.
+struct AlsoWrong {
+    case: &'static str,
+    external_id: Option<&'static str>,
+    events: Vec<Ev>,
+}
+
+/// The spellings of a `channelArn` that names no channel of this service, which is ONE
+/// fault however it is written: a value outside the member's modelled `@pattern ^arn:.*$`,
+/// and the `arn:` values that expression admits while this service still resolves them to
+/// no channel — another vendor, another CloudTrail resource type, a channel resource with
+/// no id or an id that is no channel id, and an account segment that is no account id
+/// (`smithy_query(query="shape", shape="ChannelArn")` for the expression; the forms are the
+/// ones `state::parse_channel_ref` rejects). Every ARN below names the CALLER's own
+/// account, so none of them is the authorization layer's to answer.
+fn values_naming_no_channel() -> Vec<NoChannel> {
+    vec![
+        NoChannel {
+            case: "outside the member's modelled expression",
+            value: "not-an-arn".to_string(),
+        },
+        NoChannel {
+            case: "the ARN prefix and nothing after it",
+            value: "arn:".to_string(),
+        },
+        NoChannel {
+            case: "another vendor's ARN",
+            value: "arn:aws:s3:::a-bucket-name".to_string(),
+        },
+        NoChannel {
+            case: "another CloudTrail resource type",
+            value: engine::emulator_arn("cloudtrail", REGION, "trail/my-trail"),
+        },
+        NoChannel {
+            case: "a channel resource with no id",
+            value: engine::emulator_arn("cloudtrail", REGION, "channel/"),
+        },
+        NoChannel {
+            case: "a channel id that is no channel id",
+            value: engine::emulator_arn("cloudtrail", REGION, "channel/not-a-channel-id"),
+        },
+        NoChannel {
+            case: "an account segment that is no account id",
+            value: format!(
+                "arn:aws:cloudtrail:{REGION}:12345:channel/7f8091a2-b3c4-45d6-8e7f-90a1b2c3d4e5"
+            ),
+        },
+    ]
+}
+
+/// The other violations one request may carry beside its channel reference: the external
+/// id's own `@length 2..1224` and `@pattern ^[\w+=,.@:\/-]*$`
+/// (`smithy_query(query="shape", shape="ExternalId")`), the batch's `@length 1..100` at
+/// both ends (`shape="AuditEvents"`), and an element's `AuditEvent$id`
+/// `@pattern ^[-_A-Za-z0-9]+$` (`shape="AuditEvent"`). The first row is the control: the
+/// same reference with nothing else wrong.
+fn other_violations() -> Vec<AlsoWrong> {
+    vec![
+        AlsoWrong {
+            case: "nothing else wrong",
+            external_id: None,
+            events: vec![ev("evt-1", GOOD_EVENT)],
+        },
+        AlsoWrong {
+            case: "an external id under its length minimum",
+            external_id: Some("x"),
+            events: vec![ev("evt-1", GOOD_EVENT)],
+        },
+        AlsoWrong {
+            case: "an external id outside its own expression",
+            external_id: Some("bad~id"),
+            events: vec![ev("evt-1", GOOD_EVENT)],
+        },
+        AlsoWrong {
+            case: "an empty batch, under the member's length minimum",
+            external_id: None,
+            events: Vec::new(),
+        },
+        AlsoWrong {
+            case: "a batch one past the member's length maximum",
+            external_id: None,
+            events: (0..101).map(|i| ev(format!("evt-{i}"), GOOD_EVENT)).collect(),
+        },
+        AlsoWrong {
+            case: "an event id outside its own expression",
+            external_id: None,
+            events: vec![ev("bad id!", GOOD_EVENT)],
+        },
+    ]
+}
+
+/// A `channelArn` this service resolves to no channel is answered under the error its model
+/// declares for that fault — whichever spelling the fault takes and whatever ELSE the same
+/// request got wrong — so the error class a caller meets for it never flips on an unrelated
+/// violation.
+///
+/// Driven as a cross product: every spelling of the fault
+/// ([`values_naming_no_channel`]) against every other violation one request can carry
+/// beside it ([`other_violations`], whose first row is the same reference with nothing else
+/// wrong), plus the request's `@required` batch member absent altogether — a body the
+/// codec cannot build this operation's input from at all. Each answer is asserted against
+/// the modelled one AND against the answer the other rows took, so a class stated on only
+/// one of the two readings of a reference shows up as two rows answering one fault
+/// differently.
+#[tokio::test]
+async fn a_reference_that_names_no_channel_is_one_error_whatever_else_the_request_broke() {
+    let harness = Harness::new();
+
+    let mut answers: Vec<(String, WireAnswer)> = Vec::new();
+    for spelling in values_naming_no_channel() {
+        for also in other_violations() {
+            let case = format!("{} / {}", spelling.case, also.case);
+            let reply = harness
+                .put(&spelling.value, also.external_id, &also.events)
+                .await;
+            assert_eq!(
+                (reply.status, reply.error_code().as_str()),
+                (400, "InvalidChannelARN"),
+                "case {case:?}: a reference naming no channel is this service's own \
+                 modelled refusal, got {} with body {}",
+                reply.status,
+                reply.body
+            );
+            let stated = message_of(&reply);
+            assert_eq!(
+                stated, INVALID_CHANNEL_ARN,
+                "case {case:?}: expected the documented sentence {INVALID_CHANNEL_ARN:?}, \
+                 got {stated:?}"
+            );
+            // The sentence has no slot for a caller value, so neither the reference nor
+            // the other value this request got wrong may appear in it.
+            for echoed in [spelling.value.as_str()]
+                .into_iter()
+                .chain(also.external_id)
+            {
+                assert!(
+                    !stated.contains(echoed),
+                    "case {case:?}: the message must not echo {echoed:?}, got {stated:?}"
+                );
+            }
+            answers.push((
+                case,
+                WireAnswer {
+                    status: reply.status,
+                    code: reply.error_code(),
+                    message: stated,
+                },
+            ));
+        }
+
+        // The same reference on a request whose `auditEvents` member is absent
+        // altogether: the walk has no member of the payload to report a violation at, and
+        // the reference is still what the request is answered on.
+        let case = format!("{} / the batch member absent", spelling.case);
+        let reply = harness.put_body(&spelling.value, "{}").await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (400, "InvalidChannelARN"),
+            "case {case:?}: a reference naming no channel is this service's own modelled \
+             refusal, got {} with body {}",
+            reply.status,
+            reply.body
+        );
+        answers.push((
+            case,
+            WireAnswer {
+                status: reply.status,
+                code: reply.error_code(),
+                message: message_of(&reply),
+            },
+        ));
+    }
+
+    // Every row carried the same answer, so the rows are compared to one another and not
+    // only to the expectation each was asserted against.
+    let (first_case, first_answer) = answers
+        .first()
+        .cloned()
+        .expect("the table drove at least one request");
+    for (case, answered) in &answers[1..] {
+        assert_eq!(
+            *answered, first_answer,
+            "case {case:?}: expected the answer case {first_case:?} took \
+             ({first_answer:?}), got {answered:?}"
+        );
+    }
+
+    // The control, holding everything but the channel reference fixed: the SAME other
+    // violations on a reference this service DOES resolve are the constraint envelope, so
+    // the answers above are keyed on the reference naming no channel and not on the
+    // request carrying a violation at all.
+    let registered = channel_arn("5e6f7081-9203-4415-8627-384950617283");
+    harness.register(Channel::from_arn(&registered, "Custom").expect("a channel ARN"));
+    for also in other_violations().into_iter().skip(1) {
+        let case = format!("a registered channel / {}", also.case);
+        let reply = harness
+            .put(&registered, also.external_id, &also.events)
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (400, VALIDATION_EXCEPTION),
+            "case {case:?}: a request whose reference resolves is answered on what it \
+             broke, got {} with body {}",
+            reply.status,
+            reply.body
+        );
+    }
+    assert!(
+        harness.ingest_log(&registered).is_empty(),
+        "every call above was refused, so the registered channel must hold nothing: got \
+         {:?}",
+        harness.ingest_log(&registered)
     );
 }

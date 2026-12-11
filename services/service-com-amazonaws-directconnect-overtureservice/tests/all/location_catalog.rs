@@ -629,9 +629,9 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
 
 #[tokio::test]
 async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
-    // One Region's locations, spanning the ladder: none, one tier, two, three, five,
-    // and a port-pair tier in another Region — a location's modes are its own, not its
-    // Region's.
+    // One Region's locations, spanning the ladder: none, two tiers, three and five,
+    // with a one-tier ladder in a second Region and a port-pair tier in a third — a
+    // location's modes are its own, not its Region's.
     let dx = Emulator::in_region("us-west-2");
     let (status, locations) = describe_locations(&dx).await;
     assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
@@ -640,7 +640,6 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
     let rows: &[(&str, &[&str])] = &[
         ("EqSe2-EQ", &["PayAsYouGo"]),
         ("EqSe3-EQ", &["PayAsYouGo"]),
-        ("Pittock-OPX", &["PayAsYouGo", "FlatRateTier1"]),
         (
             "FlexHB1",
             &["PayAsYouGo", "FlatRateTier1", "FlatRateTier2"],
@@ -656,6 +655,19 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
         ),
         (
             "SNAP",
+            &[
+                "PayAsYouGo",
+                "FlatRateTier1",
+                "FlatRateTier2",
+                "FlatRateTier3",
+                "FlatRateTier4",
+                "FlatRateTier5",
+            ],
+        ),
+        // The full ladder at the Denver building, whose bands are measured from a metro
+        // that is neither of the ones the rows above stand in.
+        (
+            "CSDE1",
             &[
                 "PayAsYouGo",
                 "FlatRateTier1",
@@ -706,9 +718,9 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
     let band_rows: &[(&str, &str, &str, bool)] = &[
         ("two locations of one metro", "ECPO1", "T5PDX", true),
         (
-            "another location of that metro",
+            "another location of that band set",
             "ECPO1",
-            "Pittock-OPX",
+            "PEH51",
             true,
         ),
         (
@@ -742,6 +754,22 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
             "case {case:?}: expected the nearest bands of {one} and {other} to be alike={alike}, got {first:?} and {second:?}"
         );
     }
+
+    // A one-tier ladder, in a second Region: how deep a location's ladder is is its own
+    // data, so a Region whose locations publish a single band publishes exactly that.
+    let dx = Emulator::in_region("us-east-1");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+    let case = "CSDC1";
+    let answered: Vec<String> = billing_modes_of(&locations, case)
+        .iter()
+        .map(|mode| mode["billingMode"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        answered,
+        vec!["PayAsYouGo".to_string(), "FlatRateTier1".to_string()],
+        "case {case:?}: a one-tier ladder is answered as published, got {answered:?}"
+    );
 
     // A port-pair tier is a `BillingMode` too, and a location that publishes one is
     // answered with it.
@@ -1763,6 +1791,27 @@ async fn each_metro_publishes_the_bands_measured_from_it() {
             "ap-southeast-6",
             "FlatRateTier5",
         ),
+        // The Denver building, of that same interior-West band set: the Region next
+        // door is its nearest band and its own Region lies a band farther out, while
+        // South East Asia lands in the band that set puts it in.
+        (
+            "the Region next door is the nearest band from the Denver metro",
+            "CSDE1",
+            "us-west-1",
+            "FlatRateTier1",
+        ),
+        (
+            "the location's own Region, a band farther out from that metro",
+            "CSDE1",
+            "us-west-2",
+            "FlatRateTier2",
+        ),
+        (
+            "South East Asia, from the Denver metro",
+            "CSDE1",
+            "ap-southeast-1",
+            "FlatRateTier3",
+        ),
         // A Region no published fee covers is named by no tier of either ladder.
         ("a Region outside every fee", "ECPO1", "cn-north-1", ""),
         ("a partition no fee covers", "SNAP", "us-gov-west-1", ""),
@@ -2100,9 +2149,9 @@ type IdentityRow<'a> = (usize, &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
 
 #[tokio::test]
 async fn each_published_location_is_answered_at_its_own_position_under_its_own_identity() {
-    // Source: the recorded `DescribeLocations` response for `us-west-2`, whose first six
-    // elements this emulator holds the published identity of. The rows span the two
-    // shapes a published location takes — a demarcation in a shared building (a code
+    // Source: the recorded `DescribeLocations` response for `us-west-2`, whose first
+    // seven elements this emulator holds the published identity of, in the order it
+    // publishes them. The rows span the two shapes a published location takes — a demarcation in a shared building (a code
     // suffixed with the colocation partner's, a name carrying the building AND that
     // partner's site) and a whole building (an unsuffixed code, the building alone, no
     // partner anywhere in either) — and the port-speed sets those rows land, with and
@@ -2147,6 +2196,16 @@ async fn each_published_location_is_answered_at_its_own_position_under_its_own_i
             5,
             "PEH51",
             "Pittock Block, Portland, OR",
+            &["100G", "1G", "10G"],
+            &["100G", "10G"],
+        ),
+        // The seventh element: a whole building in a metro of neither of the Regions
+        // the earlier rows stand in. It is the row a catalog short of one location
+        // answers nothing at — every element past the gap comes back one position early.
+        (
+            6,
+            "CSDE1",
+            "CoreSite DE1, Denver, CO",
             &["100G", "1G", "10G"],
             &["100G", "10G"],
         ),
@@ -2199,6 +2258,81 @@ async fn each_published_location_is_answered_at_its_own_position_under_its_own_i
     }
 }
 
+/// One row of the published-list table: the Region and the `locationCode`s it
+/// publishes, in the order it publishes them.
+type PublishedListRow<'a> = (&'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn a_region_publishes_its_whole_list_of_locations_with_no_gap_and_no_shift() {
+    // The list a Region answers is every location published there, at its own
+    // position: a location left out of it both takes that location away from a client
+    // choosing one for `CreateConnection` and moves every element after it one position
+    // early, which a position-indexed consumer reads as a different location. So the
+    // expectation here is the WHOLE sequence of codes written out per Region, not a
+    // sampled element — a missing or extra row fails it wherever it sits.
+    //
+    // Source: the recorded `DescribeLocations` response for `us-west-2` fixes the first
+    // seven codes of that Region and their order (the Denver building seventh, right
+    // after the Portland one) and how long that Region's list is; the codes past them,
+    // and the other Regions' lists, are the catalog's own. The rows span the sizes a
+    // Region's list takes: one location, two, three, the ten of the Region the recording
+    // covers, and a Region the catalog publishes none in.
+    let rows: &[PublishedListRow<'_>] = &[
+        (
+            "us-west-2",
+            &[
+                "EqSe2-EQ",
+                "EqSe2-WBE",
+                "SNAP",
+                "ECPO1",
+                "TPS19",
+                "PEH51",
+                "CSDE1",
+                "EqSe3-EQ",
+                "FlexHB1",
+                "T5PDX",
+            ],
+        ),
+        ("us-east-1", &["EqDC2-EQ", "EqDC2-DRT", "CSDC1"]),
+        ("us-east-2", &["EqCh2-EQ", "EqCh2-CL"]),
+        ("us-west-1", &["EqSV5"]),
+        ("eu-west-2", &["EqLD5-EQ", "EqLD5-THN"]),
+        ("eu-central-1", &["EqFR5-EQ", "EqFR5-ITX"]),
+        ("ap-southeast-1", &["EqSG2"]),
+        ("ap-northeast-1", &["EqTY2-EQ", "EqTY2-NTT"]),
+        ("eu-north-1", &[]),
+    ];
+
+    for (case, expected) in rows {
+        let dx = Emulator::in_region(case);
+        let (status, locations) = describe_locations(&dx).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {locations:?}"
+        );
+
+        let published: Vec<&str> = locations
+            .iter()
+            .map(|location| location["locationCode"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            published, *expected,
+            "case {case:?}: expected the Region's whole published list {expected:?}, got {published:?}"
+        );
+        // Every element of that list is a location OF this Region, so no Region's list
+        // is padded with another's.
+        for location in &locations {
+            let code = location["locationCode"].as_str().unwrap_or_default();
+            assert_eq!(
+                location["region"],
+                json!(case),
+                "case {case:?}: {code} is published in this Region, got {:?}",
+                location["region"]
+            );
+        }
+    }
+}
+
 /// One row of the roster table: the location and the delivery partners it publishes,
 /// in published order.
 type RosterRow<'a> = (&'a str, &'a [&'a str]);
@@ -2211,6 +2345,8 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
     // asserted above — and, read together, they are what fixes the catalog's ONE order:
     // the Hillsboro row opens on the delivery partner the Portland row publishes ahead
     // of `Verizon`, while the carrier hotel publishes `Verizon` and not that partner.
+    // The Denver row's nine names are catalogued (the recording fixes its COUNT); what
+    // every row asserts is the published order, which is the catalog's.
     let rows: &[RosterRow<'_>] = &[
         (
             "SNAP",
@@ -2260,6 +2396,20 @@ async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() 
                 "Zayo Group",
                 "AT&T",
                 "XO Communications",
+                "Arelion",
+            ],
+        ),
+        (
+            "CSDE1",
+            &[
+                "Megaport",
+                "Zayo Group",
+                "CenturyLink",
+                "AT&T",
+                "Crown Castle",
+                "Comcast",
+                "Cox Business",
+                "PacketFabric",
                 "Arelion",
             ],
         ),

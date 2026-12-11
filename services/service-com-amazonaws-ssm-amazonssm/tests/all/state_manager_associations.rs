@@ -253,6 +253,45 @@ pub(crate) fn dispatch_owed_runs(engine: &Arc<engine::InMemoryEngine>) -> usize 
     owed
 }
 
+/// How much further back than the longest span it brings to its end
+/// [`settle_created_associations`] ages the store, so the instants the clock owed are
+/// comfortably past rather than exactly due.
+const SETTLED_AGO: Duration = Duration::from_secs(1);
+
+/// Bring every association the store holds to the END of the spans its CREATE owed: the
+/// version it applies is no longer being put in place
+/// ([`associations::ASSOCIATION_CREATION_DELAY`]) and the run the create dispatched has
+/// finished ([`associations::ASSOCIATION_EXECUTION_DELAY`]), so the progress every read
+/// reports is the one that association has settled on.
+///
+/// A case whose subject is the SETTLED association drives those instants back through the
+/// store — the one place they are read from, the way [`dispatch_owed_runs`] drives a dispatch
+/// forward and [`hold_runs_before_their_end`] holds a run before its own end — instead of
+/// reading inside the span the create happens to still be in: the spans are over before the
+/// first read and stay over however fast the host runs, so the status, the detail and the
+/// execution dates the case asserts cannot change under it. An association State Manager owes
+/// no run (one applied only at its cron interval) holds no run to age and settles having
+/// executed nothing.
+///
+/// THE one way these suites bring the spans a CREATE owed to their end over the whole store,
+/// the mirror of the hold below.
+pub(crate) fn settle_created_associations(engine: &Arc<engine::InMemoryEngine>) {
+    let span = associations::ASSOCIATION_CREATION_DELAY
+        .max(associations::ASSOCIATION_EXECUTION_DELAY)
+        + SETTLED_AGO;
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    for held in store.associations.values_mut() {
+        held.created_at -= span;
+        for version in &mut held.versions {
+            version.created_at -= span;
+        }
+        for run in &mut held.executions {
+            run.started_at -= span;
+        }
+    }
+}
+
 /// How far out the holds below move the instant a run's completion is owed at: long enough
 /// that the run is still before it however slowly the host gets from the call that dispatched
 /// it to the read, so what a case reads is decided by the store rather than by how fast the

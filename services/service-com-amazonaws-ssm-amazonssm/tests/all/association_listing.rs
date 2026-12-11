@@ -20,15 +20,26 @@
 //! together, how big a page is, which Region the listing is taken in, and which shapes a
 //! resume token can take — rather than the single listing the recorded units happened to
 //! take.
+//!
+//! An association's own PROGRESS, which one filter key narrows on and every read reports, is
+//! a value the clock moves: it is `Pending` while State Manager puts the version in force in
+//! place and settles once the run the create dispatched has finished. So every fixture read
+//! here is first brought past those spans through the store
+//! ([`crate::state_manager_associations::settle_created_associations`]), and each status a row
+//! names is arranged deliberately — a settled run, a status a node reported, or an
+//! association State Manager owes no run at all. No case reads inside a span still running,
+//! so no case can pass or fail by how fast the host runs.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ssm_amazonssm::ops::types::ASSOCIATION_STATUS_NAME_VALUES;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call, call_in_region, created, described, error_code, hold_runs_before_their_end, service,
-    without_overview, AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
+    call, call_in_region, created, described, error_code, service, settle_created_associations,
+    AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
 };
 
 /// `ListAssociations` with `body`, signed for `region`.
@@ -83,6 +94,26 @@ struct Fixture {
     request: Value,
 }
 
+/// The fixture whose NODE reports a status for it, which is the association's own status from
+/// then on whatever a run of it came to (`UpdateAssociationStatus`) — so it is the one a row
+/// on the reported status is read against.
+const REPORTED_FAILED: &str = "the agent document on the other node, named the same way";
+
+/// The association State Manager owes no run at all, created by the filter case below: "you
+/// can add the ApplyOnlyAtCronInterval parameter to run the association during the next
+/// schedule run" (`CreateAssociationRequest$ApplyOnlyAtCronInterval`), so nothing ever
+/// executes it outside its schedule and nothing moves its progress off `Pending`.
+const CRON_ONLY: &str = "the agent document applied only at its cron interval";
+
+/// The create that persists [`CRON_ONLY`].
+fn cron_only_request() -> Value {
+    json!({
+        "Name": AGENT,
+        "ScheduleExpression": "cron(0 2 ? * SUN *)",
+        "ApplyOnlyAtCronInterval": true,
+    })
+}
+
 /// The associations every filter row is read against: one per form a create can take along
 /// the axes the filters narrow on — the document, the node a create named the deprecated
 /// way, the association name, and the targeting form (a tag, either resource-group target
@@ -98,7 +129,7 @@ fn fixtures() -> Vec<Fixture> {
             request: json!({"Name": AGENT, "InstanceId": NODE}),
         },
         Fixture {
-            label: "the agent document on the other node, named the same way",
+            label: REPORTED_FAILED,
             request: json!({"Name": AGENT, "InstanceId": OTHER_NODE}),
         },
         Fixture {
@@ -139,14 +170,22 @@ fn fixtures() -> Vec<Fixture> {
     ]
 }
 
-/// Create every fixture in [`REGION`], answering the `(label, association id)` pairs and
-/// the association each one reports — plus the id of one association created in
-/// [`OTHER_REGION`], which no listing in `REGION` may report.
+/// Create every fixture in [`REGION`] and bring each one past the spans its create owed,
+/// answering the `(label, association id)` pairs and the SETTLED association each one reports
+/// — plus the id of one association created in [`OTHER_REGION`], which no listing in `REGION`
+/// may report.
+///
+/// The fixtures are settled through the store before anything is read back
+/// ([`settle_created_associations`]), so what every case here reads is the association as it
+/// stands once State Manager has put its version in place and the run the create dispatched
+/// has finished. The baseline description each case compares against is therefore taken by
+/// READING the settled association rather than from the create's own answer, which was
+/// written while those spans were still running.
 async fn with_fixtures(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
 ) -> (Vec<(&'static str, String)>, Vec<Value>, String) {
     let mut created_ids = Vec::new();
-    let mut descriptions = Vec::new();
     for fixture in fixtures() {
         let description = created(router, fixture.label, &fixture.request).await;
         let id = description["AssociationId"]
@@ -154,7 +193,6 @@ async fn with_fixtures(
             .unwrap_or("<unset>")
             .to_string();
         created_ids.push((fixture.label, id));
-        descriptions.push(description);
     }
     // An association is reached through the endpoint it was created at, so one created in
     // another Region is held under that Region and is listed only there.
@@ -169,6 +207,12 @@ async fn with_fixtures(
         .as_str()
         .unwrap_or("<unset>")
         .to_string();
+
+    settle_created_associations(engine);
+    let mut descriptions = Vec::new();
+    for (label, id) in &created_ids {
+        descriptions.push(described(router, label, &json!({"AssociationId": id})).await);
+    }
     (created_ids, descriptions, elsewhere)
 }
 
@@ -183,7 +227,15 @@ struct FilterRow {
 /// The filter table: one row per key the modelled `AssociationFilterKey` enum carries
 /// (`crate::ops::types::ASSOCIATION_FILTER_KEY_VALUES`, via
 /// `state::associations::is_association_filter_key`), each on a value that admits something
-/// and a value that admits nothing, plus the rows where two filters narrow together.
+/// and a value that admits nothing, plus the rows where two and three filters narrow
+/// together.
+///
+/// The rows on `AssociationStatusName` name the whole modelled `AssociationStatusName` enum
+/// (`ASSOCIATION_STATUS_NAME_VALUES`), each read against the association ARRANGED to be in
+/// that status and against the ones that are not: the settled fixtures, the one its node
+/// reported a failure for ([`REPORTED_FAILED`]) and the one State Manager owes no run
+/// ([`CRON_ONLY`]). Every one of those three holds at every instant, so no row is read inside
+/// a span the clock is still working through.
 fn filter_rows() -> Vec<FilterRow> {
     vec![
         FilterRow {
@@ -192,11 +244,12 @@ fn filter_rows() -> Vec<FilterRow> {
             admitted: vec![
                 "the agent document with no targets",
                 "the agent document on a node named the deprecated way",
-                "the agent document on the other node, named the same way",
+                REPORTED_FAILED,
                 "the shell document on tag targets, with an association name",
                 "the shell document on a resource group, named the colon way",
                 "the shell document on a resource group, named the plain way",
                 "the shell document targeting a node by id",
+                CRON_ONLY,
             ],
         },
         FilterRow {
@@ -205,7 +258,8 @@ fn filter_rows() -> Vec<FilterRow> {
             admitted: vec![
                 "the agent document with no targets",
                 "the agent document on a node named the deprecated way",
-                "the agent document on the other node, named the same way",
+                REPORTED_FAILED,
+                CRON_ONLY,
             ],
         },
         FilterRow {
@@ -236,7 +290,7 @@ fn filter_rows() -> Vec<FilterRow> {
         FilterRow {
             case: "InstanceId names the other node",
             filters: json!([{"key": "InstanceId", "value": OTHER_NODE}]),
-            admitted: vec!["the agent document on the other node, named the same way"],
+            admitted: vec![REPORTED_FAILED],
         },
         FilterRow {
             case: "InstanceId names a node no create named",
@@ -254,15 +308,21 @@ fn filter_rows() -> Vec<FilterRow> {
             admitted: vec![],
         },
         FilterRow {
-            // The modelled `StatusName` values an association can report
-            // (`crate::ops::types::ASSOCIATION_STATUS_NAME_VALUES`): an association nothing
-            // has run is `Pending`.
-            case: "AssociationStatusName names the status every association reports",
+            // An association State Manager owes no run is `Pending`: nothing has executed it
+            // and nothing will outside the schedule it carries, so this is the status it
+            // reports at every instant.
+            case: "AssociationStatusName names the status an association that owes no run reports",
             filters: json!([{"key": "AssociationStatusName", "value": "Pending"}]),
+            admitted: vec![CRON_ONLY],
+        },
+        FilterRow {
+            // An association whose run has finished applied its document on the nodes its
+            // targets selected — over none of them here — which is `Success`.
+            case: "AssociationStatusName names the status a settled association reports",
+            filters: json!([{"key": "AssociationStatusName", "value": "Success"}]),
             admitted: vec![
                 "the agent document with no targets",
                 "the agent document on a node named the deprecated way",
-                "the agent document on the other node, named the same way",
                 "the shell document on tag targets, with an association name",
                 "the shell document on a resource group, named the colon way",
                 "the shell document on a resource group, named the plain way",
@@ -270,14 +330,12 @@ fn filter_rows() -> Vec<FilterRow> {
             ],
         },
         FilterRow {
-            case: "AssociationStatusName names a status no association reports",
-            filters: json!([{"key": "AssociationStatusName", "value": "Success"}]),
-            admitted: vec![],
-        },
-        FilterRow {
-            case: "AssociationStatusName names the failure status",
+            // A status a NODE reported for an association is that association's status from
+            // then on, whatever a run of it came to (`UpdateAssociationStatus`), so the
+            // failure one node reported is what the failure status admits.
+            case: "AssociationStatusName names the failure status a node reported",
             filters: json!([{"key": "AssociationStatusName", "value": "Failed"}]),
-            admitted: vec![],
+            admitted: vec![REPORTED_FAILED],
         },
         FilterRow {
             case: "ResourceGroupName names a group targeted the colon way",
@@ -295,16 +353,16 @@ fn filter_rows() -> Vec<FilterRow> {
             admitted: vec![],
         },
         FilterRow {
-            // Running an association is the SSM Agent's own poll from a managed node and
-            // happens on no node here, so no association has a last-execution date either
-            // side of the one a filter names.
-            case: "LastExecutedBefore names an instant after every create",
-            filters: json!([{"key": "LastExecutedBefore", "value": "2030-01-01T00:00:00Z"}]),
+            // Every run these fixtures have had was dispatched by its own create, so no
+            // association was last run before an instant long past or after one far ahead,
+            // and a listing narrowed to either side of those admits none.
+            case: "LastExecutedBefore names an instant before every run",
+            filters: json!([{"key": "LastExecutedBefore", "value": "2000-01-01T00:00:00Z"}]),
             admitted: vec![],
         },
         FilterRow {
-            case: "LastExecutedAfter names an instant before every create",
-            filters: json!([{"key": "LastExecutedAfter", "value": "2000-01-01T00:00:00Z"}]),
+            case: "LastExecutedAfter names an instant after every run",
+            filters: json!([{"key": "LastExecutedAfter", "value": "2030-01-01T00:00:00Z"}]),
             admitted: vec![],
         },
         FilterRow {
@@ -335,9 +393,18 @@ fn filter_rows() -> Vec<FilterRow> {
             filters: json!([
                 {"key": "Name", "value": AGENT},
                 {"key": "InstanceId", "value": NODE},
-                {"key": "AssociationStatusName", "value": "Pending"},
+                {"key": "AssociationStatusName", "value": "Success"},
             ]),
             admitted: vec!["the agent document on a node named the deprecated way"],
+        },
+        FilterRow {
+            case: "three filters that cannot all hold admit nothing",
+            filters: json!([
+                {"key": "Name", "value": AGENT},
+                {"key": "InstanceId", "value": NODE},
+                {"key": "AssociationStatusName", "value": "Failed"},
+            ]),
+            admitted: vec![],
         },
     ]
 }
@@ -346,12 +413,56 @@ fn filter_rows() -> Vec<FilterRow> {
 #[tokio::test]
 async fn a_listing_reports_the_associations_its_filters_admit() {
     let (router, engine) = service();
-    let (created_ids, _descriptions, elsewhere) = with_fixtures(&router).await;
-    // The run each create dispatched is held BEFORE its end through the store
-    // (`crate::state_manager_associations::hold_runs_before_their_end`), so the status the
-    // rows below filter on is the one the store settles on rather than one the host's speed
-    // decides.
-    hold_runs_before_their_end(&engine);
+    let (mut created_ids, _descriptions, elsewhere) = with_fixtures(&router, &engine).await;
+
+    // The progress one filter key narrows on is a value the CLOCK moves, so the status each
+    // row is read against is ARRANGED rather than caught mid-span: the fixtures above have
+    // been brought past the spans their creates owed and have settled, the association added
+    // here owes no run and so stays `Pending`, and the node of one fixture reports a failure,
+    // which is that association's status from then on.
+    let cron_only = created(&router, CRON_ONLY, &cron_only_request()).await;
+    created_ids.push((
+        CRON_ONLY,
+        cron_only["AssociationId"]
+            .as_str()
+            .unwrap_or("<unset>")
+            .to_string(),
+    ));
+    let (status, reported) = call(
+        &router,
+        "UpdateAssociationStatus",
+        &json!({
+            "Name": AGENT,
+            "InstanceId": OTHER_NODE,
+            "AssociationStatus": {
+                "Name": "Failed",
+                "Message": "aws:updateSsmAgent failed with exit code 1",
+                "Date": 1_700_000_000,
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {REPORTED_FAILED:?}: expected HTTP 200 from UpdateAssociationStatus, got {status} \
+         with {reported:?}"
+    );
+
+    // Every status the modelled enum admits is narrowed on by some row, so the table spans
+    // the catalogue rather than the one status a recorded listing happened to see.
+    for admitted in ASSOCIATION_STATUS_NAME_VALUES {
+        assert!(
+            filter_rows().iter().any(|row| {
+                row.filters.as_array().is_some_and(|filters| {
+                    filters.iter().any(|filter| {
+                        filter["key"] == json!("AssociationStatusName")
+                            && filter["value"] == json!(admitted)
+                    })
+                })
+            }),
+            "the table must narrow on {admitted:?}, which the AssociationStatusName enum admits"
+        );
+    }
 
     for row in filter_rows() {
         let mut request = json!({});
@@ -398,8 +509,8 @@ async fn a_listing_reports_the_associations_its_filters_admit() {
 /// association it is.
 #[tokio::test]
 async fn filtering_by_an_association_id_reports_that_one_association() {
-    let (router, _engine) = service();
-    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router).await;
+    let (router, engine) = service();
+    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router, &engine).await;
 
     for (label, id) in &created_ids {
         let response = listed(
@@ -422,10 +533,7 @@ async fn filtering_by_an_association_id_reports_that_one_association() {
 #[tokio::test]
 async fn a_listed_association_agrees_with_its_describe() {
     let (router, engine) = service();
-    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router).await;
-    // Held before its end for the same reason: the listing and the read compared below must
-    // report the one progress whatever the host's speed.
-    hold_runs_before_their_end(&engine);
+    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router, &engine).await;
 
     let response = listed(&router, "the whole listing", &json!({})).await;
     let associations = response["Associations"]
@@ -466,22 +574,32 @@ async fn a_listed_association_agrees_with_its_describe() {
                 description[member], association[member]
             );
         }
-        // An association nothing has run reports its own progress and no execution.
+        // Every fixture has settled: State Manager has put the version it applies in place
+        // and the run its create dispatched has finished, over the none of the nodes its
+        // targets selected — so the progress the listing carries is the result of that run,
+        // counted over the nodes it reached, and the date it finished at. The store was
+        // brought past both spans before the first read, so this holds at every instant of
+        // the case rather than only inside one.
         assert_eq!(
             association["Overview"]["Status"],
-            json!("Pending"),
-            "case {case:?}: an association nothing has run is Pending, got {association:?}"
+            json!("Success"),
+            "case {case:?}: expected the status a settled association reports, got \
+             {association:?}"
         );
-        let detailed = association["Overview"]["DetailedStatus"].clone();
-        assert!(
-            detailed.is_null() || detailed == json!("Creating"),
-            "case {case:?}: expected the creating detail while the create settles or none after \
-             it, got {detailed:?}"
+        assert_eq!(
+            association["Overview"]["DetailedStatus"],
+            json!("Success"),
+            "case {case:?}: expected the detail of a finished run, got {association:?}"
+        );
+        assert_eq!(
+            association["Overview"]["AssociationStatusAggregatedCount"],
+            json!({}),
+            "case {case:?}: a run that reached no node is counted over none of them, got \
+             {association:?}"
         );
         assert!(
-            association["Overview"]["AssociationStatusAggregatedCount"].is_null()
-                && association["LastExecutionDate"].is_null(),
-            "case {case:?}: an association nothing has run reports no execution, got \
+            !association["LastExecutionDate"].is_null(),
+            "case {case:?}: a settled association reports when its run finished, got \
              {association:?}"
         );
         // The listing carries only the members its own shape declares.
@@ -502,14 +620,11 @@ async fn a_listed_association_agrees_with_its_describe() {
 }
 
 /// A listing is a read: taking it twice reports the same associations, and a later describe
-/// still reports every one of them.
+/// still reports every one of them, member for member.
 #[tokio::test]
 async fn a_listing_changes_nothing_a_later_caller_sees() {
     let (router, engine) = service();
-    let (created_ids, descriptions, _elsewhere) = with_fixtures(&router).await;
-    // Held before its end for the same reason: what the creates reported and what the reads
-    // below report must be the one answer whatever the host's speed.
-    hold_runs_before_their_end(&engine);
+    let (created_ids, descriptions, _elsewhere) = with_fixtures(&router, &engine).await;
 
     let first = listed(&router, "the first listing", &json!({})).await;
     let second = listed(&router, "the second listing", &json!({})).await;
@@ -520,13 +635,14 @@ async fn a_listing_changes_nothing_a_later_caller_sees() {
          {second:?}"
     );
 
+    // Every fixture has settled before the first of these reads, so the description taken
+    // then and the one taken now are compared member for member — the association's own
+    // progress among them, which nothing but a write may move.
     for ((label, id), description) in created_ids.iter().zip(&descriptions) {
         let read = described(&router, label, &json!({"AssociationId": id})).await;
         assert_eq!(
-            without_overview(&read),
-            without_overview(description),
-            "case {label:?}: a listing left the association as the create persisted it, got \
-             {read:?}"
+            &read, description,
+            "case {label:?}: a listing left the association exactly as it was, got {read:?}"
         );
     }
 }
@@ -536,8 +652,8 @@ async fn a_listing_changes_nothing_a_later_caller_sees() {
 /// once, in the store's own ascending order.
 #[tokio::test]
 async fn paging_a_listing_reports_every_association_exactly_once() {
-    let (router, _engine) = service();
-    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router).await;
+    let (router, engine) = service();
+    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router, &engine).await;
     let held = created_ids.len();
 
     let mut whole = created_ids
@@ -614,8 +730,8 @@ async fn paging_a_listing_reports_every_association_exactly_once() {
 /// `InvalidNextToken` rather than a page.
 #[tokio::test]
 async fn a_token_this_listing_never_issued_is_refused() {
-    let (router, _engine) = service();
-    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router).await;
+    let (router, engine) = service();
+    let (created_ids, _descriptions, _elsewhere) = with_fixtures(&router, &engine).await;
 
     // Each row is a token outside the modelled `AssociationId` pattern
     // `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`: a
@@ -673,8 +789,8 @@ async fn a_token_this_listing_never_issued_is_refused() {
 /// refused rather than served.
 #[tokio::test]
 async fn a_request_outside_the_model_is_refused() {
-    let (router, _engine) = service();
-    let (_created_ids, _descriptions, _elsewhere) = with_fixtures(&router).await;
+    let (router, engine) = service();
+    let (_created_ids, _descriptions, _elsewhere) = with_fixtures(&router, &engine).await;
 
     // (case, the request, what makes it malformed)
     let rows: &[(&str, Value)] = &[

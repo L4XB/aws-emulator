@@ -289,9 +289,12 @@ impl ComAmazonawsBillingAwsbillingState {
                         remaining_after_minor: budget.remaining_minor,
                         estimated_after_minor: budget.estimated_minor,
                     });
-                    if uncovered_minor == 0 {
-                        break;
-                    }
+                    // No early exit once the charge is fully covered: a charge
+                    // several credits paid between them owes EVERY one of them
+                    // the finalization of what it committed, so one pass has to
+                    // reach each of them. A credit with nothing left to do for
+                    // this charge plans nothing (the skip above), so walking on
+                    // costs the pass only the walk.
                 }
             }
             // A credit with no balance a new application may draw on and

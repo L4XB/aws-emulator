@@ -25,7 +25,7 @@
 
 use ::aws_lc_rs::cipher::{
     DecryptionContext, PaddedBlockDecryptingKey, PaddedBlockEncryptingKey, UnboundCipherKey,
-    AES_128, AES_256,
+    AES_128, AES_128_KEY_LEN, AES_256, AES_256_KEY_LEN,
 };
 use ::aws_lc_rs::iv::FixedLength;
 use ::aws_lc_rs::rsa::{Pkcs1PublicEncryptingKey, PublicEncryptingKey};
@@ -92,11 +92,22 @@ const ID_SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101
 const ID_SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
 
 /// `aes128-CBC` (RFC 3565 section 2.2), one of the two content-encryption algorithms this
-/// plane reads a request under.
+/// plane reads a request under — and the one it seals an answer under.
 const ID_AES_128_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.2");
 
-/// `aes256-CBC`, the other — and the one it encrypts an answer under.
+/// `aes256-CBC`, the other algorithm a request is read under.
 const ID_AES_256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
+
+/// The content-encryption algorithm this plane seals its own answer under.
+///
+/// It is the algorithm the one content-encryption capability this plane advertises names —
+/// `AES`, "CA supports the AES128-CBC encryption algorithm" (RFC 8894 section 3.5.2,
+/// [`super::capabilities`]) — because that list is all a device has to decide what it must
+/// implement to read the answer. Reading a request under more algorithms than that costs a
+/// device nothing; writing an answer under one it was never promised leaves the enrolment
+/// outcome unreadable to it. The same constant names the identifier written on the wire and
+/// chooses the cipher that encrypts, so the two cannot drift apart.
+const ANSWER_CONTENT_ENCRYPTION: ObjectIdentifier = ID_AES_128_CBC;
 
 /// `id-scep-messageType` (RFC 8894 section 3.2.1), the authenticated attribute that says
 /// which SCEP message a `pkiMessage` is.
@@ -139,9 +150,6 @@ pub(super) const PKI_STATUS_FAILURE: &str = "2";
 /// How many bytes of randomness a nonce this plane sends carries: RFC 8894 section 3.2.6
 /// states a sender nonce of 16 bytes.
 const NONCE_BYTES: usize = 16;
-
-/// The AES key length the answer's content encryption uses, in bytes (AES-256).
-const CONTENT_KEY_BYTES: usize = 32;
 
 /// Why this plane rejected an enrolment, as the `failInfo` values RFC 8894 section 3.2.4
 /// defines. A rejection is reported in a signed `CertRep`, not as an HTTP error: the device
@@ -455,7 +463,7 @@ pub(super) fn open_envelope(
     }
 
     let content = &envelope.encrypted_content;
-    let algorithm = content_encryption_algorithm(&content.content_enc_alg.oid)
+    let (algorithm, _key_length) = content_encryption_algorithm(&content.content_enc_alg.oid)
         .ok_or(FailInfo::UnsupportedAlgorithm)?;
     let initialisation_vector = content
         .content_enc_alg
@@ -501,13 +509,15 @@ fn addresses(transported: &KeyTransRecipientInfo, certificate: &Certificate) -> 
 /// A `pkcsPKIEnvelope` carrying `content`, addressed to `recipient` — the device's own
 /// certificate, whose public key the content-encryption key is transported to.
 ///
-/// The content is encrypted under AES-256-CBC with a key and an initialisation vector drawn
-/// from the system's randomness for this one answer, and `None` is a recipient whose public
-/// key transports no key (every family but RSA) or a structure that does not encode.
+/// The content is encrypted under [`ANSWER_CONTENT_ENCRYPTION`] with a key of that
+/// algorithm's own length and an initialisation vector drawn from the system's randomness for
+/// this one answer, and `None` is a recipient whose public key transports no key (every
+/// family but RSA) or a structure that does not encode.
 pub(super) fn sealed_envelope(recipient: &Certificate, content: &[u8]) -> Option<Vec<u8>> {
-    let mut key = vec![0u8; CONTENT_KEY_BYTES];
+    let (algorithm, key_length) = content_encryption_algorithm(&ANSWER_CONTENT_ENCRYPTION)?;
+    let mut key = vec![0u8; key_length];
     ::aws_lc_rs::rand::fill(&mut key).ok()?;
-    let (ciphertext, initialisation_vector) = aes_cbc_ciphertext(&key, content)?;
+    let (ciphertext, initialisation_vector) = aes_cbc_ciphertext(algorithm, &key, content)?;
     let transported = transported_key(recipient, &key)?;
 
     let envelope = EnvelopedData {
@@ -528,7 +538,7 @@ pub(super) fn sealed_envelope(recipient: &Certificate, content: &[u8]) -> Option
         encrypted_content: EncryptedContentInfo {
             content_type: ID_DATA,
             content_enc_alg: ::x509_cert::spki::AlgorithmIdentifier {
-                oid: ID_AES_256_CBC,
+                oid: ANSWER_CONTENT_ENCRYPTION,
                 parameters: Some(octet_value(&initialisation_vector)?),
             },
             encrypted_content: Some(OctetString::new(ciphertext).ok()?),
@@ -581,14 +591,14 @@ fn transported_key(recipient: &Certificate, key: &[u8]) -> Option<Vec<u8>> {
     Some(transported)
 }
 
-/// The AES algorithm a content-encryption algorithm identifier names, or `None` for one this
-/// plane does not implement.
+/// The AES algorithm a content-encryption algorithm identifier names, with the length in
+/// bytes of the key it takes, or `None` for one this plane does not implement.
 fn content_encryption_algorithm(
     oid: &ObjectIdentifier,
-) -> Option<&'static ::aws_lc_rs::cipher::Algorithm> {
+) -> Option<(&'static ::aws_lc_rs::cipher::Algorithm, usize)> {
     match *oid {
-        ID_AES_128_CBC => Some(&AES_128),
-        ID_AES_256_CBC => Some(&AES_256),
+        ID_AES_128_CBC => Some((&AES_128, AES_128_KEY_LEN)),
+        ID_AES_256_CBC => Some((&AES_256, AES_256_KEY_LEN)),
         _ => None,
     }
 }
@@ -611,11 +621,15 @@ fn aes_cbc_plaintext(
     Some(plaintext.to_vec())
 }
 
-/// The AES-256-CBC ciphertext of `plaintext` under `key`, with the initialisation vector it
-/// was encrypted with.
-fn aes_cbc_ciphertext(key: &[u8], plaintext: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+/// The AES-CBC ciphertext of `plaintext` under `algorithm` and `key`, with the initialisation
+/// vector it was encrypted with.
+fn aes_cbc_ciphertext(
+    algorithm: &'static ::aws_lc_rs::cipher::Algorithm,
+    key: &[u8],
+    plaintext: &[u8],
+) -> Option<(Vec<u8>, Vec<u8>)> {
     let encrypting =
-        PaddedBlockEncryptingKey::cbc_pkcs7(UnboundCipherKey::new(&AES_256, key).ok()?).ok()?;
+        PaddedBlockEncryptingKey::cbc_pkcs7(UnboundCipherKey::new(algorithm, key).ok()?).ok()?;
     let mut buffer = plaintext.to_vec();
     let context = encrypting.encrypt(&mut buffer).ok()?;
     match context {

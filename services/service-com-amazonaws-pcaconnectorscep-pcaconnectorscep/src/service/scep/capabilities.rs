@@ -11,8 +11,9 @@
 //! The three advertised ([`CAPABILITIES`]) are exactly what [`super::enrolment`] and
 //! [`super::cert_rep`] do:
 //!
-//! * `AES` — "CA supports the AES128-CBC encryption algorithm": an enrolment's
-//!   `pkcsPKIEnvelope` is read under AES-CBC, and the answer's is encrypted under it;
+//! * `AES` — "CA supports the AES128-CBC encryption algorithm": the answer's
+//!   `pkcsPKIEnvelope` is encrypted under AES128-CBC, the algorithm this capability states,
+//!   and an enrolment's is read under either AES-CBC algorithm;
 //! * `POSTPKIOperation` — "PKIOPeration messages may be sent via HTTP POST", which is the
 //!   form this plane reads a message in;
 //! * `SHA-256` — "CA supports the SHA-256 hashing algorithm in signatures and message
@@ -24,7 +25,10 @@
 //! document), `DES3`, `SHA-1`, `SHA-512` and `Update`. A client reads an absent capability as
 //! the server not having it, which is what this plane is saying. `SHA-512` is absent for that
 //! reason even though a device's own signature is READ under it ([`super::pki_message`]): what
-//! a capability states is the algorithm the CA uses, and the CA signs under SHA-256.
+//! a capability states is the algorithm the CA uses, and the CA signs under SHA-256. Reading a
+//! message under more algorithms than are advertised costs a device nothing, so the rule binds
+//! only what this plane WRITES: every algorithm an answer of this plane names is one of these
+//! lines.
 
 use ::aws_smithy_runtime_api::http::Response as RtResponse;
 

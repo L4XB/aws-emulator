@@ -99,6 +99,9 @@ const ID_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101
 const ID_AES_128_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.2");
 /// `aes256-CBC`.
 const ID_AES_256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
+/// `des-EDE3-CBC` (RFC 3370 section 4.1), the algorithm RFC 8894's other content-encryption
+/// capability names.
+const ID_DES_EDE3_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.3.7");
 /// `id-scep-messageType` (RFC 8894 section 3.2.1).
 const ID_SCEP_MESSAGE_TYPE: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("2.16.840.1.113733.1.9.2");
@@ -135,6 +138,14 @@ const PKI_STATUS_FAILURE: &str = "2";
 const FAIL_INFO_BAD_MESSAGE_CHECK: &str = "1";
 /// `failInfo` badRequest.
 const FAIL_INFO_BAD_REQUEST: &str = "2";
+
+/// Every content-encryption capability RFC 8894 section 3.5.2 tabulates, and the algorithm
+/// each one states: `AES` is "CA supports the AES128-CBC encryption algorithm", `DES3` is "CA
+/// supports the triple DES-CBC encryption algorithm". These lines are the whole vocabulary a
+/// device has for learning what a CA encrypts under, so an algorithm absent from the
+/// advertised list is one no device can be expected to implement.
+const CONTENT_ENCRYPTION_CAPABILITIES: &[(&str, ObjectIdentifier)] =
+    &[("AES", ID_AES_128_CBC), ("DES3", ID_DES_EDE3_CBC)];
 
 /// What one data-plane call answered.
 struct Answer {
@@ -545,6 +556,15 @@ impl ContentEncryption {
             Self::Aes256Cbc => (&AES_256, 32),
         }
     }
+
+    /// The algorithm `oid` names, or `None` for one no AES-CBC algorithm this suite reads.
+    fn of(oid: &ObjectIdentifier) -> Option<Self> {
+        match *oid {
+            ID_AES_128_CBC => Some(Self::Aes128Cbc),
+            ID_AES_256_CBC => Some(Self::Aes256Cbc),
+            _ => None,
+        }
+    }
 }
 
 /// A `pkcsPKIEnvelope` carrying `content`, encrypted to `recipient`'s public key.
@@ -619,6 +639,9 @@ struct CertRep {
     recipient_nonce: Vec<u8>,
     /// The certificates the answer carried, when it carried a `pkcsPKIEnvelope` at all.
     certificates: Vec<Certificate>,
+    /// The content-encryption algorithm the answer's `pkcsPKIEnvelope` named, when it carried
+    /// one: the algorithm a device has to implement to read the answer at all.
+    content_encryption: Option<ObjectIdentifier>,
     /// Whether the answer enclosed any content: a FAILURE encloses none.
     enclosed_content: bool,
     /// Whether the signature on the answer verifies against the CA's own public key.
@@ -674,9 +697,12 @@ fn read_cert_rep(
             .unwrap_or_else(|error| panic!("case {case:?}: enclosed OCTET STRING: {error}"))
             .into_bytes()
         });
-    let certificates = match enclosed.as_deref() {
-        Some(enveloped) => certificates_in_envelope(enveloped, device, case),
-        None => Vec::new(),
+    let (certificates, content_encryption) = match enclosed.as_deref() {
+        Some(enveloped) => {
+            let (certificates, algorithm) = certificates_in_envelope(enveloped, device, case);
+            (certificates, Some(algorithm))
+        }
+        None => (Vec::new(), None),
     };
 
     CertRep {
@@ -689,14 +715,20 @@ fn read_cert_rep(
             .unwrap_or_else(|| panic!("case {case:?}: a CertRep names its transactionID")),
         recipient_nonce: attribute_bytes(attributes, &ID_SCEP_RECIPIENT_NONCE),
         certificates,
+        content_encryption,
         enclosed_content: enclosed.is_some(),
         signature_verifies,
     }
 }
 
 /// The certificates the `pkcsPKIEnvelope` `enveloped` carries, opened with the device's own
-/// key — which is the only key that opens an answer addressed to it.
-fn certificates_in_envelope(enveloped: &[u8], device: &Device, case: &str) -> Vec<Certificate> {
+/// key — which is the only key that opens an answer addressed to it — and the
+/// content-encryption algorithm it was sealed under.
+fn certificates_in_envelope(
+    enveloped: &[u8],
+    device: &Device,
+    case: &str,
+) -> (Vec<Certificate>, ObjectIdentifier) {
     let content_info = ContentInfo::from_der(enveloped)
         .unwrap_or_else(|error| panic!("case {case:?}: the envelope is a ContentInfo: {error}"));
     assert_eq!(
@@ -722,15 +754,15 @@ fn certificates_in_envelope(enveloped: &[u8], device: &Device, case: &str) -> Ve
         .unwrap_or_else(|| panic!("case {case:?}: the answer names a key-transport recipient"));
     let key = device.open_transported_key(transported.enc_key.as_bytes());
     let content = &envelope.encrypted_content;
-    let (cipher, _length) = if content.content_enc_alg.oid == ID_AES_128_CBC {
-        ContentEncryption::Aes128Cbc.cipher()
-    } else {
-        assert_eq!(
-            content.content_enc_alg.oid, ID_AES_256_CBC,
-            "case {case:?}: the answer is encrypted under an AES-CBC algorithm"
-        );
-        ContentEncryption::Aes256Cbc.cipher()
-    };
+    let (cipher, _length) = ContentEncryption::of(&content.content_enc_alg.oid)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the answer encrypted under an AES-CBC algorithm, got \
+                 {:?}",
+                content.content_enc_alg.oid
+            )
+        })
+        .cipher();
     let initialisation_vector = OctetString::from_der(
         &content
             .content_enc_alg
@@ -758,7 +790,7 @@ fn certificates_in_envelope(enveloped: &[u8], device: &Device, case: &str) -> Ve
         .decrypt(&mut buffer, DecryptionContext::Iv128(vector))
         .unwrap_or_else(|error| panic!("case {case:?}: the device opens the answer: {error}"));
     let inner = signed_data(plaintext, case);
-    inner
+    let certificates = inner
         .certificates
         .as_ref()
         .map(|set| {
@@ -771,7 +803,8 @@ fn certificates_in_envelope(enveloped: &[u8], device: &Device, case: &str) -> Ve
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    (certificates, content.content_enc_alg.oid)
 }
 
 /// The `SignedData` a CMS `ContentInfo` of that type encloses.
@@ -1080,6 +1113,16 @@ async fn an_enrolment_authenticated_by_a_challenge_password_is_issued_a_certific
             cert_rep.signature_verifies,
             "case {case:?}: expected the answer to be signed by the private CA the connector \
              links, which is the certificate GetCACert publishes"
+        );
+
+        // Whichever algorithm the device chose for its own request, the answer comes back
+        // under the one the plane's capability list states, because that list is all a device
+        // has to decide what it must implement to read the answer.
+        assert_eq!(
+            cert_rep.content_encryption,
+            Some(ID_AES_128_CBC),
+            "case {case:?}: expected the answer sealed under the advertised AES128-CBC, got {:?}",
+            cert_rep.content_encryption
         );
 
         let issued = cert_rep
@@ -1562,5 +1605,155 @@ async fn get_ca_caps_advertises_the_capabilities_this_plane_implements() {
                 "case {case:?}: {absent:?} is not implemented, so it must not be advertised"
             );
         }
+    }
+}
+
+/// One row of the content-encryption table: the algorithm the device chose for its OWN
+/// request, and the form it sent the message in.
+#[derive(Debug)]
+struct ContentEncryptionRow {
+    name: &'static str,
+    content_encryption: ContentEncryption,
+    transport: Transport,
+    common_name: &'static str,
+    transaction_id: &'static str,
+}
+
+/// The table: both content-encryption algorithms a device may choose, over both forms of the
+/// request — what the rule generalises over is the device's own choice, which does not change
+/// what the CA uses for its answer.
+fn content_encryption_rows() -> Vec<ContentEncryptionRow> {
+    vec![
+        ContentEncryptionRow {
+            name: "the device chose the advertised AES-128-CBC and posted its message",
+            content_encryption: ContentEncryption::Aes128Cbc,
+            transport: Transport::Post,
+            common_name: "sealed-device-one",
+            transaction_id: "sealed-transaction-one",
+        },
+        ContentEncryptionRow {
+            name: "the device chose AES-256-CBC and posted its message",
+            content_encryption: ContentEncryption::Aes256Cbc,
+            transport: Transport::Post,
+            common_name: "sealed-device-two",
+            transaction_id: "sealed-transaction-two",
+        },
+        ContentEncryptionRow {
+            name: "the device chose the advertised AES-128-CBC and sent it on the GET form",
+            content_encryption: ContentEncryption::Aes128Cbc,
+            transport: Transport::Get,
+            common_name: "sealed-device-three",
+            transaction_id: "sealed-transaction-three",
+        },
+        ContentEncryptionRow {
+            name: "the device chose AES-256-CBC and sent it on the GET form",
+            content_encryption: ContentEncryption::Aes256Cbc,
+            transport: Transport::Get,
+            common_name: "sealed-device-four-with-a-longer-common-name",
+            transaction_id: "sealed-transaction-four",
+        },
+    ]
+}
+
+/// The `pkcsPKIEnvelope` this plane SEALS is sealed under a content-encryption algorithm its
+/// own `GetCACaps` advertises a capability for, whatever algorithm the device chose for its
+/// request: the capability list is all a device has to decide what it must implement, so an
+/// answer under an algorithm no advertised capability names is an enrolment outcome — and an
+/// issued certificate — the device cannot read.
+#[tokio::test]
+async fn an_answer_is_sealed_under_a_content_encryption_algorithm_get_ca_caps_advertises() {
+    let region = "ca-central-1";
+    let emulator = Emulator::new();
+    let (ca_arn, ca_certificate) = emulator
+        .active_private_ca(region, "scep-content-encryption-root")
+        .await;
+    let authority_certificate = certificate_of_pem(&ca_certificate, "the fixture");
+    let (connector_arn, endpoint) = emulator.active_connector(region, &ca_arn).await;
+
+    // What this plane itself says it can do, read the way a device reads it before deciding
+    // what to implement.
+    let capabilities = emulator
+        .fetch("GET", &format!("{endpoint}?operation=GetCACaps"), Vec::new())
+        .await;
+    assert_eq!(
+        capabilities.status, 200,
+        "expected 200 from GetCACaps, got {} / {:?}",
+        capabilities.status,
+        String::from_utf8_lossy(&capabilities.body)
+    );
+    let body = String::from_utf8(capabilities.body.clone())
+        .expect("RFC 8894 section 3.5.2 states the capabilities as plain text");
+    let advertised: Vec<&str> = body.lines().filter(|line| !line.is_empty()).collect();
+    let advertised_algorithms: Vec<ObjectIdentifier> = CONTENT_ENCRYPTION_CAPABILITIES
+        .iter()
+        .filter(|(capability, _algorithm)| advertised.contains(capability))
+        .map(|(_capability, algorithm)| *algorithm)
+        .collect();
+    assert!(
+        !advertised_algorithms.is_empty(),
+        "a plane that seals an answer advertises a capability for the algorithm it seals it \
+         under, got {advertised:?}"
+    );
+
+    for row in content_encryption_rows() {
+        let case = row.name;
+        let password = emulator.challenge_password(region, &connector_arn).await;
+        let device = Device::new(row.common_name);
+        let enrolment = pki_message(
+            &device,
+            &authority_certificate,
+            &device.certification_request(Some(&password)),
+            MESSAGE_TYPE_PKCS_REQ,
+            row.transaction_id,
+            row.content_encryption,
+        );
+        let answer = send(&emulator, &endpoint, &enrolment, row.transport).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected 200 from an authenticated enrolment, got {} / {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        let cert_rep = read_cert_rep(&answer.body, &device, &authority_certificate, case);
+        assert_eq!(
+            cert_rep.pki_status, PKI_STATUS_SUCCESS,
+            "case {case:?}: expected a CertRep reporting SUCCESS, got {:?} / {:?}",
+            cert_rep.pki_status, cert_rep.fail_info
+        );
+        let sealed_under = cert_rep.content_encryption.unwrap_or_else(|| {
+            panic!("case {case:?}: expected a SUCCESS to enclose a pkcsPKIEnvelope")
+        });
+        assert!(
+            advertised_algorithms.contains(&sealed_under),
+            "case {case:?}: expected the answer sealed under one of the advertised \
+             {advertised_algorithms:?}, got {sealed_under:?}"
+        );
+        // A capability this plane does NOT advertise promises a device nothing, so no answer
+        // of this plane may be sealed under the algorithm that capability states.
+        for (capability, algorithm) in CONTENT_ENCRYPTION_CAPABILITIES {
+            if !advertised.contains(capability) {
+                assert_ne!(
+                    &sealed_under, algorithm,
+                    "case {case:?}: {capability:?} is not advertised, so no answer is sealed \
+                     under {algorithm:?}"
+                );
+            }
+        }
+        // And the device really did open it: the certificates were read out of that envelope
+        // with the cipher the advertised algorithm names.
+        assert!(
+            cert_rep.certificates.iter().any(|certificate| {
+                certificate.tbs_certificate.subject.to_string() == device.subject.to_string()
+            }),
+            "case {case:?}: expected the device to open the answer and find the certificate \
+             issued for {:?}, got {:?}",
+            device.subject.to_string(),
+            cert_rep
+                .certificates
+                .iter()
+                .map(|certificate| certificate.tbs_certificate.subject.to_string())
+                .collect::<Vec<String>>()
+        );
     }
 }

@@ -941,8 +941,8 @@ async fn a_report_changes_nothing_a_later_caller_sees() {
     let (router, engine) = service();
     seed_nodes(&engine);
     let held = with_associations(&router, 3).await;
-    // Two of the three runs are finished through the store, so every entry's status is one
-    // the clock no longer moves and two reports are comparable whole.
+    // Two of the three runs are finished through the store, so their status is one the clock
+    // no longer moves.
     for id in held.iter().take(2) {
         finish_run(&engine, id);
     }
@@ -952,6 +952,8 @@ async fn a_report_changes_nothing_a_later_caller_sees() {
         hold_run_before_its_end(&engine, id);
     }
 
+    // The third run is held before its end through the store, so both reports are taken while
+    // it is still being worked through and the pair is comparable whole.
     let before = stored_runs(&engine);
     let first = reported_in_region(
         &router,

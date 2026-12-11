@@ -140,7 +140,17 @@ fn merge_into(
         config.cluster_config.replace(cluster_config, now, version);
         changed = true;
     }
-    changed |= apply_option(&mut config.ebs_options, input.ebs_options, now, version);
+    // A volume block an update introduces is provisioned the same way a create's
+    // is: switching a volume to gp3 without naming its performance figures
+    // provisions that type's baseline.
+    changed |= apply_option(
+        &mut config.ebs_options,
+        input
+            .ebs_options
+            .map(crate::state::provisioned_ebs_options),
+        now,
+        version,
+    );
     changed |= apply_option(&mut config.snapshot_options, input.snapshot_options, now, version);
     changed |= apply_option(
         &mut config.vpc_options,

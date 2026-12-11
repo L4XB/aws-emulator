@@ -346,12 +346,29 @@ async fn create_persists_the_domain_and_describe_answers_from_the_store() {
                 "case {label:?}: the stored cluster config must be the one created with"
             );
         }
-        for member in ["EBSOptions", "AccessPolicies", "AdvancedOptions", "CognitoOptions"] {
+        for member in ["AccessPolicies", "AdvancedOptions", "CognitoOptions"] {
             if let Some(wanted) = case.request.get(member) {
                 assert_eq!(
                     read.at(label, &format!("{status}/{member}")),
                     wanted,
                     "case {label:?}: the stored {member} must be the one created with"
+                );
+            }
+        }
+        // The volume block is stored COMPLETED — the service provisions the performance
+        // figures the volume's type carries a baseline for (`ebs_volume_performance`) —
+        // so every member the request named is reported with the value it named, and
+        // the block may carry a figure the request did not name.
+        if let Some(wanted) = case
+            .request
+            .get("EBSOptions")
+            .and_then(|options| options.as_object())
+        {
+            for (member, value) in wanted {
+                assert_eq!(
+                    read.at(label, &format!("{status}/EBSOptions/{member}")),
+                    value,
+                    "case {label:?}: the stored EBSOptions must carry the {member} created with"
                 );
             }
         }
@@ -490,7 +507,10 @@ async fn update_merges_the_supplied_options_and_leaves_the_rest_as_stored() {
         (
             "EBSOptions",
             "ebs-case",
-            json!({"EBSEnabled": true, "VolumeType": "gp3", "VolumeSize": 100}),
+            // Both performance figures are named, so the block the service stores is
+            // the block the request carried: what a volume type's baseline adds to a
+            // block that names neither is `ebs_volume_performance`'s own rule.
+            json!({"EBSEnabled": true, "VolumeType": "gp3", "VolumeSize": 100, "Iops": 4000, "Throughput": 250}),
         ),
         (
             "SnapshotOptions",

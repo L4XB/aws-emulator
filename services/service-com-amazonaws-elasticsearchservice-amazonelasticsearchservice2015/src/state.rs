@@ -612,6 +612,45 @@ pub fn apply_option<T>(
     true
 }
 
+/// The `VolumeType` whose per-volume IOPS and throughput are PROVISIONED rather
+/// than fixed by the volume's size — the general-purpose SSD type of
+/// `VOLUME_TYPE_VALUES`.
+pub const VOLUME_TYPE_GP3: &str = "gp3";
+
+/// The IOPS such a volume is provisioned with when the request names none: the
+/// baseline every volume of that type comes up with, and the smallest figure one
+/// may be provisioned at.
+pub const GP3_BASELINE_IOPS: i32 = 3_000;
+
+/// The throughput, in MiB/s, such a volume is provisioned with when the request
+/// names none — likewise that type's baseline and smallest figure.
+pub const GP3_BASELINE_THROUGHPUT_MIB: i32 = 125;
+
+/// The EBS configuration a domain is PROVISIONED with, given the one its request
+/// named.
+///
+/// `EBSOptions$Iops` is "the IOPS for Provisioned IOPS And GP3 EBS volume (SSD)"
+/// and `EBSOptions$Throughput` "the Throughput for GP3 EBS volume (SSD)": those
+/// figures are provisioned per volume, so a [`VOLUME_TYPE_GP3`] volume whose
+/// request named neither comes up at that type's baseline
+/// ([`GP3_BASELINE_IOPS`], [`GP3_BASELINE_THROUGHPUT_MIB`]) and carries it from
+/// then on. A figure the request DID name is kept exactly as it came, and a
+/// volume type that provisions neither (the magnetic and the other
+/// general-purpose SSD type) is stored unchanged — the provisioned-IOPS type
+/// takes its IOPS from the request alone, and no type but `gp3` provisions
+/// throughput.
+///
+/// Applied where the configuration is STORED (the create and the update), so
+/// every later read of the domain's status and of its config reports the figures
+/// the volume actually runs at rather than nothing.
+pub fn provisioned_ebs_options(mut options: EBSOptions) -> EBSOptions {
+    if options.volume_type.as_deref() == Some(VOLUME_TYPE_GP3) {
+        options.iops = options.iops.or(Some(GP3_BASELINE_IOPS));
+        options.throughput = options.throughput.or(Some(GP3_BASELINE_THROUGHPUT_MIB));
+    }
+    options
+}
+
 /// The subnets and security groups a VPC domain was created with, as the
 /// `VPCDerivedInfo` the read operations report.
 ///

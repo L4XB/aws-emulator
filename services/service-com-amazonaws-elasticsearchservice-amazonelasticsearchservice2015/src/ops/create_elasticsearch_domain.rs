@@ -310,7 +310,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
             version,
         );
-        apply_option(&mut config.ebs_options, input.ebs_options, now, version);
+        // The volume is stored as the service PROVISIONS it, not as the request
+        // spelled it: a gp3 volume that named no IOPS or throughput comes up at
+        // that type's baseline, and the figures are part of the configuration
+        // every later read reports.
+        apply_option(
+            &mut config.ebs_options,
+            input
+                .ebs_options
+                .map(crate::state::provisioned_ebs_options),
+            now,
+            version,
+        );
         apply_option(
             &mut config.access_policies,
             input.access_policies,

@@ -1,0 +1,74 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: neptunedata.gremlin-status-unknown-well-formed-query-id-rejected neptunedata.list-ml-model-transform-jobs-max-items-above-limit-rejected neptunedata.ml-model-transform-cancel-unknown-id-not-found neptunedata.opencypher-explain-update-query-refused-graph-unchanged
+Issue-Shape-Id: com.amazonaws.neptunedata#AmazonNeptuneDataplane
+Issue-Key: neptunedata.gremlin-status-unknown-well-formed-query-id-rejected|_graph_client#1|AssertionError|assert state == "available", f"the cluster instance last reported status {state!r}"
+Issue-Key: neptunedata.list-ml-model-transform-jobs-max-items-above-limit-rejected|_graph_client#1|AssertionError|raise AssertionError(f"the writer instance never became available; last status {state!r}")
+Issue-Key: neptunedata.ml-model-transform-cancel-unknown-id-not-found|_graph_client#1|AssertionError|assert state == "available", f"the cluster instance last reported status {state!r}"
+Issue-Key: neptunedata.opencypher-explain-update-query-refused-graph-unchanged|_graph_client#1|AssertionError|assert state == "available", f"the cluster instance last reported status {state!r}"
+Issue-Finder-Service: com.amazonaws.neptunedata#AmazonNeptuneDataplane
+Issue-Trace-Services: com.amazonaws.neptunedata#AmazonNeptuneDataplane
+Issue-Commit: 3a502ef594840bb9eb77524a1a4cf32c7a864769
+
+# neptunedata/neptune: the writer DB instance of a freshly created Neptune cluster is still never observed reaching DBInstanceStatus 'available', so four neptunedata data-plane checks never reach the data plane
+
+> _Note: this issue was identified against the code base at commit `3a502ef594840bb9eb77524a1a4cf32c7a864769`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeDBInstances
+
+## Description
+THIS ISSUE HAS 1 CAUSE — it must be closed before submitting.
+
+RECURRENCE, not a new defect class: this is the same cause reported by resolved issue 20261208T071402Z-neptunedata-neptune-neptunedata-the-writer-db-instance-of-a.md (and, before it, 20261203T073836Z-neptunedata-neptune-db-instance-provisioning-never-reaches-available-describedbinstances.md and 20261127T094259Z-neptunedata-a-neptune-writer-db-instance-never-reaches-dbinstancestatus.md). That issue's Cause 1 was DECLINED as "a per-run wall clock" while its step-7 data-plane behaviours were fixed; the four checks it carried fail again in this replay, at the identical assertion, with the identical messages. They are not marked ALREADY FILED and not marked OWNED by any open issue, and a resolved issue does not cover them, so the cause is re-filed with the evidence from this replay. The declined half is the only thing blocking all four.
+
+Cause 1 of 1: a client that provisions a Neptune cluster the documented way — CreateDBSubnetGroup, CreateDBCluster, CreateDBInstance, then poll DescribeDBInstances until the writer reports 'available' — never observes an 'available' writer from this emulator inside the window these four checks poll, so none of them ever builds its neptunedata client and not one data-plane assertion is graded. Failing check ids for this cause: neptunedata.gremlin-status-unknown-well-formed-query-id-rejected, neptunedata.list-ml-model-transform-jobs-max-items-above-limit-rejected, neptunedata.ml-model-transform-cancel-unknown-id-not-found, neptunedata.opencypher-explain-update-query-refused-graph-unchanged.
+
+AWS: Smithy (services/service-com-amazonaws-neptune-amazonrdsv19/smithy-model/com-amazonaws-neptune-amazonrdsv19.json) — CreateDBInstance (required DBInstanceIdentifier, DBInstanceClass, Engine, DBClusterIdentifier; errors include DBInstanceAlreadyExistsFault HTTP 400 / awsQuery DBInstanceAlreadyExists, DBClusterNotFoundFault HTTP 404) answers 200 with a DBInstance whose member DBInstanceStatus is documented "Specifies the current state of this database"; DescribeDBInstances answers 200 with that DBInstance list (only modelled error DBInstanceNotFoundFault, HTTP 404, awsQuery code DBInstanceNotFound). The lifecycle requirement is the one every AWS SDK's DBInstanceAvailable waiter encodes: a just-created member of a DB cluster reads back 'creating' and, after a bounded number of polls of DescribeDBInstances and with no other call of the caller's, reports 'available' for that same identifier; from then on the cluster's DBCluster.Endpoint/Port is the address of a usable graph engine. The status words are the control plane's own lifecycle vocabulary ('creating' -> 'available'). Neither the model nor the recording states a duration, so no wall-clock value is a requirement — what is required is that a polling client OBSERVES the convergence, i.e. that the transient span be short relative to a client's first few reads rather than long enough to outlive them.
+
+Emulator: none of the four checks ever observes 'available'. The one that gets a poll budget polls DescribeDBInstances every 2 s to the end of its window and the writer is still 'creating' — AssertionError: "the writer instance never became available; last status 'creating'" (neptunedata.list-ml-model-transform-jobs-max-items-above-limit-rejected, _graph_client line 105). The other three reach the same assertion with NO status at all — AssertionError: "the cluster instance last reported status None" — i.e. by the time the provisioning sequence returned, the check's remaining budget was non-positive and DescribeDBInstances was not polled even once. Everything ahead of the wait answers (EC2 CreateSecurityGroup/AuthorizeSecurityGroupIngress, Neptune CreateDBSubnetGroup, CreateDBCluster, CreateDBInstance), so the emulator is serving; what the caller cannot get to is a writer it is allowed to connect to. Hypothesis: the store settles 'creating' -> 'available' lazily on the next report (services/service-com-amazonaws-rds-amazonrdsv19/src/ops/describe_db_instances.rs, store.settle_due_transitions(&region) at line 175, against the provisioning span CreateDBInstance records), and that span is wide relative to the window these checks have left, while CreateDBInstance itself does a long chain of in-process cross-service work before it answers (storage_encryption_key_id via KMS, mint_master_user_secret via Secrets Manager, open_engine_endpoint/open_document_plane socket binding, default_vpc_network and place_instance_interface via EC2, CloudWatch Logs group provisioning — services/service-com-amazonaws-rds-amazonrdsv19/src/ops/create_db_instance.rs lines 1248-1456), which is what consumes the caller's provisioning budget before the first poll is possible. The in-repo pin core/router/tests/all/neptune_writer_instance_reaches_available.rs polls every 25 ms under a 120 s deadline and so cannot see this: it asserts convergence somewhere inside 120 s, not that a client's first reads observe it.
+
+Why: DBInstanceStatus is the only signal a client has that a Neptune cluster is usable, and DBCluster.Endpoint/Port is meaningful only once the writer is available. A client doing exactly what AWS documents — create, wait for 'available', connect — sits on its waiter and then gives up, so every neptunedata data-plane behaviour behind that gate is unreachable and ungradable: GetGremlinQueryStatus for a well-formed UUID naming no running query (must be HTTP 400 InvalidParameterException with message "Supplied queryId <queryId> is invalid" — fixed text "Supplied queryId " + " is invalid", the queryId taken from the request), ListMLModelTransformJobs at and above its documented ceiling (maxItems=1024 accepted and answered 200 with an ids list; maxItems=1025 refused HTTP 400 InvalidParameterException with message "Max allowed value of maxItems is 1024" — all fixed text, the limit being the documented 1024), CancelMLModelTransformJob for an unknown job id (HTTP 404 MLResourceNotFoundException), and ExecuteOpenCypherExplainQuery on an update query (HTTP 400 UnsupportedOperationException, message "EXPLAIN is not supported for update queries", all fixed text, with the graph left unchanged). Two of those were fixed under the declined issue and remain unverifiable because nothing can reach them.
+
+Fix: the DB instance lifecycle of the control plane an AWS SDK Neptune client reaches (the Neptune model signs rds) and the state that owns it — the provisioning transition recorded by services/service-com-amazonaws-rds-amazonrdsv19/src/ops/create_db_instance.rs and settled by src/ops/describe_db_instances.rs' settle_due_transitions, plus the state module that holds the span and DbInstanceRecord's available_at: a writer created into a cluster must be reported 'available' by a client that polls DescribeDBInstances within its first handful of reads, and the create path must not spend the caller's whole provisioning budget before the first poll can be made. The transient 'creating' answer to the create itself is correct and should stay.
+
+Traces: the four failing check ids above, each dying in its own _graph_client helper at `assert state == "available"` after CreateDBInstance. Code citations: services/service-com-amazonaws-rds-amazonrdsv19/src/ops/describe_db_instances.rs:175 (settle_due_transitions on each report); services/service-com-amazonaws-rds-amazonrdsv19/src/ops/create_db_instance.rs:1248-1456 (the cross-service work the create awaits before answering); core/router/tests/all/neptune_writer_instance_reaches_available.rs:422-443 and core/router/tests/all/rds_cluster_lifecycle_calls.rs:52-53 (LOOK = 25 ms, DEADLINE = 120 s — the pin that passes while these checks fail).
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against the emulator built from this checkout: Total 28/33 passed (84.8%); neptunedata 28/33 (85%), 5 failed — Mismatched 5, Errored 0, Skipped 0, Unloadable 0. One of the five (neptunedata.data-plane-parameter-refusals-name-the-rejected-value) is marked OWNED by 20261207T095907Z-neptunedata-executegremlinprofilequery-refuses-an-unknown-profile-serializer-with.md and is excluded. The four below carry no marker.
+
+All four fail at the identical assertion in their own copy of the provisioning helper:
+
+  limit = time.monotonic() + min(1500, ctx.time_left() - 400)
+  state = None
+  while time.monotonic() < limit:
+      state = neptune.describe_db_instances(DBInstanceIdentifier=member)["DBInstances"][0]["DBInstanceStatus"]
+      if state == "available":
+          break
+      time.sleep(2)
+  assert state == "available", f"the cluster instance last reported status {state!r}"
+
+Observed tails:
+  - neptunedata.list-ml-model-transform-jobs-max-items-above-limit-rejected (_graph_client line 105): AssertionError: the writer instance never became available; last status 'creating'
+  - neptunedata.gremlin-status-unknown-well-formed-query-id-rejected (_graph_client line 85): AssertionError: the cluster instance last reported status None
+  - neptunedata.ml-model-transform-cancel-unknown-id-not-found (_graph_client line 91): AssertionError: the cluster instance last reported status None
+  - neptunedata.opencypher-explain-update-query-refused-graph-unchanged (_graph_client line 107): AssertionError: the cluster instance last reported status None
+
+These are byte-for-byte the same four failures and the same four tails recorded in resolved issue 20261208T071402Z (Issue-Trace-Ids: the same four check ids; Issue-Keys all `_graph_client#1|AssertionError|assert state == "available"`), whose Resolution declined this cause.
+
+Expected: CreateDBInstance(DBInstanceIdentifier=<cluster>-w, DBInstanceClass=db.t4g.medium, Engine=neptune, DBClusterIdentifier=<cluster>, PubliclyAccessible=false) answers HTTP 200 with DBInstance.DBInstanceStatus 'creating', and a client that then polls DescribeDBInstances(DBInstanceIdentifier=<cluster>-w) sees DBInstanceStatus 'available' within its first few reads, with no other call made; DescribeDBClusters then gives Endpoint/Port and the data plane answers there.
+Actual: the writer reads 'creating' for every poll the one budgeted check manages, and the other three get no poll inside their remaining budget at all, so 'available' is never observed and not one neptunedata request of these four checks is ever sent.
+
+Per-run values that are NOT requirements: the generated cluster/instance identifiers (sim2real-behav-*), the loopback host and run-assigned ports, and any wall-clock duration or poll count from a single run.
+
+## Steps to Reproduce
+1. Clone the repo, build and boot the emulator from this checkout, and replay simparity-behavioral-aws-v1.
+2. Observe the four check ids in trace_ids failing with "the cluster instance last reported status None" / "the writer instance never became available; last status 'creating'".
+3. By hand against the emulator: EC2 CreateSecurityGroup + AuthorizeSecurityGroupIngress on TCP 8182 in the private subnets; Neptune CreateDBSubnetGroup over those subnets; CreateDBCluster(DBClusterIdentifier=c1, Engine=neptune, StorageEncrypted=true, EnableIAMDatabaseAuthentication=true, DeletionProtection=false).
+4. CreateDBInstance(DBInstanceIdentifier=c1-w, DBInstanceClass=db.t4g.medium, Engine=neptune, DBClusterIdentifier=c1, PubliclyAccessible=false). It must answer HTTP 200 with DBInstance.DBInstanceStatus 'creating', and it must answer promptly — time this call, because the checks' poll budget is what is left after it returns.
+5. Poll DescribeDBInstances(DBInstanceIdentifier=c1-w) the way the replay does — once every 2 s, no other call in between. DBInstanceStatus must read 'available' within the first few polls; today it stays 'creating' for longer than a check's remaining window.
+6. Repeat step 5 with a client whose total remaining budget is a few seconds (the condition three of the four checks are in): the create-plus-wait sequence must still finish with an 'available' writer.
+7. Read DBCluster.Endpoint and DBCluster.Port from DescribeDBClusters(DBClusterIdentifier=c1) and point a neptunedata client at https://<Endpoint>:<Port>.
+8. Confirm the gated assertions are then reachable and correct: GetGremlinQueryStatus(queryId=00000000-0000-4000-8000-000000000001) answers HTTP 400 InvalidParameterException "Supplied queryId 00000000-0000-4000-8000-000000000001 is invalid"; ListMLModelTransformJobs(maxItems=1024) answers HTTP 200 with an ids list while maxItems=1025 answers HTTP 400 InvalidParameterException "Max allowed value of maxItems is 1024"; CancelMLModelTransformJob with an unknown id answers HTTP 404 MLResourceNotFoundException; ExecuteOpenCypherExplainQuery on an update query answers HTTP 400 UnsupportedOperationException "EXPLAIN is not supported for update queries" and leaves the graph unchanged.
+9. Re-replay the four check ids in trace_ids to confirm the fix — each must get past the provisioning wait and then be graded on its actual neptunedata assertions.

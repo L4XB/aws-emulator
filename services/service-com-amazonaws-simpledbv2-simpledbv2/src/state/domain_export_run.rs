@@ -117,23 +117,61 @@ impl ExportFailure {
     fn no_such_bucket(bucket: &str) -> Self {
         Self {
             code: "NoSuchBucket".to_string(),
-            message: format!(
-                "The export could not be written: the specified bucket {bucket} does not \
-                 exist."
-            ),
+            message: Self::sentence(&format!(
+                "the specified bucket {bucket} does not exist."
+            )),
         }
+    }
+
+    /// The failure for a write the object store ANSWERED with a code of its own, outside
+    /// the two families above: the store named that code ABOUT this write, so no object was
+    /// stored at that address and the export carries the store's own answer.
+    ///
+    /// The code travels as the store named it, minus the characters the modelled
+    /// `failureCode` does not admit (`@pattern("^[a-zA-Z0-9]+$")`, source:
+    /// `smithy_query(query="shape",shape="FailureCode")`), which is what a qualified relay
+    /// such as an error the object store raised inside another service carries; the store's
+    /// own code and its own sentence travel verbatim in the message, which the model
+    /// constrains only to be non-empty. A code holding nothing the member admits is
+    /// reported as [`REFUSED_FAILURE_CODE`], the one code this service has for "the object
+    /// store refused the write".
+    fn answered(code: &str, said: Option<&str>, bucket: &str, key: &str) -> Self {
+        let reported: String = code.chars().filter(char::is_ascii_alphanumeric).collect();
+        let refusal = format!("the object {key} of bucket {bucket} was refused with {code}");
+        Self {
+            code: if reported.is_empty() {
+                REFUSED_FAILURE_CODE.to_string()
+            } else {
+                reported
+            },
+            message: Self::sentence(&match said.map(str::trim).filter(|said| !said.is_empty()) {
+                Some(said) => format!("{refusal}: {said}"),
+                None => format!("{refusal}."),
+            }),
+        }
+    }
+
+    /// The one sentence this service words a failed export's `failureMessage` with: what the
+    /// export could not do, then the answer the object store gave for it.
+    fn sentence(answer: &str) -> String {
+        format!("The export could not be written: {answer}")
     }
 
     /// The failure for a write the object store REFUSED, or `None` when the refusal was
     /// not an answer about the write at all.
     ///
-    /// Which is which is the one reading of an object store's answer this tree has
+    /// Every answer the store NAMED A CODE in is an answer about this write — the data is
+    /// not in the bucket — so each one is the export's failure. Which failure it is comes
+    /// from the one reading of an object store's answer this tree has
     /// ([`::service_common::s3_object_read::answered_refusal`]): the store saying it holds
-    /// no such bucket, and the store saying the write is not permitted, are each a fact
-    /// about the address the export was pointed at, so the export failed on it. Anything
-    /// else — including a failure carrying no code, which is an emulator assembled with no
-    /// Amazon S3 to write into — establishes nothing about that address, so no failure is
-    /// recorded against the caller's export and the gap is warned about instead.
+    /// no such bucket, and the store saying the write is not permitted, are facts about the
+    /// address the export was pointed at and are worded as this service words them; every
+    /// other code is the store's own answer, carried as it gave it ([`Self::answered`]).
+    ///
+    /// Only a failure carrying NO code — an emulator assembled with no Amazon S3 to write
+    /// into, or a call that could not be dispatched — establishes nothing about the write,
+    /// so nothing is recorded against the caller's export and the gap is warned about
+    /// instead.
     fn refusing<E: ProvideErrorMetadata + ::std::fmt::Debug>(
         error: &E,
         bucket: &str,
@@ -141,28 +179,41 @@ impl ExportFailure {
     ) -> Option<Self> {
         use ::service_common::s3_object_read::ObjectRead;
 
-        let message = |answer: &str| format!("The export could not be written: {answer}");
         match ::service_common::s3_object_read::answered_refusal(error) {
             ObjectRead::Absent => Some(Self::no_such_bucket(bucket)),
             ObjectRead::Denied => Some(Self {
                 code: "AccessDenied".to_string(),
-                message: message(&format!(
+                message: Self::sentence(&format!(
                     "access to the object {key} of bucket {bucket} is denied."
                 )),
             }),
-            ObjectRead::Served(_) | ObjectRead::Unreadable | ObjectRead::Unanswered => {
+            // `Served` is an answer only a READ can get; for a refused write it is
+            // unreachable, and either way the code the store named is what it answered
+            // about this address.
+            ObjectRead::Unreadable | ObjectRead::Served(_) => error
+                .code()
+                .map(|code| Self::answered(code, error.message(), bucket, key)),
+            ObjectRead::Unanswered => {
                 ::tracing::warn!(
                     bucket = %bucket,
                     key = %key,
                     error = ?error,
-                    "this emulator's Amazon S3 answered an export's write with nothing \
-                     about the address it named, so no object was written"
+                    "nothing answered an export's write: this emulator has no Amazon S3 to \
+                     write into, so no object was written"
                 );
                 None
             }
         }
     }
 }
+
+/// The `failureCode` of an export whose write the object store refused with a code the
+/// modelled member can carry nothing of.
+///
+/// Every code Amazon S3 answers with is reported as the store named it ([`ExportFailure::answered`]);
+/// this is what remains for one that holds no character the member's own pattern admits,
+/// which is still the store refusing the write.
+const REFUSED_FAILURE_CODE: &str = "ExportWriteRefused";
 
 /// Where one export writes, as its own record states it: the bucket, the account that must
 /// own it, and the server-side encryption its objects are stored under.
@@ -347,6 +398,11 @@ fn item_document(item_name: &str, attributes: &ItemAttributes) -> ::serde_json::
 /// question ([`::service_common::s3_client::bucket_is_absent`]): an export pointed at a
 /// bucket the store does not hold has nowhere to write, and reporting its data written
 /// would leave a caller believing in objects nothing ever wrote.
+///
+/// The writes then run in the order [`export_objects`] composed them, and the FIRST one the
+/// store answers with a refusal ends the run carrying that answer ([`ExportFailure::refusing`]):
+/// the objects after it were never written either, so the export failed whatever code the
+/// store named.
 ///
 /// Call it with NO state guard held — it awaits.
 pub async fn run_export(
@@ -602,6 +658,149 @@ mod tests {
                  got {objects:?}",
                 export.reported_manifest_key()
             );
+        }
+    }
+
+    /// A refusal carrying the error metadata the object store's own answer carries, so the
+    /// reading below is driven by what the store ANSWERED rather than by a round trip into
+    /// it.
+    #[derive(Debug)]
+    struct Answered(::aws_smithy_types::error::ErrorMetadata);
+
+    impl Answered {
+        /// An answer naming `code`, with the sentence the store worded for it.
+        fn with_code(code: &str, said: Option<&str>) -> Self {
+            let mut metadata = ::aws_smithy_types::error::ErrorMetadata::builder().code(code);
+            if let Some(said) = said {
+                metadata = metadata.message(said);
+            }
+            Self(metadata.build())
+        }
+
+        /// A failure naming no code at all — nothing answered the write.
+        fn unanswered() -> Self {
+            Self(::aws_smithy_types::error::ErrorMetadata::builder().build())
+        }
+    }
+
+    impl ProvideErrorMetadata for Answered {
+        fn meta(&self) -> &::aws_smithy_types::error::ErrorMetadata {
+            &self.0
+        }
+    }
+
+    /// One row: the case, the answer the object store gave the write, and the failure the
+    /// export then carries — its `failureCode` and the text its `failureMessage` states —
+    /// or `None` for an answer that establishes nothing about the write.
+    type RefusalRow<'a> = (
+        &'a str,
+        Answered,
+        Option<(&'a str, &'a [&'a str])>,
+    );
+
+    /// The bucket and key every row below refuses the write of.
+    const REFUSED_BUCKET: &str = "exports-bucket";
+    const REFUSED_KEY: &str = "exports/AWSSimpleDB/e-1/orders/_started";
+
+    /// RULE: an export's write the object store ANSWERED with a code of its own stored no
+    /// object, whatever that code is, so the export carries that answer as its failure —
+    /// the code the store named (in the form the modelled `failureCode` admits) and the
+    /// store's own sentence — and only a failure naming NO code at all (nothing answered
+    /// the write) leaves the export with no failure to report.
+    ///
+    /// The rows span what the rule generalises over: the two answers this service words
+    /// itself, a code qualified by the service that raised it inside the store, a code
+    /// about the object's own address, an answer carrying no sentence, a code holding
+    /// nothing the modelled member admits, and no code at all.
+    #[test]
+    fn every_code_the_object_store_answers_a_write_with_is_the_exports_failure() {
+        let rows: &[RefusalRow<'_>] = &[
+            (
+                "the store holds no such bucket",
+                Answered::with_code("NoSuchBucket", Some("The specified bucket does not exist")),
+                Some(("NoSuchBucket", &[REFUSED_BUCKET])),
+            ),
+            (
+                "the write is not permitted",
+                Answered::with_code("AccessDenied", Some("Access Denied")),
+                Some(("AccessDenied", &[REFUSED_BUCKET, REFUSED_KEY])),
+            ),
+            (
+                "every access to the bucket is disabled",
+                Answered::with_code("AllAccessDisabled", None),
+                Some(("AccessDenied", &[REFUSED_BUCKET, REFUSED_KEY])),
+            ),
+            (
+                "the store relays a refusal raised inside the key service",
+                Answered::with_code(
+                    "KMS.NotFoundException",
+                    Some("Invalid keyId 1234abcd"),
+                ),
+                Some((
+                    "KMSNotFoundException",
+                    &["KMS.NotFoundException", "Invalid keyId 1234abcd"],
+                )),
+            ),
+            (
+                "the composed key is longer than the store stores",
+                Answered::with_code(
+                    "KeyTooLongError",
+                    Some("Your key is too long"),
+                ),
+                Some((
+                    "KeyTooLongError",
+                    &[REFUSED_KEY, "Your key is too long"],
+                )),
+            ),
+            (
+                "an answer carrying no sentence of its own",
+                Answered::with_code("InvalidRequest", None),
+                Some(("InvalidRequest", &[REFUSED_BUCKET, REFUSED_KEY])),
+            ),
+            (
+                "a code holding nothing the modelled member admits",
+                Answered::with_code("...", Some("nothing nameable")),
+                Some((REFUSED_FAILURE_CODE, &["nothing nameable"])),
+            ),
+            (
+                "nothing answered the write at all",
+                Answered::unanswered(),
+                None,
+            ),
+        ];
+        for (case, answer, expected) in rows {
+            let actual = ExportFailure::refusing(answer, REFUSED_BUCKET, REFUSED_KEY);
+            let Some((code, stated)) = expected else {
+                assert!(
+                    actual.is_none(),
+                    "case {case:?}: expected no failure, got {actual:?}"
+                );
+                continue;
+            };
+            let failure = actual.clone().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the failure {code:?}, got {actual:?}")
+            });
+            assert_eq!(
+                failure.code, *code,
+                "case {case:?}: expected the failure code {code:?}, got {:?}",
+                failure.code
+            );
+            // The modelled `failureCode` is `@length(1,)` and `@pattern("^[a-zA-Z0-9]+$")`
+            // (source: `smithy_query(query="shape",shape="FailureCode")`), so whatever the
+            // store answered, what the export publishes is inside it.
+            assert!(
+                !failure.code.is_empty()
+                    && failure.code.chars().all(|held| held.is_ascii_alphanumeric()),
+                "case {case:?}: the published failure code is alphanumeric, got {:?}",
+                failure.code
+            );
+            for fragment in *stated {
+                assert!(
+                    failure.message.contains(fragment),
+                    "case {case:?}: the failure message states {fragment:?}, got {:?}",
+                    failure.message
+                );
+            }
         }
     }
 

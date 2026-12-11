@@ -309,6 +309,12 @@ pub async fn drive_due<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
 ///
 /// Everything the clock owes is materialised first, so a step that has only just come due is
 /// among the ones this reports. `driven` names the steps this call has already asked about.
+///
+/// The step's ONE state-change call is RESERVED here, under the same lock the step is picked
+/// under ([`super::AutomationExecutionRecord::reserve_instance_state_ask`]): what this caller
+/// is handed is the change as it stood BEFORE the reservation, so this caller makes the call
+/// while another report reaching the same step meanwhile reads the state back instead of
+/// asking Amazon EC2 for a second move of the same instance.
 fn next_waiting(
     state: &::engine::ServiceState<crate::state::ComAmazonawsSsmAmazonssmState>,
     region: &str,
@@ -317,7 +323,8 @@ fn next_waiting(
 ) -> Option<(String, String, InstanceStateChange)> {
     let mut store = state.lock();
     store.materialize_due(now);
-    for execution in store.automation_executions_in_order(region) {
+    let mut waiting: Option<(String, String, InstanceStateChange)> = None;
+    'executions: for execution in store.automation_executions_in_order(region) {
         // An execution that has ended asks for nothing more: a step of one is at the
         // outcome the walk recorded for it.
         if execution.ended() {
@@ -342,10 +349,17 @@ fn next_waiting(
                 // the one after it only once this one has reached the state it waits for.
                 break;
             }
-            return Some((key.0, key.1, change.clone()));
+            waiting = Some((key.0, key.1, change.clone()));
+            break 'executions;
         }
     }
-    None
+    let (execution_id, step_execution_id, change) = waiting?;
+    if !change.asked {
+        if let Some(execution) = store.automation_execution_mut(region, &execution_id) {
+            execution.reserve_instance_state_ask(&step_execution_id);
+        }
+    }
+    Some((execution_id, step_execution_id, change))
 }
 
 /// Ask Amazon EC2 for the state change the step wants, then read back what state it reports

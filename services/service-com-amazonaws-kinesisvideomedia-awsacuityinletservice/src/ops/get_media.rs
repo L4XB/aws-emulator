@@ -887,7 +887,25 @@ fn tags_tree(pairs: &[(&str, String)]) -> Vec<MatroskaSpec> {
 /// framing is part of this operation's contract (it is the only channel the continuation
 /// token reaches the client through), so it is never dropped.
 fn push_framed_chunk(payload: &mut Vec<u8>, media: &[u8], pairs: &[(&str, String)]) {
-    match carried_into_segment(media, pairs) {
+    push_framed_chunk_within(
+        payload,
+        media,
+        pairs,
+        crate::service::matroska::MAX_ELEMENTS_PER_CHUNK,
+    );
+}
+
+/// [`push_framed_chunk`] with the step budget of the read of the stored bytes stated
+/// rather than taken from the ingest plane's constant: `budget` is the most elements one
+/// stored chunk is walked for, which a session always states as the budget that plane
+/// admits a chunk under.
+fn push_framed_chunk_within(
+    payload: &mut Vec<u8>,
+    media: &[u8],
+    pairs: &[(&str, String)],
+    budget: usize,
+) {
+    match carried_into_segment(media, pairs, budget) {
         Some(document) => payload.extend_from_slice(&document),
         None => {
             payload.extend_from_slice(media);
@@ -897,9 +915,14 @@ fn push_framed_chunk(payload: &mut Vec<u8>, media: &[u8], pairs: &[(&str, String
 }
 
 /// `media` written back with the framing `pairs` state carried into its Segment, or
-/// `None` when those bytes are not a Matroska document the element can be written into.
-fn carried_into_segment(media: &[u8], pairs: &[(&str, String)]) -> Option<Vec<u8>> {
-    let elements = chunk_elements(media)?;
+/// `None` when those bytes are not a Matroska document the element can be written into
+/// within a read of `budget` elements.
+fn carried_into_segment(
+    media: &[u8],
+    pairs: &[(&str, String)],
+    budget: usize,
+) -> Option<Vec<u8>> {
+    let elements = chunk_elements(media, budget)?;
     let tree = tags_tree(pairs);
     let mut written: Vec<u8> = Vec::with_capacity(media.len().saturating_add(TAGS_ELEMENT_BUDGET));
     {
@@ -937,25 +960,29 @@ fn at_insertion_point(element: &MatroskaSpec) -> bool {
 }
 
 /// The elements of one stored chunk, in document order, or `None` when those bytes are
-/// not a Matroska document whose Segment an element can be carried into.
+/// not a Matroska document whose Segment an element can be carried into within a read of
+/// `budget` elements.
 ///
 /// The container is read by the maintained Matroska reader: the element tree, its
 /// variable-size integers and every element's own value are that crate's business. What
 /// this requires of the tree is that it OPENS and CLOSES the Segment the media sits in —
 /// a document the framing has a place in and that can be written back whole. Every chunk
-/// this service's ingest plane persists is such a document
-/// ([`crate::service::matroska`]); anything else is served as it was stored.
+/// this service's ingest plane persists is such a document: it writes each one inside a
+/// Segment of its own ([`crate::service::matroska`]); anything else is served as it was
+/// stored.
 ///
-/// Bounded by the same step budget the ingest plane reads a whole submitted container
-/// under, so the work one read can ask for is bounded whatever shape the stored bytes
-/// have and no chunk that plane admitted is too large to re-read here.
-fn chunk_elements(media: &[u8]) -> Option<Vec<MatroskaSpec>> {
+/// `budget` is the step budget of the read, so the work one read can ask for is bounded
+/// whatever shape the stored bytes have. A session states it as the budget the ingest
+/// plane admits one chunk under — the budget it read the whole submitted container under
+/// plus the Segment it framed the chunk with — so no chunk that plane admitted is too
+/// large to re-read here.
+fn chunk_elements(media: &[u8], budget: usize) -> Option<Vec<MatroskaSpec>> {
     if media.is_empty() {
         return None;
     }
     let mut elements: Vec<MatroskaSpec> = Vec::new();
     for read in WebmIterator::new(Cursor::new(media), &[]) {
-        if elements.len() >= crate::service::matroska::MAX_ELEMENTS_PER_REQUEST {
+        if elements.len() >= budget {
             return None;
         }
         elements.push(read.ok()?);
@@ -1541,5 +1568,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             content_type: Some(content_type),
             payload,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One stored chunk as the ingest plane writes it: an EBML header, then a Segment
+    /// carrying the segment information and ONE Cluster of `frames` frames.
+    fn chunk_of(frames: usize) -> Vec<u8> {
+        let mut elements = vec![
+            MatroskaSpec::Ebml(Master::Start),
+            MatroskaSpec::DocType("matroska".to_string()),
+            MatroskaSpec::Ebml(Master::End),
+            MatroskaSpec::Segment(Master::Start),
+            MatroskaSpec::Info(Master::Start),
+            // One millisecond per tick, Matroska's own default.
+            MatroskaSpec::TimestampScale(1_000_000),
+            MatroskaSpec::Info(Master::End),
+            MatroskaSpec::Cluster(Master::Start),
+            MatroskaSpec::Timestamp(0),
+        ];
+        for index in 0..frames {
+            // A `SimpleBlock` body: the track number as a variable-size integer, the
+            // frame's signed 16-bit offset from the Cluster timecode, one flags byte,
+            // then the frame itself.
+            let mut block = vec![0x81, 0x00, 0x00, 0x80];
+            block.extend_from_slice(&[0xA0 ^ (index as u8), index as u8, 0xFF]);
+            elements.push(MatroskaSpec::SimpleBlock(block));
+        }
+        elements.push(MatroskaSpec::Cluster(Master::End));
+        elements.push(MatroskaSpec::Segment(Master::End));
+        let mut writer = WebmWriter::new(Vec::new());
+        for element in &elements {
+            writer.write(element).expect("the element writes");
+        }
+        writer.into_inner().expect("the document writes")
+    }
+
+    /// What one walk of a served payload sees: how many `Tags` masters sit inside a
+    /// Segment, how many at level 0, and how many frames the payload carries.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Walked {
+        inside_a_segment: usize,
+        outside_a_segment: usize,
+        frames: usize,
+    }
+
+    /// Walk `payload` with the maintained Matroska reader: what a client's demuxer sees.
+    fn walk(case: &str, payload: &[u8]) -> Walked {
+        let mut seen = Walked::default();
+        // How many Segments are open: the level the element being read sits at.
+        let mut depth = 0usize;
+        for read in WebmIterator::new(Cursor::new(payload), &[]) {
+            let element = read.unwrap_or_else(|error| {
+                panic!("case {case:?}: the payload must read as Matroska, got {error:?}")
+            });
+            match element {
+                MatroskaSpec::Segment(Master::Start) => depth += 1,
+                MatroskaSpec::Segment(Master::End) => depth = depth.saturating_sub(1),
+                MatroskaSpec::Tags(Master::Start) => {
+                    if depth == 0 {
+                        seen.outside_a_segment += 1;
+                    } else {
+                        seen.inside_a_segment += 1;
+                    }
+                }
+                MatroskaSpec::SimpleBlock(_) => seen.frames += 1,
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    /// How many elements a document holds, as the reader walks it.
+    fn element_count(document: &[u8]) -> usize {
+        let mut held = 0usize;
+        for read in WebmIterator::new(Cursor::new(document), &[]) {
+            read.expect("the document reads as Matroska");
+            held += 1;
+        }
+        held
+    }
+
+    /// RULE: a served chunk's `AWS_KINESISVIDEO_*` element is carried INSIDE the Segment
+    /// its media sits in — `Tags` is a level-1 element — for every chunk whose elements
+    /// the read's step budget allows it to walk, up to and including a chunk of exactly
+    /// that many elements; only bytes it cannot walk are served as they were stored, with
+    /// the element after them, so the framing is never dropped.
+    #[test]
+    fn a_chunks_framing_is_carried_into_its_segment_up_to_the_reads_step_budget() {
+        let pairs = kvs_tag_pairs("7", 1_700_000_001_000, 1_700_000_000_000, "cursor-7", 25);
+        for frames in [0usize, 1, 5] {
+            let media = chunk_of(frames);
+            let held = element_count(&media);
+            // (case, the step budget of the read, whether the chunk is walked)
+            let rows: &[(&str, usize, bool)] = &[
+                ("at the budget", held, true),
+                ("inside the budget", held + 8, true),
+                ("one element past the budget", held - 1, false),
+            ];
+            for (row, budget, walked) in rows {
+                let case = format!("{frames} frame(s), {row}");
+                let mut payload = Vec::new();
+                push_framed_chunk_within(&mut payload, &media, &pairs, *budget);
+                if *walked {
+                    assert_eq!(
+                        walk(&case, &payload),
+                        Walked {
+                            inside_a_segment: 1,
+                            outside_a_segment: 0,
+                            frames,
+                        },
+                        "case {case:?}: the chunk's framing belongs inside its Segment, \
+                         with the frames the producer submitted still in it"
+                    );
+                } else {
+                    // Nothing to carry the element into: the stored bytes are served as
+                    // they were stored and the framing follows them.
+                    let mut expected = media.clone();
+                    expected.extend_from_slice(&tags_element(&pairs));
+                    assert_eq!(
+                        payload, expected,
+                        "case {case:?}: bytes this read cannot walk are served as stored \
+                         with the framing after them, got {} byte(s) for {} expected",
+                        payload.len(),
+                        expected.len()
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE, at the budget a session really states: a chunk of the size the ingest plane
+    /// admits is walked, so its framing is carried into its Segment rather than written
+    /// after it.
+    #[test]
+    fn a_session_states_the_budget_the_ingest_plane_admits_a_chunk_under() {
+        let pairs = kvs_tag_pairs("1", 1_700_000_001_000, 1_700_000_000_000, "cursor-1", 0);
+        for frames in [0usize, 1, 4] {
+            let case = format!("{frames} frame(s)");
+            let media = chunk_of(frames);
+            let mut payload = Vec::new();
+            push_framed_chunk(&mut payload, &media, &pairs);
+            assert_eq!(
+                walk(&case, &payload),
+                Walked {
+                    inside_a_segment: 1,
+                    outside_a_segment: 0,
+                    frames,
+                },
+                "case {case:?}: a chunk of the size this service's ingest plane admits is \
+                 served with its framing inside its Segment"
+            );
+        }
     }
 }

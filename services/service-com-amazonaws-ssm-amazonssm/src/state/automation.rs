@@ -1755,6 +1755,31 @@ impl AutomationExecutionRecord {
         Walked::Running
     }
 
+    /// Reserve the ONE call the `aws:changeInstanceState` step `step_execution_id` makes to
+    /// Amazon EC2, by marking its change as asked BEFORE that call is made.
+    ///
+    /// "the change is asked for ONCE, and everything after it is that service's own
+    /// transition" ([`instance_state::InstanceStateChange::asked`]) — and what reports an
+    /// automation is whichever operation a caller happens to make, so two reports can reach
+    /// the same waiting step at the same instant. Recording the ask only when the call
+    /// ANSWERS would let both of them ask that service to move the instance, and the second
+    /// move would fight the first: a stop asked twice around a start lands on an instance
+    /// that service has already begun starting. The reservation is taken under this store's
+    /// lock, where the step is picked, so exactly one of them makes the call and the others
+    /// go on reading the state back.
+    pub fn reserve_instance_state_ask(&mut self, step_execution_id: &str) {
+        let Some(step) = self
+            .steps
+            .iter_mut()
+            .find(|step| step.step_execution_id == step_execution_id)
+        else {
+            return;
+        };
+        if let Some(change) = step.instance_state.as_mut() {
+            change.asked = true;
+        }
+    }
+
     /// Record what Amazon EC2 answered about the step `step_execution_id`, and let the walk
     /// go on from where it stopped.
     ///

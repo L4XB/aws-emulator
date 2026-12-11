@@ -14,7 +14,9 @@
 //! > started at and however many chunks it carries.
 //!
 //! The rows span what the rule generalises over: how many chunks the session carries, how
-//! many frames each of those chunks holds, and which start selector the session began at.
+//! many frames each of those chunks holds, which start selector the session began at, and
+//! how the producer wrote the segment of the container those chunks were ingested from —
+//! one of known size, and one of unknown size as a live producer writes it.
 //! Media written into a stream's log that is no Matroska document at all has no element
 //! tree to carry the metadata in; its own case pins what the payload does with it, because
 //! the framing is the only channel the continuation token reaches a client through and is
@@ -33,7 +35,7 @@ use webm_iterable::WebmIterator;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness};
 use crate::get_media::split_payload;
-use crate::put_media_ingest::{cluster, ingest_headers, Container};
+use crate::put_media_ingest::{cluster, ingest_headers, Cluster, Container};
 
 /// The epoch instant every capture instant in this suite is laid out from, on a whole
 /// second so an instant sent as epoch seconds is exact.
@@ -571,5 +573,144 @@ async fn media_that_is_no_matroska_document_still_carries_its_framing() {
                 "case {case:?}: chunk {index} must carry the cursor that resumes after it"
             );
         }
+    }
+}
+
+/// How a producer wrote the `Segment` of the container it submitted: the level-0 shape of
+/// the media the ingest plane is handed, which the chunk it persists is a Matroska
+/// document of its own whichever of them the producer sent.
+#[derive(Clone, Copy, Debug)]
+enum Submitted {
+    /// A `Segment` of known size.
+    SizedSegment,
+    /// A `Segment` written at an unknown size, as a live producer writes the segment of a
+    /// session whose end has not happened yet.
+    UnknownSizeSegment,
+}
+
+impl Submitted {
+    /// The bytes of a container carrying `clusters`, framed this way.
+    fn container(self, clusters: Vec<Cluster>) -> Vec<u8> {
+        match self {
+            Self::SizedSegment => Container::of(clusters).bytes(),
+            Self::UnknownSizeSegment => Container::of_unknown_size(clusters).bytes(),
+        }
+    }
+}
+
+/// One row of the segment-framing table.
+struct FramingRow {
+    case: &'static str,
+    /// How the producer wrote the `Segment` of the container it submitted.
+    submitted: Submitted,
+    /// The Clusters that container carries, as `(capture offset in milliseconds, frames)`.
+    clusters: &'static [(u64, usize)],
+}
+
+/// The rows: the segment forms a producer writes, over the chunk counts and frame counts
+/// the rule has to hold over.
+const FRAMING_ROWS: &[FramingRow] = &[
+    FramingRow {
+        case: "a sized segment, one chunk",
+        submitted: Submitted::SizedSegment,
+        clusters: &[(0, 2)],
+    },
+    FramingRow {
+        case: "a sized segment, three chunks of differing frame counts",
+        submitted: Submitted::SizedSegment,
+        clusters: &[(0, 1), (10_000, 3), (20_000, 2)],
+    },
+    FramingRow {
+        case: "an unknown-size segment, one chunk",
+        submitted: Submitted::UnknownSizeSegment,
+        clusters: &[(0, 2)],
+    },
+    FramingRow {
+        case: "an unknown-size segment, two chunks",
+        submitted: Submitted::UnknownSizeSegment,
+        clusters: &[(0, 1), (10_000, 3)],
+    },
+];
+
+/// How many fragments one acknowledgement stream reports `PERSISTED`: the body a
+/// `POST /putMedia` session answers with is one JSON acknowledgement per line.
+fn persisted(response: &http::Response<Bytes>) -> usize {
+    String::from_utf8_lossy(response.body())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| {
+            event.get("EventType").and_then(serde_json::Value::as_str) == Some("PERSISTED")
+        })
+        .count()
+}
+
+/// RULE: a chunk the ingest plane persists is a standalone Matroska document whose media
+/// sits inside a `Segment` the chunk opens and closes — `Cluster`, `Tracks` and `Tags` are
+/// level-1 elements, children of the Segment — so every chunk a `GetMedia` payload carries
+/// holds its own `AWS_KINESISVIDEO_*` element INSIDE its Segment however the producer
+/// wrote the segment of the container it was ingested from.
+#[tokio::test]
+async fn every_chunk_is_served_inside_a_segment_however_its_container_was_framed() {
+    let harness = Harness::new();
+
+    for (index, row) in FRAMING_ROWS.iter().enumerate() {
+        let FramingRow {
+            case,
+            submitted,
+            clusters,
+        } = row;
+        let name = format!("segment-framing-{index}");
+        harness.create_stream(&name).await;
+        let built: Vec<Cluster> = clusters
+            .iter()
+            .enumerate()
+            .map(|(at, (offset, frames))| {
+                // A marker per Cluster, so one chunk's frames cannot be mistaken for
+                // another's.
+                cluster(BASE_MILLIS + offset, *frames, 33, 0xC0 ^ (at as u8))
+            })
+            .collect();
+        let frames: Vec<Vec<Vec<u8>>> = built.iter().map(|cluster| cluster.frames()).collect();
+
+        let ack = put_media(
+            &harness,
+            &ingest_headers(
+                ("x-amzn-stream-name", name.clone()),
+                "ABSOLUTE",
+                at(BASE_MILLIS),
+            ),
+            submitted.container(built),
+        )
+        .await;
+        assert_eq!(
+            status(&ack),
+            200,
+            "case {case:?}: the ingest expected HTTP 200, got {} ({})",
+            status(&ack),
+            error_code(&ack)
+        );
+        // The chunks this rule is about are the ones the ingest plane really took in, so
+        // the session has to have persisted one fragment per submitted Cluster.
+        assert_eq!(
+            persisted(&ack),
+            clusters.len(),
+            "case {case:?}: expected one PERSISTED acknowledgement per submitted Cluster \
+             ({}), got {} ({:?})",
+            clusters.len(),
+            persisted(&ack),
+            String::from_utf8_lossy(ack.body())
+        );
+
+        let read = harness
+            .get_media(&serde_json::json!({ "StreamName": name }), earliest())
+            .await;
+        assert_eq!(
+            status(&read),
+            200,
+            "case {case:?}: the read expected HTTP 200, got {} ({})",
+            status(&read),
+            error_code(&read)
+        );
+        assert_framing_inside_each_segment(case, read.body(), &frames);
     }
 }

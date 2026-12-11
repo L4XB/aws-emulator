@@ -69,11 +69,26 @@ pub const MAX_INGESTED_BYTES_PER_REQUEST: usize = 25_000_000;
 /// timecode and its frames), so no honest ingest reaches it, and the elements past it are
 /// left unread exactly as the ceilings above leave their Clusters.
 ///
-/// The read plane re-reads one STORED chunk under this same ceiling, which is why it is
-/// stated here rather than twice: [`crate::ops::get_media`] carries each served chunk's
-/// framing into that document's Segment, so a chunk this plane admitted is never too
-/// large to be read back.
+/// The read plane re-reads one STORED chunk under the ceiling this one implies
+/// ([`MAX_ELEMENTS_PER_CHUNK`]), which is why both are stated here rather than once per
+/// plane: [`crate::ops::get_media`] carries each served chunk's framing into that
+/// document's Segment, so a chunk this plane admitted is never too large to be read back.
 pub const MAX_ELEMENTS_PER_REQUEST: usize = 1_000_000;
+
+/// How many elements this plane writes around one chunk's media that the submitted
+/// container did not itself carry: the `Segment` master every chunk is written inside
+/// ([`standalone_document`]), which is one element to open it and one to close it.
+const CHUNK_FRAMING_ELEMENTS: usize = 2;
+
+/// The most EBML elements one STORED chunk is re-read for: the step budget of a read of
+/// the media this plane persisted.
+///
+/// A chunk is the submitted container's header elements and ONE of its Clusters, both of
+/// which this plane already counted against [`MAX_ELEMENTS_PER_REQUEST`] as it read them,
+/// plus the Segment master the chunk is written inside — so a chunk of a container this
+/// plane admitted carries at most that many elements and those framing ones, and is never
+/// too large for the read plane to walk.
+pub const MAX_ELEMENTS_PER_CHUNK: usize = MAX_ELEMENTS_PER_REQUEST + CHUNK_FRAMING_ELEMENTS;
 
 /// The most elements the submitted container's HEADER may carry — the elements before the
 /// first Cluster, which every chunk is written with.
@@ -285,22 +300,363 @@ fn ticks_as_millis(ticks: u64, scale_nanos: u64) -> i64 {
 }
 
 /// `elements` as a Matroska document of its own: the submitted `header` elements, then
-/// this Cluster, then the end of the segment they sit in.
+/// this Cluster, inside the Segment the media sits in.
 ///
-/// The segment end is written only when the header OPENED one, so a container whose
-/// Clusters sit at the top level is written back the same way. A producer's segment is
-/// usually of unknown size — the session has no end while it is being written — and a
-/// chunk does have one, so the element is closed here.
+/// A chunk is a STANDALONE Matroska document, and in Matroska the elements media is made
+/// of — `Info`, `Tracks`, `Cluster`, `Tags` — are level-1 elements, children of the
+/// `Segment`. So the chunk is written with a Segment around them whatever the submitted
+/// header carried: the container's own when it opened one — which is every container that
+/// reads, since the reader places a level-1 element inside a Segment and refuses one
+/// written at the top level — and otherwise one opened here, past the submitted document's
+/// EBML header ([`segment_insertion_point`]). A producer's segment is usually of unknown
+/// size, the session having no end while it is being written, and a chunk does have one,
+/// so the element is closed here either way. That is what lets any reader of a chunk, this
+/// service's read planes included, place a level-1 element of its own in the tree the
+/// chunk carries.
 fn standalone_document(header: &[MatroskaSpec], elements: &[MatroskaSpec]) -> Option<Vec<u8>> {
-    let open_segment = header
+    // Where this writes the Segment the chunk's media sits in, or `None` when the
+    // submitted header already opened one.
+    let open_at = if header
         .iter()
-        .any(|element| matches!(element, MatroskaSpec::Segment(Master::Start)));
+        .any(|element| matches!(element, MatroskaSpec::Segment(Master::Start)))
+    {
+        None
+    } else {
+        Some(segment_insertion_point(header))
+    };
     let mut writer = WebmWriter::new(Vec::new());
-    for element in header.iter().chain(elements.iter()) {
+    for (at, element) in header.iter().enumerate() {
+        if open_at == Some(at) {
+            writer.write(&MatroskaSpec::Segment(Master::Start)).ok()?;
+        }
         writer.write(element).ok()?;
     }
-    if open_segment {
-        writer.write(&MatroskaSpec::Segment(Master::End)).ok()?;
+    // A header that is an EBML header alone — or none at all — has its Segment opened
+    // after the last of its elements rather than in front of one.
+    if open_at.is_some_and(|at| at >= header.len()) {
+        writer.write(&MatroskaSpec::Segment(Master::Start)).ok()?;
     }
+    for element in elements {
+        writer.write(element).ok()?;
+    }
+    writer.write(&MatroskaSpec::Segment(Master::End)).ok()?;
     writer.into_inner().ok()
+}
+
+/// Where the Segment of a chunk whose submitted container opened none begins: past that
+/// document's EBML header, the only element of a Matroska document that sits at level 0
+/// beside the Segment itself, so everything the producer wrote after it belongs inside
+/// the Segment.
+///
+/// Past the LAST element of that header — its end, or its start for a header the producer
+/// never closed — so a Segment is never opened in FRONT of the document's own EBML header,
+/// which would nest a level-0 master inside it. A header carrying no EBML header at all
+/// holds only level-1 elements, so the Segment opens in front of its first element.
+fn segment_insertion_point(header: &[MatroskaSpec]) -> usize {
+    header
+        .iter()
+        .rposition(|element| matches!(element, MatroskaSpec::Ebml(_)))
+        .map_or(0, |at| at.saturating_add(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::ops::get_media::push_ebml_element;
+
+    /// Matroska `EBML` — the document's header, the one master a Matroska document
+    /// carries at level 0 beside the `Segment`.
+    const ID_EBML: &[u8] = &[0x1A, 0x45, 0xDF, 0xA3];
+    /// Matroska `DocType`.
+    const ID_DOC_TYPE: &[u8] = &[0x42, 0x82];
+    /// Matroska `Segment` (level 0).
+    const ID_SEGMENT: &[u8] = &[0x18, 0x53, 0x80, 0x67];
+    /// Matroska `Info` (level 1).
+    const ID_INFO: &[u8] = &[0x15, 0x49, 0xA9, 0x66];
+    /// Matroska `TimestampScale`.
+    const ID_TIMESTAMP_SCALE: &[u8] = &[0x2A, 0xD7, 0xB1];
+    /// Matroska `Tracks` (level 1).
+    const ID_TRACKS: &[u8] = &[0x16, 0x54, 0xAE, 0x6B];
+    /// Matroska `TrackEntry`.
+    const ID_TRACK_ENTRY: &[u8] = &[0xAE];
+    /// Matroska `TrackNumber`.
+    const ID_TRACK_NUMBER: &[u8] = &[0xD7];
+    /// Matroska `Cluster` (level 1).
+    const ID_CLUSTER: &[u8] = &[0x1F, 0x43, 0xB6, 0x75];
+    /// Matroska `Timestamp` (a Cluster's own timecode).
+    const ID_TIMESTAMP: &[u8] = &[0xE7];
+
+    /// The track number the containers of these cases declare.
+    const TRACK: u64 = 1;
+
+    /// `value` as a Matroska unsigned-integer element body: big-endian, shortest form.
+    fn uint_body(value: u64) -> Vec<u8> {
+        let bytes = value.to_be_bytes();
+        let first = bytes.iter().position(|byte| *byte != 0).unwrap_or(7);
+        bytes[first..].to_vec()
+    }
+
+    /// The bytes of one submitted container carrying a Cluster per entry of `timecodes`,
+    /// with its level-1 elements inside a `Segment` master or — when `open_segment` is
+    /// false — written at the TOP level, as a producer that writes no Segment submits
+    /// them. Written by hand, element id and size, so the bytes a case reads are not
+    /// produced by the writer under test.
+    fn container(open_segment: bool, timecodes: &[u64]) -> Vec<u8> {
+        let mut document = Vec::new();
+        let mut header = Vec::new();
+        push_ebml_element(&mut header, ID_DOC_TYPE, b"matroska");
+        push_ebml_element(&mut document, ID_EBML, &header);
+
+        let mut level_one = Vec::new();
+        let mut info = Vec::new();
+        push_ebml_element(
+            &mut info,
+            ID_TIMESTAMP_SCALE,
+            &uint_body(DEFAULT_TIMECODE_SCALE_NANOS),
+        );
+        push_ebml_element(&mut level_one, ID_INFO, &info);
+
+        let mut entry = Vec::new();
+        push_ebml_element(&mut entry, ID_TRACK_NUMBER, &uint_body(TRACK));
+        let mut tracks = Vec::new();
+        push_ebml_element(&mut tracks, ID_TRACK_ENTRY, &entry);
+        push_ebml_element(&mut level_one, ID_TRACKS, &tracks);
+
+        for timecode in timecodes {
+            let mut cluster = Vec::new();
+            push_ebml_element(&mut cluster, ID_TIMESTAMP, &uint_body(*timecode));
+            push_ebml_element(&mut level_one, ID_CLUSTER, &cluster);
+        }
+
+        if open_segment {
+            push_ebml_element(&mut document, ID_SEGMENT, &level_one);
+        } else {
+            document.extend_from_slice(&level_one);
+        }
+        document
+    }
+
+    /// The elements of a document, as the Matroska reader walks them, or `None` when the
+    /// reader refuses the bytes — which is what it answers for an element written at a
+    /// level the Matroska element hierarchy does not place it at.
+    fn elements_of(document: &[u8]) -> Option<Vec<MatroskaSpec>> {
+        let mut elements: Vec<MatroskaSpec> = Vec::new();
+        for read in WebmIterator::new(Cursor::new(document), &[]) {
+            elements.push(read.ok()?);
+        }
+        Some(elements)
+    }
+
+    /// The elements of one stored chunk, which reads as Matroska by the rule under test.
+    fn chunk_elements(chunk: &[u8]) -> Vec<MatroskaSpec> {
+        elements_of(chunk).expect("a persisted chunk reads as Matroska")
+    }
+
+    /// How many times `chunk` opens and closes a `Segment`.
+    fn segments(chunk: &[u8]) -> (usize, usize) {
+        let elements = chunk_elements(chunk);
+        let opens = elements
+            .iter()
+            .filter(|element| matches!(element, MatroskaSpec::Segment(Master::Start)))
+            .count();
+        let closes = elements
+            .iter()
+            .filter(|element| matches!(element, MatroskaSpec::Segment(Master::End)))
+            .count();
+        (opens, closes)
+    }
+
+    /// RULE: every chunk this plane persists is a standalone Matroska document whose media
+    /// sits inside ONE `Segment` it opens and closes, carrying the submitted header in
+    /// front of its one Cluster — so a reader of a chunk, this service's own read planes
+    /// included, always has the level-1 tree a `Tags` element of its own goes in.
+    #[test]
+    fn every_persisted_chunk_opens_and_closes_one_segment() {
+        // (case, the Cluster timecodes the container submits)
+        let rows: &[(&str, &[u64])] = &[
+            ("one cluster", &[7]),
+            ("two clusters", &[0, 1_000]),
+            ("three clusters", &[0, 1_000, 2_000]),
+        ];
+        for (case, timecodes) in rows {
+            let clusters = read_clusters(&container(true, timecodes))
+                .unwrap_or_else(|fault| panic!("case {case:?}: the container reads, got {fault:?}"));
+            assert_eq!(
+                clusters.len(),
+                timecodes.len(),
+                "case {case:?}: expected one fragment per submitted Cluster, got {}",
+                clusters.len()
+            );
+            for (index, cluster) in clusters.iter().enumerate() {
+                assert_eq!(
+                    segments(&cluster.document),
+                    (1, 1),
+                    "case {case:?}: chunk {index}'s media must sit in one Segment it opens \
+                     and closes, got {:?}",
+                    chunk_elements(&cluster.document)
+                );
+                // The chunk is that one Cluster, behind the header the producer submitted.
+                let timecodes_held: Vec<u64> = chunk_elements(&cluster.document)
+                    .iter()
+                    .filter_map(|element| match element {
+                        MatroskaSpec::Timestamp(ticks) => Some(*ticks),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    timecodes_held,
+                    vec![cluster.timecode],
+                    "case {case:?}: chunk {index} carries its own Cluster alone, got \
+                     {timecodes_held:?}"
+                );
+                assert!(
+                    chunk_elements(&cluster.document)
+                        .iter()
+                        .any(|element| matches!(element, MatroskaSpec::TrackNumber(TRACK))),
+                    "case {case:?}: chunk {index} must carry the track declarations the \
+                     producer submitted, got {:?}",
+                    chunk_elements(&cluster.document)
+                );
+            }
+        }
+    }
+
+    /// RULE: one chunk is the submitted container's header elements and ONE of its
+    /// Clusters — all of which this plane had already counted against
+    /// [`MAX_ELEMENTS_PER_REQUEST`] by the time that Cluster ended — plus the Segment it is
+    /// written inside, so [`MAX_ELEMENTS_PER_CHUNK`] is enough for the read plane to walk
+    /// every chunk this plane admits.
+    #[test]
+    fn a_persisted_chunk_stays_within_the_read_planes_step_budget() {
+        // (case, the Cluster timecodes the container submits)
+        let rows: &[(&str, &[u64])] = &[
+            ("one cluster", &[7]),
+            ("two clusters", &[0, 1_000]),
+            ("four clusters", &[0, 1_000, 2_000, 3_000]),
+        ];
+        for (case, timecodes) in rows {
+            let document = container(true, timecodes);
+            let submitted = elements_of(&document).expect("the container reads");
+            // What this plane had counted when each Cluster ended: the elements up to and
+            // including that Cluster's end, which is where the chunk is written.
+            let counted: Vec<usize> = submitted
+                .iter()
+                .enumerate()
+                .filter(|(_, element)| matches!(element, MatroskaSpec::Cluster(Master::End)))
+                .map(|(at, _)| at.saturating_add(1))
+                .collect();
+            let clusters = read_clusters(&document).expect("the container reads");
+            for (index, cluster) in clusters.iter().enumerate() {
+                let held = chunk_elements(&cluster.document).len();
+                let counted = counted[index];
+                assert!(
+                    held <= counted + CHUNK_FRAMING_ELEMENTS,
+                    "case {case:?}: chunk {index} may hold at most the {counted} element(s) \
+                     this plane counted plus the {CHUNK_FRAMING_ELEMENTS} it frames them \
+                     with, got {held}"
+                );
+                assert!(
+                    counted + CHUNK_FRAMING_ELEMENTS <= MAX_ELEMENTS_PER_CHUNK,
+                    "case {case:?}: chunk {index} of a container of {counted} counted \
+                     element(s) must fit the read plane's budget of \
+                     {MAX_ELEMENTS_PER_CHUNK}"
+                );
+            }
+        }
+    }
+
+    /// A container whose level-1 elements — its segment information, its track
+    /// declarations and its Clusters — sit at the TOP level is no Matroska document: the
+    /// hierarchy places those elements inside a `Segment`, so the maintained reader
+    /// refuses the container and NO chunk of it is persisted. What the producer is
+    /// acknowledged for it is pinned end to end in `tests/all/put_media_ingest.rs`.
+    #[test]
+    fn a_container_whose_clusters_sit_at_the_top_level_is_no_document() {
+        // (case, the Cluster timecodes the container submits)
+        let rows: &[(&str, &[u64])] = &[("one cluster", &[7]), ("two clusters", &[0, 1_000])];
+        for (case, timecodes) in rows {
+            let document = container(false, timecodes);
+            assert!(
+                elements_of(&document).is_none(),
+                "case {case:?}: the Matroska reader places a level-1 element inside a \
+                 Segment, so these bytes read as no document"
+            );
+            let read = read_clusters(&document);
+            assert!(
+                matches!(read, Err(ContainerFault::Unreadable)),
+                "case {case:?}: expected the container to be refused as unreadable, got \
+                 {read:?}"
+            );
+        }
+    }
+
+    /// RULE, at the writer itself: the chunk this plane writes sits inside one `Segment`
+    /// it opens and closes whatever the submitted HEADER carried — a header that opened a
+    /// Segment of its own, and one that did not, whose level-1 elements are written into
+    /// the Segment this plane opens past the EBML header.
+    #[test]
+    fn a_chunk_is_written_inside_one_segment_whatever_the_header_carried() {
+        let cluster = [
+            MatroskaSpec::Cluster(Master::Start),
+            MatroskaSpec::Timestamp(11),
+            MatroskaSpec::Cluster(Master::End),
+        ];
+        // The EBML header, which sits at level 0 beside the Segment, then the level-1
+        // elements a producer's header carries.
+        let ebml_header = [
+            MatroskaSpec::Ebml(Master::Start),
+            MatroskaSpec::DocType("matroska".to_string()),
+            MatroskaSpec::Ebml(Master::End),
+        ];
+        let level_one = [
+            MatroskaSpec::Info(Master::Start),
+            MatroskaSpec::TimestampScale(DEFAULT_TIMECODE_SCALE_NANOS),
+            MatroskaSpec::Info(Master::End),
+            MatroskaSpec::Tracks(Master::Start),
+            MatroskaSpec::TrackEntry(Master::Start),
+            MatroskaSpec::TrackNumber(TRACK),
+            MatroskaSpec::TrackEntry(Master::End),
+            MatroskaSpec::Tracks(Master::End),
+        ];
+
+        // (case, the submitted header elements)
+        let mut with_a_segment: Vec<MatroskaSpec> = ebml_header.to_vec();
+        with_a_segment.push(MatroskaSpec::Segment(Master::Start));
+        with_a_segment.extend(level_one.iter().cloned());
+        let mut without_a_segment: Vec<MatroskaSpec> = ebml_header.to_vec();
+        without_a_segment.extend(level_one.iter().cloned());
+        let rows: &[(&str, &[MatroskaSpec])] = &[
+            ("a header that opened a Segment", &with_a_segment),
+            ("a header that opened none", &without_a_segment),
+            // A header that is the EBML header alone: the Segment is opened after the last
+            // of its elements rather than in front of one.
+            ("an EBML header alone", &ebml_header),
+            ("no header at all", &[]),
+        ];
+        for (case, header) in rows {
+            let document = standalone_document(header, &cluster)
+                .unwrap_or_else(|| panic!("case {case:?}: the chunk must be written"));
+            assert_eq!(
+                segments(&document),
+                (1, 1),
+                "case {case:?}: a chunk's media sits in one Segment it opens and closes, \
+                 got {:?}",
+                chunk_elements(&document)
+            );
+            let timecodes: Vec<u64> = chunk_elements(&document)
+                .iter()
+                .filter_map(|element| match element {
+                    MatroskaSpec::Timestamp(ticks) => Some(*ticks),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                timecodes,
+                vec![11],
+                "case {case:?}: the chunk carries the Cluster it was written for, got \
+                 {timecodes:?}"
+            );
+        }
+    }
 }

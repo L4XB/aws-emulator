@@ -139,8 +139,43 @@ impl Container {
         }
     }
 
-    /// The container's bytes.
+    /// [`Container::of`] with its `Segment` written at an unknown size, as a live
+    /// producer writes the segment of a session whose end has not happened yet.
+    pub(crate) fn of_unknown_size(clusters: Vec<Cluster>) -> Self {
+        Self {
+            timecode_scale_nanos: MILLISECOND_SCALE_NANOS,
+            unknown_size_segment: true,
+            clusters,
+        }
+    }
+
+    /// The container's bytes: its EBML header, then its level-1 elements inside the
+    /// `Segment` master they belong to.
     pub(crate) fn bytes(&self) -> Vec<u8> {
+        let (mut document, segment) = self.parts();
+        if self.unknown_size_segment {
+            document.extend_from_slice(ID_SEGMENT);
+            document.extend_from_slice(UNKNOWN_SIZE);
+            document.extend_from_slice(&segment);
+        } else {
+            push_ebml_element(&mut document, ID_SEGMENT, &segment);
+        }
+        document
+    }
+
+    /// The container's bytes with NO `Segment` master anywhere: its segment information,
+    /// its track declarations and its Clusters written at the TOP level, which is what a
+    /// producer that writes no Segment submits.
+    pub(crate) fn bytes_with_its_clusters_at_the_top_level(&self) -> Vec<u8> {
+        let (mut document, level_one) = self.parts();
+        document.extend_from_slice(&level_one);
+        document
+    }
+
+    /// `(the EBML header, the level-1 elements)` of the container: the elements of its
+    /// document that sit at level 0, and the segment information, track declarations and
+    /// Clusters that belong inside a `Segment`.
+    fn parts(&self) -> (Vec<u8>, Vec<u8>) {
         let mut document = Vec::new();
         let mut header = Vec::new();
         push_ebml_element(&mut header, ID_DOC_TYPE, b"matroska");
@@ -180,14 +215,7 @@ impl Container {
             push_ebml_element(&mut segment, ID_CLUSTER, &body);
         }
 
-        if self.unknown_size_segment {
-            document.extend_from_slice(ID_SEGMENT);
-            document.extend_from_slice(UNKNOWN_SIZE);
-            document.extend_from_slice(&segment);
-        } else {
-            push_ebml_element(&mut document, ID_SEGMENT, &segment);
-        }
-        document
+        (document, segment)
     }
 }
 
@@ -616,11 +644,7 @@ async fn an_ingest_session_persists_one_fragment_per_cluster_and_is_read_back() 
         },
         IngestCase {
             name: "one RELATIVE cluster of one frame addressed by ARN, unknown-size segment",
-            container: Container {
-                timecode_scale_nanos: MILLISECOND_SCALE_NANOS,
-                unknown_size_segment: true,
-                clusters: vec![cluster(500, 1, 0, 0xD4)],
-            },
+            container: Container::of_unknown_size(vec![cluster(500, 1, 0, 0xD4)]),
             by_arn: true,
             timecode_type: "RELATIVE",
             expected_producer_millis: vec![start_millis + 500],
@@ -1323,6 +1347,18 @@ async fn a_media_fault_is_reported_in_band() {
                 let whole = Container::of(vec![cluster(0, 3, 30, 0x45)]).bytes();
                 whole[..whole.len() - 4].to_vec()
             },
+            producer_start_offset_millis: -600_000,
+            expected_code: "INVALID_MKV_DATA",
+            surviving: 0,
+        },
+        Case {
+            // A container whose segment information, track declarations and Clusters sit
+            // at the TOP level: Matroska places those elements inside a `Segment`, so
+            // these bytes are no Matroska document and no Cluster of them is a fragment
+            // this plane can take in.
+            name: "a container whose clusters sit at the top level",
+            body: Container::of(vec![cluster(0, 2, 30, 0x4A), cluster(1000, 1, 30, 0x4B)])
+                .bytes_with_its_clusters_at_the_top_level(),
             producer_start_offset_millis: -600_000,
             expected_code: "INVALID_MKV_DATA",
             surviving: 0,

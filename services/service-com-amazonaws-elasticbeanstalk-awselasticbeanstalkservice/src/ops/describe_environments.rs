@@ -238,9 +238,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .position(|environment| environment.environment_id == token)
                 .ok_or_else(|| {
-                    DescribeEnvironmentsError::invalid_parameter_value(format!(
-                        "Invalid NextToken: {token}"
-                    ))
+                    DescribeEnvironmentsError::invalid_parameter_value(
+                        crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
+                    )
                 })?,
             None => 0,
         };

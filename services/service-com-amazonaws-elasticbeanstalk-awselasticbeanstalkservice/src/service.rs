@@ -52,8 +52,15 @@
 //! back from `definition` adds it to a routing failure, a transport failure and a
 //! pre-dispatch refusal. Everything else about those paths — status, `<Type>`, `<Code>`,
 //! `<Message>` — stays with the framework.
+//!
+//! That same wrapper is where each modelled operation is served behind
+//! [`constraint_clauses`], the layer that states the two things about a constraint-refusal
+//! clause the framework's walk alone cannot: the value the request carried quoted in full,
+//! and the one requirement this service applies that the model declares no `@pattern` for.
+//! Both need the REQUEST, which the refusal seam below is not handed.
 
 pub mod authorization;
+pub mod constraint_clauses;
 pub mod environment_plane;
 pub mod query_error_envelope;
 
@@ -277,60 +284,27 @@ fn validation_error_message(violations: &[smithy_server_runtime::Violation]) -> 
 }
 
 /// `violation` as this service states it: the tree's one restatement of an
-/// enumerated value set in the order the SERVICE publishes it
-/// ([`::service_common::validation_message::in_stated_enum_order`]), over the one
-/// row of data that order is — [`PUBLISHED_ENUM_VALUE_SETS`].
+/// enumerated value set in the order THIS SERVICE lists that set in
+/// ([`::service_common::validation_message::in_hashed_enum_order`]).
 ///
-/// Only the REQUIREMENT half can move, and only for a set this service publishes
-/// a statement of: the member path, the value echoed back and the requirement's
-/// wording all keep coming from the framework, so a clause this passes through
-/// cannot say anything different from one it does not.
+/// This front door holds the values a member admits in a HASH TABLE keyed on each
+/// value's own text and enumerates the table rather than the enum's declaration,
+/// so a refusal lists them by ascending bucket — which is neither the model's
+/// order nor a sorted one. The order is COMPUTED from the declared values
+/// themselves, so it belongs to the enumerated TYPE: every member targeting one
+/// enum is stated alike, in any operation and at any depth, and an enum the model
+/// gains needs no row anywhere.
+///
+/// Only the REQUIREMENT half moves: the member path, the value echoed back and the
+/// requirement's wording all keep coming from the framework, so a clause this
+/// passes through cannot say anything different from one it does not — and which
+/// values a member ADMITS is untouched, because that stays the enum the member
+/// targets.
 fn as_this_service_states_it(
     violation: &smithy_server_runtime::Violation,
 ) -> smithy_server_runtime::Violation {
-    ::service_common::validation_message::in_stated_enum_order(
-        violation,
-        PUBLISHED_ENUM_VALUE_SETS,
-    )
+    ::service_common::validation_message::in_hashed_enum_order(violation)
 }
-
-/// The `InstancesHealthAttribute` values this service STATES when it refuses a
-/// value outside that enum, in the order it states them in.
-///
-/// OBSERVED: the bracketed list inside the validation message a
-/// `DescribeInstancesHealth` request carrying an `AttributeNames` element outside
-/// the enum earns. It is the service's own published sequence, so it is neither
-/// sorted nor the order the model file declares the members in; the SET is the
-/// model's, which is what the table below keys it by.
-const PUBLISHED_INSTANCES_HEALTH_ATTRIBUTES: [&str; 11] = [
-    "All",
-    "Color",
-    "Deployment",
-    "LaunchedAt",
-    "AvailabilityZone",
-    "Causes",
-    "RefreshedAt",
-    "HealthStatus",
-    "InstanceType",
-    "System",
-    "ApplicationMetrics",
-];
-
-/// Every enum this service publishes its own statement of the value set for,
-/// keyed by the set the MODEL declares for that enum
-/// (`crate::ops::types::*_VALUES`).
-///
-/// One row per enum whose stated set is known to differ from the declared one; an
-/// enum absent from this table is stated as the model declares it, because this
-/// service has shown no other statement of it. Keying by the declared SET is what
-/// makes the statement hold wherever that enum is validated — in any operation, in
-/// whatever binding carried the value — and what keeps a value out of no refusal:
-/// which values a member admits stays the enum the member targets.
-const PUBLISHED_ENUM_VALUE_SETS:
-    &::service_common::validation_message::StatedEnumValueSets<'static> = &[(
-    crate::ops::types::INSTANCES_HEALTH_ATTRIBUTE_VALUES,
-    &PUBLISHED_INSTANCES_HEALTH_ATTRIBUTES,
-)];
 
 /// One clause per failing MEMBER, in the order the walk found them.
 ///

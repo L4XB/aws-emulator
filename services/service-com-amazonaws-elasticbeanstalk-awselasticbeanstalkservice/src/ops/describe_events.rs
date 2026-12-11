@@ -290,9 +290,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .map(|event| (crate::state::instant_key(&event.event_date), event.sequence))
                     .ok_or_else(|| {
-                        DescribeEventsError::invalid_parameter_value(format!(
-                            "Invalid NextToken: {token}"
-                        ))
+                        DescribeEventsError::invalid_parameter_value(
+                            crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
+                        )
                     })?;
                 matching
                     .iter()

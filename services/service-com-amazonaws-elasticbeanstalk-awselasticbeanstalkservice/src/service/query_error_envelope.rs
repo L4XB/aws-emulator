@@ -27,7 +27,8 @@
 //!   value outside a declared bound or outside an enum's declared set — through
 //!   [`RequestIdEnvelopeOperation`], the operation wrapper this service hands back from
 //!   `Service::override_operation` (which is also where the environment notifications one
-//!   call's events owe are published, for the reason given on it);
+//!   call's events owe are published, for the reason given on it, and where each modelled
+//!   operation is served behind [`crate::service::constraint_clauses`]);
 //! * a routing failure (an `Action` naming no modelled operation), a transport failure
 //!   and a pre-dispatch refusal, through [`ElasticBeanstalkDefinition`], the definition
 //!   this service hands back from `Service::definition`.
@@ -135,11 +136,19 @@ pub fn with_request_id(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
-/// The modelled operation the service's routing table names for this request, or `None`
-/// when the request names none.
-fn modeled_operation<'s>(svc: &'s dyn Service, req: &RtRequest) -> Option<&'s dyn ErasedOperation> {
+/// The modelled operation this request is served by: the one this service serves behind
+/// the wrapper it owns when that table holds it ([`crate::service::constraint_clauses`]),
+/// else the one the service's routing table names — or `None` when the request names no
+/// modelled operation.
+fn modeled_operation<'s>(
+    served: &'s OperationRoutingTable,
+    svc: &'s dyn Service,
+    req: &RtRequest,
+) -> Option<&'s dyn ErasedOperation> {
     let key = svc.definition().protocol().routing_key(req).ok()?;
-    svc.definition().routing_table().get(key)
+    served
+        .get(key)
+        .or_else(|| svc.definition().routing_table().get(key))
 }
 
 /// Serves a modelled operation through the framework exactly as the routing table would,
@@ -160,12 +169,20 @@ pub struct RequestIdEnvelopeOperation<Eng: Send + Sync + 'static> {
     /// The shared engine this service's store lives in — the one the notifications are
     /// taken from. Held rather than reached through `svc`, which is engine-erased.
     engine: std::sync::Arc<Eng>,
+    /// The operations this service serves behind the wrapper it owns, built once from the
+    /// shared engine ([`crate::service::constraint_clauses::table`]): every modelled
+    /// operation, with the constraint clauses of its refusals stated the way AWS states
+    /// one.
+    served: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> RequestIdEnvelopeOperation<Eng> {
     /// Build the wrapper over the shared engine, as `EmulatedService::new` does.
     pub fn new(engine: std::sync::Arc<Eng>) -> Self {
-        Self { engine }
+        Self {
+            served: crate::service::constraint_clauses::table(&engine),
+            engine,
+        }
     }
 }
 
@@ -177,7 +194,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            let answered = match modeled_operation(svc, req) {
+            let answered = match modeled_operation(&self.served, svc, req) {
                 Some(op) => with_request_id(op.run(svc, req, ctx).await),
                 // Unreachable through `Service::override_operation`, which claims a
                 // request only when the routing table holds its key; answered as the

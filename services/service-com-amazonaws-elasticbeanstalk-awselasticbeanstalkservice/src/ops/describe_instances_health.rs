@@ -223,9 +223,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fit in one page and there is never a page after the first: no token
         // this operation issued can come back, and one that did not come from
         // it is refused rather than silently ignored.
-        if let Some(next_token) = input.next_token.as_deref() {
+        if input.next_token.is_some() {
             return Err(DescribeInstancesHealthError::invalid_parameter_value(
-                format!("Invalid NextToken: {next_token}"),
+                crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
             ));
         }
         // "Detailed health information about each instance": one entry per

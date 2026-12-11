@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateApplicationVersion
-//! Implemented: downloads the source bundle the request names (refusing the create when
+//! Implemented: refuses a create of a version built FROM SOURCE that carries neither the
+//! settings to build it under nor the pre-processing such a version must have, downloads
+//! the source bundle the request names (refusing the create when
 //! object storage cannot hand it back), pre-processes and validates that bundle when
 //! `Process` asks for it — so the version reports `Processing` and then the terminal
 //! status that validation reached — stores the application version (creating its
@@ -169,6 +171,60 @@ pub struct CreateApplicationVersion<Eng> {
     engine: ::std::sync::Arc<Eng>,
 }
 
+/// The message a create that names a source to BUILD without the settings to build it
+/// under is refused with.
+///
+/// OBSERVED: the whole `Message` of the `InvalidParameterValue` such a create earns. It
+/// is fixed text with no variable part — it names neither the member nor the value — so a
+/// client reads WHICH parameter to supply from the sentence itself.
+pub const BUILD_CONFIGURATION_REQUIRED_MESSAGE: &str = "Build configuration is required.";
+
+/// The message a create of a version built from source that does not ask for
+/// pre-processing is refused with.
+///
+/// OBSERVED: the whole `Message` of the `InvalidParameterValue` such a create earns,
+/// QUOTATION MARKS included — the sentence is stated inside them and closes without a
+/// full stop, which is how this refusal is worded and not how the one above is.
+pub const PROCESS_REQUIRED_MESSAGE: &str = "\"Must set process request to true\"";
+
+/// The source location of a `SourceBuildInformation` that names a BUILD's input rather
+/// than a commit to pull: source held in Amazon S3, which is the one
+/// `SourceRepository` value that is not a CodeCommit repository
+/// (`crate::ops::types::SOURCE_REPOSITORY_VALUES`).
+const BUILT_FROM_SOURCE_REPOSITORY: &str = "S3";
+
+/// Whether `input` names a source to build and no settings to build it under, which is
+/// the request this operation refuses with [`BUILD_CONFIGURATION_REQUIRED_MESSAGE`].
+///
+/// "Specify a commit in an CodeCommit repository with SourceBuildInformation. Specify a
+/// build in an CodeBuild with SourceBuildInformation and BuildConfiguration": a commit is
+/// pulled as it is, so `SourceBuildInformation` naming a CodeCommit repository needs no
+/// build configuration, while source named in Amazon S3 through that member is a build's
+/// input and the build cannot run without its own settings. A request naming no
+/// `SourceBuildInformation` at all builds nothing — it deploys the `SourceBundle` it names,
+/// or the sample application — so it needs none either.
+fn build_configuration_is_required(input: &CreateApplicationVersionInput) -> bool {
+    input.build_configuration.is_none()
+        && input
+            .source_build_information
+            .as_ref()
+            .is_some_and(|source| source.source_repository == BUILT_FROM_SOURCE_REPOSITORY)
+}
+
+/// Whether `input` creates a version FROM SOURCE without asking for the pre-processing
+/// such a version has to have, which is the request this operation refuses with
+/// [`PROCESS_REQUIRED_MESSAGE`].
+///
+/// `Process`: "You must turn processing on for application versions that you create using
+/// CodeBuild or CodeCommit. For application versions built from a source bundle in Amazon
+/// S3, processing is optional." Both of the first two are named through
+/// `SourceBuildInformation`, so a create carrying that member has to ask for processing,
+/// while one that names a `SourceBundle` — or neither, taking the sample application — may
+/// leave it off.
+fn processing_is_required(input: &CreateApplicationVersionInput) -> bool {
+    input.source_build_information.is_some() && input.process != Some(true)
+}
+
 impl<Eng> CreateApplicationVersion<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -195,6 +251,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "Specify a commit in an CodeCommit repository with SourceBuildInformation.
+        // Specify a build in an CodeBuild with SourceBuildInformation and
+        // BuildConfiguration." The two legal shapes of a version built from source are
+        // therefore told apart by WHERE the source sits: a commit in a CodeCommit
+        // repository is pulled as it is, while source held in Amazon S3 and named through
+        // `SourceBuildInformation` — rather than as the `SourceBundle` of a version that
+        // is deployed as sent — is a BUILD's input, and a build cannot be started without
+        // the settings it runs under. Such a request is refused for the absent build
+        // configuration, which is a statement about the request's own parameters: it is
+        // made before the application the version would belong to is resolved, so a
+        // request naming an application that does not exist is refused for this first.
+        if build_configuration_is_required(&input) {
+            return Err(CreateApplicationVersionError::invalid_parameter_value(
+                BUILD_CONFIGURATION_REQUIRED_MESSAGE,
+            ));
+        }
+        // `Process`: "You must turn processing on for application versions that you
+        // create using CodeBuild or CodeCommit." A version built from source is
+        // pre-processed as it is created, so a create that names source build information
+        // and does not ask for processing is refused — again before the application is
+        // resolved, for the same reason the refusal above is.
+        if processing_is_required(&input) {
+            return Err(CreateApplicationVersionError::invalid_parameter_value(
+                PROCESS_REQUIRED_MESSAGE,
+            ));
+        }
         let region = crate::state::request_region(ctx);
         // "You can create an application version from a source bundle in Amazon S3":
         // the version is created FROM that archive, so Elastic Beanstalk downloads it

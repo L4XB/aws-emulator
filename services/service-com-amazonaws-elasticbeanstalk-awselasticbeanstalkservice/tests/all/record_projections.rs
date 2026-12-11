@@ -556,6 +556,12 @@ async fn every_application_version_reports_where_its_source_bundle_is() {
                 ("SourceBuildInformation.SourceType", "Git"),
                 ("SourceBuildInformation.SourceRepository", "CodeCommit"),
                 ("SourceBuildInformation.SourceLocation", "my-repo/main"),
+                // "You must turn processing on for application versions that you
+                // create using CodeBuild or CodeCommit": a create naming source
+                // build information and not asking for processing is refused
+                // (`crate::built_from_source_refusals`), so the row that names a
+                // commit asks for it.
+                ("Process", "true"),
             ],
             expected: None,
         },

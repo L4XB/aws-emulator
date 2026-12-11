@@ -197,9 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .position(|version| version.arn == token)
                 .ok_or_else(|| {
-                    DescribeApplicationVersionsError::invalid_parameter_value(format!(
-                        "Invalid NextToken: {token}"
-                    ))
+                    DescribeApplicationVersionsError::invalid_parameter_value(
+                        crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
+                    )
                 })?,
             None => 0,
         };

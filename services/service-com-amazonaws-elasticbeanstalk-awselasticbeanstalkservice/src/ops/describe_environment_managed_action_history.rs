@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|record| (record.history_instant(), record.sequence))
                     .ok_or_else(|| {
                         DescribeEnvironmentManagedActionHistoryError::invalid_parameter_value(
-                            format!("Invalid NextToken: {token}"),
+                            crate::state::INVALID_PAGINATION_TOKEN_MESSAGE,
                         )
                     })?;
                 history

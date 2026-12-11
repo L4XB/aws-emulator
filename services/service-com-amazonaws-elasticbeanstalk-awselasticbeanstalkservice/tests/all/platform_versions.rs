@@ -1005,7 +1005,11 @@ async fn a_term_the_service_cannot_evaluate_is_refused() {
             case: "a NextToken no page boundary matches",
             params: &[("NextToken", "not-a-platform-arn")],
             code: "InvalidParameterValue",
-            names: "not-a-platform-arn",
+            // A pagination token this service cannot place is refused with one FIXED
+            // sentence, which names neither the operation nor the token the caller sent
+            // back (`crate::constraint_clause_rules` asserts that rule over every
+            // paginated listing of this service).
+            names: "Pagination Token is invalid.",
         },
     ];
 

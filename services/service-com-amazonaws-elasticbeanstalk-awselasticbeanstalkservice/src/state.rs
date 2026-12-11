@@ -81,6 +81,9 @@ pub mod object_storage;
 /// The OPERATIONS ROLE an environment acts under, and how a value naming no
 /// usable role is refused.
 pub mod operations_role;
+/// How a PAGINATION TOKEN no page boundary matches is refused, which every
+/// paginated operation of this service states the same way.
+pub mod pagination_token;
 pub mod platform_build;
 pub mod platform_catalog;
 pub mod procfile;
@@ -126,6 +129,7 @@ pub use instance_system_metrics::*;
 pub use managed_action_schedule::*;
 pub use object_storage::*;
 pub use operations_role::*;
+pub use pagination_token::*;
 pub use platform_build::*;
 pub use platform_catalog::*;
 pub use procfile::*;

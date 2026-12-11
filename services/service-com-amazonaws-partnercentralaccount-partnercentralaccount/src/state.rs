@@ -25,6 +25,19 @@ use crate::ops::types::{
     PartnerProfileSummary, SellerProfileSummary,
 };
 
+/// The item schema of a business plan, and the change records its `Detail` produces.
+mod business_plan_schema;
+/// Every stored business plan, its items, associations, submission tasks, change
+/// history and per-catalog settings.
+mod business_plans;
+
+pub use business_plan_schema::*;
+pub use business_plans::*;
+
+/// The business plan surface driven end to end, and the transitions the clock owes.
+#[cfg(test)]
+mod business_plan_tests;
+
 /// The region an emulated request is treated as having been made in when its SigV4
 /// credential scope does not name one (an unsigned or anonymous request).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -429,6 +442,37 @@ pub struct ComAmazonawsPartnercentralaccountPartnercentralaccountState {
     /// `SendEmailVerificationCode` checks before it inserts, and shortened by
     /// [`Self::materialise_due_transitions`] as codes fall due.
     pub email_verification_codes: BTreeMap<(String, String), EmailVerificationCodeRecord>,
+    /// Every stored business plan, keyed by `(catalog, plan id)`. Bounded per plan
+    /// year by [`MAX_BUSINESS_PLANS_PER_YEAR`], which `CreateBusinessPlan` checks
+    /// before it inserts, and across catalogs by [`MAX_BUSINESS_PLAN_CATALOGS`].
+    pub business_plans: BTreeMap<(String, String), BusinessPlanRecord>,
+    /// Every stored item of a business plan, keyed by `(catalog, plan id, item id)`,
+    /// so one plan's items are walked in a single stable order. Bounded per plan by
+    /// [`MAX_ITEMS_PER_BUSINESS_PLAN`], which `CreateBusinessPlanItem` checks before
+    /// it inserts.
+    pub business_plan_items: BTreeMap<(String, String, String), BusinessPlanItemRecord>,
+    /// Every link between an item and an opportunity or campaign, keyed by
+    /// `(catalog, plan id, item id, resource ARN)` — one record per pair, since
+    /// associating the same pair again changes nothing. Bounded per item by
+    /// [`MAX_ASSOCIATIONS_PER_ITEM`].
+    pub business_plan_associations:
+        BTreeMap<(String, String, String, String), BusinessPlanAssociationRecord>,
+    /// Every submission task of a business plan, keyed by
+    /// `(catalog, plan id, task id)`. Bounded per plan by
+    /// [`MAX_SUBMISSION_TASKS_PER_PLAN`], which drops the plan's oldest FINISHED task
+    /// rather than growing; a task still `IN_PROGRESS` is never dropped.
+    pub business_plan_submission_tasks:
+        BTreeMap<(String, String, String), BusinessPlanSubmissionTaskRecord>,
+    /// Every recorded change to a plan or one of its items, keyed by
+    /// `(catalog, plan id, entry id)`. Bounded per plan by
+    /// [`MAX_HISTORY_ENTRIES_PER_PLAN`], which drops the plan's oldest entry rather
+    /// than growing.
+    pub business_plan_history: BTreeMap<(String, String, String), BusinessPlanHistoryRecord>,
+    /// The business plan settings of each catalog, keyed by catalog — one record per
+    /// catalog, since a new setting replaces the one it supersedes. Bounded by
+    /// [`MAX_BUSINESS_PLAN_CATALOGS`], which `PutBusinessPlanSettings` checks before it
+    /// inserts.
+    pub business_plan_settings: BTreeMap<String, BusinessPlanSettingsRecord>,
     /// Monotonic counter behind every minted invitation id; never returned to a
     /// caller.
     next_invitation_seq: u64,
@@ -436,6 +480,14 @@ pub struct ComAmazonawsPartnercentralaccountPartnercentralaccountState {
     next_connection_seq: u64,
     /// Monotonic counter behind every minted email verification code.
     next_verification_code_seq: u64,
+    /// Monotonic counter behind every minted business plan id.
+    next_business_plan_seq: u64,
+    /// Monotonic counter behind every minted business plan item id.
+    next_business_plan_item_seq: u64,
+    /// Monotonic counter behind every minted business plan task id.
+    next_business_plan_task_seq: u64,
+    /// Monotonic counter behind every minted business plan history entry id.
+    next_business_plan_history_seq: u64,
 }
 
 impl ComAmazonawsPartnercentralaccountPartnercentralaccountState {
@@ -517,6 +569,7 @@ impl ComAmazonawsPartnercentralaccountPartnercentralaccountState {
         }
         self.email_verification_codes
             .retain(|_, record| now < record.expires_at);
+        self.materialise_business_plan_transitions(now);
     }
 
     /// What the earlier call carrying `token` on `operation` did, or `None` when this

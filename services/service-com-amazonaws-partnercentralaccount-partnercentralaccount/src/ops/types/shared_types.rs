@@ -11,38 +11,6 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-partnercentralaccount-partnercentralaccount.json");
 
-#[smithy_macros::smithy(union_for = "com.amazonaws.partnercentralaccount#VerificationResponseDetails")]
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
-pub enum VerificationResponseDetails {
-    BusinessVerificationResponse(BusinessVerificationResponse),
-    RegistrantVerificationResponse(RegistrantVerificationResponse),
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#BusinessVerificationResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct BusinessVerificationResponse {
-    pub business_verification_details: BusinessVerificationDetails,
-    pub completion_url: Option<String>,
-    pub completion_url_expires_at: Option<::aws_smithy_types::DateTime>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#BusinessVerificationDetails")]
-#[derive(Debug, Clone, Default)]
-pub struct BusinessVerificationDetails {
-    pub legal_name: String,
-    pub registration_id: String,
-    pub country_code: String,
-    pub jurisdiction_of_incorporation: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#RegistrantVerificationResponse")]
-#[derive(Debug, Clone)]
-pub struct RegistrantVerificationResponse {
-    pub completion_url: String,
-    pub completion_url_expires_at: ::aws_smithy_types::DateTime,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#AccessDeniedException")]
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {
@@ -54,13 +22,6 @@ pub struct AccessDeniedException {
 #[derive(Debug, Clone, Default)]
 pub struct InternalServerException {
     pub message: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ResourceNotFoundException")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceNotFoundException {
-    pub message: String,
-    pub reason: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ThrottlingException")]
@@ -102,11 +63,57 @@ pub struct BusinessValidationError {
     pub code: String,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.partnercentralaccount#VerificationResponseDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum VerificationResponseDetails {
+    BusinessVerificationResponse(BusinessVerificationResponse),
+    RegistrantVerificationResponse(RegistrantVerificationResponse),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#BusinessVerificationResponse")]
+#[derive(Debug, Clone, Default)]
+pub struct BusinessVerificationResponse {
+    pub business_verification_details: BusinessVerificationDetails,
+    pub completion_url: Option<String>,
+    pub completion_url_expires_at: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#BusinessVerificationDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct BusinessVerificationDetails {
+    pub legal_name: String,
+    pub registration_id: String,
+    pub country_code: String,
+    pub jurisdiction_of_incorporation: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#RegistrantVerificationResponse")]
+#[derive(Debug, Clone)]
+pub struct RegistrantVerificationResponse {
+    pub completion_url: String,
+    pub completion_url_expires_at: ::aws_smithy_types::DateTime,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
+    pub message: String,
+    pub reason: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#Tag")]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
     pub key: String,
     pub value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: String,
+    pub reason: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ServiceQuotaExceededException")]
@@ -116,11 +123,26 @@ pub struct ServiceQuotaExceededException {
     pub reason: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ConflictException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#BusinessPlanErrorDetail")]
 #[derive(Debug, Clone, Default)]
-pub struct ConflictException {
-    pub message: String,
+pub struct BusinessPlanErrorDetail {
     pub reason: String,
+    pub name: Option<String>,
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#AttachmentSummary")]
+#[derive(Debug, Clone)]
+pub struct AttachmentSummary {
+    pub plan_id: Option<String>,
+    pub plan_arn: Option<String>,
+    pub catalog: Option<String>,
+    pub file_name: String,
+    pub source: String,
+    pub plan_item_id: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub content_type: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.partnercentralaccount#ConnectionTypeDetail")]
@@ -242,19 +264,71 @@ pub struct QualificationsAssociationPartner {
 }
 
 /// The values `AccessDeniedExceptionReason` accepts on the wire.
-pub const ACCESS_DENIED_EXCEPTION_REASON_VALUES: &[&str] = &["ACCESS_DENIED", "INCOMPATIBLE_BENEFIT_AWS_PARTNER_STATE"];
+pub const ACCESS_DENIED_EXCEPTION_REASON_VALUES: &[&str] = &["ACCESS_DENIED", "INCOMPATIBLE_BENEFIT_AWS_PARTNER_STATE", "INCOMPATIBLE_PARTNER_STATE"];
 
 
 /// The values `AccessType` accepts on the wire.
 pub const ACCESS_TYPE_VALUES: &[&str] = &["ALLOW_ALL", "ALLOW_BY_DEFAULT_DENY_SOME", "DENY_ALL"];
 
 
+/// The values `AttachmentSource` accepts on the wire.
+pub const ATTACHMENT_SOURCE_VALUES: &[&str] = &["AWS", "PARTNER"];
+
+
+/// The values `AwsEngagement` accepts on the wire.
+pub const AWS_ENGAGEMENT_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `BusinessPlanAttachmentImportTaskStatus` accepts on the wire.
+pub const BUSINESS_PLAN_ATTACHMENT_IMPORT_TASK_STATUS_VALUES: &[&str] = &["CANCELED", "FAILED", "IN_PROGRESS", "SUCCEEDED"];
+
+
+/// The values `BusinessPlanHistoryAction` accepts on the wire.
+pub const BUSINESS_PLAN_HISTORY_ACTION_VALUES: &[&str] = &["CREATE", "DELETE", "UPDATE"];
+
+
+/// The values `BusinessPlanHistoryChangeActor` accepts on the wire.
+pub const BUSINESS_PLAN_HISTORY_CHANGE_ACTOR_VALUES: &[&str] = &["AWS", "PARTNER"];
+
+
+/// The values `BusinessPlanHistoryScope` accepts on the wire.
+pub const BUSINESS_PLAN_HISTORY_SCOPE_VALUES: &[&str] = &["ITEM", "PLAN"];
+
+
+/// The values `BusinessPlanItemStage` accepts on the wire.
+pub const BUSINESS_PLAN_ITEM_STAGE_VALUES: &[&str] = &["BUILD", "MARKET", "ONBOARD", "SELL"];
+
+
+/// The values `BusinessPlanItemStatus` accepts on the wire.
+pub const BUSINESS_PLAN_ITEM_STATUS_VALUES: &[&str] = &["AT_RISK", "COMPLETED", "DROPPED", "MISSED", "NOT_COMPLETE", "NOT_STARTED", "ON_TRACK"];
+
+
+/// The values `BusinessPlanItemType` accepts on the wire.
+pub const BUSINESS_PLAN_ITEM_TYPE_VALUES: &[&str] = &["ACTIVITY", "GOAL", "INITIATIVE", "KPI", "PARTNERSHIP_GOAL", "STRATEGIC_GOAL"];
+
+
+/// The values `BusinessPlanLocation` accepts on the wire.
+pub const BUSINESS_PLAN_LOCATION_VALUES: &[&str] = &["AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "ASIA_PACIFIC_AND_JAPAN", "AT", "AU", "AUSTRALIA_AND_NEW_ZEALAND", "AW", "AX", "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BRAZIL_SUB_REGION", "BS", "BT", "BV", "BW", "BY", "BZ", "CA", "CANADA_SUB_REGION", "CD", "CF", "CG", "CH", "CHINA_MAINLAND_AND_HONG_KONG", "CI", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CY", "CZ", "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE", "EG", "EH", "ER", "ES", "ET", "EUROPE_CENTRAL", "EUROPE_MIDDLE_EAST_AND_AFRICA", "EUROPE_NORTH", "EUROPE_SOUTH", "FI", "FJ", "FK", "FM", "FO", "FR", "FRANCE_SUB_REGION", "GA", "GB", "GD", "GE", "GERMANY_SUB_REGION", "GF", "GG", "GH", "GI", "GL", "GLOBAL", "GM", "GN", "GP", "GQ", "GR", "GREATER_CHINA", "GS", "GT", "GU", "GW", "GY", "HK", "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM", "IN", "INDIA_SUB_REGION", "IO", "IQ", "IR", "IS", "ISRAEL_SUB_REGION", "IT", "JAPAN_SUB_REGION", "JE", "JM", "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN", "KOREA_SUB_REGION", "KR", "KW", "KY", "KZ", "LA", "LATIN_AMERICA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MEXICO_SUB_REGION", "MF", "MG", "MH", "MIDDLE_EAST_NORTH_AFRICA_AND_TURKEY", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ", "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NORTHERN_LATIN_AMERICA", "NORTH_AMERICA", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RS", "RU", "RW", "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SK", "SL", "SM", "SN", "SO", "SOUTHEAST_ASIA", "SOUTHERN_LATIN_AMERICA", "SR", "SS", "ST", "SUB_SAHARAN_AFRICA", "SV", "SX", "SY", "SZ", "TAIWAN_SUB_REGION", "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "UM", "UNITED_KINGDOM_AND_IRELAND", "UNITED_STATES_SUB_REGION", "US", "UY", "UZ", "VA", "VC", "VE", "VG", "VI", "VN", "VU", "WF", "XK", "YE", "YT", "ZA", "ZM", "ZW"];
+
+
+/// The values `BusinessPlanStatus` accepts on the wire.
+pub const BUSINESS_PLAN_STATUS_VALUES: &[&str] = &["ACTIVE", "CANCELED", "COMPLETED", "DRAFT", "IN_REVIEW"];
+
+
+/// The values `BusinessPlanSubmissionTaskStatus` accepts on the wire.
+pub const BUSINESS_PLAN_SUBMISSION_TASK_STATUS_VALUES: &[&str] = &["CANCELED", "FAILED", "IN_PROGRESS", "SUCCEEDED"];
+
+
 /// The values `BusinessValidationCode` accepts on the wire.
-pub const BUSINESS_VALIDATION_CODE_VALUES: &[&str] = &["INCOMPATIBLE_CONNECTION_INVITATION_REQUEST", "INCOMPATIBLE_DOMAIN", "INCOMPATIBLE_IDENTITY_VERIFICATION_STATUS", "INCOMPATIBLE_KNOW_YOUR_BUSINESS_STATUS", "INCOMPATIBLE_LEGAL_NAME", "INCOMPATIBLE_PRIMARY_PARTNER", "INCOMPATIBLE_SUBSIDIARY_CONNECTION", "INELIGIBLE_ACCOUNT_TIER", "INVALID_ACCOUNT_LINKING_STATUS", "INVALID_ACCOUNT_STATE", "MISSING_ACTIVE_SUBSIDIARY_CONNECTION", "QUALIFICATIONS_ASSOCIATION_EXISTS", "QUALIFICATIONS_ASSOCIATION_LIMIT_EXCEEDED", "QUALIFICATIONS_ASSOCIATION_NOT_FOUND"];
+pub const BUSINESS_VALIDATION_CODE_VALUES: &[&str] = &["INCOMPATIBLE_ANALYSIS_DOCUMENT", "INCOMPATIBLE_ASSOCIATION_RESOURCE", "INCOMPATIBLE_BUSINESS_PLAN_ASSOCIATION", "INCOMPATIBLE_BUSINESS_PLAN_DATE", "INCOMPATIBLE_BUSINESS_PLAN_ITEM", "INCOMPATIBLE_BUSINESS_PLAN_LINKED_ITEM", "INCOMPATIBLE_BUSINESS_PLAN_PARENT_ITEM", "INCOMPATIBLE_CATALOG", "INCOMPATIBLE_CONNECTION_INVITATION_REQUEST", "INCOMPATIBLE_DOMAIN", "INCOMPATIBLE_IDENTITY_VERIFICATION_STATUS", "INCOMPATIBLE_KNOW_YOUR_BUSINESS_STATUS", "INCOMPATIBLE_LEGAL_NAME", "INCOMPATIBLE_LOCATION", "INCOMPATIBLE_PRIMARY_PARTNER", "INCOMPATIBLE_SUBSIDIARY_AUTHORIZATION", "INCOMPATIBLE_SUBSIDIARY_CONNECTION", "INELIGIBLE_ACCOUNT_TIER", "INTERNAL_PROCESSING_ERROR", "INVALID_ACCOUNT_LINKING_STATUS", "INVALID_ACCOUNT_STATE", "INVALID_VALUE", "MISSING_ACTIVE_SUBSIDIARY_CONNECTION", "QUALIFICATIONS_ASSOCIATION_EXISTS", "QUALIFICATIONS_ASSOCIATION_LIMIT_EXCEEDED", "QUALIFICATIONS_ASSOCIATION_NOT_FOUND", "REWORK_NEEDED"];
+
+
+/// The values `CompletionStatus` accepts on the wire.
+pub const COMPLETION_STATUS_VALUES: &[&str] = &["COMPLETED", "DID_NOT_MEET"];
 
 
 /// The values `ConflictExceptionReason` accepts on the wire.
-pub const CONFLICT_EXCEPTION_REASON_VALUES: &[&str] = &["ACCOUNT_ALREADY_VERIFIED", "CONFLICT_CLIENT_TOKEN", "DUPLICATE_CONNECTION", "DUPLICATE_CONNECTION_INVITATION", "DUPLICATE_PARTNER", "INCOMPATIBLE_CONNECTION_INVITATION_RECEIVER", "INCOMPATIBLE_CONNECTION_INVITATION_STATE", "INCOMPATIBLE_CONNECTION_PREFERENCES_REVISION", "INCOMPATIBLE_CONNECTION_STATE", "INCOMPATIBLE_PARTNER_PROFILE_TASK_STATE", "INCOMPATIBLE_PROFILE_STATE", "INCOMPATIBLE_QUALIFICATIONS_ASSOCIATION_TASK_STATE", "VERIFICATION_ALREADY_IN_PROGRESS"];
+pub const CONFLICT_EXCEPTION_REASON_VALUES: &[&str] = &["ACCOUNT_ALREADY_VERIFIED", "CONFLICT_CLIENT_TOKEN", "DUPLICATE_BUSINESS_PLAN_NAME", "DUPLICATE_CONNECTION", "DUPLICATE_CONNECTION_INVITATION", "DUPLICATE_METRIC_NAME", "DUPLICATE_PARTNER", "INCOMPATIBLE_BUSINESS_PLAN_LINKED_ITEM", "INCOMPATIBLE_BUSINESS_PLAN_STATE", "INCOMPATIBLE_CONNECTION_INVITATION_RECEIVER", "INCOMPATIBLE_CONNECTION_INVITATION_STATE", "INCOMPATIBLE_CONNECTION_PREFERENCES_REVISION", "INCOMPATIBLE_CONNECTION_STATE", "INCOMPATIBLE_PARTNER_PROFILE_TASK_STATE", "INCOMPATIBLE_PROFILE_STATE", "INCOMPATIBLE_QUALIFICATIONS_ASSOCIATION_TASK_STATE", "INCOMPATIBLE_TASK_STATE", "VERIFICATION_ALREADY_IN_PROGRESS"];
 
 
 /// The values `ConnectionType` accepts on the wire.
@@ -266,7 +340,7 @@ pub const CONNECTION_TYPE_STATUS_VALUES: &[&str] = &["ACTIVE", "CANCELED"];
 
 
 /// The values `FieldValidationCode` accepts on the wire.
-pub const FIELD_VALIDATION_CODE_VALUES: &[&str] = &["ACTION_NOT_PERMITTED", "DUPLICATE_VALUE", "INVALID_ENUM_VALUE", "INVALID_STRING_FORMAT", "INVALID_VALUE", "REQUIRED_FIELD_MISSING", "TOO_MANY_VALUES"];
+pub const FIELD_VALIDATION_CODE_VALUES: &[&str] = &["ACTION_NOT_PERMITTED", "DUPLICATE_VALUE", "INVALID_DATE_RANGE", "INVALID_ENUM_VALUE", "INVALID_STRING_FORMAT", "INVALID_VALUE", "REQUIRED_FIELD_MISSING", "TOO_MANY_VALUES"];
 
 
 /// The values `IndustrySegment` accepts on the wire.
@@ -310,11 +384,11 @@ pub const QUALIFICATIONS_DISASSOCIATION_TASK_STATUS_VALUES: &[&str] = &["IN_PROG
 
 
 /// The values `ResourceNotFoundExceptionReason` accepts on the wire.
-pub const RESOURCE_NOT_FOUND_EXCEPTION_REASON_VALUES: &[&str] = &["CONNECTION_INVITATION_NOT_FOUND", "CONNECTION_NOT_FOUND", "PARTNER_DOMAIN_NOT_FOUND", "PARTNER_NOT_FOUND", "PARTNER_PROFILE_NOT_FOUND", "PARTNER_PROFILE_TASK_NOT_FOUND", "QUALIFICATIONS_ASSOCIATION_TASK_NOT_FOUND", "QUALIFICATIONS_DISASSOCIATION_TASK_NOT_FOUND", "RECEIVER_PROFILE_NOT_FOUND", "SENDER_PROFILE_NOT_FOUND", "VERIFICATION_NOT_FOUND"];
+pub const RESOURCE_NOT_FOUND_EXCEPTION_REASON_VALUES: &[&str] = &["BUSINESS_PLAN_ATTACHMENT_IMPORT_TASK_NOT_FOUND", "BUSINESS_PLAN_ATTACHMENT_NOT_FOUND", "BUSINESS_PLAN_ITEM_NOT_FOUND", "BUSINESS_PLAN_NOT_FOUND", "BUSINESS_PLAN_SUBMISSION_TASK_NOT_FOUND", "CONNECTION_INVITATION_NOT_FOUND", "CONNECTION_NOT_FOUND", "PARTNER_DOMAIN_NOT_FOUND", "PARTNER_NOT_FOUND", "PARTNER_PROFILE_NOT_FOUND", "PARTNER_PROFILE_TASK_NOT_FOUND", "QUALIFICATIONS_ASSOCIATION_TASK_NOT_FOUND", "QUALIFICATIONS_DISASSOCIATION_TASK_NOT_FOUND", "RECEIVER_PROFILE_NOT_FOUND", "SENDER_PROFILE_NOT_FOUND", "VERIFICATION_NOT_FOUND"];
 
 
 /// The values `ServiceQuotaExceededExceptionReason` accepts on the wire.
-pub const SERVICE_QUOTA_EXCEEDED_EXCEPTION_REASON_VALUES: &[&str] = &["LIMIT_EXCEEDED_NUMBER_OF_ACTIVE_CONNECTION", "LIMIT_EXCEEDED_NUMBER_OF_CONNECTION_INVITATION_PER_DAY", "LIMIT_EXCEEDED_NUMBER_OF_DOMAIN", "LIMIT_EXCEEDED_NUMBER_OF_EMAIL", "LIMIT_EXCEEDED_NUMBER_OF_OPEN_CONNECTION_INVITATION", "LIMIT_EXCEEDED_NUMBER_OF_PROFILE_UPDATE_PER_DAY", "LIMIT_EXCEEDED_NUMBER_OF_PROFILE_VISIBILITY_UPDATE_PER_DAY"];
+pub const SERVICE_QUOTA_EXCEEDED_EXCEPTION_REASON_VALUES: &[&str] = &["LIMIT_EXCEEDED_NUMBER_OF_ACTIVE_CONNECTION", "LIMIT_EXCEEDED_NUMBER_OF_ATTACHMENT_PER_BUSINESS_PLAN", "LIMIT_EXCEEDED_NUMBER_OF_BUSINESS_PLAN_PER_YEAR", "LIMIT_EXCEEDED_NUMBER_OF_CONNECTION_INVITATION_PER_DAY", "LIMIT_EXCEEDED_NUMBER_OF_DOMAIN", "LIMIT_EXCEEDED_NUMBER_OF_EMAIL", "LIMIT_EXCEEDED_NUMBER_OF_ITEM_PER_BUSINESS_PLAN", "LIMIT_EXCEEDED_NUMBER_OF_OPEN_CONNECTION_INVITATION", "LIMIT_EXCEEDED_NUMBER_OF_PROFILE_UPDATE_PER_DAY", "LIMIT_EXCEEDED_NUMBER_OF_PROFILE_VISIBILITY_UPDATE_PER_DAY"];
 
 
 /// The values `ValidationExceptionReason` accepts on the wire.

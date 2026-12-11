@@ -38,6 +38,12 @@ emulator-core-build-support = { workspace = true }
 smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
+# Declares one `mod <name>;` per `tests/all/<name>.rs`, so the single integration-test
+# target picks up a new suite file with nothing to declare.
+automod = { workspace = true }
+# The business plan suite waits for a transition the clock owes by polling, so its loop
+# needs an await point that yields the runtime worker between looks.
+tokio = { workspace = true, features = ["time"] }
 sha2 = { workspace = true }
 
 [lints]

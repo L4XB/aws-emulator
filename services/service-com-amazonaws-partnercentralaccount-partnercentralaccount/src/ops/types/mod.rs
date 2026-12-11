@@ -16,13 +16,28 @@
 
 pub mod accept_connection_invitation_types;
 pub mod associate_aws_training_certification_email_domain_types;
+pub mod associate_business_plan_types;
+pub mod cancel_business_plan_submission_task_types;
+pub mod cancel_business_plan_types;
 pub mod cancel_connection_invitation_types;
 pub mod cancel_connection_types;
 pub mod cancel_profile_update_task_types;
+pub mod create_business_plan_item_types;
+pub mod create_business_plan_types;
 pub mod create_connection_invitation_types;
 pub mod create_partner_types;
+pub mod delete_business_plan_attachment_types;
+pub mod delete_business_plan_item_types;
 pub mod disassociate_aws_training_certification_email_domain_types;
+pub mod disassociate_business_plan_types;
 pub mod get_alliance_lead_contact_types;
+pub mod get_business_plan_attachment_import_task_types;
+pub mod get_business_plan_attachment_types;
+pub mod get_business_plan_item_schema_types;
+pub mod get_business_plan_item_types;
+pub mod get_business_plan_settings_types;
+pub mod get_business_plan_submission_task_types;
+pub mod get_business_plan_types;
 pub mod get_connection_invitation_types;
 pub mod get_connection_preferences_types;
 pub mod get_connection_types;
@@ -33,21 +48,33 @@ pub mod get_qualifications_association_details_types;
 pub mod get_qualifications_association_task_types;
 pub mod get_qualifications_disassociation_task_types;
 pub mod get_verification_types;
+pub mod list_business_plan_associations_types;
+pub mod list_business_plan_attachment_import_tasks_types;
+pub mod list_business_plan_attachments_types;
+pub mod list_business_plan_history_types;
+pub mod list_business_plan_items_types;
+pub mod list_business_plan_submission_tasks_types;
+pub mod list_business_plans_types;
 pub mod list_connection_invitations_types;
 pub mod list_connections_types;
 pub mod list_partners_types;
 pub mod list_tags_for_resource_types;
 pub mod put_alliance_lead_contact_types;
+pub mod put_business_plan_settings_types;
 pub mod put_profile_visibility_types;
 pub mod reject_connection_invitation_types;
 pub mod send_email_verification_code_types;
 pub mod shared_types;
+pub mod start_business_plan_attachment_import_task_types;
+pub mod start_business_plan_submission_task_types;
 pub mod start_profile_update_task_types;
 pub mod start_qualifications_association_task_types;
 pub mod start_qualifications_disassociation_task_types;
 pub mod start_verification_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
+pub mod update_business_plan_item_types;
+pub mod update_business_plan_types;
 pub mod update_connection_preferences_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -55,19 +82,49 @@ pub use accept_connection_invitation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_aws_training_certification_email_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_business_plan_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_business_plan_submission_task_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_business_plan_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_connection_invitation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_connection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_profile_update_task_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_business_plan_item_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_business_plan_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_connection_invitation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_partner_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_business_plan_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_business_plan_item_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_aws_training_certification_email_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_business_plan_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_alliance_lead_contact_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_attachment_import_task_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_item_schema_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_item_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_settings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_submission_task_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_business_plan_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_connection_invitation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -89,6 +146,20 @@ pub use get_qualifications_disassociation_task_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_verification_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plan_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plan_attachment_import_tasks_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plan_attachments_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plan_history_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plan_items_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plan_submission_tasks_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_business_plans_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_connection_invitations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_connections_types::*;
@@ -99,6 +170,8 @@ pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_alliance_lead_contact_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_business_plan_settings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_profile_visibility_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reject_connection_invitation_types::*;
@@ -106,6 +179,10 @@ pub use reject_connection_invitation_types::*;
 pub use send_email_verification_code_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_business_plan_attachment_import_task_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_business_plan_submission_task_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_profile_update_task_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -118,6 +195,10 @@ pub use start_verification_types::*;
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_business_plan_item_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_business_plan_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_connection_preferences_types::*;
 

@@ -203,6 +203,9 @@ pub fn published_layer_record(region: &str, name: &str) -> Option<LayerRecord> {
         name: published.name.to_string(),
         latest_version: PUBLISHED_LAYER_VERSION,
         versions: [(PUBLISHED_LAYER_VERSION, version)].into_iter().collect(),
+        // AWS publishes this version, so no account's `CreateLayer` created a layer resource
+        // for it: it is a name with a version and no layer of this account's making.
+        resource: None,
     })
 }
 

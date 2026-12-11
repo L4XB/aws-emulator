@@ -79,6 +79,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-lambda-awsgirapiservice
 #[smithy_macros::operation_error("com.amazonaws.lambda#GetAccountSettings")]
 #[derive(Debug)]
 pub enum GetAccountSettingsErrorModeled {
+    InvalidParameterValueException(InvalidParameterValueException),
     ServiceException(ServiceException),
     TooManyRequestsException(TooManyRequestsException),
 }

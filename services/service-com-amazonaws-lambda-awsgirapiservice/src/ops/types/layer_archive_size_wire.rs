@@ -23,9 +23,20 @@
 //! holds no bytes for reports 0 exactly as its stored size does; a layer VERSION's own report
 //! leaves the member at its default, which is what Lambda answers there
 //! ([`crate::state::LayerVersionRecord::content`]).
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
+//! rewrites it from the model and lists only the modules the generator rendered — which drops
+//! a hand-authored module's `mod` line from it and stops the crate building. The generated
+//! `shared_types.rs` re-exports both types below, so `use super::types::*` in a handler
+//! resolves each exactly as it resolves a rendered shape.
 #![allow(unused_imports)]
 
-use super::*;
+// The shapes these ones' members target are the MODELLED ones, rendered from the snapshot
+// beside the other generated types. Reached by their absolute path rather than through
+// `super`, because this module is declared from `crate::service::types_local` (the module a
+// model update does not rewrite) rather than from the generated `types/mod.rs`.
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/local-additions.json");
 

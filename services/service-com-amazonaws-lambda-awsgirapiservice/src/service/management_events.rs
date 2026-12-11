@@ -133,6 +133,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ("CreateEventSourceMapping", CallKind::Mutating, "20150331"),
     ("CreateFunction", CallKind::Mutating, "20150331"),
     ("CreateFunctionUrlConfig", CallKind::Mutating, "20211031"),
+    ("CreateLayer", CallKind::Mutating, "20181031"),
     ("DeleteAlias", CallKind::Mutating, "20150331"),
     ("DeleteCapacityProvider", CallKind::Mutating, "20251130"),
     ("DeleteCodeSigningConfig", CallKind::Mutating, "20200422"),
@@ -151,6 +152,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
         "20190925",
     ),
     ("DeleteFunctionUrlConfig", CallKind::Mutating, "20211031"),
+    ("DeleteLayer", CallKind::Mutating, "20181031"),
     ("DeleteLayerVersion", CallKind::Mutating, "20181031"),
     (
         "DeleteProvisionedConcurrencyConfig",
@@ -182,6 +184,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ("GetFunctionRecursionConfig", CallKind::Reporting, "20240831"),
     ("GetFunctionScalingConfig", CallKind::Reporting, "20251130"),
     ("GetFunctionUrlConfig", CallKind::Reporting, "20211031"),
+    ("GetLayer", CallKind::Reporting, "20181031"),
     ("GetLayerVersion", CallKind::Reporting, "20181031"),
     ("GetLayerVersionByArn", CallKind::Reporting, "20181031"),
     ("GetLayerVersionPolicy", CallKind::Reporting, "20181031"),
@@ -288,6 +291,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
         "20190925",
     ),
     ("UpdateFunctionUrlConfig", CallKind::Mutating, "20211031"),
+    ("UpdateLayer", CallKind::Mutating, "20181031"),
 ];
 
 /// The read/write class CloudTrail records the calls of `operation` as a management event

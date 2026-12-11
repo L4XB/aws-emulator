@@ -3,10 +3,13 @@
 //! @op ListLayers
 //!
 //! Reports the layers the store holds in the Region the request addresses, one entry
-//! per layer, each carrying the newest version that layer still holds. Every member
-//! comes out of [`crate::state`]: the ARNs the layer was published with, the newest
-//! version the store still has under the name, and the metadata that version was
-//! published with. A pure report — this operation writes nothing.
+//! per layer, each carrying the newest version that layer still holds and — for a layer
+//! `CreateLayer` created a resource for — that resource's description and state. Every
+//! member comes out of [`crate::state`]: the ARNs the layer was published with, the newest
+//! version the store still has under the name, the metadata that version was published with
+//! and the layer resource's own record. Nothing is written but what the CLOCK already owed
+//! this account's layers ([`crate::state::ComAmazonawsLambdaAwsgirapiserviceState::materialize_layers`]),
+//! which was owed at the same instant whether or not anybody called.
 //!
 //! One page continues after the `Marker` the page before it handed back, and only after
 //! one this listing ISSUED: the position travels inside a token the store authenticated
@@ -68,6 +71,9 @@
 //!   of all currently supported runtimes, see Supported runtimes.
 //! * `Marker` (String) — A pagination token returned by a previous call.
 //! * `MaxItems` (MaxLayerListItems, range 1..50) — The maximum number of layers to return.
+//! * `States` (LayerStateFilters, len 1..5) — Filters the list by layer state. Use None to
+//!   list only layers that have versions but no layer resource. If you don't specify a state,
+//!   the list includes every layer, including layers that have versions but no layer resource.
 //!
 //! ## Output
 //!
@@ -208,13 +214,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // older version declaring the runtime does not put the layer back in the answer.
         let runtime = input.compatible_runtime.as_deref();
         let architecture = input.compatible_architecture.as_deref();
+        // "Filters the list by layer state": the states the request named, or `None` for a
+        // request that named none, which "includes every layer, including layers that have
+        // versions but no layer resource" (see [`crate::state::LayerRecord::is_in_any_state`]).
+        let states = input.states.as_deref();
 
-        let store = state.lock();
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // What the CLOCK already owed this account's layers, applied before any of them is
+        // reported: a layer that has finished being stood up is `Active`, an update that has
+        // finished is `Successful`, and a layer whose removal is due is gone. Each would have
+        // been owed at the same instant even if nobody had called, so this listing reports the
+        // truth rather than changing anything of its own.
+        store.materialize_layers(now);
+        let store = &*store;
         // Taken off the store before the records it reports are borrowed: `PageTokenKey` is
         // `Copy`, so this page's own marker is minted under this store's secret while the
         // entries are being read.
         let page_token_key = store.page_token_key;
-
         // "A pagination token returned by a previous call", so the only values this listing
         // continues from are the ones it handed back: the position travels inside a token
         // THIS store minted (see [`crate::state::page_marker`]), and a value it did not
@@ -240,21 +257,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name order, which is the order the entries are reported and paginated in.
         let entries: Vec<LayersListItem> = store
             .layers_in(&region)
-            .filter_map(|record| {
-                // A layer whose every version has been deleted is a layer there is no
-                // latest version to show information about, so it is not listed at all.
-                let latest = record.latest_held_version()?;
-                latest
-                    .is_compatible_with(runtime, architecture)
-                    .then(|| LayersListItem {
-                        layer_name: Some(record.name.clone()),
-                        layer_arn: Some(record.arn.clone()),
-                        // "The newest version of the layer" — the highest-numbered one
-                        // the store still holds, which is why deleting the newest
-                        // version leaves the one below it as the layer's latest.
-                        latest_matching_version: Some(record.version_summary(latest)),
-                    })
+            .filter(|record| {
+                // A name the account holds nothing under — every version deleted and no layer
+                // resource — is not listed at all.
+                record.is_held() && record.is_in_any_state(states)
             })
+            .filter(|record| {
+                // Both compatibility filters are applied to the layer's newest held version
+                // ALONE, so a layer with no version at all is outside a listing filtered to
+                // either of them, and inside one that names neither.
+                if runtime.is_none() && architecture.is_none() {
+                    return true;
+                }
+                record
+                    .latest_held_version()
+                    .is_some_and(|latest| latest.is_compatible_with(runtime, architecture))
+            })
+            // "The newest version of the layer" is the highest-numbered one the store still
+            // holds, which is why deleting the newest version leaves the one below it as the
+            // layer's latest; the whole entry is the record's own projection
+            // ([`crate::state::LayerRecord::listing_entry`]).
+            .map(crate::state::LayerRecord::listing_entry)
             .collect();
 
         // The marker names the last layer the previous page reported, so the next page

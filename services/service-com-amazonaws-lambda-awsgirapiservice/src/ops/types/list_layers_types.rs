@@ -11,14 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lambda-awsgirapiservice.json");
 
-// `skip_validation = ["CompatibleRuntime"]`: the runtime identifiers this filter ADMITS are
-// not the ones the model's `Runtime` enum publishes — Lambda takes retired identifiers and the
-// Greengrass runtime ARNs there as well — so the boundary walk, which can only judge the
-// member against the enum the model declares, would refuse values the listing accepts and
-// advertise a set narrower than the one it takes. The member is therefore judged by the
-// HANDLER against this service's own admitted set (`crate::service::accepted_runtimes`), which
-// words the same clause the walk would have. `skip_validation` drops only this member's
-// constraint traits, so every other member of this input keeps the walk's judgement.
+// `skip_validation = ["CompatibleRuntime"]`: the identifiers this filter takes are wider than
+// the ones the model's `Runtime` enum publishes, so the boundary walk cannot be the one to
+// judge the member and the HANDLER does (`crate::service::accepted_runtimes`), in the clause
+// that walk would have worded. The same member of `ListLayerVersionsInput` carries the same
+// attribute for the same reason. `skip_validation` drops only this member's constraint traits:
+// `marker`, `maxItems` and `states` keep the walk's judgement.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.lambda#ListLayersRequest",
     skip_validation = ["CompatibleRuntime"]
@@ -29,6 +27,7 @@ pub struct ListLayersInput {
     pub compatible_runtime: Option<String>,
     pub marker: Option<String>,
     pub max_items: Option<i32>,
+    pub states: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#ListLayersResponse")]
@@ -43,6 +42,8 @@ pub struct ListLayersOutput {
 pub struct LayersListItem {
     pub layer_name: Option<String>,
     pub layer_arn: Option<String>,
+    pub description: Option<String>,
+    pub state: Option<String>,
     pub latest_matching_version: Option<LayerVersionsListItem>,
 }
 

@@ -128,6 +128,7 @@ pub enum RemovePermissionErrorModeled {
     InvalidParameterValueException(InvalidParameterValueException),
     PreconditionFailedException(PreconditionFailedException),
     PublicPolicyException(PublicPolicyException),
+    ResourceConflictException(ResourceConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
     TooManyRequestsException(TooManyRequestsException),

@@ -19,7 +19,7 @@ use super::*;
 /// The member's own pattern admits exactly six Lambda resource types
 /// (`smithy_query(query="operation", operation="ListTags")`): a function, optionally
 /// qualified by a published version or an alias, a layer, a code-signing configuration, an
-/// event source mapping, a capacity provider and a network connector. A function, a
+/// event source mapping, a capacity provider and a network connector. A function, a layer, a
 /// capacity provider, an event source mapping and a code-signing configuration are the
 /// ones this store holds records of; the rest are reported by their resource type and
 /// answered as what is true of them here — a resource of that type this account does not
@@ -48,6 +48,10 @@ pub enum TaggableResourceRef {
     /// [`CodeSigningConfigRecord::tags`]. The store keys a configuration by its ARN, so
     /// this carries the whole ARN rather than the bare id.
     CodeSigningConfig(String),
+    /// `…:layer:<name>` — one layer, whose tag set is
+    /// [`LayerResourceRecord::tags`]: the tags belong to the layer RESOURCE `CreateLayer`
+    /// creates, so a name that has versions and no layer resource carries none.
+    Layer(String),
     /// Another Lambda resource type the pattern admits, by its ARN resource type.
     Other(String),
 }
@@ -101,6 +105,13 @@ pub fn parse_taggable_resource(value: &str) -> Option<TaggableResourceRef> {
     if resource_type == CODE_SIGNING_CONFIG_RESOURCE_TYPE {
         let id = service_common::arn::resource_id_of_type(value, resource_type)?;
         return (!id.is_empty()).then(|| TaggableResourceRef::CodeSigningConfig(value.to_string()));
+    }
+    // A layer is named by `…:layer:<name>`, and the tags belong to the layer RESOURCE the
+    // store holds under that name in the Region the ARN carries — which is the Region the
+    // tag operation resolves it in ([`resolve_resource_tags`]).
+    if resource_type == "layer" {
+        let name = service_common::arn::resource_id_of_type(value, resource_type)?;
+        return is_layer_name(name).then(|| TaggableResourceRef::Layer(name.to_string()));
     }
     if resource_type != "function" {
         return Some(TaggableResourceRef::Other(resource_type.to_string()));
@@ -272,8 +283,10 @@ pub enum TagResolveFailure {
 /// A function's tags live on [`FunctionRecord::tags`] (where `CreateFunction` persists
 /// the `Tags` of its request and `GetFunction` reads the `Tags` it reports), a capacity
 /// provider's on [`CapacityProviderRecord::tags`], an event source mapping's on
-/// [`EventSourceMappingRecord::tags`] and a code signing configuration's on
-/// [`CodeSigningConfigRecord::tags`]. A function ARN carrying a qualifier names no tag
+/// [`EventSourceMappingRecord::tags`], a code signing configuration's on
+/// [`CodeSigningConfigRecord::tags`] and a layer's on [`LayerResourceRecord::tags`] (where
+/// `CreateLayer` persists the `Tags` of its request). A function ARN carrying a qualifier
+/// names no tag
 /// set — `Resource`'s own documentation says "Lambda does not support adding tags to
 /// function aliases or versions" — and a resource type this store holds no records of (a
 /// network connector) names no resource at all until whoever implements its create
@@ -338,6 +351,17 @@ pub fn resolve_resource_tags<'a>(
             let record = store
                 .code_signing_configs
                 .get_mut(&arn)
+                .ok_or_else(no_such_taggable_resource)?;
+            Ok(&mut record.tags)
+        }
+        TaggableResourceRef::Layer(name) => {
+            // The tags belong to the layer RESOURCE, so a name that has versions and no layer
+            // resource carries no tag set — exactly as the reads of a layer answer for such a
+            // name — and a layer whose removal the clock already made due is gone
+            // ([`ComAmazonawsLambdaAwsgirapiserviceState::layer_at`]).
+            let record = store
+                .layer_at(region, &name, now)
+                .and_then(|record| record.resource.as_mut())
                 .ok_or_else(no_such_taggable_resource)?;
             Ok(&mut record.tags)
         }

@@ -198,6 +198,11 @@ mod validation;
 /// summary of its size; see the module's own header.
 mod submitted_collections;
 
+/// The DECLARATION of this service's hand-authored type modules, which cannot live in the
+/// generated `ops/types/mod.rs`; see the module's own header.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The largest single value ONE clause of this service's validation refusal quotes back.
 ///
 /// An AWS constraint message always quotes the value it refused in full, and the shared
@@ -512,6 +517,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             create_event_source_mapping::CreateEventSourceMapping,
             create_function::CreateFunction,
             create_function_url_config::CreateFunctionUrlConfig,
+            create_layer::CreateLayer,
             delete_alias::DeleteAlias,
             delete_capacity_provider::DeleteCapacityProvider,
             delete_code_signing_config::DeleteCodeSigningConfig,
@@ -522,6 +528,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_function_concurrency::DeleteFunctionConcurrency,
             delete_function_event_invoke_config::DeleteFunctionEventInvokeConfig,
             delete_function_url_config::DeleteFunctionUrlConfig,
+            delete_layer::DeleteLayer,
             delete_layer_version::DeleteLayerVersion,
             delete_provisioned_concurrency_config::DeleteProvisionedConcurrencyConfig,
             delete_resource_policy::DeleteResourcePolicy,
@@ -541,6 +548,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_function_recursion_config::GetFunctionRecursionConfig,
             get_function_scaling_config::GetFunctionScalingConfig,
             get_function_url_config::GetFunctionUrlConfig,
+            get_layer::GetLayer,
             get_layer_version::GetLayerVersion,
             get_layer_version_by_arn::GetLayerVersionByArn,
             get_layer_version_policy::GetLayerVersionPolicy,
@@ -591,6 +599,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             update_function_configuration::UpdateFunctionConfiguration,
             update_function_event_invoke_config::UpdateFunctionEventInvokeConfig,
             update_function_url_config::UpdateFunctionUrlConfig,
+            update_layer::UpdateLayer,
         );
         let mut stated = table.finish();
         // The INVOCATIONS, which are the two rows above that are NOT management events of the

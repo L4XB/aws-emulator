@@ -23,6 +23,7 @@ pub mod create_code_signing_config_types;
 pub mod create_event_source_mapping_types;
 pub mod create_function_types;
 pub mod create_function_url_config_types;
+pub mod create_layer_types;
 pub mod delete_alias_types;
 pub mod delete_capacity_provider_types;
 pub mod delete_code_signing_config_types;
@@ -33,6 +34,7 @@ pub mod delete_function_concurrency_types;
 pub mod delete_function_event_invoke_config_types;
 pub mod delete_function_types;
 pub mod delete_function_url_config_types;
+pub mod delete_layer_types;
 pub mod delete_layer_version_types;
 pub mod delete_provisioned_concurrency_config_types;
 pub mod delete_resource_policy_types;
@@ -52,6 +54,7 @@ pub mod get_function_recursion_config_types;
 pub mod get_function_scaling_config_types;
 pub mod get_function_types;
 pub mod get_function_url_config_types;
+pub mod get_layer_types;
 pub mod get_layer_version_by_arn_types;
 pub mod get_layer_version_policy_types;
 pub mod get_layer_version_types;
@@ -61,7 +64,6 @@ pub mod get_resource_policy_types;
 pub mod get_runtime_management_config_types;
 pub mod invoke_async_types;
 pub mod invoke_types;
-pub mod layer_archive_size_wire;
 pub mod list_aliases_types;
 pub mod list_capacity_providers_types;
 pub mod list_code_signing_configs_types;
@@ -106,6 +108,7 @@ pub mod update_function_code_types;
 pub mod update_function_configuration_types;
 pub mod update_function_event_invoke_config_types;
 pub mod update_function_url_config_types;
+pub mod update_layer_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_layer_version_permission_types::*;
@@ -126,6 +129,8 @@ pub use create_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_function_url_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_layer_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_alias_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_capacity_provider_types::*;
@@ -145,6 +150,8 @@ pub use delete_function_event_invoke_config_types::*;
 pub use delete_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_function_url_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_layer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_layer_version_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -184,6 +191,8 @@ pub use get_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_function_url_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_layer_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_layer_version_by_arn_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_layer_version_policy_types::*;
@@ -201,8 +210,6 @@ pub use get_runtime_management_config_types::*;
 pub use invoke_async_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use invoke_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use layer_archive_size_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_aliases_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -291,4 +298,6 @@ pub use update_function_configuration_types::*;
 pub use update_function_event_invoke_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_function_url_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_layer_types::*;
 

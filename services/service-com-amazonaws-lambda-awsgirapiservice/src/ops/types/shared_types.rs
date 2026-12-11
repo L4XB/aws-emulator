@@ -633,8 +633,12 @@ pub struct TracingConfigResponse {
     pub mode: Option<String>,
 }
 
-// `Layer` is declared in `layer_archive_size_wire.rs` from the overlay model
-// `smithy-model/local-additions.json`, for the same reason as `LayerVersionContentOutput`.
+/// Declared from this crate's overlay model (`smithy-model/local-additions.json`), which
+/// restates the published members and adds the one every answer about a mounted layer
+/// carries that the snapshot does not declare: the archive's size once expanded.
+/// Re-exported here, so every module rendered against the snapshot resolves it through
+/// `types/mod.rs` exactly as it resolves a shape declared here.
+pub use crate::service::types_local::layer_archive_size_wire::Layer;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#ImageConfigResponse")]
 #[derive(Debug, Clone, Default)]
@@ -936,9 +940,9 @@ pub struct GetLayerVersionOutput {
     pub license_info: Option<String>,
 }
 
-// `LayerVersionContentOutput` is declared in `layer_archive_size_wire.rs` from the overlay
-// model `smithy-model/local-additions.json`: AWS reports it with an expanded-size member
-// this snapshot does not declare.
+/// Declared from this crate's overlay model, for the same reason [`Layer`] is: a layer
+/// version's archive carries the expanded size too.
+pub use crate::service::types_local::layer_archive_size_wire::LayerVersionContentOutput;
 
 /// The values `ApplicationLogLevel` accepts on the wire.
 pub const APPLICATION_LOG_LEVEL_VALUES: &[&str] = &["DEBUG", "ERROR", "FATAL", "INFO", "TRACE", "WARN"];
@@ -1038,6 +1042,22 @@ pub const LAST_UPDATE_STATUS_VALUES: &[&str] = &["Failed", "InProgress", "Succes
 
 /// The values `LastUpdateStatusReasonCode` accepts on the wire.
 pub const LAST_UPDATE_STATUS_REASON_CODE_VALUES: &[&str] = &["CapacityProviderScalingLimitExceeded", "DependencyError", "DisabledKMSKey", "DisallowedByVpcEncryptionControl", "EC2RequestLimitExceeded", "EFSIOError", "EFSMountConnectivityError", "EFSMountFailure", "EFSMountTimeout", "EniLimitExceeded", "FunctionError", "FunctionError.ExtensionInitError", "FunctionError.InitResourceExhausted", "FunctionError.InitTimeout", "FunctionError.InvalidEntryPoint", "FunctionError.InvalidWorkingDirectory", "FunctionError.PermissionDenied", "FunctionError.RuntimeInitError", "FunctionError.TooManyExtensions", "ImageAccessDenied", "ImageDeleted", "IncompatibleAcceleratorInstanceTypes", "InsufficientCapacity", "InsufficientRolePermissions", "InternalError", "InvalidConfiguration", "InvalidImage", "InvalidRuntime", "InvalidSecurityGroup", "InvalidStateKMSKey", "InvalidSubnet", "InvalidZipFileException", "KMSKeyAccessDenied", "KMSKeyNotFound", "ServiceQuotaExceededException", "SubnetOutOfIPAddresses", "VcpuLimitExceeded"];
+
+
+/// The values `LayerLastUpdateStatusReasonCode` accepts on the wire.
+pub const LAYER_LAST_UPDATE_STATUS_REASON_CODE_VALUES: &[&str] = &["InternalError"];
+
+
+/// The values `LayerState` accepts on the wire.
+pub const LAYER_STATE_VALUES: &[&str] = &["Active", "Deleting", "Failed", "Pending"];
+
+
+/// The values `LayerStateFilter` accepts on the wire.
+pub const LAYER_STATE_FILTER_VALUES: &[&str] = &["Active", "Deleting", "Failed", "None", "Pending"];
+
+
+/// The values `LayerStateReasonCode` accepts on the wire.
+pub const LAYER_STATE_REASON_CODE_VALUES: &[&str] = &["InternalError"];
 
 
 /// The values `LogFormat` accepts on the wire.

@@ -200,6 +200,11 @@ impl LayerVersionRecord {
 }
 
 /// One layer and every version published under its name.
+///
+/// The layer RESOURCE and the versions are two different things under one name: a name that
+/// only ever had versions published under it carries no resource at all (see
+/// [`layer_resources`]), which is what a listing leaves the description and the state out for
+/// and what the reads of a layer answer as a layer this account does not hold.
 #[derive(Debug, Clone)]
 pub struct LayerRecord {
     /// The layer's own ARN, which carries no version.
@@ -214,6 +219,10 @@ pub struct LayerRecord {
     /// Every version this emulator holds, keyed by version number so a read of a
     /// layer's versions is ordered.
     pub versions: BTreeMap<i64, LayerVersionRecord>,
+    /// The layer RESOURCE `CreateLayer` created, when one was: its description, its
+    /// lifecycle and its tags ([`LayerResourceRecord`]). `None` for a name that has versions
+    /// and no layer resource, which is every name `PublishLayerVersion` alone created.
+    pub resource: Option<LayerResourceRecord>,
 }
 
 impl LayerRecord {

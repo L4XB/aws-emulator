@@ -283,6 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: name.clone(),
                 latest_version: 0,
                 versions: ::std::collections::BTreeMap::new(),
+                // A publish creates a version under the NAME and not the layer resource
+                // itself: a name this call brings into being is one that "has versions but
+                // no layer resource" until `CreateLayer` creates one
+                // (`crate::state::layer_resources`).
+                resource: None,
             });
         if record.versions.len() >= crate::state::MAX_LAYER_VERSIONS {
             return Err(code_storage_exceeded(format!(

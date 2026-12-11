@@ -231,11 +231,12 @@ fn a_taggable_resource_arn_names_the_resource_it_carries() {
             "arn:aws:lambda:us-east-1:000000000000:network-connector:link-1",
             Some(TaggableResourceRef::Other("network-connector".to_string())),
         ),
-        // `layer:([a-zA-Z0-9-_]+)` — a layer is a taggable Lambda resource this
-        // store holds no records of, so it is named by its resource type.
+        // `layer:([a-zA-Z0-9-_]+)` — a layer is a taggable Lambda resource, and the tags
+        // belong to the layer RESOURCE `CreateLayer` creates, so the ARN names the layer the
+        // store holds the tag set on (`crate::state::layer_resources`).
         (
             "arn:aws:lambda:us-east-1:000000000000:layer:my-layer",
-            Some(TaggableResourceRef::Other("layer".to_string())),
+            Some(TaggableResourceRef::Layer("my-layer".to_string())),
         ),
         ("arn:aws:sqs:us-east-1:000000000000:queue:q", None),
         ("my-function", None),

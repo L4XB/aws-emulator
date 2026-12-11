@@ -205,8 +205,10 @@ use crate::ops::types::{
     ExecutionFailedDetails, ExecutionPausedDetails, ExecutionResumedDetails,
     ExecutionStoppedDetails, ExecutionSucceededDetails,
     ExecutionTimedOutDetails, FileSystemConfig, FunctionRuntimeConfig, FunctionScalingConfig,
-    GetFunctionScalingConfigOutput, GetLayerVersionOutput, GetProvisionedConcurrencyConfigOutput,
-    ImageConfig, InstanceRequirements, LayerVersionContentOutput, LayerVersionsListItem,
+    GetFunctionScalingConfigOutput, GetLayerOutput, GetLayerVersionOutput,
+    GetProvisionedConcurrencyConfigOutput,
+    ImageConfig, InstanceRequirements, LayersListItem, LayerVersionContentOutput,
+    LayerVersionsListItem,
     LoggingConfig, PauseDetails, PropagateTags, ProvisionedConcurrencyConfigListItem,
     ResolvedS3Object,
     RetryDetails, SelfManagedEventSource, StepFailedDetails, StepStartedDetails,
@@ -3002,11 +3004,11 @@ pub struct CapacityProviderVersion {
 }
 
 impl ComAmazonawsLambdaAwsgirapiserviceState {
-    /// Bring every function, every capacity provider and every event source mapping up
-    /// to whatever the clock has already made due; see [`FunctionRecord::materialize`],
-    /// [`CapacityProviderRecord::materialize`] and
-    /// [`EventSourceMappingRecord::materialize`]. A mapping a `DeleteEventSourceMapping`
-    /// asked for is removed once that removal is due
+    /// Bring every function, every capacity provider, every event source mapping and every
+    /// layer up to whatever the clock has already made due; see [`FunctionRecord::materialize`],
+    /// [`CapacityProviderRecord::materialize`],
+    /// [`EventSourceMappingRecord::materialize`] and [`Self::materialize_layers`]. A mapping a
+    /// `DeleteEventSourceMapping` asked for is removed once that removal is due
     /// ([`EventSourceMappingRecord::begin_delete`]).
     pub fn materialize_all(&mut self, now: SystemTime) {
         self.drop_torn_down_functions(now);
@@ -3027,6 +3029,9 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
         for mapping in self.event_source_mappings.values_mut() {
             mapping.materialize(now);
         }
+        // A layer whose removal the clock already made due is gone, and one still being stood
+        // up or updated has moved on; see [`Self::materialize_layers`].
+        self.materialize_layers(now);
     }
 
     /// Drop every function whose REMOVAL the clock has already made due, and NOTHING else.
@@ -4660,6 +4665,11 @@ pub use tenant_isolation::{
 /// The LAYER records: a layer, its versions and where each version's archive came from; see
 /// the module's own header.
 mod layer_records;
+/// The LAYER RESOURCE: the layer itself as `CreateLayer` creates it — its description, the
+/// lifecycle the clock moves it through and its tags — as distinct from the versions
+/// published under its name; see the module's own header.
+mod layer_resources;
+pub use layer_resources::*;
 /// The RESOURCE-BASED POLICY document a function, version, alias or layer version holds —
 /// its principals, its statements and the record this state keeps it as; see the module's own
 /// header. Split out of this root so the document has a file of its own, and re-exported

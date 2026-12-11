@@ -75,12 +75,21 @@ use smithy_server_runtime::{
 mod validation;
 
 /// This service's hand-authored shapes — the modelled `ValidationException` and its
-/// `ValidationExceptionField` — declared here because every module under
-/// `src/ops/types/` is `@generated` and rewritten by the next model update, and
-/// `src/ops/mod.rs` is an `include!` of code `build.rs` writes. See that module's
-/// header.
-#[path = "ops/types_local/mod.rs"]
-pub mod types_local;
+/// `ValidationExceptionField` — under the name every handler, `crate::state` and
+/// `crate::service::validation` already reach them by.
+///
+/// The shapes themselves live in `src/ops/types_local/mod.rs`, which nothing generates.
+/// The rendered `src/ops/types/mod.rs` DECLARES that module (`mod local;`) and
+/// re-exports it, so a second `#[path]` declaration here would compile the same file a
+/// second time and give the crate two unrelated `ValidationException` types — one
+/// reached through `super::types::*` and one through this path — which is both an
+/// ambiguous glob import and a type mismatch wherever the two meet. This module is
+/// therefore a re-export of the ONE instance `crate::ops::types` owns.
+pub mod types_local {
+    pub use crate::ops::types::{
+        ValidationException, ValidationExceptionField, SCHEMA_VALIDATION_EXCEPTION,
+    };
+}
 
 /// One modelled operation, served so that a request refused BEFORE its handler runs is
 /// answered in the modelled `ValidationException` — with the `fieldList` naming each
@@ -202,6 +211,7 @@ fn modelled_validation_table<Eng: Send + Sync + 'static>(
         delete_vectors::DeleteVectors,
         get_index::GetIndex,
         get_vector_bucket::GetVectorBucket,
+        get_vector_bucket_logging::GetVectorBucketLogging,
         get_vector_bucket_policy::GetVectorBucketPolicy,
         get_vectors::GetVectors,
         list_indexes::ListIndexes,
@@ -209,6 +219,7 @@ fn modelled_validation_table<Eng: Send + Sync + 'static>(
         list_vector_buckets::ListVectorBuckets,
         list_vectors::ListVectors,
         put_vector_bucket_default_index_mode::PutVectorBucketDefaultIndexMode,
+        put_vector_bucket_logging::PutVectorBucketLogging,
         put_vector_bucket_policy::PutVectorBucketPolicy,
         put_vectors::PutVectors,
         query_vectors::QueryVectors,

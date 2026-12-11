@@ -21,6 +21,7 @@ pub mod delete_vector_bucket_policy_types;
 pub mod delete_vector_bucket_types;
 pub mod delete_vectors_types;
 pub mod get_index_types;
+pub mod get_vector_bucket_logging_types;
 pub mod get_vector_bucket_policy_types;
 pub mod get_vector_bucket_types;
 pub mod get_vectors_types;
@@ -29,6 +30,7 @@ pub mod list_tags_for_resource_types;
 pub mod list_vector_buckets_types;
 pub mod list_vectors_types;
 pub mod put_vector_bucket_default_index_mode_types;
+pub mod put_vector_bucket_logging_types;
 pub mod put_vector_bucket_policy_types;
 pub mod put_vectors_types;
 pub mod query_vectors_types;
@@ -53,6 +55,8 @@ pub use delete_vectors_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_index_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_vector_bucket_logging_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_vector_bucket_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_vector_bucket_types::*;
@@ -68,6 +72,8 @@ pub use list_vector_buckets_types::*;
 pub use list_vectors_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_vector_bucket_default_index_mode_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_vector_bucket_logging_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_vector_bucket_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -85,3 +91,10 @@ pub use update_index_mode_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_metadata_configuration_types::*;
 
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. Re-exported here like every generated module.
+#[path = "../types_local/mod.rs"]
+mod local;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use local::*;

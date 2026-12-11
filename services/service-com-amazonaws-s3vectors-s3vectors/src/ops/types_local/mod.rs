@@ -16,12 +16,18 @@
 //! WHY NOT IN `src/ops/types/`. Every file there carries `@generated`: a model update
 //! rewrites it from the model, so a declaration added to `shared_types.rs` is dropped
 //! by the next refresh and the crate stops building — which is exactly what happened to
-//! the declarations this module now owns. `types/mod.rs` is generated too, so the `mod`
-//! line cannot live there either, and `src/ops/mod.rs` is an `include!` of code
-//! `build.rs` writes. This module is therefore declared from `src/service.rs`, the one
-//! file this crate's scaffold emits once and never regenerates, and it is a module
-//! DIRECTORY so the `src/ops/*.rs` scan in `build.rs` never mistakes it for an
-//! operation.
+//! the declarations this module now owns. This module is therefore a module DIRECTORY
+//! of its own, which nothing generates and no refresh rewrites (the `src/ops/*.rs` scan
+//! in `build.rs` never mistakes a directory for an operation).
+//!
+//! WHERE ITS `mod` LINE LIVES. In the rendered `src/ops/types/mod.rs`, which declares
+//! this directory itself (`#[path = "../types_local/mod.rs"] mod local;`) and re-exports
+//! it like every module it renders — so a handler's own `use super::types::*;` already
+//! resolves these shapes. That is the ONLY declaration: compiling this file from a
+//! second `mod` line elsewhere would give the crate two unrelated copies of every shape
+//! below. `crate::service::types_local` is a re-export of this one instance, kept
+//! because that is the name handlers, `crate::state` and `crate::service::validation`
+//! reach these shapes by.
 //!
 //! Each shape is declared through the same `#[smithy_macros::smithy(shape = …)]` derive
 //! the rendered modules use, against the same on-disk model, so the members, their wire

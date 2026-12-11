@@ -11,6 +11,7 @@
 pub mod authorization;
 pub mod index_mode;
 pub mod key_access;
+pub mod logging;
 pub mod metadata_budget;
 pub mod page_tokens;
 pub mod text_search;
@@ -215,6 +216,11 @@ pub struct VectorBucketRecord {
     /// DeleteVectorBucketPolicy removes it; GetVectorBucketPolicy answers
     /// `NotFoundException` while it is `None`.
     pub policy: Option<String>,
+    /// The server access logging configuration PutVectorBucketLogging stored, or `None`
+    /// while logging is DISABLED on the bucket — the state a bucket is created in, and the
+    /// state a put carrying an empty `vectorBucketLoggingStatus` puts it back into. See
+    /// [`logging`].
+    pub logging: Option<logging::LoggingRecord>,
     pub indexes: BTreeMap<String, VectorIndexRecord>,
 }
 

@@ -57,6 +57,9 @@ pub fn seed_index(
             encryption: EncryptionRecord::default(),
             default_index_mode: DEFAULT_INDEX_MODE.to_string(),
             policy: None,
+            // Server access logging is disabled on a bucket nothing has configured, which
+            // is the state these suites' fixture bucket is in.
+            logging: None,
             indexes: std::collections::BTreeMap::new(),
         });
     let encryption = bucket.encryption.clone();

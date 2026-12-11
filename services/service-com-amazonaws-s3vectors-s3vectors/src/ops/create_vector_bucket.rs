@@ -266,6 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 encryption,
                 default_index_mode: crate::state::DEFAULT_INDEX_MODE.to_string(),
                 policy: None,
+                // A bucket is created with server access logging DISABLED: CreateVectorBucket
+                // carries no logging status, and PutVectorBucketLogging is what enables it.
+                logging: None,
                 indexes: ::std::collections::BTreeMap::new(),
             },
         );

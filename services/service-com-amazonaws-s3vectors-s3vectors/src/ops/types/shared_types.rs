@@ -42,6 +42,32 @@ pub struct ServiceQuotaExceededException {
     pub message: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#VectorBucketLoggingStatus")]
+#[derive(Debug, Clone, Default)]
+pub struct VectorBucketLoggingStatus {
+    pub logging_enabled: Option<LoggingEnabled>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#LoggingEnabled")]
+#[derive(Debug, Clone, Default)]
+pub struct LoggingEnabled {
+    pub target_bucket: String,
+    pub target_prefix: String,
+    pub target_object_key_format: TargetObjectKeyFormat,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#TargetObjectKeyFormat")]
+#[derive(Debug, Clone, Default)]
+pub struct TargetObjectKeyFormat {
+    pub partitioned_prefix: PartitionedPrefix,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#PartitionedPrefix")]
+#[derive(Debug, Clone, Default)]
+pub struct PartitionedPrefix {
+    pub partition_date_source: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.s3vectors#MetadataConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct MetadataConfiguration {
@@ -112,6 +138,10 @@ pub const INDEX_MODE_VALUES: &[&str] = &["CLASSIC", "ENHANCED"];
 
 /// The values `LanguageCode` accepts on the wire.
 pub const LANGUAGE_CODE_VALUES: &[&str] = &["de", "en", "es", "fr", "it", "ja", "ko", "nl", "pt", "zh"];
+
+
+/// The values `PartitionDateSource` accepts on the wire.
+pub const PARTITION_DATE_SOURCE_VALUES: &[&str] = &["DeliveryTime", "EventTime"];
 
 
 /// The values `SseType` accepts on the wire.

@@ -451,6 +451,8 @@ fn seed_index(engine: &Arc<engine::InMemoryEngine>, index: &str) {
             encryption: vectors_state::EncryptionRecord::default(),
             default_index_mode: vectors_state::DEFAULT_INDEX_MODE.to_string(),
             policy: None,
+            // Server access logging is disabled on a bucket nothing has configured.
+            logging: None,
             indexes: BTreeMap::new(),
         });
     let encryption = held.encryption.clone();

@@ -72,25 +72,6 @@ use std::sync::Arc;
 /// `override_refusal` replaces the code and the message together.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The members this service marks `@sensitive`, as a validation path spells them.
-///
-/// `smithy_query(query="shape",shape="Password,Username")`: the `Password` and
-/// `Username` string shapes both carry `sensitive: true`, and they are the only
-/// sensitive shapes in this model. They are reached as the `Password` / `Username`
-/// members of `ImportHypervisorConfigurationInput`,
-/// `TestHypervisorConfigurationInput` and `UpdateHypervisorInput`; a path segment is
-/// lowerCamel, so a violation on one of them is reported at `password` / `username`.
-const SENSITIVE_MEMBERS: &[&str] = &["password", "username"];
-
-/// Whether `path` ends in a member this service marks `@sensitive`.
-///
-/// The LAST segment decides: the member a violation is reported on is the one whose
-/// value would be echoed, wherever in a nested path it sits.
-fn names_a_sensitive_member(path: &str) -> bool {
-    let member = path.split('.').next_back().unwrap_or(path);
-    SENSITIVE_MEMBERS.contains(&member)
-}
-
 /// Render one constraint violation the way this service states it: the member path and
 /// the violated constraint, and the rejected value ONLY where the member is not
 /// `@sensitive`.
@@ -139,15 +120,14 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
         // An absent member is reported as the null it was: a fact of the request's
         // shape, not a rendering of a value the caller sent.
         (ViolationKind::MissingRequiredMember, _) => "Value null".to_string(),
-        // A `@sensitive` member names itself and nothing of what it held. Its value is
-        // DROPPED from the violation by the framework's own walk, which reports the trait
-        // there, so the two valueless cases are told apart by that flag rather than by the
-        // missing value.
+        // A `@sensitive` member names itself and nothing of what it held. WHICH members
+        // those are is the model's answer and is asked once, of the flag the framework's
+        // own validating walk sets from the trait as it DROPS the value — so this service
+        // keeps no census of member spellings beside the model to drift from it, and a
+        // member the model marks later is covered with no edit here. The flag is also
+        // what tells the two valueless cases apart, rather than the missing value.
         _ if violation.sensitive => "Value".to_string(),
         (_, None) => "Value null".to_string(),
-        // A `@sensitive` member this service recognises names itself and nothing of what
-        // it held, for a value that reached here with the member still named.
-        (_, Some(_)) if names_a_sensitive_member(&violation.path) => "Value".to_string(),
         (_, Some(shown)) => format!("Value '{shown}'"),
     };
     Some(constraint_clause_at(&subject, &violation.path, &requirement))
@@ -340,6 +320,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // this pre-authentication seam is where it is answered — which is what lets an
         // appliance holding no AWS credential be issued a key at all. Every other
         // unresolvable request keeps the protocol-correct default.
+        //
+        // That it resolves NO caller is the handshake itself, not a check left out: the
+        // appliance makes it before anybody holds a gateway, so there is no credential to
+        // present and none to verify, and no other request of this service is served
+        // without one. What the unsigned write may do is bounded where it is written
+        // ([`crate::state`]): the registry it records into holds at most
+        // `MAX_PENDING_ACTIVATION_KEYS` unredeemed activations and evicts the oldest past
+        // that, so a repeated handshake cannot grow the store; the key it answers with is
+        // redeemable exactly once (`redeem_activation_key` REMOVES it) and only for the
+        // region it was issued for, so a create cannot replay one; and the key is never
+        // written to a log, because whoever holds it can activate a gateway.
         if activation::claims_request(req) {
             return Some(activation::serve(&*self.engine, req));
         }

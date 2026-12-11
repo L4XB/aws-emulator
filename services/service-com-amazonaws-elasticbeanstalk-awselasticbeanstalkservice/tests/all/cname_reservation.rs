@@ -150,9 +150,10 @@ async fn assert_free(emulator: &Emulator, case: &str, region: &str, prefix: &str
         "case {case:?}: {why} ({prefix}), got {}",
         answer.body
     );
-    // The CNAME it would reserve is the name the environment taking it HOLDS, so
-    // the report is held to the form every suite holds a reserved name to.
-    crate::lifecycle::assert_reserved_cname(
+    // The CNAME it would reserve is the ONE value this service publishes for
+    // that prefix — the address the environment taking it reports as its own
+    // `CNAME` — so the report is held to that form.
+    assert_published_cname(
         case,
         answer.expect("FullyQualifiedCNAME", case),
         region,

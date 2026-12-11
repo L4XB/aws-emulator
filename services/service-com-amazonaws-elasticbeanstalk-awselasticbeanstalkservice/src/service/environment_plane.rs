@@ -64,16 +64,6 @@ const NOT_SERVED_STATUS: u16 = 404;
 /// is.
 const NO_APPLICATION_STATUS: u16 = 502;
 
-/// What it answers while the environment is carrying out a deployment that took
-/// every one of its instances out of service together — the `AllAtOnce`
-/// deployment policy, which "deploys the new version to all instances
-/// simultaneously" ([`crate::state::version_deployment`]).
-///
-/// The status a load balancer answers for a request it has no instance in
-/// service to send on: nothing is running the application until the deployment
-/// finishes, which is the availability a batched policy exists to keep.
-const NO_INSTANCE_IN_SERVICE_STATUS: u16 = 503;
-
 /// The media type an answer this plane renders itself carries.
 const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 
@@ -382,12 +372,6 @@ async fn serve<Eng: Send + Sync + 'static>(
         let Some(environment) = environment_answering(&store, &addressed) else {
             return rendered(NOT_SERVED_STATUS, PLAIN_TEXT, Vec::new());
         };
-        // An environment deploying to every one of its instances at once has
-        // none left in service, so there is nothing behind the address until the
-        // deployment finishes.
-        if environment.is_out_of_service() {
-            return rendered(NO_INSTANCE_IN_SERVICE_STATUS, PLAIN_TEXT, Vec::new());
-        }
         let environment_id = environment.environment_id.clone();
         // The Region this environment's own records live in, read off the address
         // the request was sent to where that address names one.
@@ -396,7 +380,7 @@ async fn serve<Eng: Send + Sync + 'static>(
         // — the delivery itself calls another service and so happens below, with
         // no guard taken.
         let streaming = store.instance_log_streaming(&region, &environment_id);
-        let deployed = store.deployed_application(&environment_id);
+        let deployed = store.serving_application(&environment_id);
         (environment_id, deployed, streaming)
     };
     let Some(deployed) = deployed else {

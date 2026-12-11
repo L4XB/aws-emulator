@@ -680,9 +680,12 @@ pub(crate) fn account() -> &'static str {
 /// path segment (the documented route back to the prefix, folded through the
 /// workspace's own reading of that question,
 /// `service_common::data_plane_addressing::dns_label`, since DNS compares labels
-/// case-insensitively). The NAME that prefix RESERVES in Elastic Beanstalk's own
-/// zone is the other question, and [`assert_reserved_cname`] is where that form is
-/// held.
+/// case-insensitively).
+///
+/// The SAME value `CheckDNSAvailability$FullyQualifiedCNAME` reports for that
+/// prefix, which is what `published_cname_agreement.rs` holds the two reads to:
+/// one prefix in one Region has one published value, so both reads are held to
+/// this one form.
 pub(crate) fn assert_published_cname(case: &str, cname: &str, region: &str, prefix: &str) {
     let label = service_common::data_plane_addressing::dns_label(prefix);
     let path = eb::state::environment_plane_path(region, &label);
@@ -756,18 +759,18 @@ pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
     let _ = assert_own_authority(case, member, value, path);
 }
 
-/// Hold `cname` to the FORM of the NAME a CNAME prefix RESERVES: the fully
-/// qualified DNS name the prefix forms in Elastic Beanstalk's own zone — the PREFIX
-/// as its first label, the REGION as its second, and that zone behind them — with
-/// no scheme, no port and no path, none of which a DNS name can hold.
+/// Hold `cname` to the FORM of the NAME a CNAME prefix forms in Elastic
+/// Beanstalk's own zone: the PREFIX as its first label, the REGION as its second,
+/// and that zone behind them — with no scheme, no port and no path, none of which
+/// a DNS name can hold.
 ///
-/// What `CheckDNSAvailability$FullyQualifiedCNAME` reports ("the fully qualified
-/// CNAME to reserve when `CreateEnvironment` is called with the provided prefix")
-/// and what the environment that takes the prefix HOLDS: the member exists so a
-/// caller can predict the hostname, pre-register it, or recover the prefix by
-/// taking the label before the Region, so nothing of this service's own sits
-/// between the two. Where that environment's traffic is ANSWERED is the other
-/// question, and [`assert_published_cname`] is where that form is held.
+/// That NAME is what a client may resolve to this emulator itself and send its
+/// traffic to by `Host` (`published_cname_agreement.rs`,
+/// `environment_cname_dns_name.rs`, which hold the plane to serving it for the
+/// environment carrying the prefix), so the form is still the model's own. Where
+/// this emulator ANSWERS that traffic is the other question — the value it
+/// PUBLISHES for a client to dial, which is [`assert_published_cname`]'s form,
+/// since nothing on this machine resolves the name above.
 pub(crate) fn assert_reserved_cname(case: &str, cname: &str, region: &str, prefix: &str) {
     assert!(
         !cname.contains(':') && !cname.contains('/') && !cname.contains(' '),

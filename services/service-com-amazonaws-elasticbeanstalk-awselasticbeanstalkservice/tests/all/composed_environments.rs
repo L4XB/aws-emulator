@@ -8,16 +8,17 @@
 //! specify application source bundles for each of the environments to create or
 //! update. The name of each environment and other required information must be
 //! included in the source bundles in an environment manifest named `env.yaml`."
-//! So one environment is composed per version label the call carries, named by the
-//! `EnvironmentName` that label's manifest declares — with a trailing `+` completed
-//! by the request's `GroupName` — launched on the `SolutionStack` it declares, in
-//! the `EnvironmentTier` it declares, and the call answers the
+//! So one environment is composed per version label whose manifest describes one,
+//! named by the `EnvironmentName` that label's manifest declares — with a trailing
+//! `+` completed by the request's `GroupName` — launched on the `SolutionStack` it
+//! declares, in the `EnvironmentTier` it declares, and the call answers the
 //! `EnvironmentDescription` of each of them. The environments are REAL: a
 //! `DescribeEnvironments` taken afterwards reports every one of them under the name
 //! its manifest asked for, and each settles in `Ready` the way every launch of this
 //! service does. A label the application has no version for, and a version whose
 //! bundle carries no manifest naming an environment, describe nothing to compose and
-//! are refused.
+//! are refused; a manifest that states no SOLUTION STACK names no platform to run an
+//! environment on, so the launch resolves one from this service's published catalog.
 //!
 //! The table spans what a composition is decided by: how many version labels one
 //! call names, whether a label is repeated, whether the request names a group and
@@ -366,8 +367,9 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: every one of those requests composes one environment per version label,
-/// answers each one's description, and the account then holds every one of them.
+/// RULE: every one of those requests composes one environment per version label
+/// whose manifest describes one, answers each one's description, and the account
+/// then holds every one of them.
 #[tokio::test]
 async fn a_composition_creates_one_environment_per_version_label() {
     // ONE emulator for the whole table: the rows compose distinct environments,

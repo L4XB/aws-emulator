@@ -153,6 +153,10 @@ impl Environment {
             // deployment in flight over it ([`super::version_deployment`]): one
             // is recorded by the update that starts it.
             in_flight_deployment: None,
+            // Nothing has been sent to this environment's instances yet, so the
+            // round the load balancer spreads its traffic over starts at its
+            // first instance ([`Environment::next_served_instance`]).
+            served_instance_cursor: 0,
             // "This number increases by one each time that you deploy source
             // code or change instance configuration settings": the launch is
             // this environment's first deployment, which is what its instances

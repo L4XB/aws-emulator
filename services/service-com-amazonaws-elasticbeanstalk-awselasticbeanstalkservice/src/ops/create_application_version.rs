@@ -244,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it happens before the store is locked.
         let bundle = match input.source_bundle.as_ref() {
             Some(source_bundle) => {
-                crate::state::read_application_bundle(ctx, &region, source_bundle).await
+                crate::state::read_source_bundle(ctx, &region, source_bundle).await
             }
-            None => None,
+            None => crate::state::SourceBundleRead::NotDelivered,
         };
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateApplicationVersionError::internal_failure(
@@ -373,8 +373,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }),
             // The files that bundle carries, which an environment deploying this
             // version runs. A version whose bundle nothing could read carries
-            // none, and such an environment runs no application of its own.
-            bundle,
+            // none, and such an environment runs no application of its own — and
+            // a bundle that WAS delivered and carries no file the platform could
+            // deploy is recorded as the undeployable archive it is, which is what
+            // makes a deployment of this version fail on the instances.
+            bundle: match &bundle {
+                crate::state::SourceBundleRead::Files(files) => Some(files.clone()),
+                _ => None,
+            },
+            undeployable_bundle: matches!(bundle, crate::state::SourceBundleRead::Undeployable),
             process: input.process,
             // The status a version starts in: `Processing` while the
             // pre-processing the clock owes it is outstanding, and `Unprocessed`

@@ -99,6 +99,7 @@ pub mod version_deployment;
 pub mod version_processing;
 mod environment_info;
 mod cname_reservation;
+mod environment_transitions;
 pub use cname_reservation::*;
 pub use environment_info::*;
 
@@ -156,6 +157,20 @@ const DEFAULT_REGION: &str = "us-east-1";
 /// moved it to before the clock settles it back. The due instant is stored on the
 /// record and materialised when a later call observes it — nothing sleeps.
 pub const STATUS_TRANSITION_SPAN: Duration = Duration::from_secs(3);
+
+/// How long a deployment waits for the release it carries to be RUNNING on the
+/// environment's instances before it completes regardless
+/// ([`PendingStatus::waits_for_the_application`]).
+///
+/// An EMULATOR bound and nothing of the service's, and not a transition span: it
+/// bounds a wait for work THIS EMULATOR is performing — starting the deployed
+/// application in process — so it is exactly the span one run of a deployed
+/// application is already allowed
+/// ([`python_application::PYTHON_APPLICATION_HOST_WAIT`], which that run is given
+/// up on past). A start that never lands therefore leaves the environment `Ready`
+/// rather than `Updating` for ever, and the wait can never outlast the work it is
+/// waiting for.
+pub const APPLICATION_START_GRACE: Duration = python_application::PYTHON_APPLICATION_HOST_WAIT;
 
 /// How long after the `RequestEnvironmentInfo` that starts it the compile of an
 /// environment's information finishes, so that `RetrieveEnvironmentInfo`
@@ -1302,6 +1317,16 @@ pub struct ApplicationVersion {
     /// address both come from here. `None` for a version with no bundle this
     /// service could read. See [`ApplicationBundle`].
     pub bundle: Option<ApplicationBundle>,
+    /// Whether the source bundle was DELIVERED and carries nothing the platform
+    /// could deploy ([`SourceBundleRead::Undeployable`]): an archive this
+    /// service's reader will not read, or one carrying no file inside the bounds
+    /// a bundle is held to.
+    ///
+    /// A DEPLOYMENT of such a version fails on the instances
+    /// ([`version_deployment`]), which is a different fact from a version whose
+    /// bundle nothing delivered at all — that one says nothing about the archive
+    /// a client uploaded, so it is `false` here.
+    pub undeployable_bundle: bool,
     /// What the caller asked for in `Process`: whether Elastic Beanstalk
     /// "pre-processed and validated the environment manifest (env.yaml) and
     /// configuration files (*.config files in the .ebextensions folder) in the
@@ -1908,6 +1933,20 @@ pub struct PendingStatus {
     /// process they were running, and the return to its own status an application
     /// server restart owes, which has already replaced that process.
     pub deploys_the_application: bool,
+    /// Whether this completion WAITS for the application the change puts on the
+    /// environment's instances to be running there
+    /// ([`application_process::process_start_outstanding`]).
+    ///
+    /// A deployment reaches the instances only once the release it carries has
+    /// STARTED on them, and its batches are counted from that moment: the
+    /// environment stays `Updating` while the release is coming up, so a client
+    /// that sees it `Ready` again is answered by a running application rather
+    /// than by one still standing up. The wait ends at [`Self::waits_until`]
+    /// whatever happened to the start, so a start that never lands cannot hold
+    /// an environment for ever.
+    pub waits_for_the_application: bool,
+    /// When that wait ends. See [`Self::waits_for_the_application`].
+    pub waits_until: Instant,
 }
 
 impl PendingStatus {
@@ -1935,6 +1974,10 @@ impl PendingStatus {
             // cancellation an abort completes lands no deployment, and the one an
             // update completes does ([`Self::deploying_the_application`]).
             deploys_the_application: false,
+            // A completion waits for no application unless the caller says it
+            // does ([`Self::waiting_for_the_application`]).
+            waits_for_the_application: false,
+            waits_until: Instant::now(),
         }
     }
 
@@ -1946,6 +1989,33 @@ impl PendingStatus {
         self.deploys_the_application = true;
         self
         }
+
+    /// The same move, for a deployment whose completion WAITS for the release it
+    /// carries to be running on the environment's instances
+    /// ([`Self::waits_for_the_application`]), for at most `grace` past the
+    /// instant it is otherwise due.
+    #[must_use]
+    pub fn waiting_for_the_application(mut self, grace: Duration) -> Self {
+        self.waits_for_the_application = true;
+        self.waits_until = Instant::now() + grace;
+        self
+    }
+
+    /// The same move, for an operation whose work FAILED on the instances: the
+    /// environment is available again ("Ready"), reporting the health of an
+    /// environment whose instances are running something other than what was
+    /// asked of them — `Red`, whose per-instance status is `Degraded`
+    /// ([`environment_health`]).
+    ///
+    /// It deploys nothing: the instances keep the process they were running,
+    /// since nothing of the failed work reached them.
+    #[must_use]
+    pub fn degraded(mut self) -> Self {
+        self.health = HEALTH_RED.to_string();
+        self.health_status = Some(INSTANCE_HEALTH_DEGRADED.to_string());
+        self.deploys_the_application = false;
+        self
+    }
 
     /// The move CreateEnvironment owes: `Launching` -> `Ready`, recording that
     /// the launch the call started has finished.
@@ -2464,6 +2534,15 @@ pub struct Environment {
     /// environment with no deployment in flight, which is every environment
     /// whose status change the clock has already completed.
     pub in_flight_deployment: Option<InFlightDeployment>,
+    /// WHERE in the round of this environment's instances the next request it is
+    /// sent goes: the cursor the load balancer in front of it spreads traffic by
+    /// ([`Environment::next_served_instance`]).
+    ///
+    /// It belongs to the TRAFFIC and not to the resource, which is why it is the
+    /// one value a request to the environment's address moves: it decides which
+    /// instance answers, and so which release a request is served by while a
+    /// batched deployment is in flight ([`version_deployment`]).
+    pub served_instance_cursor: u64,
 }
 
 impl Environment {
@@ -2529,89 +2608,6 @@ impl Environment {
         }
     }
 
-    /// Count the deployment that is starting now: the next number, since "this
-    /// number increases by one each time that you deploy source code or change
-    /// instance configuration settings".
-    fn begin_deployment(&mut self) {
-        self.deployment_id = self.deployment_id.saturating_add(1);
-    }
-
-    /// Provision a FRESH set of Amazon Web Services resources for this
-    /// environment, replacing whatever it held.
-    ///
-    /// The launch `CreateEnvironment` starts provisions them, and the rebuild
-    /// `RebuildEnvironment` starts — which "deletes and recreates all of the
-    /// Amazon Web Services resources … for a specified environment" — provisions
-    /// them again, so both reach the inventory the same way and a resource a
-    /// rebuild replaced is reported under its new name.
-    pub fn provision_resources(&mut self) {
-        self.resources = Some(EnvironmentResources::provision(
-            &self.environment_id,
-            &self.region,
-            self.tier.as_ref(),
-            &self.option_settings,
-        ));
-        // The instances this environment runs were launched by this
-        // provisioning, so the week a managed replacement of them is due after
-        // starts here.
-        self.instances_replaced_at = now();
-    }
-
-    /// Replace the Amazon EC2 instances this environment runs, as a managed
-    /// instance replacement does, keeping every other resource it is made of:
-    /// the Auto Scaling group launches each instance again, so each one is a
-    /// new instance with its own id, and the week until the next replacement is
-    /// counted from `at`.
-    pub fn replace_instances(&mut self, at: ::aws_smithy_types::DateTime) {
-        if let Some(resources) = self.resources.as_mut() {
-            resources.replace_instances();
-        }
-        // Each instance is a NEW instance, which starts the application for
-        // itself: the process the replaced instances were running is gone.
-        self.restart_the_application_process();
-        self.instances_replaced_at = at;
-        self.date_updated = at;
-    }
-
-    /// Start the application again on this environment's instances: the process
-    /// they were running is replaced, so what it held in memory is gone and
-    /// whatever the application mints when it starts is minted again
-    /// ([`Self::app_process_generation`]).
-    fn restart_the_application_process(&mut self) {
-        self.app_process_generation = self.app_process_generation.saturating_add(1);
-    }
-
-    /// Start the managed action `action_description` on this environment:
-    /// Elastic Beanstalk is now updating it ("Updating: Environment is in the
-    /// process of updating its configuration settings or application version"),
-    /// which is what a client polling the environment sees until the action
-    /// finishes, and the return to `Ready` is what the clock owes one
-    /// [`STATUS_TRANSITION_SPAN`] later — the same span the action's own
-    /// completion is due in, so the environment is available again exactly when
-    /// the action has been carried out.
-    ///
-    /// The update is NOT reported as abortable: `AbortableOperationInProgress`
-    /// covers the update a caller asked for, which `AbortEnvironmentUpdate`
-    /// cancels, and a managed action is the service's own maintenance.
-    ///
-    /// Health goes `Grey`/`Pending` for the duration, as the model documents for
-    /// an environment whose "health checks are suspended during an
-    /// UpdateEnvironment or RestartEnvironment request".
-    pub fn begin_managed_action(&mut self, request_id: &str, action_description: &str) {
-        // Elastic Beanstalk carries the action out ON the environment's
-        // instances — a platform update, a replacement of the instances
-        // themselves — so it deploys them again.
-        self.begin_deployment();
-        self.status = STATUS_UPDATING.to_string();
-        self.health = HEALTH_GREY.to_string();
-        self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
-        self.date_updated = now();
-        self.pending_status = Some(PendingStatus::completion_to_ready(
-            request_id,
-            format!("{action_description} completed successfully."),
-        ).deploying_the_application());
-    }
-
     /// Whether this environment is in the one status the model documents as
     /// accepting an action: "Ready: Environment is available to have an action
     /// performed on it, such as update or terminate."
@@ -2645,305 +2641,6 @@ impl Environment {
         }
     }
 
-    /// Start the move to `Terminating`, with the move to `Terminated` due one
-    /// [`STATUS_TRANSITION_SPAN`] from now. `request_id` is the request asking
-    /// for the termination, which the completion event is then attributed to.
-    pub fn begin_termination(&mut self, request_id: &str) {
-        self.status = STATUS_TERMINATING.to_string();
-        self.health = HEALTH_GREY.to_string();
-        self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
-        self.abortable_operation_in_progress = false;
-        self.date_updated = now();
-        // Whatever deployment was in flight goes with the environment: there is
-        // nothing left for it to land on.
-        self.in_flight_deployment = None;
-        self.pending_status = Some(PendingStatus {
-            due_at: Instant::now() + STATUS_TRANSITION_SPAN,
-            due_date: due_date(),
-            status: STATUS_TERMINATED.to_string(),
-            health: HEALTH_GREY.to_string(),
-            // A terminated environment runs nothing, so it reports no health
-            // status at all rather than one of the running values.
-            health_status: None,
-            abortable_operation_in_progress: false,
-            request_id: request_id.to_string(),
-            completion_message: "terminateEnvironment completed successfully.".to_string(),
-            completion_severity: SEVERITY_INFO,
-            // A termination deploys nothing: the instances the process ran on are
-            // gone with the environment.
-            deploys_the_application: false,
-        });
-    }
-
-    /// Start a rebuild: RebuildEnvironment "deletes and recreates all of the
-    /// Amazon Web Services resources … for a specified environment and forces a
-    /// restart", so Elastic Beanstalk is working on an environment that is
-    /// already running — "Updating: Environment is in the process of updating its
-    /// configuration settings or application version", the status every operation
-    /// that acts on a RUNNING environment reports, since "Launching" is the
-    /// status of "initial deployment" alone — and the move back to `Ready` is
-    /// what the clock then owes, exactly as after CreateEnvironment.
-    pub fn begin_rebuild(&mut self, request_id: &str) {
-        // The rebuild "forces a restart": the environment is deployed onto the
-        // resources it recreates below, which is a deployment of its own.
-        self.begin_deployment();
-        self.status = STATUS_UPDATING.to_string();
-        self.health = HEALTH_GREY.to_string();
-        self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
-        self.date_updated = now();
-        // "Deletes and recreates all of the Amazon Web Services resources (for
-        // example: the Auto Scaling group, load balancer, etc.) for a specified
-        // environment": every resource the environment reported is replaced by
-        // the one created in its place.
-        self.provision_resources();
-        self.pending_status = Some(
-            PendingStatus::completion_to_ready(
-                request_id,
-                "rebuildEnvironment completed successfully.",
-            )
-            .deploying_the_application(),
-        );
-    }
-
-    /// Start an application-server restart: Elastic Beanstalk is working on an
-    /// environment that is already running, so it reports `Updating`
-    /// ("Environment is in the process of updating its configuration settings or
-    /// application version") until the restart finishes, with its health checks
-    /// suspended — the model's `Health` doc gives that as the `Grey` case
-    /// ("health checks are suspended during an UpdateEnvironment or
-    /// RestartEnvironment request"). The status and the health the environment
-    /// reported before the restart are what the clock owes back: a restart
-    /// redeploys nothing, so the environment comes back exactly as it was.
-    pub fn begin_app_server_restart(&mut self, request_id: &str) {
-        let restored = PendingStatus {
-            due_at: Instant::now() + STATUS_TRANSITION_SPAN,
-            due_date: due_date(),
-            status: self.status.clone(),
-            health: self.health.clone(),
-            health_status: self.health_status.clone(),
-            // A restart neither starts nor ends a cancellable operation, so the
-            // flag the environment reported is what it reports after it.
-            abortable_operation_in_progress: self.abortable_operation_in_progress,
-            request_id: request_id.to_string(),
-            completion_message: "restartAppServer completed successfully.".to_string(),
-            completion_severity: SEVERITY_INFO,
-            // The process is replaced HERE, by the restart itself, not when the
-            // environment comes back: "causes the environment to restart the
-            // application container server running on each Amazon EC2 instance",
-            // which the restart does to the instances it already has.
-            deploys_the_application: false,
-        };
-        // The application container server on each instance is restarted: the
-        // process those instances were running is replaced, while the instances
-        // themselves are not.
-        self.restart_the_application_process();
-        self.status = STATUS_UPDATING.to_string();
-        self.health = HEALTH_GREY.to_string();
-        self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
-        self.date_updated = now();
-        self.pending_status = Some(restored);
-    }
-
-    /// Start the cancellation of the in-progress update this environment
-    /// reports: the environment moves to `Aborting` ("Environment is in the
-    /// process of aborting a deployment"), stops reporting an abortable
-    /// operation — the one in flight is already being cancelled — and the
-    /// return to `Ready` is what the clock then owes, one
-    /// [`STATUS_TRANSITION_SPAN`] later. `request_id` is the request asking for
-    /// the cancellation, which the completion event is then attributed to.
-    ///
-    /// Health goes `Grey`/`Pending` for the duration, as the model documents
-    /// for an environment whose "health checks are suspended during an
-    /// UpdateEnvironment or RestartEnvironment request".
-    pub fn begin_abort(&mut self, request_id: &str) {
-        // "Cancels in-progress environment configuration update": the
-        // configuration that update was deploying never reaches the
-        // environment, so the draft it created stops waiting to be deployed and
-        // becomes the draft of a deployment that did not happen — "failed: This
-        // is a draft configuration that failed to deploy" — which "remains in
-        // existence until it is deleted with"
-        // `DeleteEnvironmentConfiguration`.
-        if let Some(draft) = self
-            .draft_configuration
-            .as_mut()
-            .filter(|draft| draft.is_pending())
-        {
-            draft.fail();
-        }
-        self.status = STATUS_ABORTING.to_string();
-        self.health = HEALTH_GREY.to_string();
-        self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
-        self.abortable_operation_in_progress = false;
-        self.date_updated = now();
-        // The deployment the update was carrying out is cancelled, so it is no
-        // longer in flight: nothing of it lands, and the instances it had not
-        // reached keep the process they were running.
-        self.in_flight_deployment = None;
-        self.pending_status = Some(PendingStatus::completion_to_ready(
-            request_id,
-            "abortEnvironmentUpdate completed successfully.",
-        ));
-    }
-
-    /// Start the update `UpdateEnvironment` asks for: the environment moves to
-    /// `Updating` ("Environment is in the process of updating its configuration
-    /// settings or application version"), reports an abortable operation in
-    /// progress — `AbortableOperationInProgress` is "true: There is an update in
-    /// progress", which is what `AbortEnvironmentUpdate` then cancels — and the
-    /// return to `Ready` is what the clock owes one [`STATUS_TRANSITION_SPAN`]
-    /// later. `request_id` is the request asking for the update, which the
-    /// completion event is then attributed to.
-    ///
-    /// `draft` is the configuration this update is deploying, for an update that
-    /// changes the environment's configuration at all: "when updating the
-    /// configuration settings to a new template or individual settings, a draft
-    /// configuration is created". It becomes the environment's deployed
-    /// configuration when the clock completes this update (see
-    /// [`Self::materialize_due`]) — until then the environment keeps running the
-    /// configuration it already had. An update that deploys no configuration
-    /// change passes `None`, which leaves whatever draft the environment already
-    /// carries where it is: a draft "remains in existence until it is deleted"
-    /// by `DeleteEnvironmentConfiguration`.
-    ///
-    /// Health goes `Grey`/`Pending` for the duration, as the model documents for
-    /// an environment whose "health checks are suspended during an
-    /// UpdateEnvironment or RestartEnvironment request".
-    ///
-    /// `deployment` is how the configuration this update deploys has the
-    /// deployment CARRIED OUT ([`version_deployment`]): the return to `Ready` is
-    /// owed one [`STATUS_TRANSITION_SPAN`] per batch, rather than one span
-    /// whatever the policy, and the record is what says whether the environment
-    /// keeps answering while the deployment runs and whether its landing records
-    /// a deployed release.
-    pub fn begin_update(
-        &mut self,
-        request_id: &str,
-        draft: Option<DraftConfiguration>,
-        deployment: InFlightDeployment,
-    ) {
-        // The update deploys an application version or a configuration change,
-        // which is what the deployment id counts.
-        self.begin_deployment();
-        if let Some(draft) = draft {
-            self.draft_configuration = Some(draft);
-        }
-        self.status = STATUS_UPDATING.to_string();
-        self.health = HEALTH_GREY.to_string();
-        self.health_status = Some(HEALTH_STATUS_PENDING.to_string());
-        self.abortable_operation_in_progress = true;
-        self.date_updated = now();
-        self.pending_status = Some(
-            PendingStatus::completion_to_ready(
-                request_id,
-                "updateEnvironment completed successfully.",
-            )
-            .deploying_the_application()
-            .due_in(deployment.batches.duration()),
-        );
-        self.in_flight_deployment = Some(deployment);
-    }
-
-    /// Bring the Amazon Web Services resources this environment runs on in line
-    /// with the configuration it now carries, KEEPING the identity of every
-    /// resource the new configuration still calls for. See
-    /// [`EnvironmentResources::reconfigure`]. An environment with no inventory —
-    /// one the clock has terminated — has nothing to reconfigure.
-    pub fn reconfigure_resources(&mut self) {
-        // The inventory is taken out of the record so the reconfiguration can
-        // read the rest of it; it goes straight back.
-        if let Some(mut resources) = self.resources.take() {
-            resources.reconfigure(
-                &self.environment_id,
-                self.tier.as_ref(),
-                &self.option_settings,
-            );
-            self.resources = Some(resources);
-        }
-    }
-
-    /// Deploy the configuration a `pending` draft holds, if this environment
-    /// carries one: the deployment the update started has reached the
-    /// environment, so that configuration is now the one it runs and is no
-    /// longer a draft.
-    ///
-    /// A `failed` draft is left alone — its deployment was cancelled, and it
-    /// "remains in existence until it is deleted" by
-    /// `DeleteEnvironmentConfiguration`.
-    fn deploy_pending_draft(&mut self) {
-        if self
-            .draft_configuration
-            .as_ref()
-            .is_none_or(|draft| !draft.is_pending())
-        {
-            return;
-        }
-        let draft = self.draft_configuration.take().expect("checked above");
-        self.option_settings = draft.option_settings;
-        // The resources the environment runs on follow the configuration that
-        // is now deployed; see [`Self::reconfigure_resources`].
-        self.reconfigure_resources();
-    }
-
-    /// Apply the pending status change if the clock has already made it due, and
-    /// answer the completion that change records (`None` when nothing was due).
-    ///
-    /// This is the one write a reporting operation performs: the change was owed
-    /// at `due_at` whether or not anybody called, so materialising it on read
-    /// cannot show a caller a state the clock had not already reached. The event
-    /// is owed by the same instant, for the same reason, and is dated by it —
-    /// never by the moment some later call noticed.
-    fn materialize_due(&mut self, at: Instant) -> Option<CompletedTransition> {
-        let pending = self.pending_status.as_ref()?;
-        if pending.due_at > at {
-            return None;
-        }
-        let pending = self.pending_status.take().expect("checked above");
-        self.status = pending.status;
-        self.health = pending.health;
-        self.health_status = pending.health_status;
-        self.abortable_operation_in_progress = pending.abortable_operation_in_progress;
-        self.date_updated = pending.due_date;
-        if pending.deploys_the_application {
-            // The deployment has reached the instances, so each of them starts
-            // the application again: the process they were running is replaced,
-            // which is what a client sees in whatever the application mints at
-            // start-up. A cancelled deployment lands nothing and so says
-            // nothing here.
-            self.restart_the_application_process();
-        }
-        if self.status == STATUS_READY {
-            // The environment is available again, so the deployment that was in
-            // flight has landed: a configuration waiting to be deployed is the
-            // configuration it now runs. A deployment that was CANCELLED left
-            // its draft `failed` rather than `pending`, so the abort's own
-            // return to `Ready` deploys nothing.
-            self.deploy_pending_draft();
-        }
-        if self.status == STATUS_TERMINATED {
-            self.date_terminated = Some(pending.due_date);
-            // The termination the clock has now completed deleted the
-            // environment's Amazon Web Services resources with it, so there are
-            // none left to report.
-            self.resources = None;
-        }
-        // The deployment this change was carrying out is no longer in flight,
-        // and the LANDING of one that carried an application version is what
-        // records the deployment event ([`version_deployment`]), ahead of the
-        // completion event of the call that asked for it.
-        let landed = self
-            .in_flight_deployment
-            .take()
-            .filter(|_| pending.deploys_the_application)
-            .and_then(|deployment| deployment.landing_event());
-        Some(CompletedTransition {
-            request_id: pending.request_id,
-            message: pending.completion_message,
-            severity: pending.completion_severity,
-            at: pending.due_date,
-            subject: self.event_subject(),
-            landed,
-        })
-    }
 }
 
 /// Build one of the generated `EnvironmentDescription` structs from a stored
@@ -3957,8 +3654,12 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         // The event cannot be appended while `environments` is borrowed, so the
         // completions are collected first and recorded below.
         let mut completed: Vec<CompletedTransition> = Vec::new();
+        // The scope every process of this store is keyed by, read before the
+        // environments are borrowed: a deployment still starting its release on
+        // the instances has not reached them ([`Environment::materialize_due`]).
+        let scope = self.process_scope().to_string();
         for environment in self.environments.values_mut() {
-            if let Some(transition) = environment.materialize_due(at) {
+            if let Some(transition) = environment.materialize_due(at, &scope) {
                 completed.push(transition);
             }
         }
@@ -3967,10 +3668,10 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             // so its event is recorded first and the two carry the same instant
             // and the same request: a client reading the stream newest-first
             // reads the completion, then the deployment, then the start.
-            if let Some(landed) = transition.landed {
+            if let Some((landed, severity)) = transition.landed {
                 self.record_event_at(
                     &transition.request_id,
-                    SEVERITY_INFO,
+                    severity,
                     landed,
                     transition.subject.clone(),
                     transition.at,
@@ -4230,6 +3931,20 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             .unwrap_or_default()
     }
 
+    /// Whether the version `version_label` of the application
+    /// `application_name` is one a deployment of it would FAIL on: its source
+    /// bundle was delivered and carries nothing the platform could start
+    /// ([`ApplicationVersion::undeployable_bundle`]).
+    ///
+    /// FALSE for a version this store holds no bundle read for at all: that says
+    /// nothing about the archive a client uploaded, so a deployment of it is
+    /// carried out as any other.
+    pub fn undeployable_version(&self, application_name: &str, version_label: &str) -> bool {
+        self.application_versions
+            .get(&(application_name.to_string(), version_label.to_string()))
+            .is_some_and(|version| version.undeployable_bundle)
+    }
+
     /// The application the environment `environment_id` is running: the bundle of
     /// the version it reports deployed, with the process environment its own
     /// configuration gives that application.
@@ -4240,13 +3955,93 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// either.
     pub fn deployed_application(&self, environment_id: &str) -> Option<DeployedApplication> {
         let environment = self.environments.get(environment_id)?;
+        let version_label = environment.version_label.clone()?;
+        let generation = environment.app_process_generation;
+        self.application_of(environment_id, &version_label, generation)
+    }
+
+    /// The application ONE request to the environment's address is served by: the
+    /// release the instance answering it runs, in the process that instance runs
+    /// it as ([`Environment::served_release`]).
+    ///
+    /// While a batched deployment is in flight this is the release of the batch
+    /// the request's instance belongs to — the new one for an instance the
+    /// deployment has reached, the previous one for the rest — so the address
+    /// answers both while the rollout runs, which is what a batched deployment
+    /// looks like from outside. With no deployment in flight it is the one
+    /// release the environment reports ([`Self::deployed_application`]).
+    ///
+    /// The one value this moves is the load balancer's own cursor over the
+    /// instances ([`Environment::next_served_instance`]): no status, no quota and
+    /// no deployment of the environment moves because its address was dialled.
+    pub fn serving_application(&mut self, environment_id: &str) -> Option<DeployedApplication> {
+        let at = Instant::now();
+        let ordinal = self
+            .environments
+            .get_mut(environment_id)?
+            .next_served_instance();
+        let release = self
+            .environments
+            .get(environment_id)?
+            .served_release(ordinal, at);
+        self.application_of(environment_id, &release.version_label?, release.generation)
+    }
+
+    /// The application a deployment IN FLIGHT over the environment
+    /// `environment_id` is landing, in the process that deployment puts on the
+    /// instances: the release the batches it is carried out in reach them with.
+    ///
+    /// What the call that STARTED the deployment starts beside itself, so the
+    /// process the first completed batch answers from is already running when
+    /// that batch completes — exactly as a real instance starts the new
+    /// application while its batch is out of service.
+    ///
+    /// A deployment carrying no version label of its own redeploys the release
+    /// the environment is already running: a configuration change reaches the
+    /// instances as a deployment too, and the process it puts on them runs that
+    /// same release. `None` for an environment with no deployment in flight, one
+    /// running no release at all, and one whose deployment lands nothing.
+    pub fn deploying_application(&self, environment_id: &str) -> Option<DeployedApplication> {
+        let environment = self.environments.get(environment_id)?;
+        let deployment = environment.in_flight_deployment.as_ref()?;
+        if deployment.fails() {
+            return None;
+        }
+        let version_label = deployment
+            .version_label
+            .clone()
+            .or_else(|| environment.version_label.clone())?;
+        let generation = environment.app_process_generation.saturating_add(1);
+        self.application_of(environment_id, &version_label, generation)
+    }
+
+    /// The application the environment `environment_id` runs the version
+    /// `version_label` as, in the process numbered `generation`.
+    ///
+    /// The one composition of a running application this store performs: which
+    /// RELEASE and which PROCESS is the caller's question
+    /// ([`Self::deployed_application`], [`Self::serving_application`],
+    /// [`Self::deploying_application`]), and everything else — the bundle, the
+    /// platform's entry point, the configuration the deployment runs under and
+    /// the process environment it is given — follows from the environment and
+    /// that version.
+    ///
+    /// `None` for a version this service holds no readable bundle for, and for an
+    /// environment that is not running at all — "Terminated: Environment is not
+    /// running", so it runs no application either.
+    fn application_of(
+        &self,
+        environment_id: &str,
+        version_label: &str,
+        generation: u64,
+    ) -> Option<DeployedApplication> {
+        let environment = self.environments.get(environment_id)?;
         if environment.is_terminated() {
             return None;
         }
-        let version_label = environment.version_label.clone()?;
         let version = self
             .application_versions
-            .get(&(environment.application_name.clone(), version_label.clone()))?;
+            .get(&(environment.application_name.clone(), version_label.to_string()))?;
         let bundle = version.bundle.clone()?;
         // What the environment's platform starts that bundle from: the platform
         // version it runs decides, where this emulator embeds an engine for that
@@ -4264,14 +4059,11 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         let option_settings =
             deployed_option_settings(&configuration, &environment.option_settings);
         let environment_variables = application_environment(&option_settings);
-        // WHICH process of this environment's instance runs it: the process the
-        // instance is running NOW ([`ProcessIdentity`]), which is what a request
-        // is served by — never a process started from a deployment the clock has
-        // not landed on the instances, and never one of another account's or
-        // another store's environments.
-        let process = ProcessIdentity::of(environment, self.process_scope());
+        // WHICH process of this environment's instance runs it ([`ProcessIdentity`]),
+        // never one of another account's or another store's environments.
+        let process = ProcessIdentity::of_generation(environment, self.process_scope(), generation);
         Some(DeployedApplication {
-            version_label,
+            version_label: version_label.to_string(),
             entry: application_entry(&bundle, platform_category, &option_settings),
             bundle,
             environment: environment_variables,

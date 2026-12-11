@@ -114,12 +114,24 @@ impl ProcessIdentity {
     /// environment of another, however the two happen to name their environments.
     #[must_use]
     pub fn of(environment: &Environment, scope: &str) -> Self {
+        Self::of_generation(environment, scope, environment.app_process_generation)
+    }
+
+    /// The identity of the process numbered `generation` of `environment`'s
+    /// instances, in the store whose own scope is `scope`.
+    ///
+    /// WHICH generation is the caller's question: the one the instances are
+    /// running now ([`Self::of`]), or the one a deployment in flight is putting
+    /// on them ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::deploying_application`]),
+    /// which the instances of each completed batch answer from.
+    #[must_use]
+    pub fn of_generation(environment: &Environment, scope: &str, generation: u64) -> Self {
         Self {
             environment_id: environment.environment_id.clone(),
             region: environment.region.clone(),
             application_name: environment.application_name.clone(),
             owner: format!("{}/{scope}", ::engine::emulator_account_id()),
-            generation: environment.app_process_generation,
+            generation,
         }
     }
 
@@ -189,6 +201,10 @@ pub async fn served_by_the_process(
             // carried ([`instance_log_lines`]) — and it is kept for as long as
             // the process stands.
             record_process_log(&key, instance_log_lines(&run));
+            // The process has run, so it is STANDING: a deployment waiting for
+            // the application to come up on the instances has what it waited for
+            // ([`process_start_outstanding`]).
+            record_process_standing(&key);
             Some(run)
         }
         // The run has still not answered a grace period past the spans the engine
@@ -200,6 +216,9 @@ pub async fn served_by_the_process(
                 "the deployed application's own run did not answer inside the spans this \
                  emulator allows it",
             );
+            // Nothing is left waiting for a start this run was not going to
+            // land: what the deployment asked for has been attempted.
+            record_process_standing(&key);
             None
         }
     }
@@ -251,6 +270,70 @@ pub(super) fn record_process_log(key: &str, lines: Vec<&str>) {
 fn process_logs() -> &'static Mutex<HashMap<String, Vec<String>>> {
     static LOGS: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
     LOGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Record that a deployment has ASKED for the process `process` to be started:
+/// the call carrying that deployment starts the application beside itself, so
+/// the process is on its way up from that moment.
+///
+/// What it is FOR: the deployment reaches the instances only once the
+/// application is running on them, so the completion of a deployment that asked
+/// for a start waits for it ([`process_start_outstanding`]).
+pub fn record_process_start_requested(process: &ProcessIdentity) {
+    let mut held = process_starts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let key = process.key();
+    if held.len() >= MAX_TRACKED_PROCESSES && !held.contains_key(&key) {
+        // The processes this emulator is deploying to, not every process it has
+        // ever started: one of those already held makes room for this one. One
+        // dropped while it was still starting is reported as standing, which
+        // only ends a wait early.
+        if let Some(dropped) = held
+            .iter()
+            .find(|(_, standing)| **standing)
+            .map(|(tracked, _)| tracked.clone())
+            .or_else(|| held.keys().next().cloned())
+        {
+            held.remove(&dropped);
+        }
+    }
+    held.entry(key).or_insert(false);
+}
+
+/// Record that the process `key` is STANDING: a run in it has finished, so the
+/// application the deployment put on the instance has started — whatever that
+/// run produced, since a run that produced nothing is still a process that came
+/// up and answered.
+pub(super) fn record_process_standing(key: &str) {
+    let mut held = process_starts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(standing) = held.get_mut(key) {
+        *standing = true;
+    }
+}
+
+/// Whether a start ASKED for of the process `process` has not landed yet: the
+/// application the deployment carries is still coming up on the instances.
+///
+/// FALSE for a process nothing asked to start — an environment running no
+/// application this emulator starts has nothing to wait for — and for one whose
+/// first run has finished.
+#[must_use]
+pub fn process_start_outstanding(process: &ProcessIdentity) -> bool {
+    process_starts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&process.key())
+        .is_some_and(|standing| !*standing)
+}
+
+/// The processes a deployment has asked to start, and whether each of them has
+/// come up.
+fn process_starts() -> &'static Mutex<HashMap<String, bool>> {
+    static STARTS: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    STARTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// [`served_by_the_process`] once the run slot is held and the executor is left:

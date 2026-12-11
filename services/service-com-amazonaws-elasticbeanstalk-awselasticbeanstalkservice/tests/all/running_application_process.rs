@@ -40,8 +40,10 @@ use crate::lifecycle::{wait_for_status, Answer, Emulator, POLL_INTERVAL, TEST_RE
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-/// The application every environment below is launched under.
-const APPLICATION: &str = "running-process-app";
+/// The application every environment below is launched under. `pub(crate)` for
+/// the sibling suites in this same binary that deploy their own versions to an
+/// environment launched through [`launched`].
+pub(crate) const APPLICATION: &str = "running-process-app";
 
 /// The prefix of the bucket each source bundle is uploaded into — one bucket per
 /// version label, since creating a bucket that already exists is refused.

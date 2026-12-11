@@ -123,6 +123,36 @@ pub fn published_environment_address(
     )
 }
 
+/// The ONE value this service reports as the fully qualified CNAME of the prefix
+/// `cname_prefix` in `region` — wherever it reports one.
+///
+/// Every published read of a prefix's name is this one composition: what
+/// `CheckDNSAvailability$FullyQualifiedCNAME` reports ("the fully qualified CNAME
+/// to reserve when CreateEnvironment is called with the provided prefix"), what
+/// the environment that took the prefix publishes as its own `CNAME`
+/// ([`Environment::published_cname`]), and the name a launch asking for a prefix
+/// in use is refused for ([`super::cname_prefix_unavailable_message`]). One
+/// prefix in one Region has ONE such value, so a client that reads it before the
+/// launch, off the launch, off a later description, and out of a refusal reads
+/// the same string every time.
+///
+/// WHICH string it is follows from where this emulator ANSWERS that name's
+/// traffic: the address the environment plane is served at
+/// ([`published_environment_address`]), because a client reads the value and
+/// DIALS it (see the module docs). An emulator serving the plane on no socket at
+/// all has no address to hand a client, and reports the NAME the prefix forms in
+/// this service's own zone instead ([`fully_qualified_cname`]).
+pub fn published_cname_for_prefix(
+    plane_authority: &str,
+    region: &str,
+    cname_prefix: &str,
+) -> String {
+    if plane_authority.is_empty() {
+        return fully_qualified_cname(region, cname_prefix);
+    }
+    published_environment_address(plane_authority, region, cname_prefix)
+}
+
 /// The DNS zone an Elastic Beanstalk CNAME prefix forms its fully qualified NAME
 /// in: `<prefix>.<region>.elasticbeanstalk.com`.
 ///
@@ -355,11 +385,12 @@ impl Environment {
         if self.cname.is_empty() {
             return None;
         }
-        if plane_authority.is_empty() {
-            return Some(self.cname.clone());
-        }
         match environment_address_parts(&self.cname) {
-            Some((region, cname_prefix)) => Some(published_environment_address(
+            // The one composition every published read of this prefix's name
+            // goes through ([`published_cname_for_prefix`]), so what this
+            // environment publishes is what `CheckDNSAvailability` reports for
+            // the prefix it holds and what a refusal of that prefix quotes.
+            Some((region, cname_prefix)) => Some(published_cname_for_prefix(
                 plane_authority,
                 region,
                 cname_prefix,

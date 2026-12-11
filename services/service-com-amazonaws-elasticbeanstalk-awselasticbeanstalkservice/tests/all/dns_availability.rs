@@ -2,11 +2,11 @@
 
 //! `CheckDNSAvailability`, over the service's awsQuery HTTP surface.
 //!
-//! The rules under test: the DNS name a prefix forms is the name the environment
-//! created under that prefix publishes as its `CNAME`
-//! (`<prefix>.<sub-domain>.<region>.elasticbeanstalk.<zone>`), and that is what
-//! `FullyQualifiedCNAME` reports for a prefix that is AVAILABLE — the name that
-//! prefix would reserve. The name is HELD by at most ONE live
+//! The rules under test: the value this service publishes as the fully qualified
+//! CNAME of a prefix is ONE value — the address the environment created under
+//! that prefix publishes as its `CNAME` — and that is what `FullyQualifiedCNAME`
+//! reports for a prefix that is AVAILABLE: the name that prefix would reserve.
+//! The name is HELD by at most ONE live
 //! environment in its Region — the one that reserved it, or the one answering at it
 //! now — and it is available exactly when the prefix can be a host name label at all
 //! and no live environment holds it; a prefix that is not available reserves nothing,
@@ -19,8 +19,7 @@
 //! adds no second copy of it.
 
 use crate::lifecycle::{
-    assert_published_cname, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
-    TEST_REGION,
+    assert_published_cname, wait_for_status, Emulator, SOLUTION_STACK, TEST_REGION,
 };
 
 /// How long a poll below waits for a transition the CLOCK owes to be completed before it
@@ -184,10 +183,10 @@ async fn availability_is_derived_from_the_prefix_and_the_live_environments() {
         // it would take, and one that cannot reports no name at all — the name
         // belongs to whoever holds it.
         if case.available {
-            // The name the prefix would reserve is the name the environment
-            // taking it HOLDS, so the report is held to the very form every suite
-            // holds a reserved name to.
-            assert_reserved_cname(
+            // The name the prefix would reserve is the ONE value this service
+            // publishes for it: the address the environment taking it then
+            // reports as its own `CNAME`, so the report is held to that form.
+            assert_published_cname(
                 case.name,
                 answer.expect("FullyQualifiedCNAME", case.name),
                 case.region,

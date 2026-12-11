@@ -6,15 +6,16 @@
 //!
 //! RULE: `CheckDNSAvailability$FullyQualifiedCNAME` is "the fully qualified CNAME
 //! to reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the NAME the
-//! environment that reserves that prefix then answers at, and
-//! `EnvironmentDescription$CNAME` is the ADDRESS this emulator answers that name's
-//! traffic at. One prefix in one Region is one reservation, so the two reads cannot
-//! disagree about WHICH prefix they are about: a client that reads the report,
-//! creates the environment and reads its description back recovers the same prefix
-//! in the same Region from both, the name that prefix forms is served for the
-//! environment holding it, and a client that reads the report after the environment
-//! has been TERMINATED and its prefix freed is told the same name again.
+//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the ONE value this
+//! service publishes for that prefix: the very string the environment that
+//! reserves it then reports as `EnvironmentDescription$CNAME` ("the URL to the
+//! CNAME for this environment"). One prefix in one Region is one reservation, so
+//! the two reads cannot disagree — about the value or about WHICH prefix they are
+//! about: a client that reads the report, creates the environment and reads its
+//! description back is handed the same string every time, the name that prefix
+//! forms is served for the environment holding it, and a client that reads the
+//! report after the environment has been TERMINATED and its prefix freed is told
+//! that same value again.
 //!
 //! The table spans what the rule generalises over: a prefix a caller supplies and
 //! one the launch derives for itself, a prefix read back before the environment
@@ -26,8 +27,7 @@
 //! `published_environment_name.rs`; this suite is about the two reads AGREEING.
 
 use crate::lifecycle::{
-    assert_published_cname, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
-    TEST_REGION,
+    assert_published_cname, wait_for_status, Emulator, SOLUTION_STACK, TEST_REGION,
 };
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -141,13 +141,14 @@ async fn application(emulator: &Emulator, case: &str, region: &str) {
     );
 }
 
-/// The NAME the CNAME prefix `prefix` forms in `region`, as every suite spells it.
-fn name_of(region: &str, prefix: &str) -> String {
-    format!(
-        "{}.{region}.{}",
-        service_common::data_plane_addressing::dns_label(prefix),
-        crate::lifecycle::CNAME_ZONE
-    )
+/// The NAME the CNAME prefix `prefix` forms in `region` — the service's OWN
+/// composition of it ([`eb::state::fully_qualified_cname`]), held to the form a
+/// DNS name has ([`crate::lifecycle::assert_reserved_cname`]) before it is used:
+/// what a client may resolve to this emulator and address by `Host`.
+fn name_of(case: &str, region: &str, prefix: &str) -> String {
+    let name = eb::state::fully_qualified_cname(region, prefix);
+    crate::lifecycle::assert_reserved_cname(case, &name, region, prefix);
+    name
 }
 
 /// RULE: the name `CheckDNSAvailability` reports for a prefix is the name the
@@ -207,24 +208,23 @@ async fn one_prefix_names_one_cname_in_both_reads() {
             row.case
         );
 
-        // The prefix this environment RESERVES, and the one name it forms.
+        // The prefix this environment RESERVES, the one name it forms, and the
+        // ONE value this service publishes for it.
         let prefix = emulator
             .reserved_prefix(&environment_id)
             .unwrap_or_else(|| panic!("case {:?}: expected the launch to reserve a prefix", row.case));
-        let name = name_of(row.region, &prefix);
-        assert_reserved_cname(row.case, &name, row.region, &prefix);
+        let name = name_of(row.case, row.region, &prefix);
+        assert_published_cname(row.case, &cname, row.region, &prefix);
         if let Some(before) = before.as_deref() {
             assert_eq!(
-                before, name,
-                "case {:?}: the name the prefix was reported to reserve is the name the \
-                 environment that took it is served at",
+                before, cname,
+                "case {:?}: the value the prefix was reported to reserve is the value the \
+                 environment that took it publishes",
                 row.case
             );
         }
-        // And the two reads AGREE about where that name's traffic goes: the
-        // address the environment publishes is the one this emulator answers that
-        // prefix at, and a client stating the name is served that environment.
-        assert_published_cname(row.case, &cname, row.region, &prefix);
+        // And the two reads AGREE about where that name's traffic goes: a client
+        // stating the name is served that environment.
         assert_eq!(
             answered_at(&emulator, &name).await,
             NO_APPLICATION_STATUS,
@@ -270,8 +270,8 @@ async fn one_prefix_names_one_cname_in_both_reads() {
         );
         assert_eq!(
             named.as_deref(),
-            Some(name.as_str()),
-            "case {:?}: the freed prefix reserves the same name it did before",
+            Some(cname.as_str()),
+            "case {:?}: the freed prefix reserves the same value it did before",
             row.case
         );
         assert_eq!(
@@ -388,11 +388,12 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
             available, "true",
             "case {case:?}: the swap released {prefix}, got {available}"
         );
-        let name = name_of(TEST_REGION, prefix);
+        let name = name_of(case, TEST_REGION, prefix);
         assert_eq!(
             named.as_deref(),
-            Some(name.as_str()),
-            "case {case:?}: a released prefix reserves the name it forms, got {named:?}"
+            Some(published[at].as_str()),
+            "case {case:?}: a released prefix reserves the value published for that prefix, got \
+             {named:?}"
         );
         assert_eq!(
             answered_at(&emulator, &name).await,

@@ -118,9 +118,9 @@ pub(super) struct CompletedTransition {
     pub(super) severity: &'static str,
     pub(super) at: ::aws_smithy_types::DateTime,
     pub(super) subject: EventSubject,
-    /// The event the DEPLOYMENT this change landed records, ahead of the
-    /// completion above and at the same instant — `None` for a change that
-    /// landed no application version (see
-    /// [`InFlightDeployment::landing_event`]).
-    pub(super) landed: Option<&'static str>,
+    /// The event the DEPLOYMENT this change carried out records, with the
+    /// severity it carries, ahead of the completion above and at the same
+    /// instant — `None` for a change that landed no application version and did
+    /// not fail on the instances (see [`InFlightDeployment::landing_event`]).
+    pub(super) landed: Option<(&'static str, &'static str)>,
 }

@@ -16,8 +16,9 @@
 //! The NAME a CNAME prefix forms is the other half of the same identity, and it is
 //! what `CheckDNSAvailability$FullyQualifiedCNAME` reports ("the fully qualified
 //! CNAME to reserve when CreateEnvironment is called with the provided prefix"):
-//! the PREFIX as the first label, the REGION as the second, and this service's own
-//! domain behind them. `SwapEnvironmentCNAMEs` ("swaps the CNAMEs of two
+//! the ONE value this service publishes for that prefix, which is the address the
+//! environment taking it publishes as its own `CNAME`. `SwapEnvironmentCNAMEs`
+//! ("swaps the CNAMEs of two
 //! environments") moves each name and the address it is answered at between the two
 //! environments — so the application answering at an address a client holds
 //! changes, while each environment's own address goes on reaching its own — and it
@@ -36,7 +37,7 @@
 //! `published_environment_name.rs`'s.
 
 use crate::lifecycle::{
-    assert_published_address, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
+    assert_published_address, assert_published_cname, wait_for_status, Emulator, SOLUTION_STACK,
     TEST_REGION,
 };
 use crate::published_environment_name::dialled_request;
@@ -316,9 +317,11 @@ const NAME_ROWS: &[NameRow] = &[
     },
 ];
 
-/// RULE: the name a prefix forms — what `CheckDNSAvailability` reports it reserves
-/// — carries the prefix as its FIRST label and the Region as its SECOND, with this
-/// service's own domain behind them and nothing of this service's own in between.
+/// RULE: the value a prefix is reported to reserve — what
+/// `CheckDNSAvailability$FullyQualifiedCNAME` names — is the ONE value this
+/// service publishes for that prefix in that Region: the address this emulator
+/// answers that prefix's traffic at, which the environment taking it then
+/// publishes as its own `CNAME`.
 #[tokio::test]
 async fn the_name_a_prefix_reserves_is_the_prefix_then_the_region() {
     let emulator = Emulator::new();
@@ -345,7 +348,7 @@ async fn the_name_a_prefix_reserves_is_the_prefix_then_the_region() {
             answer.body
         );
         let reported = answer.expect("FullyQualifiedCNAME", case);
-        assert_reserved_cname(case, reported, region, &prefix);
+        assert_published_cname(case, reported, region, &prefix);
     }
 }
 
@@ -454,7 +457,7 @@ async fn a_swap_moves_each_address_and_releases_both_prefixes() {
             "case {case:?}: the swap released {prefix:?}, got {}",
             answer.body
         );
-        assert_reserved_cname(
+        assert_published_cname(
             case,
             answer.expect("FullyQualifiedCNAME", case),
             TEST_REGION,

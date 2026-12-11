@@ -260,8 +260,10 @@ async fn the_published_cname_names_the_prefix_the_environment_holds() {
 
         // And the DNS name that prefix forms in this Region is one this emulator
         // SERVES the environment at: a request naming it is answered for this
-        // environment, which runs no application here.
-        let formed = format!("{named_prefix}.{}.{CNAME_ZONE}", row.region);
+        // environment, which runs no application here. The name is the service's
+        // own composition, held to the form a DNS name has.
+        let formed = eb::state::fully_qualified_cname(row.region, named_prefix);
+        crate::lifecycle::assert_reserved_cname(case, &formed, row.region, named_prefix);
         let answered = answered_at(&emulator, &formed).await;
         assert_eq!(
             answered.status, NO_APPLICATION_STATUS,

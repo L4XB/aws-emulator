@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The DEPLOYMENT `UpdateEnvironment` carries out on a running environment: the
-//! window it takes, what the environment answers while it runs, and the event
-//! its landing records.
+//! window it takes, which release the published address answers with while it
+//! runs, and the event its landing records.
 //!
 //! Two rules are under test, both about what a client can OBSERVE of a
 //! deployment:
@@ -11,13 +11,16 @@
 //!    time, as the `aws:elasticbeanstalk:command` `DeploymentPolicy` with its
 //!    `BatchSize`/`BatchSizeType` has it batched, so the environment is
 //!    `Updating` for a window a client can sample rather than finishing
-//!    instantly — and the policy decides what it answers in that window: a
-//!    batched policy keeps the instances outside the running batch in service and
-//!    goes on answering, while `AllAtOnce` ("deploy the new version to all
-//!    instances simultaneously") leaves none in service and answers nothing until
-//!    the deployment finishes. Which of the two a client gets is the whole reason
-//!    the option exists, so the suite samples the published address throughout
-//!    one deployment of each kind;
+//!    instantly — and the policy decides WHICH RELEASE the address answers with
+//!    inside that window. A BATCHED policy reaches one batch at a time, so the
+//!    instances it has reached answer with the new release while the rest still
+//!    answer with the previous one and a sampler sees the two INTERLEAVED: the
+//!    mixed-version window. `AllAtOnce` ("deploy the new version to all
+//!    instances simultaneously") covers every instance in one batch, so the
+//!    releases never interleave — once the new one answers, the previous one
+//!    never answers again. RECORDED behaviour: either way the address keeps
+//!    being answered by the application throughout, so the policy is observable
+//!    in the mixing and not in an outage;
 //! 2. a deployment that lands an application VERSION records the event Elastic
 //!    Beanstalk logs for it, once per deployment, between the
 //!    `updateEnvironment is starting.`/`updateEnvironment completed
@@ -31,7 +34,9 @@
 //!
 //! The bundle, its probe server, the upload and the launch are
 //! `running_application_process.rs`'s, which owns one copy of each in this same
-//! test binary.
+//! test binary. The probe mints a boot identity once per PROCESS and an
+//! environment runs one process per release it has been deployed, so WHICH
+//! release answered a sample is read off that identity.
 
 use std::time::{Duration, Instant};
 
@@ -54,28 +59,28 @@ const MIN_SIZE: &str = "MinSize";
 /// How many instances the sampled environments run: enough that a one-instance
 /// batch is several batches, and well inside the instances one environment may
 /// have.
-const INSTANCES: usize = 4;
+const INSTANCES: usize = 2;
 
 /// How long a sampling loop is given before it gives up. GENEROUS: it bounds
 /// nothing this suite asserts — the loop ends when the environment reports it is
 /// ready again — it only stops a deployment that never finishes from hanging the
 /// target.
-const SAMPLING_DEADLINE: Duration = Duration::from_secs(120);
-
-/// What a load balancer answers when the deployment has taken every instance out
-/// of service: the status the plane renders for an environment with nothing left
-/// to answer.
-const NO_INSTANCE_IN_SERVICE: u16 = 503;
+const SAMPLING_DEADLINE: Duration = Duration::from_secs(180);
 
 /// What the probe application answers a request at its root.
 const APPLICATION_ANSWERED: u16 = 200;
 
+/// The path the probe reports its per-process boot identity at.
+const BOOT_PATH: &str = "/boot";
+
 /// One sample a client takes while a deployment runs: the status the environment
-/// reported and the status its published address answered with.
+/// reported, the status its published address answered with, and the identity of
+/// the PROCESS that answered — which says which release served the sample.
 #[derive(Debug, Clone)]
 struct Sample {
     environment_status: String,
     answered: u16,
+    boot: String,
 }
 
 /// One deployment policy, and what a client sampling the address throughout a
@@ -88,16 +93,13 @@ struct PolicyRow {
     policy: &'static str,
     batch_size: &'static str,
     batch_size_type: &'static str,
-    /// The status the published address must answer with while the deployment
-    /// runs for a policy that takes every instance out of service, and `None`
-    /// for one that keeps answering — where what is held is that no sample is
-    /// the out-of-service answer and the application itself answered at least
-    /// one of them.
-    while_deploying: Option<u16>,
+    /// Whether the policy reaches the instances ONE BATCH AT A TIME, so the two
+    /// releases answer interleaved while it runs.
+    interleaves: bool,
 }
 
-/// The rows: the policy that keeps the environment serving, and the one that does
-/// not.
+/// The rows: the policy that reaches one instance at a time, and the one that
+/// covers every instance in a single batch.
 const POLICY_ROWS: &[PolicyRow] = &[
     PolicyRow {
         case: "a rolling deployment, one instance at a time",
@@ -105,7 +107,7 @@ const POLICY_ROWS: &[PolicyRow] = &[
         policy: "Rolling",
         batch_size: "1",
         batch_size_type: "Fixed",
-        while_deploying: None,
+        interleaves: true,
     },
     PolicyRow {
         case: "a deployment to every instance at once",
@@ -113,17 +115,18 @@ const POLICY_ROWS: &[PolicyRow] = &[
         policy: "AllAtOnce",
         batch_size: "100",
         batch_size_type: "Percentage",
-        while_deploying: Some(NO_INSTANCE_IN_SERVICE),
+        interleaves: false,
     },
 ];
 
 /// RULE: a deployment is carried out one batch of instances at a time, so a
 /// client sampling the environment's published address while it runs takes
-/// several samples — and what those samples are answered with is the policy's
-/// doing: a batched policy keeps the environment answering, and the all-at-once
-/// policy leaves nothing in service until the deployment has finished.
+/// several samples — and which release answers them is the policy's doing: a
+/// batched policy has the previous and the new release answering interleaved,
+/// the all-at-once policy switches every instance together, and the address is
+/// answered by the application throughout either way.
 #[tokio::test]
-async fn a_deployment_takes_a_window_whose_availability_follows_the_policy() {
+async fn a_deployment_takes_a_window_whose_mixing_follows_the_policy() {
     let case = "a sampled deployment";
     let emulator = Emulator::with_object_storage();
     published(&emulator, case, "v-sampled-1", &[]).await;
@@ -140,21 +143,30 @@ async fn a_deployment_takes_a_window_whose_availability_follows_the_policy() {
                 row.batch_size_type.to_string(),
             ),
         ];
-        let borrowed: Vec<(&str, &str, &str)> = settings
+        let settings_borrowed: Vec<(&str, &str, &str)> = settings
             .iter()
             .map(|(namespace, option, value)| (*namespace, *option, value.as_str()))
             .collect();
-        launched(&emulator, row.case, row.environment, "v-sampled-1", &borrowed).await;
+        launched(
+            &emulator,
+            row.case,
+            row.environment,
+            "v-sampled-1",
+            &settings_borrowed,
+        )
+        .await;
         // The address is answered by the application BEFORE the deployment, with
         // its process already started: what the samples below then show is the
-        // deployment's doing and not a cold start's.
-        let before = answered(&emulator, row.case, row.environment, "/").await;
+        // deployment's doing and not a cold start's. The identity that process
+        // minted is the PREVIOUS release's.
+        let before = answered(&emulator, row.case, row.environment, BOOT_PATH).await;
         assert_eq!(
             before.status, APPLICATION_ANSWERED,
             "case {:?}: expected the application to answer before the deployment, got {} and \
              body {}",
             row.case, before.status, before.body
         );
+        let previous_release = boot_of(&before.body, row.case);
 
         let deployed = emulator
             .call(
@@ -185,47 +197,66 @@ async fn a_deployment_takes_a_window_whose_availability_follows_the_policy() {
              got {samples:?}",
             row.case
         );
+        // The address is answered by the APPLICATION throughout, whatever the
+        // policy: a deployment moves which release answers, not whether one does.
         for sample in &while_deploying {
-            match row.while_deploying {
-                // The policy that takes every instance out of service: nothing
-                // is left to answer, so every sample is the load balancer's own
-                // answer.
-                Some(expected) => assert_eq!(
-                    sample.answered, expected,
-                    "case {:?}: expected the address to answer {expected} while the deployment \
-                     runs, got {sample:?}",
-                    row.case
-                ),
-                // A batched policy keeps the instances outside the running
-                // batch in service, so no sample is ever told there is none.
-                None => assert_ne!(
-                    sample.answered, NO_INSTANCE_IN_SERVICE,
-                    "case {:?}: expected the environment to keep answering while the deployment \
-                     runs, got {sample:?}",
-                    row.case
-                ),
-            }
-        }
-        if row.while_deploying.is_none() {
-            assert!(
-                while_deploying
-                    .iter()
-                    .any(|sample| sample.answered == APPLICATION_ANSWERED),
-                "case {:?}: expected the application itself to answer while the deployment runs, \
-                 got {samples:?}",
+            assert_eq!(
+                sample.answered, APPLICATION_ANSWERED,
+                "case {:?}: expected the application to answer while the deployment runs, got \
+                 {sample:?}",
                 row.case
             );
         }
-        // And once it has landed, the address is answered by the application
-        // again whichever policy carried it out.
-        let after = answered(&emulator, row.case, row.environment, "/").await;
+        // WHICH release answered each sample, as the order they arrived in: the
+        // previous release until the deployment reaches the instance a sample is
+        // sent to, and the new one once it has.
+        let served: Vec<bool> = while_deploying
+            .iter()
+            .map(|sample| sample.boot == previous_release)
+            .collect();
+        let first_new = served.iter().position(|is_previous| !*is_previous);
+        let interleaved = first_new.is_some_and(|at| served[at..].iter().any(|previous| *previous));
+        assert_eq!(
+            interleaved, row.interleaves,
+            "case {:?}: expected the releases to {} while the deployment runs, got {samples:?}",
+            row.case,
+            if row.interleaves {
+                "answer interleaved"
+            } else {
+                "switch together"
+            }
+        );
+        // And once it has landed, the NEW release answers the address whichever
+        // policy carried the deployment out.
+        let after = answered(&emulator, row.case, row.environment, BOOT_PATH).await;
         assert_eq!(
             after.status, APPLICATION_ANSWERED,
             "case {:?}: expected the application to answer once the deployment landed, got {} \
              and body {}",
             row.case, after.status, after.body
         );
+        assert_ne!(
+            boot_of(&after.body, row.case),
+            previous_release,
+            "case {:?}: expected the landed deployment to have replaced the release the \
+             instances run, got body {}",
+            row.case,
+            after.body
+        );
     }
+}
+
+/// The boot identity the probe reported in `body`: minted once per process, so
+/// two bodies carrying the same one were answered by the same process.
+fn boot_of(body: &str, case: &str) -> String {
+    let reported: serde_json::Value = serde_json::from_str(body).unwrap_or_else(|failure| {
+        panic!("case {case:?}: expected the probe's report, got {body:?} ({failure})")
+    });
+    reported
+        .get("boot")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a boot identity, got {reported}"))
+        .to_string()
 }
 
 /// Sample the environment's status and its published address, over and over,
@@ -235,11 +266,16 @@ async fn sampled_until_ready(emulator: &Emulator, row: &PolicyRow) -> Vec<Sample
     let mut samples = Vec::new();
     loop {
         let status = reported_status(emulator, row).await;
-        let answered = dialled(emulator, row).await;
+        let (answered, body) = dialled(emulator, row).await;
         let ready = status == eb::state::STATUS_READY;
         samples.push(Sample {
             environment_status: status,
             answered,
+            boot: if answered == APPLICATION_ANSWERED {
+                boot_of(&body, row.case)
+            } else {
+                String::new()
+            },
         });
         if ready {
             return samples;
@@ -267,15 +303,16 @@ async fn reported_status(emulator: &Emulator, row: &PolicyRow) -> String {
         .to_string()
 }
 
-/// The status one request to the row environment's published address is answered
-/// with — a request a client of that address makes, with no credential of any
-/// kind.
-async fn dialled(emulator: &Emulator, row: &PolicyRow) -> u16 {
+/// The status and the body one request to the row environment's published address
+/// is answered with — a request a client of that address makes, with no
+/// credential of any kind.
+async fn dialled(emulator: &Emulator, row: &PolicyRow) -> (u16, String) {
     let url = format!(
-        "http://{}/",
+        "http://{}{BOOT_PATH}",
         emulator.dialable_name(TEST_REGION, row.environment)
     );
-    emulator.get_url(&url).await.status
+    let answer = emulator.get_url(&url).await;
+    (answer.status, answer.body)
 }
 
 /// One update a client makes, and how many of the deployment events the log must

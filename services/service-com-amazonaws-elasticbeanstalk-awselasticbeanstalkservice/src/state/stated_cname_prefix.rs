@@ -44,8 +44,15 @@ pub const PUBLISHED_CNAME_PREFIX_LENGTH: ::std::ops::RangeInclusive<usize> = 4..
 /// IS, then what the store already holds. Every caller of this reads the same
 /// verdict, so `CheckDNSAvailability` cannot report a name free that a launch is
 /// refused for.
+/// `plane_authority` is where this emulator answers an environment's traffic
+/// ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`]),
+/// which is what the name the refusal quotes is READ THROUGH: the refusal names
+/// the CNAME the environment holding the prefix PUBLISHES
+/// ([`Environment::published_cname`]), so the name a caller is refused for is
+/// the one it reads back off that environment.
 pub fn stated_cname_prefix_refusal(
     store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    plane_authority: &str,
     region: &str,
     cname_prefix: &str,
 ) -> Option<String> {
@@ -57,10 +64,12 @@ pub fn stated_cname_prefix_refusal(
     }
     // Two environments cannot answer at one name, so a name any live
     // environment holds cannot be taken — the one its own launch took, and the
-    // one a swap may since have handed it. The refusal names the
-    // name that environment HOLDS, which is the value a client reads back.
-    let (_, held) = environment_holding_cname_prefix(store, region, cname_prefix)?;
-    Some(cname_prefix_unavailable_message(held))
+    // one a swap may since have handed it. The refusal names the CNAME that
+    // environment PUBLISHES, which is the value a client reads back off it.
+    let held = environment_holding_cname_prefix(store, region, cname_prefix)?;
+    Some(cname_prefix_unavailable_message(
+        &held.published_cname(plane_authority).unwrap_or_default(),
+    ))
 }
 
 /// The message a launch is refused with for a prefix no host name label can

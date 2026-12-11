@@ -141,6 +141,9 @@ impl Environment {
             completion_severity: SEVERITY_ERROR,
             // A launch that failed deploys nothing to any instance.
             deploys_the_application: false,
+            // And starts no release on them to wait for.
+            waits_for_the_application: false,
+            waits_until: Instant::now(),
         });
     }
 }

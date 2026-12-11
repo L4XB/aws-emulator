@@ -99,20 +99,23 @@ pub fn launch_cname_prefix(
 /// [`environment_serving_cname_prefix`]. A terminated environment reserves
 /// nothing either, so a prefix it held is free again.
 ///
-/// The NAME that prefix forms is the one to name in a refusal: the name the
-/// reserving environment carries.
+/// The CNAME that environment PUBLISHES is the one to name in a refusal
+/// ([`Environment::published_cname`]): the value every read of it reports, so
+/// the name a caller is refused for is the name it reads back off the
+/// environment holding it.
 pub fn environment_holding_cname_prefix<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
     cname_prefix: &str,
-) -> Option<(&'store Environment, &'store str)> {
-    store.environments.values().find_map(|environment| {
+) -> Option<&'store Environment> {
+    store.environments.values().find(|environment| {
         if environment.is_terminated() {
-            return None;
+            return false;
         }
-        let reserved = environment.reserved_cname_prefix.as_deref()?;
+        let Some(reserved) = environment.reserved_cname_prefix.as_deref() else {
+            return false;
+        };
         reserves(environment, region, reserved, cname_prefix)
-            .then_some((environment, environment.cname.as_str()))
     })
 }
 

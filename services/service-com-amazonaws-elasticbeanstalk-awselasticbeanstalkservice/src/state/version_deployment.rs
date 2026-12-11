@@ -22,11 +22,17 @@
 //!   ([`DeploymentBatches`]) — each batch is one [`STATUS_TRANSITION_SPAN`], the
 //!   span this emulator gives every change the clock owes, so an environment
 //!   deploying in four batches is `Updating` for four of them;
-//! * `AllAtOnce` takes every instance out of service together, so the
-//!   environment answers NOTHING until the deployment finishes, while a batched
-//!   policy keeps the instances outside the running batch in service and the
-//!   environment goes on answering ([`InFlightDeployment::keeps_serving`]) —
-//!   the availability difference the policies exist for.
+//! * WHICH release the address answers with while it runs follows the batches: an
+//!   instance a batch has reached runs the new release and every other instance
+//!   goes on running the previous one ([`Environment::served_release`]), so a
+//!   client sampling the address during a BATCHED deployment is answered by both
+//!   at once — the mixed-version window — while `AllAtOnce` ("deploy the new
+//!   version to all instances simultaneously") covers every instance in ONE batch
+//!   and switches them together. RECORDED behaviour: a deployment keeps the
+//!   environment answering whatever its policy — an `AllAtOnce` deployment of a
+//!   two-instance environment answers its sampler throughout, with at most an
+//!   incidental blip — so what the policy decides is whether the switch is
+//!   batched or atomic, not whether the address answers at all.
 //!
 //! The deployment is recorded on the environment for exactly as long as it is in
 //! flight, beside the status change the clock owes for it, and its landing is
@@ -46,6 +52,32 @@ use super::*;
 /// and dated by the instant the deployment landed.
 pub const VERSION_DEPLOYED_EVENT: &str =
     "New application version was deployed to running EC2 instances.";
+
+/// The event Elastic Beanstalk records for a deployment that FAILED on the
+/// instances a running environment is made of.
+///
+/// RECORDED behaviour: the sentence the service logs, in full, with the severity
+/// a failure carries ([`SEVERITY_ERROR`]) — it has no variable part, so a client
+/// scanning `DescribeEvents` for a deployment that did not land matches it as it
+/// stands.
+pub const DEPLOYMENT_FAILED_EVENT: &str = "Failed to deploy application.";
+
+/// WHAT a deployment does when it reaches the instances: it lands the version it
+/// carries, or it fails there.
+///
+/// A deployment FAILS when the release it carries is one the platform cannot
+/// deploy at all — an application version whose source bundle was delivered and
+/// carries no file the platform could start
+/// ([`ApplicationVersion::undeployable_bundle`]). Nothing of it reaches the
+/// instances: they go on running the release they were running, which is the one
+/// the environment then reports again ([`InFlightDeployment::previous_version_label`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeploymentOutcome {
+    /// The deployment reaches the instances batch by batch and lands.
+    Lands,
+    /// The deployment fails on them and lands nothing.
+    Fails,
+}
 
 /// The deployment POLICY and its values are the ones this service's own option
 /// catalog publishes ([`OPTION_DEPLOYMENT_POLICY`] and [`DEPLOYMENT_POLICIES`]
@@ -73,10 +105,11 @@ pub struct DeploymentBatches {
     /// How many batches the deployment is carried out in — at least one, since a
     /// deployment that reaches no batch of instances is no deployment.
     pub batches: usize,
-    /// Whether the environment answers requests WHILE the deployment runs: true
-    /// for every policy that leaves instances in service, false for the one that
-    /// takes them all out together.
-    pub keeps_serving: bool,
+    /// How many instances ONE of those batches covers.
+    pub batch: usize,
+    /// How many instances the environment is made of, which the batches above
+    /// cover between them.
+    pub instances: usize,
 }
 
 impl DeploymentBatches {
@@ -90,30 +123,36 @@ impl DeploymentBatches {
     /// is deployed in one batch: there is nothing to divide.
     pub fn of(settings: &[ConfigurationOptionSetting], instances: usize) -> Self {
         let policy = deployment_policy(settings);
-        let batched = batch_size(settings, instances);
+        let batched = batch_size(settings, instances).min(instances.max(1));
         let rolling_batches = instances.div_ceil(batched.max(1)).max(1);
         match policy.as_str() {
             DEPLOYMENT_POLICY_ROLLING => Self {
                 batches: rolling_batches,
-                keeps_serving: true,
+                batch: batched,
+                instances,
             },
             DEPLOYMENT_POLICY_ROLLING_WITH_ADDITIONAL_BATCH => Self {
                 // The additional batch is launched beside the group, so it is one
                 // batch more than the rolling deployment itself.
                 batches: rolling_batches.saturating_add(1),
-                keeps_serving: true,
+                batch: batched,
+                instances,
             },
             DEPLOYMENT_POLICY_IMMUTABLE | DEPLOYMENT_POLICY_TRAFFIC_SPLITTING => Self {
                 batches: REPLACEMENT_SET_BATCHES,
-                keeps_serving: true,
+                // The replacement set is stood up and the traffic then moves
+                // onto it, so each stage carries half of the group.
+                batch: instances.div_ceil(REPLACEMENT_SET_BATCHES),
+                instances,
             },
-            // "Deploy the new version to all instances simultaneously": one
-            // batch, and no instance is left in service while it runs. The
-            // documented default, and what a value the catalog does not publish
-            // falls back to.
+            // "Deploy the new version to all instances simultaneously": ONE
+            // batch, covering every instance, so the release they run switches
+            // together instead of instance by instance. The documented default,
+            // and what a value the catalog does not publish falls back to.
             _ => Self {
                 batches: 1,
-                keeps_serving: false,
+                batch: instances,
+                instances,
             },
         }
     }
@@ -122,6 +161,19 @@ impl DeploymentBatches {
     /// which is what makes a batched deployment observable while it runs.
     pub fn duration(&self) -> Duration {
         STATUS_TRANSITION_SPAN.saturating_mul(u32::try_from(self.batches).unwrap_or(1).max(1))
+    }
+
+    /// How long is LEFT of it once the release it carries has started on the
+    /// first batch of instances: a span per batch still to be reached.
+    ///
+    /// Starting the release on an instance is that instance's batch being
+    /// carried out, so a deployment whose release had to come up has spent its
+    /// first span on exactly that
+    /// ([`PendingStatus::waits_for_the_application`]).
+    pub fn remaining_duration(&self) -> Duration {
+        STATUS_TRANSITION_SPAN.saturating_mul(
+            u32::try_from(self.batches.saturating_sub(1)).unwrap_or(0),
+        )
     }
 }
 
@@ -181,12 +233,29 @@ pub struct InFlightDeployment {
     /// deploys only a configuration change, which lands no new release and so
     /// records no deployment event.
     pub version_label: Option<String>,
+    /// The release the instances were RUNNING when this deployment started: what
+    /// every instance outside a completed batch goes on serving while the
+    /// deployment runs, and what the environment reports again if it fails.
+    pub previous_version_label: Option<String>,
+    /// WHEN the release this deployment carries started RUNNING on the first
+    /// batch of the environment's instances, which its batch schedule is counted
+    /// from: one batch completes every [`STATUS_TRANSITION_SPAN`] from there
+    /// ([`Self::instances_updated`]).
+    ///
+    /// `None` while the deployment has not reached the instances at all — the
+    /// release is still coming up on them
+    /// ([`PendingStatus::waits_for_the_application`]) — and then no instance
+    /// carries it.
+    pub reached_at: Option<Instant>,
+    /// Whether the deployment lands the release it carries or fails on the
+    /// instances.
+    pub outcome: DeploymentOutcome,
 }
 
 impl InFlightDeployment {
     /// The deployment an update deploying `option_settings` to an environment of
     /// `instances` instances carries out, landing `version_label` where the
-    /// request named one.
+    /// request named one over the `previous` release the instances are running.
     ///
     /// The settings are the ones the update DEPLOYS — the configuration this
     /// deployment is carrying out — so a call that chooses a deployment policy
@@ -195,48 +264,152 @@ impl InFlightDeployment {
         option_settings: &[ConfigurationOptionSetting],
         instances: usize,
         version_label: Option<&str>,
+        previous: Option<&str>,
+        outcome: DeploymentOutcome,
     ) -> Self {
         Self {
             batches: DeploymentBatches::of(option_settings, instances),
             version_label: version_label.map(str::to_string),
+            previous_version_label: previous.map(str::to_string),
+            // The deployment has not reached the instances yet: the release it
+            // carries has to be running on them first, which is what the
+            // completion of the update waits for.
+            reached_at: None,
+            outcome,
         }
     }
 
-    /// Whether the environment answers requests while this deployment runs.
-    pub fn keeps_serving(&self) -> bool {
-        self.batches.keeps_serving
+    /// Whether this deployment lands nothing at all ([`DeploymentOutcome`]).
+    pub fn fails(&self) -> bool {
+        self.outcome == DeploymentOutcome::Fails
     }
 
-    /// The event this deployment's LANDING records, or `None` for one that lands
-    /// no application version: a configuration-only update records the pair of
-    /// bookends its call always records and nothing between them.
-    pub fn landing_event(&self) -> Option<&'static str> {
+    /// How many of the environment's instances are running the release this
+    /// deployment carries at the instant `at`: the instances of every batch that
+    /// has COMPLETED — the first of them the moment the release started running
+    /// there ([`Self::reached_at`]), and one more batch every
+    /// [`STATUS_TRANSITION_SPAN`] after that.
+    ///
+    /// NONE of them for a deployment that has not reached the instances yet, and
+    /// none for one that FAILS on them: nothing of it reaches them, so every
+    /// instance goes on running the previous release.
+    pub fn instances_updated(&self, at: Instant) -> usize {
+        let Some(reached_at) = self.reached_at else {
+            return 0;
+        };
+        self.instances_updated_after(at.saturating_duration_since(reached_at))
+    }
+
+    /// The same count, `elapsed` after the release started running on the first
+    /// batch — the form that holds the SCHEDULE on its own: one batch is reached
+    /// the moment the release is running, and one more every
+    /// [`STATUS_TRANSITION_SPAN`] after that.
+    ///
+    /// NONE of them for a deployment that FAILS on the instances: nothing of it
+    /// reaches them, so every instance goes on running the previous release
+    /// however long it has been running.
+    pub fn instances_updated_after(&self, elapsed: Duration) -> usize {
+        if self.fails() {
+            return 0;
+        }
+        let span = STATUS_TRANSITION_SPAN.as_nanos().max(1);
+        let completed = usize::try_from(elapsed.as_nanos() / span)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+            .min(self.batches.batches);
+        completed
+            .saturating_mul(self.batches.batch)
+            .min(self.batches.instances)
+    }
+
+    /// The event this deployment's LANDING records, with the severity it carries,
+    /// or `None` for one that lands no application version: a configuration-only
+    /// update records the pair of bookends its call always records and nothing
+    /// between them.
+    ///
+    /// A deployment that FAILED records the failure whatever it carried: the
+    /// deployment itself is what did not land.
+    pub fn landing_event(&self) -> Option<(&'static str, &'static str)> {
+        if self.fails() {
+            return Some((DEPLOYMENT_FAILED_EVENT, SEVERITY_ERROR));
+        }
         self.version_label
             .as_ref()
-            .map(|_| VERSION_DEPLOYED_EVENT)
+            .map(|_| (VERSION_DEPLOYED_EVENT, SEVERITY_INFO))
     }
 }
 
+/// WHICH release of an environment one request is served by: the application
+/// version the instance answering it is running, and the process that instance
+/// runs it as ([`Environment::app_process_generation`]).
+///
+/// The two travel together: an instance a batch has reached runs the NEW release
+/// in the process that deployment started, and one no batch has reached yet runs
+/// the previous release in the process it was already running — so a client
+/// sampling the address during a batched deployment is answered by both, which is
+/// what a rolling deployment looks like from outside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedRelease {
+    /// The application version the instance is running, or `None` for an
+    /// environment running none.
+    pub version_label: Option<String>,
+    /// The process that instance runs it as.
+    pub generation: u64,
+}
+
 impl Environment {
-    /// Whether this environment is OUT OF SERVICE: it is carrying out a
-    /// deployment that took every one of its instances out together, so nothing
-    /// is left to answer a request until the deployment finishes.
+    /// WHICH release the request numbered `ordinal` is served by at the instant
+    /// `at` ([`ServedRelease`]).
     ///
-    /// "AllAtOnce: deploy the new version to all instances simultaneously" —
-    /// every instance is updated at the same time, so the application is
-    /// unavailable for the duration; a batched policy keeps the instances
-    /// outside the running batch in service, and this is then false.
+    /// Requests are spread over the environment's instances in turn, the way the
+    /// load balancer in front of one spreads them, so the share of them answered
+    /// by the new release is the share of INSTANCES a batched deployment has
+    /// already reached ([`InFlightDeployment::instances_updated`]).
     ///
-    /// Asked of a deployment still IN FLIGHT, which is one whose status change
-    /// the clock still owes: the record is cleared as that change is
-    /// materialised, so an environment that is `Ready` again is in service
-    /// whatever policy brought it there.
-    pub fn is_out_of_service(&self) -> bool {
-        self.pending_status.is_some()
-            && self
-                .in_flight_deployment
-                .as_ref()
-                .is_some_and(|deployment| !deployment.keeps_serving())
+    /// An environment with no deployment in flight runs one release on every
+    /// instance: the version it reports, in the process its instances are running.
+    pub fn served_release(&self, ordinal: u64, at: Instant) -> ServedRelease {
+        let deployed = ServedRelease {
+            version_label: self.version_label.clone(),
+            generation: self.app_process_generation,
+        };
+        // A deployment is in flight exactly while the status change the clock
+        // owes for it is outstanding: the record is cleared as that change is
+        // materialised ([`Self::materialize_due`]).
+        let Some(deployment) = self
+            .in_flight_deployment
+            .as_ref()
+            .filter(|_| self.pending_status.is_some())
+        else {
+            return deployed;
+        };
+        let instances = deployment.batches.instances.max(1);
+        let answering = usize::try_from(ordinal % instances as u64).unwrap_or(0);
+        if answering < deployment.instances_updated(at) {
+            // An instance the deployment has reached runs the release it
+            // carries, as the process that deployment put on it — the process
+            // the whole environment is running once the deployment has landed.
+            return ServedRelease {
+                version_label: deployment.version_label.clone(),
+                generation: self.app_process_generation.saturating_add(1),
+            };
+        }
+        ServedRelease {
+            version_label: deployment.previous_version_label.clone(),
+            generation: self.app_process_generation,
+        }
+    }
+
+    /// The next request's place in the round the instances are served in, and
+    /// move the round on.
+    ///
+    /// The cursor of the load balancer in front of the environment: it belongs to
+    /// the traffic rather than to the resource, so it moves no status, consumes
+    /// no quota and changes nothing a control-plane caller reads.
+    pub fn next_served_instance(&mut self) -> u64 {
+        let ordinal = self.served_instance_cursor;
+        self.served_instance_cursor = ordinal.wrapping_add(1);
+        ordinal
     }
 }
 
@@ -252,7 +425,6 @@ mod tests {
         batch_size_type: Option<&'a str>,
         instances: usize,
         batches: usize,
-        keeps_serving: bool,
     }
 
     fn setting(namespace: &str, name: &str, value: &str) -> ConfigurationOptionSetting {
@@ -266,8 +438,7 @@ mod tests {
 
     /// RULE: a deployment is carried out one batch of instances at a time — the
     /// policy and the batch size the environment's configuration states decide
-    /// how many batches that is — and the environment keeps answering while it
-    /// runs unless the policy takes every instance out of service at once.
+    /// how many batches that is, and so how long the deployment takes.
     #[test]
     fn a_deployment_is_batched_by_the_configuration_in_force() {
         // The rows span what the rule generalises over: every policy the
@@ -282,7 +453,6 @@ mod tests {
                 batch_size_type: None,
                 instances: 4,
                 batches: 1,
-                keeps_serving: false,
             },
             Row {
                 case: "all at once",
@@ -291,7 +461,6 @@ mod tests {
                 batch_size_type: Some("Fixed"),
                 instances: 4,
                 batches: 1,
-                keeps_serving: false,
             },
             Row {
                 case: "rolling, one instance at a time",
@@ -300,7 +469,6 @@ mod tests {
                 batch_size_type: Some("Fixed"),
                 instances: 4,
                 batches: 4,
-                keeps_serving: true,
             },
             Row {
                 case: "rolling, two instances at a time over three",
@@ -309,7 +477,6 @@ mod tests {
                 batch_size_type: Some("Fixed"),
                 instances: 3,
                 batches: 2,
-                keeps_serving: true,
             },
             Row {
                 case: "rolling, a quarter of the group at a time",
@@ -318,7 +485,6 @@ mod tests {
                 batch_size_type: Some("Percentage"),
                 instances: 8,
                 batches: 4,
-                keeps_serving: true,
             },
             Row {
                 case: "rolling, a third of a group that thirds unevenly",
@@ -327,7 +493,6 @@ mod tests {
                 batch_size_type: Some("Percentage"),
                 instances: 10,
                 batches: 4,
-                keeps_serving: true,
             },
             Row {
                 case: "rolling, a batch larger than the group",
@@ -336,7 +501,6 @@ mod tests {
                 batch_size_type: Some("Fixed"),
                 instances: 3,
                 batches: 1,
-                keeps_serving: true,
             },
             Row {
                 case: "rolling with an additional batch",
@@ -345,7 +509,6 @@ mod tests {
                 batch_size_type: Some("Fixed"),
                 instances: 2,
                 batches: 3,
-                keeps_serving: true,
             },
             Row {
                 case: "immutable",
@@ -354,7 +517,6 @@ mod tests {
                 batch_size_type: None,
                 instances: 4,
                 batches: REPLACEMENT_SET_BATCHES,
-                keeps_serving: true,
             },
             Row {
                 case: "traffic splitting",
@@ -363,7 +525,6 @@ mod tests {
                 batch_size_type: None,
                 instances: 4,
                 batches: REPLACEMENT_SET_BATCHES,
-                keeps_serving: true,
             },
             Row {
                 case: "rolling over an environment holding no instance",
@@ -372,7 +533,6 @@ mod tests {
                 batch_size_type: Some("Fixed"),
                 instances: 0,
                 batches: 1,
-                keeps_serving: true,
             },
         ];
         for row in rows {
@@ -396,11 +556,6 @@ mod tests {
                 "case {:?}: expected {} batch(es), got {:?}",
                 row.case, row.batches, batched
             );
-            assert_eq!(
-                batched.keeps_serving, row.keeps_serving,
-                "case {:?}: expected keeps_serving {}, got {:?}",
-                row.case, row.keeps_serving, batched
-            );
             // The deployment takes one transition span per batch, so a batched
             // one is observable while it runs.
             assert_eq!(
@@ -414,23 +569,108 @@ mod tests {
     }
 
     /// RULE: a deployment records the landing event exactly when it lands an
-    /// application version.
+    /// application version, and one that FAILED on the instances records the
+    /// failure the service logs for it instead.
     #[test]
     fn only_a_deployment_landing_a_version_records_the_landing_event() {
         let settings = Vec::new();
-        let with_version = InFlightDeployment::of(&settings, 1, Some("v2"));
+        let with_version = InFlightDeployment::of(
+            &settings,
+            1,
+            Some("v2"),
+            Some("v1"),
+            DeploymentOutcome::Lands,
+        );
         assert_eq!(
             with_version.landing_event(),
-            Some(VERSION_DEPLOYED_EVENT),
+            Some((VERSION_DEPLOYED_EVENT, SEVERITY_INFO)),
             "case \"a version deployment\": expected the landing event, got {:?}",
             with_version.landing_event()
         );
-        let configuration_only = InFlightDeployment::of(&settings, 1, None);
+        let configuration_only =
+            InFlightDeployment::of(&settings, 1, None, Some("v1"), DeploymentOutcome::Lands);
         assert_eq!(
             configuration_only.landing_event(),
             None,
             "case \"a configuration-only update\": expected no landing event, got {:?}",
             configuration_only.landing_event()
         );
+        let failing = InFlightDeployment::of(
+            &settings,
+            1,
+            Some("v-bad"),
+            Some("v1"),
+            DeploymentOutcome::Fails,
+        );
+        assert_eq!(
+            failing.landing_event(),
+            Some((DEPLOYMENT_FAILED_EVENT, SEVERITY_ERROR)),
+            "case \"a deployment that failed on the instances\": expected the failure event, got \
+             {:?}",
+            failing.landing_event()
+        );
+        // And nothing of it reaches the instances, however long it has been
+        // running: every instance goes on running the previous release.
+        assert_eq!(
+            failing.instances_updated_after(STATUS_TRANSITION_SPAN * 10),
+            0,
+            "case \"a deployment that failed on the instances\": expected no instance to carry \
+             the release it tried to land, got {}",
+            failing.instances_updated_after(STATUS_TRANSITION_SPAN * 10)
+        );
+    }
+
+    /// RULE: a batched deployment reaches the instances ONE BATCH AT A TIME —
+    /// the first batch the moment the release it carries is running there, one
+    /// more every transition span after that — so while it runs the instances the
+    /// deployment has reached carry the new release and the rest carry the
+    /// previous one. A deployment that has reached none of them yet carries
+    /// nowhere.
+    #[test]
+    fn a_batched_deployment_reaches_one_batch_of_instances_per_span() {
+        let settings = [
+            setting(
+                NAMESPACE_COMMAND,
+                OPTION_DEPLOYMENT_POLICY,
+                DEPLOYMENT_POLICY_ROLLING,
+            ),
+            setting(NAMESPACE_COMMAND, OPTION_BATCH_SIZE, "1"),
+            setting(NAMESPACE_COMMAND, OPTION_BATCH_SIZE_TYPE, "Fixed"),
+        ];
+        // The rows span what the rule generalises over: the group size, and how
+        // far past the moment the release started running the question is asked.
+        let rows: &[(&str, usize, u32, usize)] = &[
+            ("the release has just started running", 4, 0, 1),
+            ("one span later", 4, 1, 2),
+            ("two spans later", 4, 2, 3),
+            ("every batch reached", 4, 3, 4),
+            ("past the end of the deployment", 4, 9, 4),
+            ("a two-instance group, one span in", 2, 1, 2),
+            ("an environment holding no instance", 0, 1, 0),
+        ];
+        for (case, instances, spans, expected) in rows {
+            let deployment = InFlightDeployment::of(
+                &settings,
+                *instances,
+                Some("v2"),
+                Some("v1"),
+                DeploymentOutcome::Lands,
+            );
+            // Nothing carries the release while the deployment has not reached
+            // the instances at all, which is the state a deployment starts in.
+            assert!(
+                deployment.reached_at.is_none(),
+                "case {case:?}: expected a deployment to start out having reached no instance"
+            );
+            // The schedule, counted from the moment the release started running
+            // on the first batch.
+            let elapsed = STATUS_TRANSITION_SPAN * *spans + STATUS_TRANSITION_SPAN / 2;
+            let updated = deployment.instances_updated_after(elapsed);
+            assert_eq!(
+                updated, *expected,
+                "case {case:?}: expected {expected} of {instances} instance(s) to carry the new \
+                 release {spans} span(s) in, got {updated}"
+            );
+        }
     }
 }

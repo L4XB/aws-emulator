@@ -149,7 +149,7 @@ impl ApplicationBundle {
     /// entry is kept — so the work one archive costs is bounded by that budget
     /// rather than multiplied by how many entries it declares. The read is
     /// synchronous and CPU-bound, so its caller performs it off the async
-    /// executor ([`read_application_bundle`]).
+    /// executor ([`read_source_bundle`]).
     pub fn read(bytes: &[u8]) -> Self {
         let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let Ok(mut archive) = ::zip::ZipArchive::new(::std::io::Cursor::new(bytes)) else {
@@ -643,6 +643,27 @@ pub fn deployed_option_settings(
     merge_option_settings(&configuration.option_settings, written)
 }
 
+/// What reading an application version's source bundle out of object storage
+/// found.
+///
+/// The three cases are different facts about the version, and a DEPLOYMENT of it
+/// turns on which one holds ([`super::version_deployment`]): a bundle that was
+/// delivered and carries nothing the platform could deploy is a deployment that
+/// FAILS on the instances, while a bundle nothing delivered at all is no evidence
+/// about the archive a client uploaded.
+#[derive(Debug)]
+pub enum SourceBundleRead {
+    /// The archive was delivered and these are the files it carries.
+    Files(ApplicationBundle),
+    /// The archive was DELIVERED and no file could be read out of it: it is not
+    /// an archive this reader reads, or it carries no file that fits the bounds
+    /// above.
+    Undeployable,
+    /// Nothing was delivered: no object the read reached, or an answer it could
+    /// not read. Nothing is known about the archive itself.
+    NotDelivered,
+}
+
 /// Read the source bundle at `location` out of object storage, in process: the
 /// files an environment that deploys this version runs.
 ///
@@ -650,18 +671,19 @@ pub fn deployed_option_settings(
 /// synchronous, CPU-bound work ([`ApplicationBundle::read`], which bounds what it
 /// costs), so it never occupies an async worker of this process.
 ///
-/// `None` when there is nothing to read — no object the read reached, or an
-/// archive the archive reader will not read. A version then carries no files, and
-/// an environment deploying it runs no application of its own rather than one
-/// whose output was invented.
-pub async fn read_application_bundle(
+/// A version whose read carried no files carries none, and an environment
+/// deploying it runs no application of its own rather than one whose output was
+/// invented.
+pub async fn read_source_bundle(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     location: &S3Location,
-) -> Option<ApplicationBundle> {
+) -> SourceBundleRead {
     let bytes = match download_caller_archive(ctx, region, location, BUNDLE_SUBJECT).await {
         DownloadedArchive::Bytes(bytes) => bytes,
-        DownloadedArchive::NotReadable | DownloadedArchive::NotRead => return None,
+        DownloadedArchive::NotReadable | DownloadedArchive::NotRead => {
+            return SourceBundleRead::NotDelivered
+        }
     };
     let bundle = ::tokio::task::spawn_blocking(move || ApplicationBundle::read(&bytes))
         .await
@@ -673,7 +695,10 @@ pub async fn read_application_bundle(
             );
             ApplicationBundle::default()
         });
-    (!bundle.is_empty()).then_some(bundle)
+    if bundle.is_empty() {
+        return SourceBundleRead::Undeployable;
+    }
+    SourceBundleRead::Files(bundle)
 }
 
 /// The media type a bundle file is served under, by the extension it carries —

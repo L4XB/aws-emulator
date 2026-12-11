@@ -199,8 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // opened by the composition so the name each environment publishes is
         // answerable from the moment this call returns
         // ([`crate::state::published_addressing`]). It reaches the core and so
-        // cannot happen while the store is held, and it is published in no
-        // member: a name carries no port.
+        // cannot happen while the store is held.
         let _plane = crate::state::published_addressing(&*self.engine, ctx).await;
         // The composition takes this service's store and gives it back before
         // this call awaits anything again: what each environment owes CloudWatch
@@ -492,9 +491,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             crate::state::composed_environment_name(declared, component.group_name.as_deref())
         });
         if let Some(cname_prefix) = stated_cname_prefix.as_deref() {
-            if let Some(message) =
-                crate::state::stated_cname_prefix_refusal(store, region, cname_prefix)
-            {
+            if let Some(message) = crate::state::stated_cname_prefix_refusal(
+                store,
+                &plane_authority,
+                region,
+                cname_prefix,
+            ) {
                 return Err(ComposeEnvironmentsError::invalid_parameter_value(message));
             }
         }
@@ -669,6 +671,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         // "Takes a list of version labels that specify application source
         // bundles for each of the environments to create or update": the version
         // the label names is the release this environment then reports running.
+        let previous_version_label = environment.version_label.clone();
         environment.version_label = Some(component.version_label.clone());
         // "A list of links to other environments in the same group" — a link is
         // defined in the environment's manifest, so the links this environment
@@ -694,6 +697,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
                 .map(|resources| resources.instances.len())
                 .unwrap_or_default(),
             Some(&component.version_label),
+            previous_version_label.as_deref(),
+            crate::state::DeploymentOutcome::Lands,
         );
         environment.begin_update(request_id, draft, deployment);
         let output = crate::state::environment_description!(
@@ -706,25 +711,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         // when the clock makes that completion due.
         store.record_activity_start(request_id, "composeEnvironments", subject);
         let streaming = store.instance_log_streaming(region, environment_id);
-        let deployed = streaming
-            .as_ref()
-            .and_then(|_| store.deployed_application(environment_id));
+        // The application the deployment this update started is putting on the
+        // instances, which the call STARTS beside itself ([`StartedComponent`]).
+        let deployed = store.deploying_application(environment_id);
+        if let Some(deployed) = deployed.as_ref() {
+            crate::state::record_process_start_requested(&deployed.process);
+        }
         Ok((output, StartedComponent { streaming, deployed }))
     }
-}
-
-/// The modelled `TooManyEnvironmentsException`: "the specified account has
-/// reached its limit of environments", as every refusal of a launch past that
-/// limit states it — the limit from this service's own constant and nothing from
-/// the request.
-fn too_many_environments() -> ComposeEnvironmentsError {
-    ComposeEnvironmentsErrorModeled::TooManyEnvironmentsException(TooManyEnvironmentsException {
-        message: Some(format!(
-            "The number of environments in this account has reached the limit of {}.",
-            crate::state::MAX_ENVIRONMENTS
-        )),
-    })
-    .into()
 }
 
 /// The links the manifest declares, as the `EnvironmentLink` members an
@@ -743,4 +737,18 @@ fn manifest_links(
             environment_name: Some(crate::state::composed_environment_name(target, group_name)),
         })
         .collect()
+}
+
+/// The modelled `TooManyEnvironmentsException`: "the specified account has
+/// reached its limit of environments", as every refusal of a launch past that
+/// limit states it — the limit from this service's own constant and nothing from
+/// the request.
+fn too_many_environments() -> ComposeEnvironmentsError {
+    ComposeEnvironmentsErrorModeled::TooManyEnvironmentsException(TooManyEnvironmentsException {
+        message: Some(format!(
+            "The number of environments in this account has reached the limit of {}.",
+            crate::state::MAX_ENVIRONMENTS
+        )),
+    })
+    .into()
 }

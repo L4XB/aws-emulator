@@ -282,12 +282,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is delivered afterwards, and that delivery calls another service and
         // RUNS the deployed application, so the guard cannot be held across it.
         let updated = self.update(&input, &region)?;
-        if let Some(streaming) = updated.streaming {
-            let started = match updated.deployed {
-                Some(deployed) => deployed.startup_output().await,
-                None => Vec::new(),
-            };
-            crate::state::stream_instance_logs(ctx, &streaming, &started).await;
+        // The deployment this update started puts a new process on each instance
+        // as its batch completes, so that process is STARTED beside this call —
+        // exactly as a real instance starts the new application while its own
+        // batch is out of service ([`crate::state::deploying_application`]).
+        match (updated.streaming, updated.deployed) {
+            (Some(streaming), deployed) => {
+                let started = match deployed {
+                    Some(deployed) => deployed.startup_output().await,
+                    None => Vec::new(),
+                };
+                crate::state::stream_instance_logs(ctx, &streaming, &started).await;
+            }
+            // Nothing of this environment is delivered anywhere, so the caller is
+            // not kept waiting for the instance to come up: the process starts
+            // beside this call.
+            (None, Some(deployed)) => {
+                ::tokio::spawn(async move {
+                    deployed.start().await;
+                });
+            }
+            (None, None) => {}
         }
         Ok(updated.output)
     }
@@ -657,9 +672,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         // (`crate::state::published_addresses`), and the record itself is held
         // mutably below.
         let plane_authority = store.plane_authority().to_string();
+        // WHETHER the release this update deploys can be deployed at all, read
+        // off the version before the environment is borrowed: a version whose
+        // source bundle was delivered and carries nothing the platform could
+        // start is a deployment that FAILS on the instances
+        // ([`crate::state::DeploymentOutcome`]).
+        let outcome = match input.version_label.as_deref() {
+            Some(version_label) if store.undeployable_version(&application_name, version_label) => {
+                crate::state::DeploymentOutcome::Fails
+            }
+            _ => crate::state::DeploymentOutcome::Lands,
+        };
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             UpdateEnvironmentError::internal_failure("the environment was resolved but is gone")
         })?;
+        // The release the instances are RUNNING: what every instance outside a
+        // completed batch goes on serving while the deployment runs, and what
+        // the environment reports again if it fails
+        // ([`crate::state::InFlightDeployment`]).
+        let previous_version_label = environment.version_label.clone();
         // "If this parameter is specified, Elastic Beanstalk updates the
         // description of this environment." The modelled minimum length is 0, so
         // an empty description is one the caller set, not an absent member.
@@ -716,6 +747,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
                 .map(|resources| resources.instances.len())
                 .unwrap_or_default(),
             input.version_label.as_deref(),
+            previous_version_label.as_deref(),
+            outcome,
         );
         environment.begin_update(&request_id, draft, deployment);
 
@@ -735,9 +768,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
         // from here, and the output the deployed application wrote while starting
         // is delivered into the group of the file it goes to on the instance.
         let streaming = store.instance_log_streaming(&region, &environment_id);
-        let deployed = streaming
-            .as_ref()
-            .and_then(|_| store.deployed_application(&environment_id));
+        // The application the deployment this update started is putting on the
+        // instances, which the call STARTS beside itself: the process each
+        // completed batch answers from is then already running when that batch
+        // completes. A deployment that lands nothing starts nothing.
+        let deployed = store.deploying_application(&environment_id);
+        if let Some(deployed) = deployed.as_ref() {
+            // The deployment has ASKED for that process, so its own completion
+            // waits for the release to be running on the instances
+            // (`crate::state::process_start_outstanding`).
+            crate::state::record_process_start_requested(&deployed.process);
+        }
         drop(store);
 
         Ok(Updated {

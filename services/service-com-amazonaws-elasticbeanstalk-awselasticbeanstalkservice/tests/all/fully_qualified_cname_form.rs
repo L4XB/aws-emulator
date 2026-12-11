@@ -3,32 +3,28 @@
 //! The FORM of `CheckDNSAvailability$FullyQualifiedCNAME`, over the service's
 //! awsQuery HTTP surface.
 //!
-//! The rule under test: the member is a fully qualified DOMAIN NAME whose FIRST
-//! label is the requested `CNAMEPrefix` as one DNS label, whose SECOND label is
-//! the Region the request was signed for, and whose remainder is the service's own
-//! domain (itself at least two labels, so it carries a dot) repeating neither the
-//! prefix nor the Region — with no `:` and no `/` anywhere and within the member's
-//! modelled length (`DNSCname` @length 1..255, from
-//! `smithy_query(operation="CheckDNSAvailability")`). The member exists so a
-//! client can predict the host name a future environment takes, split the first
-//! dot-label back off to recover the prefix, take the label before the Region, or
-//! write the value into a DNS record — none of which works with a label of this
-//! service's own spliced in between. That the environment taking the prefix then
-//! answers at the address this emulator serves that name at is
+//! The rule under test: the member reports the ONE value this service publishes
+//! as the fully qualified CNAME of a prefix — "the fully qualified CNAME to
+//! reserve when CreateEnvironment is called with the provided prefix"
+//! (`smithy_query(operation="CheckDNSAvailability")`) — which is the address this
+//! emulator answers that prefix's traffic at, and so the very string the
+//! environment that takes the prefix then publishes as its own `CNAME`. A client
+//! reads the value, writes it into a configuration and DIALS it, so one prefix in
+//! one Region has one such value: it carries that prefix in that Region, it is an
+//! address of this emulator's own, it is within the member's modelled length
+//! (`DNSCname` @length 1..255), and it does not change between calls. That the
+//! environment taking the prefix publishes the same value is
 //! `published_cname_agreement.rs`.
 //!
-//! `dns_availability.rs` holds the `Available` rule and spells the whole name
-//! out; this suite holds the name apart into its parts and checks the form that
-//! every row must share. The member states the name the prefix WOULD reserve, so
-//! it is reported exactly for a prefix that can be had: a prefix another
-//! environment holds, or one no host name label can carry, reserves nothing and
-//! reports no name — the rows below cover both. The service domain is not written
-//! here: it is the serving target's own, so what is asserted is that it is a
-//! domain and that every row agrees on it.
+//! `dns_availability.rs` holds the `Available` rule; this suite holds the value's
+//! own form across the inputs it generalises over. The member states the value a
+//! prefix WOULD reserve, so it is reported exactly for a prefix that can be had:
+//! a prefix another environment holds, or one no host name label can carry,
+//! reserves nothing and reports no value — the rows below cover both.
 //!
 //! The HTTP harness is the shared one, so this suite adds no second copy of it.
 
-use crate::lifecycle::{Emulator, SOLUTION_STACK, TEST_REGION};
+use crate::lifecycle::{assert_published_cname, Emulator, SOLUTION_STACK, TEST_REGION};
 
 /// The modelled length bounds of the `DNSCname` shape the member targets, from
 /// `smithy_query(operation="CheckDNSAvailability")` -> output
@@ -38,66 +34,23 @@ const DNS_CNAME_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
 /// One `CheckDNSAvailability` call whose answer must carry the form.
 struct FormCase<'a> {
     name: &'static str,
-    /// The `CNAMEPrefix` sent, which must come back as the FIRST label.
+    /// The `CNAMEPrefix` sent, which the reported value must carry.
     prefix: &'a str,
-    /// The Region the call is signed for, which must come back as the SECOND label.
+    /// The Region the call is signed for, which it must carry too.
     region: &'static str,
 }
 
-/// The parts `value` splits into under the rule: the first label, the Region
-/// label behind it, and the domain behind them.
-struct Parts<'a> {
-    first_label: &'a str,
-    region_label: &'a str,
-    domain: &'a str,
-}
-
-/// Hold `value` to the form and hand back its parts, or fail naming the case and
-/// the actual value.
-fn parts<'a>(value: &'a str, case: &str) -> Parts<'a> {
-    assert!(
-        !value.contains(':') && !value.contains('/'),
-        "case {case:?}: a DNS name carries neither ':' nor '/', got {value:?}"
-    );
-    assert!(
-        DNS_CNAME_LENGTH.contains(&value.len()),
-        "case {case:?}: expected a length within the modelled {DNS_CNAME_LENGTH:?}, got {} in {value:?}",
-        value.len()
-    );
-    assert!(
-        !value.starts_with('.') && !value.ends_with('.'),
-        "case {case:?}: expected no empty leading or trailing label, got {value:?}"
-    );
-    // Three parts, so the domain behind the two leading labels comes back whole
-    // rather than being reassembled from them.
-    let mut labels = value.splitn(3, '.');
-    let (first_label, region_label, domain) =
-        match (labels.next(), labels.next(), labels.next()) {
-            (Some(first_label), Some(region_label), Some(domain)) => {
-                (first_label, region_label, domain)
-            }
-            _ => panic!(
-                "case {case:?}: expected a prefix label, a region label and a domain behind them, \
-                 got {value:?}"
-            ),
-        };
-    assert!(
-        domain.contains('.'),
-        "case {case:?}: expected the trailing domain to carry at least one dot, got {domain:?} in {value:?}"
-    );
-    assert!(
-        domain.split('.').all(|label| !label.is_empty()),
-        "case {case:?}: expected the trailing domain to be non-empty labels, got {domain:?} in {value:?}"
-    );
-    Parts {
-        first_label,
-        region_label,
-        domain,
-    }
+/// The authority half of a published value: everything before the plane path it
+/// carries, which is the `host:port` this emulator answers on.
+fn authority_of(value: &str, case: &str) -> String {
+    let at = value.find('/').unwrap_or_else(|| {
+        panic!("case {case:?}: expected an address carrying a plane path, got {value:?}")
+    });
+    value[..at].to_string()
 }
 
 #[tokio::test]
-async fn fully_qualified_cname_is_a_dns_name_built_from_the_prefix_and_the_region() {
+async fn fully_qualified_cname_is_the_address_published_for_the_prefix() {
     let emulator = Emulator::new();
 
     // One live environment, so the rows below can ask about a prefix that is
@@ -132,8 +85,7 @@ async fn fully_qualified_cname_is_a_dns_name_built_from_the_prefix_and_the_regio
     let max_length_prefix = "z".repeat(63);
     // Rows differ along everything the rule generalises over: the length of the
     // prefix (both published bounds of `DNSCnamePrefix` @length 4..63), its
-    // character classes and case, the Region asked about, and whether the name
-    // is free, held, or one no environment could hold at all.
+    // character classes and case, and the Region asked about.
     let cases = [
         FormCase {
             name: "free prefix",
@@ -156,7 +108,7 @@ async fn fully_qualified_cname_is_a_dns_name_built_from_the_prefix_and_the_regio
             region: TEST_REGION,
         },
         FormCase {
-            name: "mixed case is preserved in the first label",
+            name: "mixed case is folded into one label",
             prefix: "Form-Mixed",
             region: TEST_REGION,
         },
@@ -172,7 +124,7 @@ async fn fully_qualified_cname_is_a_dns_name_built_from_the_prefix_and_the_regio
         },
     ];
 
-    let mut domains: Vec<(&str, String)> = Vec::new();
+    let mut authorities: Vec<(&str, String)> = Vec::new();
     for case in &cases {
         let answer = emulator
             .call_in_region(
@@ -187,46 +139,35 @@ async fn fully_qualified_cname_is_a_dns_name_built_from_the_prefix_and_the_regio
             case.name, answer.status, answer.body
         );
         let value = answer.expect("FullyQualifiedCNAME", case.name).to_string();
-        let split = parts(&value, case.name);
-        // The prefix as ONE DNS label, which is how a published name carries it:
-        // DNS compares labels ignoring case, so the label is the lower-cased
-        // prefix.
-        let expected_label = case.prefix.to_ascii_lowercase();
-        assert_eq!(
-            split.first_label, expected_label,
-            "case {:?}: expected the first label to be the requested prefix {expected_label:?}, got {:?} in {value:?}",
-            case.name, split.first_label
-        );
-        assert_eq!(
-            split.region_label, case.region,
-            "case {:?}: expected the region {:?} as the second label, got {:?} in {value:?}",
-            case.name, case.region, split.region_label
-        );
-        // The domain behind them repeats neither the prefix nor the Region, so a
-        // client that recovers either by its position reads the right one.
         assert!(
-            !split.domain.split('.').any(|label| label == expected_label
-                || label.eq_ignore_ascii_case(case.region)),
-            "case {:?}: expected the domain to repeat neither the prefix nor the region, got {:?} \
-             in {value:?}",
-            case.name, split.domain
+            DNS_CNAME_LENGTH.contains(&value.len()),
+            "case {:?}: expected a length within the modelled {DNS_CNAME_LENGTH:?}, got {} in \
+             {value:?}",
+            case.name,
+            value.len()
         );
-        domains.push((case.name, split.domain.to_string()));
+        // The ONE value this service publishes for this prefix in this Region:
+        // the address it answers that prefix's traffic at, which reads back as
+        // exactly that prefix and that Region.
+        assert_published_cname(case.name, &value, case.region, case.prefix);
+        authorities.push((case.name, authority_of(&value, case.name)));
     }
 
-    // Every row's name sits in the SAME domain: the serving target's own, which
-    // is neither per-request nor per-prefix.
-    let (first_name, first_domain) = &domains[0];
-    for (name, domain) in &domains[1..] {
+    // Every row's value is answered at the SAME address: the socket this
+    // emulator serves the environment plane on, which is neither per-request nor
+    // per-prefix.
+    let (first_name, first_authority) = &authorities[0];
+    for (name, authority) in &authorities[1..] {
         assert_eq!(
-            domain, first_domain,
-            "case {name:?}: expected the same service domain as case {first_name:?} ({first_domain:?}), got {domain:?}"
+            authority, first_authority,
+            "case {name:?}: expected the same address as case {first_name:?} \
+             ({first_authority:?}), got {authority:?}"
         );
     }
 
-    // The other side of the rule: a prefix that cannot be had reserves no name,
-    // so none is reported — one another environment holds, and one no host name
-    // label can carry.
+    // The other side of the rule: a prefix that cannot be had reserves nothing,
+    // so no value is reported — one another environment holds, and one no host
+    // name label can carry.
     for (name, prefix) in [
         ("prefix held by a live environment", "form-held"),
         ("a prefix no environment could hold", "form_bad"),
@@ -254,19 +195,14 @@ async fn the_reported_name_does_not_change_between_calls() {
     let case = "stability";
     let prefix = "form-stable";
 
-    // The name a prefix forms is a function of the prefix and the Region, so two
-    // reads answer the same string — in particular it is not derived from a
-    // socket a call may have opened in between.
+    // The value a prefix reserves is a function of the prefix, the Region and the
+    // address this emulator answers that traffic at, so two reads answer the same
+    // string — in particular a launch in between does not move it.
     let first = emulator
         .call("CheckDNSAvailability", &[("CNAMEPrefix", prefix)])
         .await;
     let first_value = first.expect("FullyQualifiedCNAME", case).to_string();
-    let before = parts(&first_value, case);
-    assert_eq!(
-        (before.first_label, before.region_label),
-        (prefix, TEST_REGION),
-        "case {case:?}: expected the prefix as the first label and the region as the second, got {first_value:?}"
-    );
+    assert_published_cname(case, &first_value, TEST_REGION, prefix);
 
     let setup = emulator
         .call("CreateApplication", &[("ApplicationName", "cname-form")])
@@ -284,7 +220,7 @@ async fn the_reported_name_does_not_change_between_calls() {
                 ("EnvironmentName", "stable-env"),
                 ("SolutionStackName", SOLUTION_STACK.as_str()),
                 // ANOTHER prefix, so what the second read below reports is the
-                // name of a prefix that is still free: the launch in between is
+                // value of a prefix that is still free: the launch in between is
                 // what could have changed it.
                 ("CNAMEPrefix", "form-other"),
             ],
@@ -308,11 +244,11 @@ async fn the_reported_name_does_not_change_between_calls() {
     let second_value = second.expect("FullyQualifiedCNAME", case).to_string();
     assert_eq!(
         second_value, first_value,
-        "case {case:?}: the name a prefix forms must not change, got {}",
+        "case {case:?}: the value a prefix reserves must not change, got {}",
         second.body
     );
     // The prefix the launch DID take reserves nothing for this caller any more,
-    // so no name comes back for it.
+    // so no value comes back for it.
     let taken = emulator
         .call("CheckDNSAvailability", &[("CNAMEPrefix", "form-other")])
         .await;
@@ -329,14 +265,5 @@ async fn the_reported_name_does_not_change_between_calls() {
     );
     // Held to the form on its own as well, so a regression that made BOTH reads
     // equally wrong fails here rather than passing the equality above.
-    let after = parts(&second_value, case);
-    assert_eq!(
-        (after.first_label, after.region_label),
-        (prefix, TEST_REGION),
-        "case {case:?}: expected the prefix as the first label and the region as the second, got {second_value:?}"
-    );
-    assert_eq!(
-        after.domain, before.domain,
-        "case {case:?}: expected the same service domain as before the create, got {second_value:?}"
-    );
+    assert_published_cname(case, &second_value, TEST_REGION, prefix);
 }

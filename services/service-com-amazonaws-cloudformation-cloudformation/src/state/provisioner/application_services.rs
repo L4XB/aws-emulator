@@ -1072,7 +1072,7 @@ pub(super) fn iam_client(
 
 /// Amazon ECS's signing name and `X-Amz-Target` prefix, from its model (`sigv4Name: ecs`,
 /// service shape `AmazonEC2ContainerServiceV20141113`), which speaks `awsJson1_1`.
-pub(super) const ECS_SIGNING_NAME: &str = "ecs";
+pub(in crate::state) const ECS_SIGNING_NAME: &str = "ecs";
 pub(super) const ECS_TARGET_PREFIX: &str = "AmazonEC2ContainerServiceV20141113";
 
 /// The error code Amazon ECS answers for a cluster it does not hold

@@ -467,8 +467,10 @@ pub(super) use super::{
 };
 
 use super::provisioning::{
-    call_json_rpc, call_query, call_query_as, call_query_compatible_json_rpc, call_rest_json,
+    call_json_rpc, call_json_rpc_named, call_query, call_query_as, call_query_compatible_json_rpc,
+    call_rest_json,
     call_rest_json_named, call_rest_xml_named,
+    invalid_request_exception,
     modelled_declaration, percent_encoded, published_instant, xml_element, xml_elements,
     xml_entry_map, xml_entry_structures, xml_leaf, xml_member_structures, xml_scalar_children,
     xml_scalar_children_of_each,
@@ -4784,6 +4786,12 @@ pub(in crate::state) use application_services::{SAGEMAKER_SIGNING_NAME, SAGEMAKE
 /// quotes is keyed by it ([`super::provisioning::sdk_diagnostics`]), so the name the calls are
 /// made under and the name that table is keyed by are read in ONE place.
 pub(in crate::state) use application_services::WAFV2_SIGNING_NAME;
+
+/// Amazon ECS's own signing name, visible to the rest of this service's state for the same
+/// reason AWS WAF's above is: the SDK diagnostic a provider of one of its types quotes is keyed
+/// by it ([`super::provisioning::sdk_diagnostics`]), so the name the calls are made under and
+/// the name that table is keyed by are read in ONE place.
+pub(in crate::state) use application_services::ECS_SIGNING_NAME;
 
 /// The STATIC-WEBSITE configuration an `AWS::S3::Bucket` declares, read by the per-type
 /// provider's UPDATE half beside this catalogue ([`super::provisioning::s3_bucket`]): the

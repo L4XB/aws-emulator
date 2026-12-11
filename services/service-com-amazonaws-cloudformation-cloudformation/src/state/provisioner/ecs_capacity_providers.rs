@@ -97,6 +97,48 @@ const DELETE_FAILED: &str = "DELETE_FAILED";
 /// arm whose property is not a scalar is in and what [`drift`] documents.
 const ECS_CAPACITY_PROVIDER_REPORTED_MEMBERS: &[(&str, &str)] = &[(NAME_PROPERTY, NAME_MEMBER)];
 
+/// Call one Amazon ECS capacity-provider operation on the awsJson1_1 wire that service's model
+/// declares, and report a refusal of the REQUEST as THIS type's provider raises it.
+///
+/// The provider is written against the CloudFormation resource-provider plugin, so a refusal of
+/// the request is re-raised as that plugin's invalid-request exception
+/// ([`invalid_request_exception`], which every provider written against it words), with the CALL
+/// the handler was making as its label ([`CALL_LABEL_SUFFIX`]): the reason reads `Invalid
+/// request provided: <the call> error: <the SDK exception>`. A refusal of any other class is
+/// passed on as Amazon ECS worded it, because the wording belongs to that one exception class.
+///
+/// The operation is STATED rather than read back off the target, because it is what says which
+/// provider of this service made the call — this one's SDK client reports a different generation's
+/// diagnostic from the task definition provider's
+/// ([`crate::state::provisioning::sdk_diagnostics`]).
+async fn call_capacity_provider(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    operation: &str,
+    request: &Value,
+) -> Result<Value, Refusal> {
+    call_json_rpc_named(
+        ctx,
+        ECS_SIGNING_NAME,
+        region,
+        AWS_JSON_1_1,
+        &format!("{ECS_TARGET_PREFIX}.{operation}"),
+        operation,
+        request,
+    )
+    .await
+    .map_err(|refusal| invalid_request_exception(&format!("{operation}{CALL_LABEL_SUFFIX}"), refusal))
+}
+
+/// What this type's provider writes after the name of the call it was making, between the
+/// plugin's opener and Amazon ECS's own sentence ([`call_capacity_provider`]).
+const CALL_LABEL_SUFFIX: &str = " error: ";
+
+/// The call that CREATES the provider, and the two the provider makes about one it created.
+const CREATE_CAPACITY_PROVIDER: &str = "CreateCapacityProvider";
+const DELETE_CAPACITY_PROVIDER: &str = "DeleteCapacityProvider";
+const DESCRIBE_CAPACITY_PROVIDERS: &str = "DescribeCapacityProviders";
+
 /// Create the capacity provider an `AWS::ECS::CapacityProvider` declares, in Amazon ECS
 /// itself — so a client that deployed the stack can pass `!Ref <capacity provider>` straight
 /// to `DescribeCapacityProviders`, to `PutClusterCapacityProviders`, or to a
@@ -145,12 +187,10 @@ pub(super) async fn create_ecs_capacity_provider(
         NAME_MEMBER.to_string(),
         Value::String(resource.physical_resource_id.clone()),
     );
-    let reported = call_json_rpc(
+    let reported = call_capacity_provider(
         ctx,
-        ECS_SIGNING_NAME,
         region,
-        AWS_JSON_1_1,
-        &format!("{ECS_TARGET_PREFIX}.CreateCapacityProvider"),
+        CREATE_CAPACITY_PROVIDER,
         &Value::Object(request),
     )
     .await?;
@@ -194,12 +234,10 @@ pub(super) async fn delete_ecs_capacity_provider(
         CAPACITY_PROVIDER_MEMBER.to_string(),
         Value::String(resource.physical_resource_id.clone()),
     );
-    let reported = call_json_rpc(
+    let reported = call_capacity_provider(
         ctx,
-        ECS_SIGNING_NAME,
         region,
-        AWS_JSON_1_1,
-        &format!("{ECS_TARGET_PREFIX}.DeleteCapacityProvider"),
+        DELETE_CAPACITY_PROVIDER,
         &Value::Object(request),
     )
     .await?;
@@ -320,12 +358,10 @@ async fn described(
         CAPACITY_PROVIDERS_MEMBER.to_string(),
         Value::Array(vec![Value::String(physical_resource_id.to_string())]),
     );
-    let answered = call_json_rpc(
+    let answered = call_capacity_provider(
         ctx,
-        ECS_SIGNING_NAME,
         region,
-        AWS_JSON_1_1,
-        &format!("{ECS_TARGET_PREFIX}.DescribeCapacityProviders"),
+        DESCRIBE_CAPACITY_PROVIDERS,
         &Value::Object(request),
     )
     .await?;

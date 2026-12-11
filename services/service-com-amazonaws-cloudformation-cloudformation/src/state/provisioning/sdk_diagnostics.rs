@@ -1745,6 +1745,33 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
         "CreateAuthorizer",
         SdkDiagnostic::Attempts,
     ),
+    // The `AWS::ECS::CapacityProvider` type's provider
+    // ([`crate::state::provisioner::ecs_capacity_providers`]) words the ATTEMPT-counting shape,
+    // where that service's entry above carries the PROXIED one its TASK DEFINITION provider
+    // words. Read from the recorded `ResourceStatusReason` of an `AWS::ECS::CapacityProvider`
+    // whose declared `AutoScalingGroupProvider.AutoScalingGroupArn` names a group Amazon EC2
+    // Auto Scaling does not hold (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__ecs.deploy-ecs-capacity-provider-with-nonexistent-asg-rejected`, whose
+    // reason reads `Resource handler returned message: "Invalid request provided:
+    // CreateCapacityProvider error: <the service's sentence> (Service: Ecs, Status Code: 400,
+    // Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // InvalidRequest)`). The three rows are the calls that provider makes, which word the shape
+    // it words; a recording of one of the other two is what would correct them.
+    (
+        crate::state::provisioner::ECS_SIGNING_NAME,
+        "CreateCapacityProvider",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        crate::state::provisioner::ECS_SIGNING_NAME,
+        "DeleteCapacityProvider",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        crate::state::provisioner::ECS_SIGNING_NAME,
+        "DescribeCapacityProviders",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS Elemental MediaConvert's three TRANSCODING types — the queue a stack's jobs run in,
     // the job template they are created from and the preset an output is written with
     // ([`provisioning::mediaconvert_resources`]) — are provisioned by a provider that words the
@@ -2170,7 +2197,31 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
     ("route53", "CreateTrafficPolicy", ROUTE53_SDK_ID_NAME),
     ("route53", "GetTrafficPolicy", ROUTE53_SDK_ID_NAME),
     ("route53", "DeleteTrafficPolicy", ROUTE53_SDK_ID_NAME),
+    // The `AWS::ECS::CapacityProvider` type's provider reports Amazon ECS as `Ecs` — that
+    // model's own `sdkId` (`ECS`) with only the initial capitalised, the name the generation of
+    // SDK client it holds carries — where that service's entry names it `AmazonECS` for the TASK
+    // DEFINITION provider its own reason was read from. Read from the same recorded reason its
+    // rows of [`SDK_PROVIDER_SHAPES`] cite, and keyed by the same calls.
+    (
+        crate::state::provisioner::ECS_SIGNING_NAME,
+        "CreateCapacityProvider",
+        ECS_SDK_ID_NAME,
+    ),
+    (
+        crate::state::provisioner::ECS_SIGNING_NAME,
+        "DeleteCapacityProvider",
+        ECS_SDK_ID_NAME,
+    ),
+    (
+        crate::state::provisioner::ECS_SIGNING_NAME,
+        "DescribeCapacityProviders",
+        ECS_SDK_ID_NAME,
+    ),
 ];
+
+/// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon ECS's `sdkId` as the capacity provider's own SDK
+/// client spells it.
+const ECS_SDK_ID_NAME: &str = "Ecs";
 
 /// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon Route 53's `sdkId` as the traffic policy
 /// provider's own SDK client spells it.
@@ -2674,9 +2725,10 @@ pub(in crate::state) fn handler_error_code(code: &str) -> &'static str {
 /// decided by the error CODE that service answered, never by message text a request can
 /// influence — so this wording and the `HandlerErrorCode` the event carries cannot disagree.
 ///
-/// Spelled once for every provider that words it ([`logs_resources`], [`ecs_task_definition`]),
-/// so the class guard and the wording cannot drift between them.
-pub(super) fn invalid_request_exception(label: &str, refusal: Refusal) -> Refusal {
+/// Spelled once for every provider that words it ([`logs_resources`], [`ecs_task_definition`],
+/// [`crate::state::provisioner::ecs_capacity_providers`]), so the class guard and the wording
+/// cannot drift between them.
+pub(in crate::state) fn invalid_request_exception(label: &str, refusal: Refusal) -> Refusal {
     if handler_error_code(&refusal.code) != HANDLER_ERROR_INVALID_REQUEST {
         return refusal;
     }

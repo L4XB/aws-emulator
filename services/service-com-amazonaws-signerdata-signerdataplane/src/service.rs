@@ -300,8 +300,13 @@ fn is_list_member(member_name: &str) -> bool {
 /// endpoint and the control plane
 /// (`services/service-com-amazonaws-signer-wallabyservice`) are two views of the
 /// same API, so a sentence written out in each could come to differ between them.
-/// Shared with the handler, so a member the boundary validator finds empty and
-/// one the handler finds empty are stated identically.
+///
+/// Every refusal of such a member on this endpoint's wire is stated from this
+/// file: a required query parameter the request left out matches no route, so the
+/// refusal is built here ([`Service::override_routing_error`]) and worded here
+/// ([`Service::override_refusal`]) before any handler runs — and a parameter the
+/// request DID supply binds at least one element, which the model's own `@length`
+/// on an entry judges. No handler restates either sentence.
 pub use service_common::signer_input_refusals::{
     absent_member_constraint, missing_list_member_constraint,
 };

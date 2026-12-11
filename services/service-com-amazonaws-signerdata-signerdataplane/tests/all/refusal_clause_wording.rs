@@ -555,3 +555,176 @@ async fn one_classification_of_an_absent_member_decides_every_wording_path() {
         }
     }
 }
+
+/// The clause the model's own constraint on an ENTRY earns for an entry carrying nothing,
+/// at the element position `position` (the framework numbers a list's elements from one).
+///
+/// `CertificateHash` is `@length(min: 1, max: 2048)` in this model
+/// (`smithy_query(query="closure", operation="GetRevocationStatus")`), so an entry the
+/// request supplied with no characters in it breaks that floor.
+fn empty_entry_clause(position: usize) -> String {
+    format!(
+        "Value '' at '{LIST_MEMBER}.{position}.member' failed to satisfy constraint: Member \
+         must have length greater than or equal to 1"
+    )
+}
+
+/// What a row of [`the_list_member_sentence_is_stated_only_where_the_request_supplied_nothing`]
+/// expects of the answer.
+enum Answer {
+    /// A 400 whose whole `message` is this sentence.
+    Refused(String),
+    /// A 400 whose `message` carries each of these clauses.
+    RefusedWith(Vec<String>),
+    /// A 200 answering the documented `revokedEntities` list.
+    Served,
+}
+
+/// One row of that test: the case it names, the whole query the request carries, and the
+/// answer that request earns.
+type ListMemberRow = (&'static str, Vec<(&'static str, String)>, Answer);
+
+/// RULE: the `<member> must not be null or empty` sentence belongs to a required
+/// query-bound LIST member the request supplied NOTHING for, and that request is the one
+/// whose parameter is ABSENT — which matches no route this model publishes, so the
+/// sentence is stated by this service's own seam (`src/service.rs`) before any handler
+/// runs. A parameter the request DID supply binds at least one element, so it is judged
+/// instead by the model's own constraint on an ENTRY and then by this endpoint's rule for
+/// what an entry identifies, and never earns that sentence.
+///
+/// The rows span what the rule generalises over: whether the parameter is on the query
+/// string at all, how many members are absent beside it, how many elements a supplied
+/// parameter binds, whether an empty element sits beside a well-formed one, and whether a
+/// supplied entry breaks the model's floor, this endpoint's identifier band, or nothing at
+/// all.
+#[tokio::test]
+async fn the_list_member_sentence_is_stated_only_where_the_request_supplied_nothing() {
+    let emulator = Emulator::new();
+    let profile = profile_version_arn("one-copy");
+    let job = job_arn("one-copy");
+    let hash = certificate_hash("one-copy");
+    // Hexadecimal, inside the model's `@length(1, 2048)` on an entry, and outside the
+    // band an identifier of a certificate takes — so the entry reaches this endpoint's
+    // own rule rather than the boundary walk.
+    let short_entry = "ab".repeat(32);
+    let complete = params(
+        base_instant(),
+        PLATFORM,
+        &profile,
+        &job,
+        std::slice::from_ref(&hash),
+    );
+    let without = |omitted: &[&str]| -> Vec<(&'static str, String)> {
+        complete
+            .iter()
+            .filter(|(name, _)| !omitted.contains(name))
+            .cloned()
+            .collect()
+    };
+    let with_entries = |entries: &[String]| -> Vec<(&'static str, String)> {
+        params(base_instant(), PLATFORM, &profile, &job, entries)
+    };
+    let empty = String::new();
+
+    let rows: Vec<ListMemberRow> = vec![
+        (
+            "the parameter absent",
+            without(&[LIST_MEMBER]),
+            Answer::Refused(list_sentence(LIST_MEMBER)),
+        ),
+        (
+            "the parameter absent beside a single-value member",
+            without(&[LIST_MEMBER, "jobArn"]),
+            Answer::RefusedWith(vec![
+                list_sentence(LIST_MEMBER),
+                framework_null_clause("jobArn"),
+            ]),
+        ),
+        (
+            "the parameter supplied with no element in it",
+            with_entries(std::slice::from_ref(&empty)),
+            Answer::RefusedWith(vec![empty_entry_clause(1)]),
+        ),
+        (
+            "the parameter supplied twice, with no element in either",
+            with_entries(&[empty.clone(), empty.clone()]),
+            Answer::RefusedWith(vec![empty_entry_clause(1), empty_entry_clause(2)]),
+        ),
+        (
+            "the parameter supplied with an empty element beside a well-formed one",
+            with_entries(&[empty.clone(), hash.clone()]),
+            Answer::RefusedWith(vec![empty_entry_clause(1)]),
+        ),
+        (
+            "the parameter supplied with an entry outside the identifier band",
+            with_entries(std::slice::from_ref(&short_entry)),
+            Answer::RefusedWith(vec![format!(
+                "Certificate hash {short_entry} must be hexadecimal and between 128 and 256 \
+                 bits long"
+            )]),
+        ),
+        (
+            "the parameter supplied with a well-formed entry",
+            with_entries(std::slice::from_ref(&hash)),
+            Answer::Served,
+        ),
+    ];
+
+    for (case, request, expected) in rows {
+        let supplied = request.iter().any(|(name, _)| *name == LIST_MEMBER);
+        let (status, body) = emulator.get(&request).await;
+        match &expected {
+            Answer::Served => {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected HTTP 200, got {status} with {body}"
+                );
+                assert_eq!(
+                    body.get("revokedEntities").and_then(Value::as_array),
+                    Some(&Vec::new()),
+                    "case {case}: nothing named is revoked, so the documented empty list is \
+                     the answer, got {body}"
+                );
+            }
+            Answer::Refused(whole) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected HTTP 400, got {status} with {body}"
+                );
+                assert_eq!(
+                    &message(&body),
+                    whole,
+                    "case {case}: expected exactly the sentence the absent list member earns, \
+                     got {body}"
+                );
+            }
+            Answer::RefusedWith(clauses) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected HTTP 400, got {status} with {body}"
+                );
+                let stated = message(&body);
+                for clause in clauses {
+                    assert!(
+                        stated.contains(clause),
+                        "case {case}: expected the refusal to carry {clause:?}, got {stated:?}"
+                    );
+                }
+            }
+        }
+        // The one sentence the rule places: stated for the request that supplied the
+        // parameter nothing, and for no request that supplied it.
+        let stated = body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            stated.contains(&list_sentence(LIST_MEMBER)),
+            !supplied,
+            "case {case}: the sentence {:?} belongs to the request that supplied the \
+             parameter nothing (supplied={supplied}), got {stated:?}",
+            list_sentence(LIST_MEMBER)
+        );
+    }
+}

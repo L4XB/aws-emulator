@@ -251,42 +251,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every value this read is held to is judged before any record is read, in
         // the order the model declares the members — `signatureTimestamp`, `platformId`,
-        // the two ARNs, then `certificateHashes` — with two exceptions, each noted where
-        // it is taken: a `certificateHashes` that carries nothing is the SAME request
-        // as one that omits the parameter, so it earns the required-member refusal,
-        // which the model's own walk would have taken before any of these rules; and
-        // every constraint the route's published contract declares — the `platformId`
-        // character class and the two ARN lengths — is refused by the boundary walk
-        // before this handler runs at all, so it preempts each of the rules below
-        // (see the note above the records this read reports). The control plane's
-        // endpoint takes them at that same point — the published constraint its own
-        // copy of the model omits is taken at the top of its handler, where the
-        // boundary walk would have taken it — so a request that violates one of them
-        // beside a value a rule below judges is refused for the constraint at either
-        // endpoint, and one that miswrites two values the rules below judge is refused
-        // for the first of them at either endpoint.
-        // `signatureTimestamp` names when the
-        // artifact WAS signed, so an instant the service's present time has not reached
-        // names no signature that can exist; the rule is one-sided, since nothing here
-        // expires a signature made long ago.
+        // the two ARNs, then `certificateHashes` — with one exception: every constraint
+        // the route's published contract declares — the `platformId` character class,
+        // the two ARN lengths, the length of a `certificateHashes` ENTRY, and the five
+        // required query parameters — is refused by the boundary walk before this
+        // handler runs at all, so it preempts each of the rules below (see the note
+        // above the records this read reports). The control plane's endpoint takes them
+        // at that same point — the published constraint its own copy of the model omits
+        // is taken at the top of its handler, where the boundary walk would have taken
+        // it — so a request that violates one of them beside a value a rule below judges
+        // is refused for the constraint at either endpoint, and one that miswrites two
+        // values the rules below judge is refused for the first of them at either
+        // endpoint.
+        //
+        // A `certificateHashes` the request supplied NOTHING for is one of those, and is
+        // stated once, by [`crate::service`]: absent, the parameter matches no route this
+        // model publishes, so the service seam words the member's own sentence before any
+        // handler runs; supplied, the protocol's query binding hands this member at least
+        // one element (a name with no `=` binds the empty value), which the model's own
+        // `@length` on an entry then judges. So `input.certificate_hashes` carries an
+        // entry by the time this handler runs, and this handler states no rule of its own
+        // about the list being empty.
+        //
+        // `signatureTimestamp` names when the artifact WAS signed, so an instant the
+        // service's present time has not reached names no signature that can exist; the
+        // rule is one-sided, since nothing here expires a signature made long ago.
         if let Some(message) = signer_input_rules::future_signature_timestamp_refusal(
             &input.signature_timestamp,
             ::std::time::SystemTime::now(),
         ) {
             return Err(validation(message));
-        }
-
-        // `certificateHashes` is `@required`, and what it requires is a certificate
-        // to check — so a request that supplies the parameter but no element in it
-        // is refused for the constraint it actually violated (the list is empty),
-        // not for the absence of a member it did supply. The absent-parameter form
-        // of the same refusal is worded identically by
-        // `crate::service::missing_member_constraint`, since on the query string
-        // the two are the same request.
-        if input.certificate_hashes.is_empty() {
-            return Err(validation(crate::service::missing_list_member_constraint(
-                CERTIFICATE_HASHES_QUERY,
-            )));
         }
 
         // `platformId` names the signing platform the signature was produced on, and
@@ -410,8 +404,8 @@ fn server_error(message: impl Into<String>) -> GetRevocationStatusError {
 /// The modelled 400 for a request this operation cannot act on: a `signatureTimestamp`
 /// the present time has not reached, a `platformId` naming no published signing platform,
 /// a `profileVersionArn` or `jobArn` that is no ARN of
-/// the kind of resource its member names, or a `certificateHashes` carrying nothing, too
-/// many entries, or one that identifies no certificate.
+/// the kind of resource its member names, or a `certificateHashes` carrying too many
+/// entries, or one that identifies no certificate.
 ///
 /// `code` is the modelled shape's own name, which is what a refusal of the request's own
 /// values reports.
@@ -422,10 +416,6 @@ fn validation(message: String) -> GetRevocationStatusError {
     })
     .into()
 }
-
-/// The wire name of the `certificateHashes` input member, as `@httpQuery` binds
-/// it — the name a refusal of that member states.
-const CERTIFICATE_HASHES_QUERY: &str = "certificateHashes";
 
 /// The wire name of the `profileVersionArn` input member, as `@httpQuery` binds it —
 /// the name a refusal of that member states.

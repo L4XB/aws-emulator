@@ -155,13 +155,18 @@ pub fn uncustomizable_type_name_message(type_name: &str) -> String {
 /// caller's own namespace ([`is_custom_type`]), which is the only kind a write of custom
 /// inventory addresses, defines none and therefore takes no context.
 ///
-/// The sentence is the one the modelled `UnsupportedInventoryItemContextException` states for
-/// that condition, with nothing of the request in it — the type name the caller submitted
-/// travels in that error's own `TypeName` member rather than in the message.
-pub const UNSUPPORTED_ITEM_CONTEXT: &str = "The Context attribute that you specified for the \
-                                            InventoryItem isn't allowed for this inventory \
-                                            type. You can only use the Context attribute with \
-                                            inventory types like AWS:ComplianceItem.";
+/// The sentence names the inventory TYPE the context was stated for, which is the one value of
+/// the request it carries — and the same type name travels in the modelled
+/// `UnsupportedInventoryItemContextException`'s own `TypeName` member, which the shape declares
+/// precisely because the refusal is about one type.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.put-inventory-context-key-over-64-characters-rejected`): fixed text around the type
+/// name of the offending item, so a put carrying several items says WHICH type was refused.
+#[must_use]
+pub fn unsupported_item_context_message(type_name: &str) -> String {
+    format!("Inventory item context is not supported for inventory type ({type_name}).")
+}
 
 /// The least characters a `Context` key may carry: `InventoryItemContentContext`'s key targets
 /// `com.amazonaws.ssm#AttributeName` (`smithy_query(query="shape",shape="AttributeName")`:
@@ -171,6 +176,23 @@ pub const MIN_CONTEXT_KEY_CHARS: i64 = 1;
 /// See [`MIN_CONTEXT_KEY_CHARS`]: the most a `Context` key may carry.
 pub const MAX_CONTEXT_KEY_CHARS: i64 = 64;
 
+/// The expression the live service publishes for a `Context` key's shape: any run of
+/// characters, newlines included.
+///
+/// This checkout's model declares `com.amazonaws.ssm#AttributeName` by its length alone, while
+/// the set the service states for the shape carries this expression beside that band — the same
+/// kind of difference [`crate::service::refusal`]'s rule 4 states for every other shape whose
+/// published set is wider than the model's. The text is the one a clause QUOTES, written as the
+/// service publishes it (the whole-value pair included) rather than routed through this
+/// service's reading of a model `@pattern`: no `@pattern` of this model declares it, and the
+/// position it is stated at — a map's KEY — is the one the framework's own walk reports nothing
+/// from, so there is no second half of this shape's refusal for it to agree with.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.put-inventory-context-key-over-64-characters-rejected`): a key past the band is refused
+/// with the key shape's whole set listed — the two bounds and this expression.
+pub const CONTEXT_KEY_PATTERN: &str = r"^([\s\S]*)$";
+
 /// How a put refuses a `Context` whose key is outside the band its key shape holds one to, or
 /// `None` when every key of `context` is inside it.
 ///
@@ -179,15 +201,19 @@ pub const MAX_CONTEXT_KEY_CHARS: i64 = 64;
 /// shape's own constraints and states the refusal itself, in the framework's own envelope and
 /// clause over the MAP member (`::service_common::validation_message::map_key_refusal_quoting`,
 /// the same reading a session start's parameter keys are refused through): ONE clause however
-/// many keys offend, naming the whole band a key has to satisfy rather than the bound one key
-/// broke, and no value — a map has no scalar rendering to quote.
+/// many keys offend, naming the whole set a key has to satisfy — the two bounds and the
+/// expression the service publishes for the shape ([`CONTEXT_KEY_PATTERN`]) — rather than the
+/// one bound a key broke, and QUOTING the map the request carried, the way a clause of this
+/// service stated at a collection member quotes the collection it was sent
+/// (`crate::service::refusal`, rule 5). A map too large for a clause to quote is stated without
+/// one.
 ///
 /// This is a claim about the SHAPE of the request, so it is taken ahead of everything the
 /// request is otherwise judged by, in the position the boundary walk would have reported it
 /// from: a context whose key is too long to be one is refused for its length whatever the node
 /// it was addressed to holds and whichever inventory TYPE it was stated for — which is the
 /// separate refusal a well-formed context earns under a type that defines no properties
-/// ([`UNSUPPORTED_ITEM_CONTEXT`]).
+/// ([`unsupported_item_context_message`]).
 #[must_use]
 pub fn context_key_refusal(
     member_path: &str,
@@ -200,13 +226,19 @@ pub fn context_key_refusal(
     if !context.keys().any(outside) {
         return None;
     }
+    let entries: Vec<(&str, String)> = context
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    let quoted = ::service_common::validation::rendered_map_in_key_order(&entries)
+        .map(|map| ::service_common::validation::quoted_echo(&map).into_owned());
     Some(
         ::service_common::validation_message::map_key_refusal_quoting(
             member_path,
-            None,
+            quoted.as_deref(),
             MIN_CONTEXT_KEY_CHARS,
             MAX_CONTEXT_KEY_CHARS,
-            None,
+            Some(CONTEXT_KEY_PATTERN),
         ),
     )
 }

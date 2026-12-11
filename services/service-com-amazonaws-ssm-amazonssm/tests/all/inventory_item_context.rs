@@ -11,7 +11,8 @@
 //! caller's own `Custom:` namespace, which is the only kind `PutInventory` writes, defines
 //! none and therefore takes no context. A put stating one for such a type is refused the
 //! modelled `UnsupportedInventoryItemContextException` (HTTP 400), which names that type in
-//! its own `TypeName` member, and writes NOTHING; a put stating no property — no `Context`
+//! its own `TypeName` member and in its message, and writes NOTHING; a put stating no
+//! property — no `Context`
 //! member at all, or an empty map, which the modelled `0..50` length admits — is served, and
 //! what it wrote is what a later read reports.**
 //!
@@ -47,13 +48,12 @@ use crate::parameter_store::{error_code, error_message, router_with_engine, REGI
 const COMPLIANCE_ITEM: &str = "AWS:ComplianceItem";
 
 /// The sentence a context stated for a type that takes none is refused with, written out here
-/// independently of the service: the sentence the modelled
-/// `UnsupportedInventoryItemContextException` states for that condition, with nothing of the
-/// request in it.
-const UNSUPPORTED_CONTEXT: &str = "The Context attribute that you specified for the \
-                                   InventoryItem isn't allowed for this inventory type. You \
-                                   can only use the Context attribute with inventory types \
-                                   like AWS:ComplianceItem.";
+/// independently of the service: fixed text around the inventory TYPE the context was stated
+/// for, which is the one value of the request it carries — the same type name the modelled
+/// `UnsupportedInventoryItemContextException`'s own `TypeName` member reports.
+fn unsupported_context(type_name: &str) -> String {
+    format!("Inventory item context is not supported for inventory type ({type_name}).")
+}
 
 /// The content an item carries where a row is not about the content.
 fn content() -> Value {
@@ -206,9 +206,9 @@ async fn a_context_stated_for_a_type_that_defines_none_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            UNSUPPORTED_CONTEXT,
-            "case {case:?}: expected the refusal to carry the sentence for this condition, got \
-             {body}"
+            unsupported_context(row.type_name),
+            "case {case:?}: expected the refusal to name the type the context was stated for, \
+             got {body}"
         );
         assert_eq!(
             body["TypeName"].as_str(),
@@ -279,9 +279,9 @@ async fn a_context_on_any_item_refuses_the_whole_put() {
         if expected_code == "UnsupportedInventoryItemContextException" {
             assert_eq!(
                 error_message(&body),
-                UNSUPPORTED_CONTEXT,
-                "case {case:?}: expected the refusal to carry the sentence for this condition, \
-                 got {body}"
+                unsupported_context(named),
+                "case {case:?}: expected the refusal to name the type the context was stated \
+                 for, got {body}"
             );
             assert_eq!(
                 body["TypeName"].as_str(),

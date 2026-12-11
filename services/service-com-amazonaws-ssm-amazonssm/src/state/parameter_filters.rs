@@ -195,6 +195,43 @@ pub const DESCRIBE_PARAMETERS_FILTER_KEYS: &[&str] = &[
 pub const LEGACY_PARAMETERS_FILTER_KEYS: &[&str] =
     &[FILTER_KEY_NAME, FILTER_KEY_TYPE, FILTER_KEY_KEY_ID];
 
+/// How many values ONE deprecated `Filters` entry may carry.
+///
+/// The deprecated member states its values as the QUERY CONDITIONS the describe is planned
+/// from, and the plan admits a bounded number of them: a legacy entry carrying more is refused
+/// as a query whose conditions cannot be planned ([`legacy_filter_value_count_refusal`]),
+/// which is a different refusal from the modelled `@length 1..50` the boundary walk holds the
+/// same list to and a different one again from the `ParameterFilters` member, where the same
+/// count of values is served.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.describe-parameters-legacy-filter-value-count-bounds-rejected`): a legacy `Name` entry
+/// of fifty values — the modelled maximum — is refused, while one of two values is served and
+/// matches normally. The ceiling stated here is ten, the count Parameter Store models every
+/// BATCH of parameter names at (`smithy_query(query="shape",shape="ParameterNameList")`:
+/// `length 1..10`, the list `GetParameters` and `DeleteParameters` take), since a legacy `Name`
+/// entry is that same batch resolution spelled as a query condition.
+pub const MAX_LEGACY_FILTER_VALUES: usize = 10;
+
+/// What a describe whose deprecated `Filters` entry states more conditions than the plan
+/// admits is refused with: entirely fixed text, naming no member and no value, because the
+/// claim is about the query the conditions make rather than about one of them.
+///
+/// RECORDED BEHAVIOUR: see [`MAX_LEGACY_FILTER_VALUES`] — HTTP 400 `ValidationException`
+/// carrying this sentence.
+pub const INVALID_QUERY_CONDITIONS: &str = "The input query conditions are invalid.";
+
+/// Why the values of a deprecated `Filters` entry are more conditions than one describe's
+/// query can state, or `None` when there are [`MAX_LEGACY_FILTER_VALUES`] or fewer.
+///
+/// Stated per ENTRY, because the conditions one entry states are what the plan is built from:
+/// the key the entry names makes no difference, every legacy key filtering on an attribute the
+/// same way.
+#[must_use]
+pub fn legacy_filter_value_count_refusal(values: &[String]) -> Option<&'static str> {
+    (values.len() > MAX_LEGACY_FILTER_VALUES).then_some(INVALID_QUERY_CONDITIONS)
+}
+
 /// The comparison a deprecated `Filters` entry on `key` performs.
 ///
 /// The deprecated member carries no `Option` of its own ([`LEGACY_PARAMETERS_FILTER_KEYS`]

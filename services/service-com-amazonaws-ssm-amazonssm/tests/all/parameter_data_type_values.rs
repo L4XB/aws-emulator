@@ -2,15 +2,19 @@
 
 //! What a parameter's `DataType` decides about a put, end to end over the awsJson1_1 wire.
 //!
-//! RULE under test: **`PutParameter` accepts the data type the request declares whatever it
-//! names, and holds the VALUE and the TIER to what that data type states.**
+//! RULE under test: **`PutParameter` serves the data types Parameter Store serves — the ones
+//! its documentation lists and the typed ones beside them — refuses a `DataType` outside that
+//! set for its own NAME, and holds the VALUE and the TIER to what a served data type states.**
 //! `ParameterDataType` is a
 //! plain string carrying a length (0..128) and no enum and no pattern
-//! (`smithy_query(query="shape",shape="ParameterDataType")`), so every data-type string of
-//! that length is a value the member admits — `PutParameter`'s documentation LISTS the data
-//! types it describes ("The following data type values are supported. text aws:ec2:image
-//! aws:ssm:integration", `smithy_query(query="doc",shape="PutParameterRequest",
-//! member="DataType")`) rather than closing the set the wire takes. What the service refuses
+//! (`smithy_query(query="shape",shape="ParameterDataType")`), so the length is the only thing
+//! the wire holds a data type to and the set of names is the service's own:
+//! `PutParameter`'s documentation lists three of them ("The following data type values are
+//! supported. text aws:ec2:image aws:ssm:integration",
+//! `smithy_query(query="doc",shape="PutParameterRequest",member="DataType")`) and the service
+//! serves the typed ones below beside them. A name inside the member's length but outside the
+//! set is refused with the sentence naming that NAME, and mints no parameter. What the service
+//! refuses next
 //! is a value that is not in the form its data type states, and the sentence it is refused
 //! with names the VALUE, because the value is what the caller has to change; a data type the
 //! service serves only on an ADVANCED parameter is refused for every put that resolved to
@@ -161,8 +165,8 @@ struct Accepted {
 
 /// The class the rule covers on the accepting side: every data type the documentation lists
 /// except the asynchronously validated one (whose write is gated elsewhere,
-/// `all/parameter_image_data_type_validation.rs`), every data type whose value form the
-/// service states, a data type no documentation names, and one at the modelled length limit.
+/// `all/parameter_image_data_type_validation.rs`), and every data type whose value form the
+/// service states.
 fn accepted() -> Vec<Accepted> {
     vec![
         Accepted {
@@ -285,19 +289,81 @@ fn accepted() -> Vec<Accepted> {
             data_type: IPV6_ADDRESS.to_string(),
             value: "2001:db8::1",
         },
-        Accepted {
-            case: "a data type no documentation names",
-            name: "/data-type/invented",
-            data_type: "text/plain".to_string(),
-            value: "whatever this caller means by it",
-        },
-        Accepted {
-            case: "a data type at the modelled length limit",
-            name: "/data-type/longest",
-            data_type: "d".repeat(MAX_DATA_TYPE_LENGTH),
-            value: "stored all the same",
-        },
     ]
+}
+
+/// A data-type name no documentation lists and the service does not serve: what a put
+/// declaring one is refused with ([`unsupported_data_type_refusal`]).
+const INVENTED_DATA_TYPE: &str = "text/plain";
+
+/// The sentence a put declaring a data type the service does not serve is refused with: fixed
+/// text around the data type the request declared, written out here independently of the
+/// service.
+fn unsupported_data_type_refusal(data_type: &str) -> String {
+    format!(
+        "The following data type is not supported: {data_type}. (Data type names are all \
+         lowercase.)"
+    )
+}
+
+/// RULE: a `DataType` the service does not serve is refused for its own NAME, whatever its
+/// length and whatever value the put carries, and mints no parameter — while every name the
+/// service does serve is accepted (the suite above).
+///
+/// The rows differ along what the rule generalises over: a name of a form no data type takes,
+/// one spelled in the wrong case, one that only extends a served name, and one AT the modelled
+/// length limit, which is the recorded case — the length bound and the name set are two
+/// different constraints, and a name inside the first can still be outside the second.
+#[tokio::test]
+async fn a_data_type_the_service_does_not_serve_is_refused_for_its_name() {
+    let router = router();
+
+    // (case, the data type the put declares)
+    let rows: Vec<(&str, String)> = vec![
+        ("a name no documentation lists", INVENTED_DATA_TYPE.to_string()),
+        ("a served name spelled in upper case", "Integer".to_string()),
+        ("a name that only extends a served one", "integer64".to_string()),
+        (
+            "a name at the modelled length limit",
+            "d".repeat(MAX_DATA_TYPE_LENGTH),
+        ),
+    ];
+
+    for (index, (case, data_type)) in rows.iter().enumerate() {
+        let name = format!("/data-type/unserved/{index}");
+        let (status, response) = call(
+            &router,
+            "PutParameter",
+            &json!({
+                "Name": &name,
+                "Type": "String",
+                "Value": "stored nowhere",
+                "DataType": data_type,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a put declaring {data_type:?} must be refused, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            unsupported_data_type_refusal(data_type),
+            "case {case:?}: expected the name-level sentence, got {response}"
+        );
+        // The refused put minted nothing, so the name resolves to no parameter at all.
+        let (status, gone) = get(&router, &name).await;
+        assert_eq!(
+            (status, error_code(&gone).as_str()),
+            (400, "ParameterNotFound"),
+            "case {case:?}: the refused put stored nothing, got {status} {gone}"
+        );
+    }
 }
 
 /// One refused-value row: the case, the data type the put declares, the value it carries and

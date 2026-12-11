@@ -66,6 +66,11 @@ const MIN_CONTEXT_KEY: usize = 1;
 /// See [`MIN_CONTEXT_KEY`].
 const MAX_CONTEXT_KEY: usize = 64;
 
+/// The expression the service publishes for that key shape, which a clause about a key lists
+/// beside the two bounds. This checkout's model declares the shape by its length alone, so the
+/// expression is written out here as the service states it.
+const CONTEXT_KEY_PATTERN: &str = r"^([\s\S]*)$";
+
 /// A managed node id of the 17-character EC2 form the modelled `InstanceId` pattern admits.
 const NODE: &str = "i-0123456789abcdef0";
 
@@ -339,9 +344,10 @@ async fn one_request_carries_at_most_the_tags_a_resource_holds() {
     }
 }
 
-/// RULE 3: a `Context` key outside the band its key shape holds one to is refused for that
-/// band, naming the map member and the whole band — ahead of the inventory TYPE the context
-/// was stated for, and of the node the put was addressed to.
+/// RULE 3: a `Context` key outside the band its key shape holds one to is refused for the
+/// whole set that shape states — the two bounds and the expression the service publishes for it
+/// — naming the map member and quoting the map the request carried, ahead of the inventory TYPE
+/// the context was stated for and of the node the put was addressed to.
 #[tokio::test]
 async fn a_context_key_outside_its_band_is_refused_for_that_band() {
     let (router, engine) = router_with_engine();
@@ -367,38 +373,39 @@ async fn a_context_key_outside_its_band_is_refused_for_that_band() {
         Value::Object(context)
     };
 
-    let expected = one_violation(&format!(
-        "Value at 'items.1.member.context' failed to satisfy constraint: Map keys must \
-         satisfy constraint: [Member must have length less than or equal to {MAX_CONTEXT_KEY}, \
-         Member must have length greater than or equal to {MIN_CONTEXT_KEY}]"
-    ));
+    // The clause states the key shape's whole set and quotes the map the request carried, in
+    // ascending key order — one entry here, so the order is the entry itself.
+    let expected = |context: &str| {
+        one_violation(&format!(
+            "Value '{context}' at 'items.1.member.context' failed to satisfy constraint: Map \
+             keys must satisfy constraint: [Member must have length less than or equal to \
+             {MAX_CONTEXT_KEY}, Member must have length greater than or equal to \
+             {MIN_CONTEXT_KEY}, Member must satisfy regular expression pattern: \
+             {CONTEXT_KEY_PATTERN}]"
+        ))
+    };
 
-    // (case, the context the item carries)
-    let rows: Vec<(&str, Value)> = vec![
+    // (case, the key the context carries)
+    let rows: Vec<(&str, String)> = vec![
         (
             "a key one character past the ceiling",
-            keyed("k".repeat(MAX_CONTEXT_KEY + 1)),
+            "k".repeat(MAX_CONTEXT_KEY + 1),
         ),
-        (
-            "a key far past the ceiling",
-            keyed("k".repeat(MAX_CONTEXT_KEY * 4)),
-        ),
-        (
-            "a key short of the floor",
-            keyed(String::new()),
-        ),
+        ("a key far past the ceiling", "k".repeat(MAX_CONTEXT_KEY * 4)),
+        ("a key short of the floor", String::new()),
     ];
-    for (case, context) in rows {
-        let (status, response) = call(&router, "PutInventory", &item(context)).await;
+    for (case, key) in rows {
+        let (status, response) = call(&router, "PutInventory", &item(keyed(key.clone()))).await;
         assert_eq!(
             (status, error_code(&response).as_str()),
             (400, "ValidationException"),
             "case {case:?}: expected 400 ValidationException, got {status} {response}"
         );
         let stated = error_message(&response);
+        let wanted = expected(&format!("{{{key}=v}}"));
         assert_eq!(
-            stated, expected,
-            "case {case:?}: expected {expected:?}, got {stated:?}"
+            stated, wanted,
+            "case {case:?}: expected {wanted:?}, got {stated:?}"
         );
     }
 
@@ -642,8 +649,13 @@ async fn an_unissued_next_token_is_refused_with_the_code_alone() {
 }
 
 /// RULE 6: a member the model bounds by its LENGTH is refused one past that bound, with the
-/// bound stated, and served at it — over the deprecated parameter filter's value COUNT and the
-/// data type a parameter write declares, the two members this issue reported unenforced.
+/// bound stated — over the deprecated parameter filter's value COUNT and the data type a
+/// parameter write declares, the two members an earlier issue reported unenforced. AT the bound
+/// the modelled constraint says nothing, so what decides the call is the next rule the service
+/// states for that member: the conditions one deprecated filter may state and the set of data
+/// types the service serves (`all/counted_bounds_beyond_the_model.rs` and
+/// `all/parameter_data_type_values.rs` are those two rules), which is why the members served at
+/// a bound here are the ones carrying no such rule.
 #[tokio::test]
 async fn a_length_bounded_member_is_refused_past_its_bound_and_served_at_it() {
     let router = router();
@@ -695,12 +707,15 @@ async fn a_length_bounded_member_is_refused_past_its_bound_and_served_at_it() {
         );
     }
 
-    // At the bound the read is served, so the refusal is about the count rather than about
-    // the member.
+    // At the modelled bound that constraint says nothing, so the read is served for the member
+    // carrying no further rule about its values — the CURRENT filter's, the deprecated member's
+    // own condition ceiling deciding its 50-value case instead.
     let (status, response) = call(
         &router,
         "DescribeParameters",
-        &json!({ "Filters": [{ "Key": "Name", "Values": values(MAX_FILTER_VALUES) }] }),
+        &json!({
+            "ParameterFilters": [{ "Key": "Name", "Values": values(MAX_FILTER_VALUES) }],
+        }),
     )
     .await;
     assert_eq!(
@@ -709,7 +724,9 @@ async fn a_length_bounded_member_is_refused_past_its_bound_and_served_at_it() {
     );
 
     // The data type a parameter write declares: one character past its ceiling is refused
-    // naming that member and that bound, and the value AT the ceiling is stored.
+    // naming that member and that bound, and a data type INSIDE it that the service serves is
+    // stored. A name at the ceiling clears the length and is then refused for the name itself
+    // (`all/parameter_data_type_values.rs`), so the stored case is a served name.
     let (status, response) = call(
         &router,
         "PutParameter",
@@ -736,12 +753,12 @@ async fn a_length_bounded_member_is_refused_past_its_bound_and_served_at_it() {
         "case \"a data type past its ceiling\": expected a clause ending {tail:?}, got \
          {stated:?}"
     );
-    let at_the_bound = "d".repeat(MAX_DATA_TYPE);
+    let at_the_bound = "aws:ssm:integration";
     let (status, response) = call(
         &router,
         "PutParameter",
         &json!({
-            "Name": "/Rules/DataTypeAtTheBound",
+            "Name": "/Rules/DataTypeInsideTheBound",
             "Type": "String",
             "Value": "a value",
             "DataType": at_the_bound,
@@ -750,7 +767,7 @@ async fn a_length_bounded_member_is_refused_past_its_bound_and_served_at_it() {
     .await;
     assert_eq!(
         status, 200,
-        "case \"a data type at its ceiling\": must be served, got {status} {response}"
+        "case \"a data type the service serves\": must be served, got {status} {response}"
     );
     // And what the write stored is what a later read reports, so the bound is about the length
     // rather than about the member being there at all.
@@ -759,15 +776,15 @@ async fn a_length_bounded_member_is_refused_past_its_bound_and_served_at_it() {
         "DescribeParameters",
         &json!({
             "ParameterFilters": [
-                { "Key": "Name", "Values": ["/Rules/DataTypeAtTheBound"] },
+                { "Key": "Name", "Values": ["/Rules/DataTypeInsideTheBound"] },
             ],
         }),
     )
     .await;
     assert_eq!(
         (status, described["Parameters"][0]["DataType"].as_str()),
-        (200, Some(at_the_bound.as_str())),
-        "case \"a data type at its ceiling\": the read must report what was stored, got \
+        (200, Some(at_the_bound)),
+        "case \"a data type the service serves\": the read must report what was stored, got \
          {described}"
     );
     // The parameter the refused write named was never created.

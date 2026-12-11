@@ -18,10 +18,12 @@
 //!
 //! ## The `DataType` names the form of the value
 //!
-//! `DataType` is a plain string with a length and no enum, so the data type a request
-//! declares is accepted whatever it names; what the put is held to is the VALUE under it,
-//! and the tier the data type may be declared in
-//! ([`crate::state::parameter_data_types`]). A data type that states a form refuses a
+//! `DataType` is a plain string with a length and no enum, so the SET of data types the
+//! service serves is stated by this crate rather than by the model
+//! ([`crate::state::parameter_data_types`]): a name inside the member's length but outside
+//! that set is refused for its own spelling and mints no parameter, and a name the service
+//! does serve leaves the put held to the VALUE under it and to the tier that data type may be
+//! declared in. A data type that states a form refuses a
 //! value outside it outright, with the sentence naming the value; `aws:ec2:image` is the
 //! documented exception, validated asynchronously so the put answers success and the write
 //! lands nowhere.
@@ -643,10 +645,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this body runs. `Tier` is re-checked here all the same, because the
         // tier decides the content-size limit below and a value the model does not
         // declare must not be served as if it were the standard tier. `DataType` is a
-        // plain string carrying only a length, which the walk has already held it to, and
-        // what the service validates under it is the VALUE rather than the data type's own
-        // spelling ([`crate::state::parameter_data_types`]) — so nothing here refuses a
-        // data type.
+        // plain string carrying only a length, which the walk has already held it to, so the
+        // SET of data types the service serves is the one thing about it no layer below this
+        // one knows ([`crate::state::parameter_data_types::name_rejection`]).
         if let Some(requested) = input.tier.as_deref() {
             if !PARAMETER_TIER_VALUES.contains(&requested) {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
@@ -662,6 +663,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .data_type
             .clone()
             .filter(|data_type| !data_type.is_empty());
+        // A data type the service does not serve is refused for its own SPELLING, naming the
+        // value the request declared — before anything is read or written, so such a put mints
+        // no parameter and leaves an existing one alone. It is the data type the REQUEST
+        // declared that is judged here: one resolved from the parameter being overwritten was
+        // already held to this set by the put that stored it.
+        if let Some(why) = data_type
+            .as_deref()
+            .and_then(crate::state::parameter_data_types::name_rejection)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
         // The `aws:ec2:image` data type's own validation — "that the specified AMI is
         // available in your Amazon Web Services account" — is the one the doc describes: "a
         // successful HTTP 200 response does not guarantee that your parameter was

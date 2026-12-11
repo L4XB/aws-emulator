@@ -98,6 +98,64 @@ pub const TAGGING_TYPE_MAINTENANCE_WINDOW: &str =
 /// have a maximum of 5 tags" — which [`max_tags_for`] answers for.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
+/// The member the tag WRITE carries the tags it was asked to add as, past the wire: the
+/// request's `Tags` list reaches the write as a map from key to value — which is what makes a
+/// key submitted twice one entry — and the refusal of a request carrying more of them than
+/// that map admits names that member rather than the wire member the caller filled.
+pub const ADDED_TAGS_MEMBER: &str = "addedTags";
+
+/// How many tags ONE tag write may be asked to add, whatever resource it addresses.
+///
+/// A DIFFERENT bound from [`MAX_TAGS_PER_RESOURCE`], and refused differently: this one is a
+/// property of the REQUEST — too many tags to be a tag write at all, refused as a constraint
+/// on the member that carries them ([`added_tags_violation`]) before the addressed resource is
+/// resolved — while the per-resource maximum is a property of the RESOURCE the merge would
+/// leave past its own ceiling, which is the modelled `TooManyTagsError`. It also sits inside
+/// the length the modelled `TagList` admits (0..1000), so a list past THAT is refused by the
+/// boundary walk ahead of this.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.add-tags-to-parameter-tag-list-bounds-rejected`): a write of a thousand tags — inside
+/// the modelled list length — is refused `ValidationException` stating this bound at
+/// [`ADDED_TAGS_MEMBER`], and attaches none of them.
+pub const MAX_ADDED_TAGS: usize = 200;
+
+/// Why `tags` is more tags than one tag write may be asked to add, or `None` when it is
+/// [`MAX_ADDED_TAGS`] or fewer.
+///
+/// The sentence is the framework's own envelope over its own clause
+/// (`service_common::validation_message`), so a bound the write states itself reads like one
+/// the boundary walk states: the member the tags reached the write as, the bound from
+/// [`MAX_ADDED_TAGS`], and the tags the request carried quoted as the map they became —
+/// `{<key>=<value>, …}` in key order, which is the order that map holds them in. A set too
+/// large for a clause to quote is stated without one, exactly as the shared walk leaves a
+/// collection it cannot render.
+#[must_use]
+pub fn added_tags_violation(tags: &[Tag]) -> Option<String> {
+    if tags.len() <= MAX_ADDED_TAGS {
+        return None;
+    }
+    let entries: Vec<(&str, String)> = tags
+        .iter()
+        .map(|tag| (tag.key.as_str(), tag.value.clone()))
+        .collect();
+    let quoted = ::service_common::validation::rendered_map_in_key_order(&entries)
+        .map(|map| ::service_common::validation::quoted_echo(&map).into_owned());
+    let bound = i64::try_from(MAX_ADDED_TAGS).unwrap_or(i64::MAX);
+    let requirement = ::service_common::validation_message::requirement(
+        ::aws_smithy_schema_server::constraints::ViolationKind::MaxLength(bound),
+    );
+    let clause = match quoted {
+        Some(map) => format!(
+            "Value '{map}' at '{ADDED_TAGS_MEMBER}' failed to satisfy constraint: {requirement}"
+        ),
+        None => format!(
+            "Value at '{ADDED_TAGS_MEMBER}' failed to satisfy constraint: {requirement}"
+        ),
+    };
+    ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+}
+
 /// The form the ids of one `ResourceTypeForTagging` are published in, written as the regular
 /// expression a refusal of a mis-shaped id states ([`resource_id_format_violation`]), or
 /// `None` for a type whose "ID of the resource" is a NAME or an ARN rather than an id of a

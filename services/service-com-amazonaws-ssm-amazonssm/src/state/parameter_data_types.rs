@@ -4,12 +4,15 @@
 //! not satisfy its data type is refused with.
 //!
 //! `ParameterDataType` is a plain string carrying a length (0..128) and NO enum and no
-//! pattern (`smithy_query(query="shape",shape="ParameterDataType")`), so every data-type
-//! string of that length is a value the member admits: `PutParameter`'s own documentation
-//! LISTS the data types it describes ([`super::DOCUMENTED_DATA_TYPES`]) rather than closing
-//! the set the wire takes. What the service holds a put to is therefore the VALUE against
-//! the data type the request declares — a data type names the form the value has to be in —
-//! and not the data type's own spelling.
+//! pattern (`smithy_query(query="shape",shape="ParameterDataType")`), so the length is the
+//! only thing the boundary walk holds a data type to — and the SET of names the service
+//! serves is therefore stated here ([`SUPPORTED_DATA_TYPES`]) rather than read off the model:
+//! `PutParameter`'s own documentation LISTS three of them ([`super::DOCUMENTED_DATA_TYPES`])
+//! while the service serves the typed ones below beside them, and a name inside the member's
+//! length but outside that set is refused for its own spelling ([`name_rejection`]) and mints
+//! no parameter. What a put carrying a name the service DOES serve is then held to is the
+//! VALUE against the data type it declares — a data type names the form the value has to be
+//! in.
 //!
 //! A data type can also be one the service serves only on an ADVANCED parameter
 //! ([`ADVANCED_ONLY_DATA_TYPES`]): the tier a put resolves to decides whether it may be
@@ -26,8 +29,8 @@
 //!   ([`super::parameter_image_validation`]).
 //!
 //! A data type this service states no value form for — `text`, which holds a value to
-//! nothing beyond the value's own constraints, `aws:ssm:integration`, and any other string
-//! a caller declares — accepts whatever value the put carries.
+//! nothing beyond the value's own constraints, and `aws:ssm:integration` — accepts whatever
+//! value the put carries.
 //!
 //! ## The sentence a refused value is answered with
 //!
@@ -487,6 +490,67 @@ fn ipv6_rejection(value: &str) -> &'static str {
         return IPV6_CHARACTER_REJECTION;
     }
     IPV6_REJECTION_OPENING
+}
+
+/// Every `DataType` name Parameter Store serves, which is the set a put's `DataType` is read
+/// against ([`name_rejection`]).
+///
+/// `ParameterDataType` carries a length and nothing else, so the SET is not readable off this
+/// checkout's model: it is the data types `PutParameter`'s own documentation lists
+/// ([`super::DOCUMENTED_DATA_TYPES`]) together with the typed ones this module states a value
+/// form for and the ones the service serves only on an advanced parameter — every data type
+/// this service holds a value or a tier to, so a name it serves and a name it validates are one
+/// listing and cannot drift apart.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, units
+/// `ssm.put-parameter-typed-data-types-round-trip` and
+/// `ssm.put-parameter-data-type-over-128-chars-rejected`): each typed data type below is stored
+/// and read back, while a data-type name inside the member's own length but outside this set is
+/// refused and mints no parameter ([`unsupported_data_type_message`]).
+pub const SUPPORTED_DATA_TYPES: &[&str] = &[
+    DATA_TYPE_AWS_REGION,
+    DATA_TYPE_AWS_ACCOUNT_ID,
+    DATA_TYPE_BOOLEAN,
+    DATA_TYPE_INTEGER,
+    DATA_TYPE_FLOAT,
+    DATA_TYPE_BINARY,
+    DATA_TYPE_HOSTNAME,
+    DATA_TYPE_EMAIL,
+    DATA_TYPE_IPV4_ADDRESS,
+    DATA_TYPE_IPV6_ADDRESS,
+    DATA_TYPE_URL,
+    DATA_TYPE_JSON,
+    DATA_TYPE_JSONC,
+];
+
+/// The sentence a put declaring a data type the service does not serve is refused with: fixed
+/// text around the data type the request declared, and the one hint the service gives about the
+/// spelling.
+///
+/// RECORDED BEHAVIOUR: see [`SUPPORTED_DATA_TYPES`]. The value it carries is the one the
+/// REQUEST declared, never a data type resolved from the parameter being overwritten.
+#[must_use]
+pub fn unsupported_data_type_message(data_type: &str) -> String {
+    format!(
+        "The following data type is not supported: {data_type}. (Data type names are all \
+         lowercase.)"
+    )
+}
+
+/// Why `data_type` is no data type this service serves, or `None` when it is one of
+/// [`SUPPORTED_DATA_TYPES`] or one the documentation lists.
+///
+/// A claim about the data type's own SPELLING, which is a different thing from the two
+/// validations below: the form the value has to be in ([`value_rejection`]) and the tier the
+/// data type is served in ([`tier_rejection`]) are both about a data type this service serves.
+/// The comparison is exact — a name is a name rather than a label, and the service's own hint
+/// says the names are all lowercase — so no casing or trimming of the submitted value is
+/// accepted in its place.
+#[must_use]
+pub fn name_rejection(data_type: &str) -> Option<String> {
+    let served = SUPPORTED_DATA_TYPES.contains(&data_type)
+        || super::DOCUMENTED_DATA_TYPES.contains(&data_type);
+    (!served).then(|| unsupported_data_type_message(data_type))
 }
 
 /// The data types the service serves only on an ADVANCED parameter.

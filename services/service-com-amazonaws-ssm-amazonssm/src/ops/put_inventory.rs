@@ -26,7 +26,8 @@
 //!    `AWS:ComplianceItem` type"), so a type of the caller's own namespace — the only kind a
 //!    put writes, by the decision above — defines none and a context stated for one is the
 //!    modelled `UnsupportedInventoryItemContextException`
-//!    ([`crate::state::custom_inventory::UNSUPPORTED_ITEM_CONTEXT`]);
+//!    ([`crate::state::custom_inventory::unsupported_item_context_message`]), which names that
+//!    type;
 //! 5. how large one ITEM is: how many entries it carries and how many attributes each entry
 //!    carries, held to the emulator's own ceilings
 //!    ([`crate::state::custom_inventory::MAX_ITEM_ENTRIES`],
@@ -319,7 +320,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     PutInventoryErrorModeled::UnsupportedInventoryItemContextException(
                         UnsupportedInventoryItemContextException {
                             type_name: Some(item.type_name.clone()),
-                            message: Some(custom::UNSUPPORTED_ITEM_CONTEXT.to_string()),
+                            message: Some(custom::unsupported_item_context_message(
+                                &item.type_name,
+                            )),
                         },
                     )
                     .into(),

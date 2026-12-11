@@ -1029,10 +1029,11 @@ pub fn inline_policies(
 /// values are supported. text aws:ec2:image aws:ssm:integration" (`PutParameter`'s
 /// `DataType` doc).
 ///
-/// A LISTING rather than the set the wire admits: `ParameterDataType` is a plain string
-/// carrying only a length (0..128) and no enum or pattern, so a data type outside this
-/// listing is a value the member accepts and what the service holds such a put to is its
-/// VALUE ([`parameter_data_types`]).
+/// A LISTING rather than the whole set the service serves: `ParameterDataType` is a plain
+/// string carrying only a length (0..128) and no enum or pattern, so the set is stated by
+/// this crate ([`parameter_data_types::SUPPORTED_DATA_TYPES`], which these three join) and a
+/// data type outside it is refused for its own spelling
+/// ([`parameter_data_types::name_rejection`]).
 pub const DOCUMENTED_DATA_TYPES: &[&str] = &[
     DEFAULT_DATA_TYPE,
     DATA_TYPE_EC2_IMAGE,

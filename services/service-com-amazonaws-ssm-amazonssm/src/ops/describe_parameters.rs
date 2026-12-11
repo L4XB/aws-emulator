@@ -28,7 +28,11 @@
 //! that key fixes for it ([`crate::state::legacy_parameters_filter_option`]): the member
 //! carries no `Option`, so a `Name` entry selects every parameter whose name BEGINS WITH a
 //! value it carries — a name is a hierarchy, and this member is how a caller narrows to one
-//! — while a `Type` or `KeyId` entry compares the whole held value. A request carrying both
+//! — while a `Type` or `KeyId` entry compares the whole held value. The values ONE legacy
+//! entry states are the query conditions the describe is planned from, so an entry stating more
+//! than [`crate::state::MAX_LEGACY_FILTER_VALUES`] of them is refused as an invalid query
+//! ([`crate::state::legacy_filter_value_count_refusal`]) even though the modelled list admits
+//! up to fifty. A request carrying both
 //! members is served the parameters satisfying all of them — at most
 //! [`crate::state::MAX_DESCRIBE_PARAMETERS_FILTERS`] of them between the two members.
 //! That last bound is this emulator's own, not the model's: neither filter list carries
@@ -311,6 +315,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Filter key '{}' carries no value to search for",
                     filter.key
                 )));
+            }
+            // The values of a legacy entry are the query conditions the describe is planned
+            // from, and a plan takes a bounded number of them: an entry stating more is
+            // refused as a query rather than served
+            // ([`crate::state::legacy_filter_value_count_refusal`]). Taken per entry, before
+            // anything of the store is read, so such a describe reports nothing at all.
+            if let Some(why) =
+                crate::state::legacy_filter_value_count_refusal(filter.values.as_slice())
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
             }
             filters.push((
                 filter.key.as_str(),

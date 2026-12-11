@@ -15,7 +15,10 @@
 //! An id naming no resource the Region holds is the modelled `InvalidResourceId`, and a
 //! merge that would take the resource past the documented maximum number of tags is
 //! `TooManyTagsError` — which writes none of them. A `Tags` list past the length the modelled
-//! `TagList` admits is the boundary walk's own refusal, stated before this handler runs.
+//! `TagList` admits is the boundary walk's own refusal, stated before this handler runs, and a
+//! list inside that length but past the number of tags one write may be asked to add is this
+//! handler's own constraint refusal ([`crate::state::tagging::added_tags_violation`]), taken
+//! before the addressed resource is resolved.
 //!
 //! ## Shape of an operation
 //!
@@ -202,6 +205,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.resource_type,
             &input.resource_id,
         ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
+
+        // The tags the request asks to ADD are a map past the wire — a key submitted twice is
+        // one entry — and a request carrying more of them than that map admits is too many
+        // tags to be a tag write at all: a claim about the REQUEST, so it is refused before
+        // the addressed resource is resolved and attaches nothing
+        // ([`crate::state::tagging::added_tags_violation`]). It is a DIFFERENT refusal from
+        // the per-resource ceiling below, which is about the resource the merge would leave
+        // past its own maximum, and from the length the modelled `TagList` admits, which the
+        // boundary walk has already refused anything outside of.
+        if let Some(why) = crate::state::tagging::added_tags_violation(&input.tags) {
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 

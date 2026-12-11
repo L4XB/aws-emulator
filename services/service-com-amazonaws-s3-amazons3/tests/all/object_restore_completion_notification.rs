@@ -26,7 +26,8 @@
 //! takes the `s3:TestEvent` that validation publishes, and the deliveries are read with
 //! `ReceiveMessage` — so what is pinned is the message a consumer receives. Nothing waits for a
 //! fixed span: the copy is waited for by polling `HeadObject` until it reports the restore
-//! finished, inside a deadline well past any span this emulator records.
+//! finished, and the deliveries by looking at the queue until the whole expected set has
+//! arrived, each inside a deadline well past any span this emulator records.
 
 use std::time::{Duration, Instant};
 
@@ -35,7 +36,9 @@ use aws_smithy_types::DateTime;
 use serde_json::Value;
 use service_com_amazonaws_s3_amazons3::state::ARCHIVED_STORAGE_CLASSES;
 
-use super::object_event_notifications::{queue_arn, request_key, Destination, Emulator, XMLNS};
+use super::object_event_notifications::{
+    queue_arn, request_key, Destination, Emulator, LOOK_INTERVAL, MAX_MESSAGES_PER_RECEIVE, XMLNS,
+};
 
 /// The `eventName` each half of a restore delivers — the `Event` value without its `s3:`
 /// prefix, which is how a record names the event.
@@ -49,9 +52,6 @@ const RESTORE_COMPLETED: &str = "ObjectRestore:Completed";
 /// the copy falls due and nothing sleeps for it, so this is many times that span and a loaded
 /// host only polls more often.
 const COPY_BUDGET: Duration = Duration::from_secs(60);
-
-/// How long the loop waits between two looks while it polls.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One row: the archive class the version is written in, the retrieval the restore asks for,
 /// the `Event` values the configuration names, and the event names the queue must receive in
@@ -208,30 +208,37 @@ async fn a_finished_restore_publishes_its_completion_to_the_configured_queue() {
         );
 
         // What the queue received, in order: one record per delivery, each naming this key.
+        //
+        // Every record ONE look hands over is kept and the loop looks again until the whole
+        // expected set has arrived: a receive makes what it hands over invisible, so a
+        // delivery dropped because it shared a look with another would be hidden for the
+        // queue's visibility timeout and the row would turn on how the deliveries happened
+        // to fall across looks.
         let mut received: Vec<String> = Vec::new();
         let mut completion: Option<Value> = None;
         let deadline = Instant::now() + COPY_BUDGET;
-        while received.len() < row.expected.len() {
-            match emulator.delivered(&queue_url).await {
-                Some(message) => {
-                    for (event_name, record) in records_of(&message) {
-                        let delivered_key = record["s3"]["object"]["key"].as_str().unwrap_or("");
-                        assert_eq!(
-                            delivered_key, key,
-                            "case {case:?}: every record must name the restored key, got \
-                             {delivered_key:?} in {record}"
-                        );
-                        if event_name == RESTORE_COMPLETED {
-                            completion = Some(record.clone());
-                        }
-                        received.push(event_name);
+        loop {
+            for message in emulator
+                .received_up_to(&queue_url, MAX_MESSAGES_PER_RECEIVE)
+                .await
+            {
+                for (event_name, record) in records_of(&message) {
+                    let delivered_key = record["s3"]["object"]["key"].as_str().unwrap_or("");
+                    assert_eq!(
+                        delivered_key, key,
+                        "case {case:?}: every record must name the restored key, got \
+                         {delivered_key:?} in {record}"
+                    );
+                    if event_name == RESTORE_COMPLETED {
+                        completion = Some(record.clone());
                     }
+                    received.push(event_name);
                 }
-                None => break,
             }
-            if Instant::now() >= deadline {
+            if received.len() >= row.expected.len() || Instant::now() >= deadline {
                 break;
             }
+            tokio::time::sleep(LOOK_INTERVAL).await;
         }
         assert_eq!(
             received,
@@ -318,6 +325,6 @@ async fn restore_header(emulator: &Emulator, bucket: &str, key: &str, case: &str
         if !reported.contains("ongoing-request=\"true\"") || Instant::now() >= deadline {
             return reported;
         }
-        tokio::time::sleep(POLL_INTERVAL).await;
+        tokio::time::sleep(LOOK_INTERVAL).await;
     }
 }

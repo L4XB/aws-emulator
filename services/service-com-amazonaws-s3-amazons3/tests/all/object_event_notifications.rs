@@ -69,6 +69,15 @@ const DELIVERY_BUDGET: Duration = Duration::from_secs(10);
 /// How long a wait lasts before concluding that NOTHING was delivered.
 const QUIET_BUDGET: Duration = Duration::from_millis(1_500);
 
+/// How long a wait sits between two looks at a queue while it polls for the condition it
+/// waits on. An INTERVAL between looks, not a span anything depends on: a loaded host only
+/// looks fewer times before the same condition holds.
+pub(crate) const LOOK_INTERVAL: Duration = Duration::from_millis(25);
+
+/// How many messages one `ReceiveMessage` may hand over, which is the upper bound of
+/// `ReceiveMessageRequest$MaxNumberOfMessages`.
+pub(crate) const MAX_MESSAGES_PER_RECEIVE: u32 = 10;
+
 /// A well-formed Lambda execution role ARN, satisfying that model's `RoleArn` pattern.
 ///
 /// `pub(crate)`: the destination-validation suite
@@ -615,12 +624,18 @@ impl Emulator {
         .await;
     }
 
-    /// Every message on the queue right now, each parsed as the JSON it carries.
-    async fn drain(&self, queue_url: &str) -> Vec<Value> {
+    /// At most `at_most` messages off the queue right now, each parsed as the JSON it
+    /// carries. A received message is left RECEIVED — the queue's visibility timeout keeps
+    /// a later look from handing it over again — so a caller that looks more than once
+    /// counts each delivery once and must keep everything a look hands it.
+    ///
+    /// `pub(crate)`: a suite waiting for SEVERAL deliveries collects with this, so that
+    /// what one look hands over is accumulated rather than dropped.
+    pub(crate) async fn received_up_to(&self, queue_url: &str, at_most: u32) -> Vec<Value> {
         let received = self
             .sqs(
                 "ReceiveMessage",
-                &json!({ "QueueUrl": queue_url, "MaxNumberOfMessages": 10 }),
+                &json!({ "QueueUrl": queue_url, "MaxNumberOfMessages": at_most }),
             )
             .await;
         received["Messages"]
@@ -635,19 +650,30 @@ impl Emulator {
             .collect()
     }
 
+    /// Every message on the queue right now, each parsed as the JSON it carries — the ten a
+    /// receive can hand over at a time (`ReceiveMessageRequest$MaxNumberOfMessages`).
+    async fn drain(&self, queue_url: &str) -> Vec<Value> {
+        self.received_up_to(queue_url, MAX_MESSAGES_PER_RECEIVE)
+            .await
+    }
+
     /// The first message the queue receives, waiting up to [`DELIVERY_BUDGET`] for the
     /// delivery, or `None` when none arrives in that time.
+    ///
+    /// ONE message is asked for, not the ten a receive may hand over: a second delivery
+    /// already on the queue stays visible for the next look instead of being received here
+    /// and dropped, which would hide it for the queue's whole visibility timeout.
     pub(crate) async fn delivered(&self, queue_url: &str) -> Option<Value> {
         let deadline = Instant::now() + DELIVERY_BUDGET;
         loop {
-            let mut messages = self.drain(queue_url).await;
+            let mut messages = self.received_up_to(queue_url, 1).await;
             if !messages.is_empty() {
                 return Some(messages.remove(0));
             }
             if Instant::now() >= deadline {
                 return None;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(LOOK_INTERVAL).await;
         }
     }
 
@@ -658,7 +684,7 @@ impl Emulator {
         let mut drained = Vec::new();
         while Instant::now() < deadline {
             drained.extend(self.drain(queue_url).await);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(LOOK_INTERVAL).await;
         }
         drained
     }

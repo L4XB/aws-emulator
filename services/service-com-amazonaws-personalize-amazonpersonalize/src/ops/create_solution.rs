@@ -145,8 +145,8 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::pipeline::{
-    already_exists_message, auto_ml_recipe, due_after, limit_reached_message, recipe,
-    SolutionRecord, AUTO_ML_RECIPE_TYPE,
+    already_exists_message, auto_ml_recipe, due_after, invalid_recipe_arn_message,
+    limit_reached_message, recipe, SolutionRecord, AUTO_ML_RECIPE_TYPE,
 };
 use crate::state::{resource_not_found_message, MissingResource, MAX_SOLUTIONS};
 
@@ -265,10 +265,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             }
             (false, Some(named)) => {
-                // A recipe this emulator does not hold is a resource that does not
-                // exist, reported the way every ARN lookup of this service reports one.
+                // An ARN that names none of the recipes the service publishes is an
+                // invalid value for `recipeArn` — a recipe is not a resource an account
+                // creates — and is refused the way every resolution of one is.
                 if recipe(named).is_none() {
-                    return Err(not_found(MissingResource::Recipe, named));
+                    return Err(invalid_input(invalid_recipe_arn_message(named)));
                 }
                 (named.clone(), false)
             }

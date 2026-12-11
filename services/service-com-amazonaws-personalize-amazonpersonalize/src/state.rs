@@ -273,6 +273,10 @@ pub fn dataset_arn(region: &str, dataset_group_name: &str, dataset_type: &str) -
 /// refusal PER KIND, so the kind — not the operation — is what selects the sentence:
 /// every operation that resolves an ARN of one kind reads the same, whether it reads,
 /// deletes or merely references the resource.
+///
+/// Only the resources an ACCOUNT holds are here. A recipe is published by the service
+/// rather than created by a caller, so an ARN naming no recipe is an invalid parameter
+/// value ([`pipeline::invalid_recipe_arn_message`]) and not a missing resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingResource {
     Schema,
@@ -280,7 +284,6 @@ pub enum MissingResource {
     Dataset,
     DatasetImportJob,
     DatasetExportJob,
-    Recipe,
     Solution,
     SolutionVersion,
     Campaign,
@@ -306,7 +309,6 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         // ARN the caller named is its one variable part.
         MissingResource::DatasetImportJob
         | MissingResource::DatasetExportJob
-        | MissingResource::Recipe
         | MissingResource::Campaign
         | MissingResource::Filter
         | MissingResource::EventTracker => format!("Resource Arn {arn} does not exist."),

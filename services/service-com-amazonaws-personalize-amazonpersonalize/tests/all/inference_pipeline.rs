@@ -1489,7 +1489,8 @@ async fn the_recipe_decides_what_a_solution_and_a_campaign_may_be() {
         )
         .await;
 
-    // A recipe ARN the catalog does not hold names no recipe at all.
+    // A recipe ARN the catalog does not publish is an invalid value for `recipeArn`: a
+    // recipe is the service's own, not a resource this account creates.
     let (status, body) = emulator
         .control(
             "CreateSolution",
@@ -1506,8 +1507,8 @@ async fn the_recipe_decides_what_a_solution_and_a_campaign_may_be() {
     );
     assert_eq!(
         error_code(&body),
-        "ResourceNotFoundException",
-        "case {case:?}: expected ResourceNotFoundException, got {body}"
+        "InvalidInputException",
+        "case {case:?}: expected InvalidInputException, got {body}"
     );
 
     // `recipeArn` and `performAutoML` are alternatives: "recipeArn must not be
@@ -2172,5 +2173,446 @@ async fn a_stage_whose_work_failed_reports_create_failed_to_the_first_describe()
             .contains(&group),
         "case {case:?}: the failure must name the dataset group it found no data in, got \
          {described}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The recipe catalog the pipeline is provisioned from
+// ---------------------------------------------------------------------------
+//
+// The recipes above are entries of ONE catalog the service publishes
+// (`state::pipeline::RECIPES`): `ListRecipes` reports it, `ListRecipes$domain` selects the
+// Domain dataset group use cases out of it, `DescribeRecipe` resolves exactly its entries,
+// and every operation resolving a `recipeArn` refuses an ARN that names none of them the
+// same way. A recipe is the SERVICE's resource — no caller creates one — so these cases
+// need no provisioning at all, only the control plane.
+//
+// The rows vary what the rules generalise over: the page size, the domain asked for, the
+// recipe described, the ARN refused and the form of a `nextToken` offered.
+
+/// The `Domain` values the model admits, which are the domains a listing can be filtered
+/// by. Source: `DOMAIN_VALUES` in the crate's `src/ops/types/shared_types.rs`, generated
+/// from the model's `Domain` enum.
+const DOMAINS: &[&str] = service_com_amazonaws_personalize_amazonpersonalize::ops::types::DOMAIN_VALUES;
+
+/// The one status this `awsJson1_1` service puts on a client error, whatever `@httpError`
+/// the error shape models (the crate's `scaffolded::wire_status`).
+const CLIENT_ERROR_STATUS: u16 = 400;
+
+/// The catalog entry `arn` names.
+fn recipe_entry_of(
+    arn: &str,
+) -> &'static service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::RecipeEntry {
+    service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::RECIPES
+        .iter()
+        .find(|entry| entry.arn == arn)
+        .unwrap_or_else(|| panic!("the listing reported {arn:?}, which is no catalog entry"))
+}
+
+/// The catalog's ARNs whose domain is `domain`, in the order a listing reports them (the
+/// ARNs' own).
+fn expected_recipe_arns(domain: Option<&str>) -> Vec<String> {
+    let mut arns: Vec<String> =
+        service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::RECIPES
+            .iter()
+            .filter(|entry| domain.is_none_or(|domain| entry.domain == Some(domain)))
+            .map(|entry| entry.arn.to_string())
+            .collect();
+    arns.sort();
+    arns
+}
+
+/// The refusal every operation resolving a `recipeArn` answers for an ARN naming no
+/// published recipe, as the crate words it in one place.
+fn unpublished_recipe_message(arn: &str) -> String {
+    service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::invalid_recipe_arn_message(
+        arn,
+    )
+}
+
+/// The `recipeArn` of each listed summary.
+fn listed_recipe_arns(listed: &[Value]) -> Vec<String> {
+    listed
+        .iter()
+        .map(|summary| {
+            summary["recipeArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Page through `ListRecipes` for `domain` at `max_results`, returning every summary it
+/// reported.
+///
+/// Asserts the paging invariants as it goes: a page never exceeds the requested size, and
+/// the last page carries no token so a client's loop terminates.
+async fn list_recipes_all(
+    emulator: &Pipeline,
+    domain: Option<&str>,
+    max_results: Option<i64>,
+) -> Vec<Value> {
+    let case = format!("domain {domain:?} at maxResults {max_results:?}");
+    let mut collected: Vec<Value> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..100 {
+        let mut body = serde_json::Map::new();
+        if let Some(domain) = domain {
+            body.insert("domain".to_string(), Value::String(domain.to_string()));
+        }
+        if let Some(max_results) = max_results {
+            body.insert("maxResults".to_string(), json!(max_results));
+        }
+        if let Some(token) = &next_token {
+            body.insert("nextToken".to_string(), Value::String(token.clone()));
+        }
+        let response = emulator
+            .control_ok("ListRecipes", &Value::Object(body), &case)
+            .await;
+        let items = response["recipes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a recipes list, got {response}"))
+            .clone();
+        if let Some(max_results) = max_results {
+            assert!(
+                items.len() as i64 <= max_results,
+                "case {case:?}: page {page} returned {} items, more than the requested \
+                 {max_results}",
+                items.len()
+            );
+        }
+        collected.extend(items);
+        next_token = response["nextToken"].as_str().map(ToString::to_string);
+        if next_token.is_none() {
+            return collected;
+        }
+    }
+    panic!("case {case:?}: pagination did not terminate");
+}
+
+#[tokio::test]
+async fn list_recipes_reports_the_published_catalog_at_every_page_size() {
+    let emulator = Pipeline::new();
+    let expected = expected_recipe_arns(None);
+    assert!(
+        expected.len() > 1,
+        "the catalog must publish more than one recipe for paging to mean anything, publishes {}",
+        expected.len()
+    );
+
+    // `maxResults` is modelled 1..100: every size inside the range reports exactly the
+    // catalog, as does an absent `maxResults`, and both published bounds are accepted.
+    for max_results in [None, Some(1), Some(2), Some(7), Some(100)] {
+        let case = format!("maxResults {max_results:?}");
+        let listed = list_recipes_all(&emulator, None, max_results).await;
+        assert_eq!(
+            listed_recipe_arns(&listed),
+            expected,
+            "case {case:?}: expected every published recipe exactly once, in ARN order"
+        );
+
+        for summary in &listed {
+            let arn = summary["recipeArn"].as_str().unwrap_or_default();
+            let entry = recipe_entry_of(arn);
+            // A recipe is named by the last segment of its own ARN, and a recipe the
+            // service publishes is ready to be used, so every summary reports it ACTIVE.
+            assert_eq!(
+                summary["name"].as_str(),
+                Some(entry.name()),
+                "case {case:?}: expected {arn:?} to be named after its ARN, got {summary}"
+            );
+            assert_eq!(
+                summary["status"].as_str(),
+                Some("ACTIVE"),
+                "case {case:?}: expected {arn:?} to be ACTIVE, got {summary}"
+            );
+            assert_eq!(
+                summary["domain"].as_str(),
+                entry.domain,
+                "case {case:?}: expected {arn:?}'s own domain, got {summary}"
+            );
+            assert!(
+                summary["creationDateTime"].is_number()
+                    && summary["lastUpdatedDateTime"].is_number(),
+                "case {case:?}: expected {arn:?} to carry both timestamps, got {summary}"
+            );
+        }
+    }
+
+    // A listing REPORTS: two listings a call apart agree, timestamps included, because a
+    // recipe's dates are the published catalog's and not this read's.
+    let first = list_recipes_all(&emulator, None, None).await;
+    let again = list_recipes_all(&emulator, None, None).await;
+    assert_eq!(
+        first, again,
+        "case \"a second listing\": expected a read to change nothing"
+    );
+}
+
+#[tokio::test]
+async fn list_recipes_domain_filter_selects_the_use_cases_of_that_domain() {
+    let emulator = Pipeline::new();
+    let whole_catalog = listed_recipe_arns(&list_recipes_all(&emulator, None, None).await);
+
+    let mut from_domains: Vec<String> = Vec::new();
+    for domain in DOMAINS {
+        let case = format!("domain {domain}");
+        // Every page size, so the filter is applied to each page and not only the first.
+        for max_results in [None, Some(1), Some(100)] {
+            let listed = list_recipes_all(&emulator, Some(domain), max_results).await;
+            assert_eq!(
+                listed_recipe_arns(&listed),
+                expected_recipe_arns(Some(domain)),
+                "case {case:?}: expected exactly that domain's use cases at maxResults \
+                 {max_results:?}"
+            );
+        }
+
+        let listed = list_recipes_all(&emulator, Some(domain), None).await;
+        assert!(
+            !listed.is_empty(),
+            "case {case:?}: expected the domain to publish at least one use case"
+        );
+        for summary in &listed {
+            let arn = summary["recipeArn"].as_str().unwrap_or_default();
+            assert_eq!(
+                summary["domain"].as_str(),
+                Some(*domain),
+                "case {case:?}: expected every reported recipe to belong to it, got {summary}"
+            );
+            assert!(
+                whole_catalog.iter().any(|listed| listed == arn),
+                "case {case:?}: expected {arn:?} to be in the unfiltered listing too"
+            );
+        }
+        from_domains.extend(listed_recipe_arns(&listed));
+    }
+
+    // The domain listings PARTITION what they cover: no recipe is a use case of two
+    // domains, and the recipes belonging to none are reported only by the unfiltered
+    // listing.
+    let unique: BTreeSet<&String> = from_domains.iter().collect();
+    assert_eq!(
+        unique.len(),
+        from_domains.len(),
+        "expected the domain listings to be disjoint, got {from_domains:?}"
+    );
+    assert!(
+        from_domains.len() < whole_catalog.len(),
+        "expected the unfiltered listing to also report the recipes of no domain, got \
+         {whole_catalog:?}"
+    );
+
+    // `recipeProvider` narrows nothing: every recipe here is provided by the service,
+    // which is the only value the member models.
+    let listed = emulator
+        .control_ok(
+            "ListRecipes",
+            &json!({"recipeProvider": "SERVICE", "maxResults": 100}),
+            "recipeProvider SERVICE",
+        )
+        .await;
+    assert_eq!(
+        listed_recipe_arns(listed["recipes"].as_array().unwrap_or(&Vec::new())),
+        whole_catalog,
+        "case \"recipeProvider SERVICE\": expected the whole catalog"
+    );
+}
+
+#[tokio::test]
+async fn describe_recipe_agrees_with_the_listing_for_every_published_recipe() {
+    let emulator = Pipeline::new();
+
+    for summary in &list_recipes_all(&emulator, None, None).await {
+        let arn = summary["recipeArn"].as_str().unwrap_or_default();
+        let entry = recipe_entry_of(arn);
+        let body = emulator
+            .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), arn)
+            .await;
+        let recipe = &body["recipe"];
+
+        // A summary is the describe's answer without the members only a describe serves,
+        // so every member the two share agrees.
+        for member in [
+            "name",
+            "recipeArn",
+            "status",
+            "creationDateTime",
+            "lastUpdatedDateTime",
+        ] {
+            assert_eq!(
+                recipe[member], summary[member],
+                "case {arn:?}: expected the describe's {member} to agree with the listing's, got \
+                 {recipe} against {summary}"
+            );
+        }
+
+        // The members only a describe serves: the type the recipe belongs to, what it
+        // does, and the algorithm and feature transformation it trains with — both named
+        // after the recipe itself.
+        assert_eq!(
+            recipe["recipeType"].as_str(),
+            Some(entry.recipe_type),
+            "case {arn:?}: expected its own recipe type, got {recipe}"
+        );
+        assert!(
+            recipe["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "case {arn:?}: expected a description, got {recipe}"
+        );
+        assert_eq!(
+            (
+                recipe["algorithmArn"].as_str(),
+                recipe["featureTransformationArn"].as_str(),
+            ),
+            (
+                Some(entry.algorithm_arn().as_str()),
+                Some(entry.feature_transformation_arn().as_str()),
+            ),
+            "case {arn:?}: expected the algorithm and feature transformation named after it, got \
+             {recipe}"
+        );
+
+        // A pure read: described twice, a recipe reads the same.
+        let again = emulator
+            .control_ok("DescribeRecipe", &json!({"recipeArn": arn}), arn)
+            .await;
+        assert_eq!(
+            again, body,
+            "case {arn:?}: expected a read to change nothing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_arn_naming_no_published_recipe_is_refused_wherever_it_is_resolved() {
+    let emulator = Pipeline::new();
+
+    // Every row is a well-formed Personalize ARN (the modelled `Arn` pattern is checked
+    // before the handler runs) naming no recipe the service publishes: a withdrawn
+    // recipe, a version of a published recipe that does not exist, a domain use case under
+    // another name, an account-scoped ARN, and another partition's.
+    let rows: &[(&str, &str)] = &[
+        (
+            "a recipe the catalog does not publish",
+            "arn:aws:personalize:::recipe/aws-hrnn",
+        ),
+        (
+            "a version of a published recipe that does not exist",
+            "arn:aws:personalize:::recipe/aws-user-personalization-v9",
+        ),
+        (
+            "a domain use case under another name",
+            "arn:aws:personalize:::recipe/aws-ecomm-most-viewed",
+        ),
+        (
+            "an account-scoped recipe ARN",
+            "arn:aws:personalize:us-east-1:000000000000:recipe/aws-sims",
+        ),
+        (
+            "another partition's recipe ARN",
+            "arn:aws-cn:personalize:::recipe/aws-sims",
+        ),
+    ];
+
+    for (case, arn) in rows {
+        let (status, body) = emulator
+            .control("DescribeRecipe", &json!({"recipeArn": arn}))
+            .await;
+        assert_eq!(
+            (status, error_code(&body), error_message(&body)),
+            (
+                CLIENT_ERROR_STATUS,
+                "InvalidInputException".to_string(),
+                unpublished_recipe_message(arn)
+            ),
+            "case {case:?}: expected the unpublished-recipe refusal for {arn:?}, got {status} \
+             {body}"
+        );
+    }
+
+    // The SAME refusal wherever a `recipeArn` is resolved: a create naming a recipe the
+    // service does not publish reads exactly as a describe of one does.
+    let unknown = "arn:aws:personalize:::recipe/aws-hrnn";
+    let (status, body) = emulator
+        .control(
+            "CreateSolution",
+            &json!({
+                "name": "solution-of-an-unpublished-recipe",
+                "datasetGroupArn":
+                    format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-group/never-created"),
+                "recipeArn": unknown,
+            }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body), error_message(&body)),
+        (
+            CLIENT_ERROR_STATUS,
+            "InvalidInputException".to_string(),
+            unpublished_recipe_message(unknown)
+        ),
+        "case \"CreateSolution of an unpublished recipe\": expected the same refusal a describe \
+         gives, got {status} {body}"
+    );
+}
+
+#[tokio::test]
+async fn list_recipes_resumes_only_from_a_token_it_issued() {
+    let emulator = Pipeline::new();
+    let expected = expected_recipe_arns(None);
+
+    let page = emulator
+        .control_ok("ListRecipes", &json!({"maxResults": 1}), "a real page")
+        .await;
+    let own_token = page["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case \"a real page\": expected a nextToken, got {page}"))
+        .to_string();
+
+    // A page of a SIBLING listing, which this one must not resume from either.
+    let sibling = emulator
+        .control_ok("ListSchemas", &json!({"maxResults": 1}), "a sibling listing")
+        .await;
+    let sibling_token = sibling["nextToken"].as_str().map(ToString::to_string);
+
+    let mut refused: Vec<(String, String)> = vec![
+        ("an arbitrary string".to_string(), "bogus".to_string()),
+        ("an ARN pasted in raw".to_string(), expected[0].clone()),
+        (
+            "hex that decodes to no tagged key".to_string(),
+            "6e6f742d612d746f6b656e".to_string(),
+        ),
+        ("the empty string".to_string(), String::new()),
+    ];
+    if let Some(sibling_token) = sibling_token {
+        refused.push(("another listing's token".to_string(), sibling_token));
+    }
+
+    for (case, token) in refused {
+        let (status, body) = emulator
+            .control("ListRecipes", &json!({"nextToken": token}))
+            .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (CLIENT_ERROR_STATUS, "InvalidNextTokenException".to_string()),
+            "case {case:?}: expected the token refusal, got {status} {body}"
+        );
+    }
+
+    // The token this listing issued resumes it, after the recipe its page ended on.
+    let resumed = emulator
+        .control_ok(
+            "ListRecipes",
+            &json!({"nextToken": own_token}),
+            "its own token",
+        )
+        .await;
+    assert_eq!(
+        listed_recipe_arns(resumed["recipes"].as_array().unwrap_or(&Vec::new())),
+        expected[1..].to_vec(),
+        "case \"its own token\": expected the listing to resume after the first recipe"
     );
 }

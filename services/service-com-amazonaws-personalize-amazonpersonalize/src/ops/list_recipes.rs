@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecipes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecipes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecipes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the recipes Amazon Personalize publishes — "a list of available recipes" — as
+//! the `RecipeSummary` of each entry of this service's own catalog
+//! ([`crate::state::pipeline::RECIPES`]), in `recipeArn` order. A recipe is the SERVICE's
+//! resource, not an account's: no caller creates one, so the catalog is the same for every
+//! caller and this operation writes nothing at all.
+//!
+//! `domain` selects a subset of that one catalog — the use cases of a Domain dataset group
+//! for that domain — and no `domain` reports every recipe, so the domain listings are
+//! disjoint sub-lists of the full one. `recipeProvider` narrows nothing: every recipe here
+//! is provided by the service, which is the only value the member models.
+//!
+//! Paging is the codec every `List*` in this service shares
+//! ([`crate::state::encode_next_token`]): `maxResults` bounds the page, the `nextToken`
+//! carries the ARN the previous page ended on, and a token this listing did not issue is
+//! refused with the modelled `InvalidNextTokenException` (400) rather than read as "from
+//! the start".
 //!
 //! ## Shape of an operation
 //!
@@ -145,20 +153,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecipes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecipesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecipes"))
+        use crate::state::pipeline::{recipe_summary_of, recipes_for_domain};
+        use crate::state::{decode_next_token, encode_next_token, page_size, take_page};
+
+        // The recipes are the SERVICE's catalog, so this listing resolves nothing out of
+        // the per-account store: the engine stays bound because it is this operation's
+        // construction-time dependency, not because a recipe is kept there.
+        let _ = &self.engine;
+
+        let page_size = page_size(input.max_results);
+
+        // A `nextToken` carries the ARN of the last recipe the previous page emitted, so
+        // this page resumes at the next ARN in order. A token this operation did not
+        // issue is refused rather than silently read as "from the start".
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match decode_next_token(TOKEN_KIND, token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(ListRecipesErrorModeled::InvalidNextTokenException(
+                        InvalidNextTokenException {
+                            message: Some("The token supplied was invalid.".to_string()),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // `domain` is already one of the modelled `Domain` values when it is present (the
+        // boundary validator refuses any other), so the filter is the catalog's own
+        // domain member compared to it.
+        let matching: Vec<RecipeSummary> = recipes_for_domain(input.domain.as_deref())
+            .into_iter()
+            .filter(|entry| resume_after.as_deref().is_none_or(|after| entry.arn > after))
+            .map(recipe_summary_of)
+            .collect();
+
+        let (recipes, next_token) = take_page(matching, page_size, |summary| {
+            encode_next_token(TOKEN_KIND, summary.recipe_arn.as_deref().unwrap_or_default())
+        });
+
+        Ok(ListRecipesOutput {
+            recipes: Some(recipes),
+            next_token,
+        })
     }
 }
+
+/// The kind tag this operation's `nextToken` carries, so a token issued by another
+/// paginated operation is refused rather than resumed against the wrong collection.
+const TOKEN_KIND: &str = "recipes";

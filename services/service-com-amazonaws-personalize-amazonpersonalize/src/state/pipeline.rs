@@ -33,8 +33,8 @@ use std::time::SystemTime;
 use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
 
 use crate::ops::types::{
-    Campaign, CampaignConfig, DataSource, DatasetImportJob, Filter, Solution, SolutionConfig,
-    SolutionVersion, SolutionVersionSummary, Tag,
+    Campaign, CampaignConfig, DataSource, DatasetImportJob, Filter, Recipe, RecipeSummary, Solution,
+    SolutionConfig, SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE};
 
@@ -43,23 +43,80 @@ use crate::state::{active_at, creation_status, terminal_status, timestamp_of, ST
 // ---------------------------------------------------------------------------
 
 /// One Amazon Personalize recipe: the ARN a `CreateSolution` names it by, the
-/// `recipeType` it belongs to, which runtime operation serves a campaign trained with
-/// it, and whether it can be retrained incrementally.
+/// `recipeType` it belongs to, the domain whose use cases it is one of, what it does,
+/// which runtime operation serves a campaign trained with it, and whether it can be
+/// retrained incrementally.
 #[derive(Debug, Clone, Copy)]
 pub struct RecipeEntry {
     /// The recipe's ARN, as `CreateSolution$recipeArn` names it.
     pub arn: &'static str,
     /// The recipe type, in the spelling Amazon Personalize reports for a recipe.
     pub recipe_type: &'static str,
+    /// The `Domain` this recipe is a use case OF, or `None` for a recipe a custom
+    /// solution trains with: "The domain of the recipe (if the recipe is a Domain dataset
+    /// group use case)" (`smithy_query(query="shape", shape="RecipeSummary")`), so it is
+    /// also what `ListRecipes$domain` filters the catalog by.
+    pub domain: Option<&'static str>,
+    /// What the recipe does, as `Recipe$description` reports it.
+    pub description: &'static str,
     /// Which runtime operation serves a campaign deploying a solution version trained
-    /// with this recipe, or `None` for a recipe whose results are read in BATCH (a
-    /// user-segmentation recipe produces segments, not real-time recommendations) and
-    /// which therefore cannot be deployed in a campaign at all.
+    /// with this recipe, or `None` for a recipe no campaign serves: one whose results are
+    /// read in BATCH (a user-segmentation recipe produces segments, not real-time
+    /// recommendations), and a Domain dataset group use case, which is deployed in a
+    /// recommender rather than in a campaign.
     pub served_by: Option<runtime::RecipeType>,
     /// Whether a solution version of this recipe may be trained in `UPDATE` mode: "Only
     /// solution versions created with the User-Personalization recipe can use UPDATE"
     /// (`SolutionVersion$trainingMode` doc).
     pub supports_update: bool,
+}
+
+impl RecipeEntry {
+    /// The recipe's `name`: the last segment of its own ARN, which is how Amazon
+    /// Personalize names a recipe (`arn:aws:personalize:::recipe/aws-sims` is `aws-sims`)
+    /// and what keeps the two from ever disagreeing.
+    pub fn name(&self) -> &'static str {
+        self.arn.split('/').next_back().unwrap_or(self.arn)
+    }
+
+    /// "The Amazon Resource Name (ARN) of the algorithm that Amazon Personalize uses to
+    /// train the model" (`Recipe$algorithmArn`): a recipe provides exactly one, named
+    /// after the recipe itself, so it is derived from the recipe rather than stored twice.
+    pub fn algorithm_arn(&self) -> String {
+        format!("{SERVICE_CATALOG_ARN_PREFIX}algorithm/{}", self.name())
+    }
+
+    /// "The ARN of the FeatureTransformation object" (`Recipe$featureTransformationArn`):
+    /// the transformation the recipe applies to the training data before training,
+    /// derived from the recipe for the same reason as [`Self::algorithm_arn`].
+    pub fn feature_transformation_arn(&self) -> String {
+        format!(
+            "{SERVICE_CATALOG_ARN_PREFIX}feature-transformation/{}",
+            self.name()
+        )
+    }
+}
+
+/// The ARN prefix of a resource Amazon Personalize itself owns — a recipe, the algorithm
+/// it trains with, the feature transformation it applies. Such a resource belongs to no
+/// account and no region, so both of those ARN segments are empty, exactly as the recipe
+/// ARNs in [`RECIPES`] are written.
+const SERVICE_CATALOG_ARN_PREFIX: &str = "arn:aws:personalize:::";
+
+/// How long after the Unix epoch every recipe in [`RECIPES`] reports being created and
+/// last updated: 2018-12-01T00:00:00Z, the month Amazon Personalize was published with
+/// its recipe catalog.
+///
+/// A recipe is not a resource a caller creates — the service ships it — so its dates are
+/// properties of the PUBLISHED catalog, not of this run or of this read: one fixed
+/// instant, so `ListRecipes` and `DescribeRecipe` report the same timestamps however far
+/// apart they are called.
+const RECIPE_CATALOG_SECONDS_SINCE_EPOCH: u64 = 1_543_622_400;
+
+/// The instant every recipe reports as its creation and last-update time. See
+/// [`RECIPE_CATALOG_SECONDS_SINCE_EPOCH`].
+pub fn recipe_catalog_date_time() -> SystemTime {
+    SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(RECIPE_CATALOG_SECONDS_SINCE_EPOCH)
 }
 
 /// The recipes this emulator knows, each with the recipe type that decides which
@@ -77,70 +134,198 @@ pub struct RecipeEntry {
 /// An ARN that is not here names no recipe this emulator holds, and a `CreateSolution`
 /// that asks for one is refused where the recipe is resolved rather than left to fail at
 /// inference time.
+///
+/// It is also the catalog `ListRecipes` reports and `DescribeRecipe` resolves one entry
+/// of, so it holds the Domain dataset group USE CASES too — the recipes
+/// `ListRecipes$domain` filters by, published under the same ARN prefix with the per-domain
+/// names ("aws-ecomm-…", "aws-vod-…") the Amazon Personalize domain use-case documentation
+/// gives them. One catalog, so a recipe a listing reports is exactly one a describe
+/// resolves and one a create may name.
 pub const RECIPES: &[RecipeEntry] = &[
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-personalization",
         recipe_type: "USER_PERSONALIZATION",
+        domain: None,
+        description: "Predicts the items a user will interact with, from the user's own \
+                      interaction history and the newest items in the catalog.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: true,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-personalization-v2",
         recipe_type: "USER_PERSONALIZATION",
+        domain: None,
+        description: "Predicts the items a user will interact with, over a longer \
+                      interaction history and more item metadata than \
+                      aws-user-personalization.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: true,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-popularity-count",
         recipe_type: "USER_PERSONALIZATION",
+        domain: None,
+        description: "Recommends the items with the most interactions, the same \
+                      recommendations for every user.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-trending-now",
         recipe_type: "USER_PERSONALIZATION",
+        domain: None,
+        description: "Recommends the items whose interaction volume is rising fastest.",
         served_by: Some(runtime::RecipeType::UserPersonalization),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-similar-items",
         recipe_type: "RELATED_ITEMS",
+        domain: None,
+        description: "Recommends the items most similar to an item the caller names, from \
+                      how often they are interacted with together and from item metadata.",
         served_by: Some(runtime::RecipeType::RelatedItems),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-sims",
         recipe_type: "RELATED_ITEMS",
+        domain: None,
+        description: "Recommends the items most similar to an item the caller names, from \
+                      how often they are interacted with together.",
         served_by: Some(runtime::RecipeType::RelatedItems),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-personalized-ranking",
         recipe_type: "PERSONALIZED_RANKING",
+        domain: None,
+        description: "Reranks a list of items the caller supplies in the order the user is \
+                      predicted to be interested in them.",
         served_by: Some(runtime::RecipeType::PersonalizedRanking),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-personalized-ranking-v2",
         recipe_type: "PERSONALIZED_RANKING",
+        domain: None,
+        description: "Reranks a list of items the caller supplies, over a longer \
+                      interaction history and more item metadata than \
+                      aws-personalized-ranking.",
         served_by: Some(runtime::RecipeType::PersonalizedRanking),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-next-best-action",
         recipe_type: "PERSONALIZED_ACTIONS",
+        domain: None,
+        description: "Recommends the actions a user is most likely to take next.",
         served_by: Some(runtime::RecipeType::PersonalizedActions),
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-item-affinity",
         recipe_type: "USER_SEGMENTATION",
+        domain: None,
+        description: "Segments the users by their affinity for the items the caller names.",
         served_by: None,
         supports_update: false,
     },
     RecipeEntry {
         arn: "arn:aws:personalize:::recipe/aws-user-segmentation",
         recipe_type: "USER_SEGMENTATION",
+        domain: None,
+        description: "Segments the users by their affinity for the item attributes the \
+                      caller names.",
+        served_by: None,
+        supports_update: false,
+    },
+    // The DOMAIN use cases. A recipe of a Domain dataset group is a use case rather than a
+    // recipe a solution trains with, so it is deployed in a recommender
+    // (`CreateRecommender$recipeArn`: "For a recommender, a recipe is a Domain dataset
+    // group use case") and `served_by` is therefore `None` for every one of them. Their
+    // `recipeType` is one of the three values `Recipe$recipeType` enumerates
+    // (PERSONALIZED_RANKING, RELATED_ITEMS, USER_PERSONALIZATION): a use case that
+    // recommends items similar to one item is RELATED_ITEMS, and one that recommends items
+    // for a user is USER_PERSONALIZATION.
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-ecomm-customers-who-viewed-x-also-viewed",
+        recipe_type: "RELATED_ITEMS",
+        domain: Some("ECOMMERCE"),
+        description: "Recommends the items customers also viewed after viewing the item \
+                      the caller names.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-ecomm-frequently-bought-together",
+        recipe_type: "RELATED_ITEMS",
+        domain: Some("ECOMMERCE"),
+        description: "Recommends the items bought together with the item the caller names.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-ecomm-popular-items-by-views",
+        recipe_type: "USER_PERSONALIZATION",
+        domain: Some("ECOMMERCE"),
+        description: "Recommends the most viewed items.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-ecomm-popular-items-by-purchases",
+        recipe_type: "USER_PERSONALIZATION",
+        domain: Some("ECOMMERCE"),
+        description: "Recommends the best selling items.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-ecomm-recommended-for-you",
+        recipe_type: "USER_PERSONALIZATION",
+        domain: Some("ECOMMERCE"),
+        description: "Recommends the items a user is most likely to buy next.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-vod-because-you-watched-x",
+        recipe_type: "RELATED_ITEMS",
+        domain: Some("VIDEO_ON_DEMAND"),
+        description: "Recommends the videos to watch after the video the caller names.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-vod-more-like-x",
+        recipe_type: "RELATED_ITEMS",
+        domain: Some("VIDEO_ON_DEMAND"),
+        description: "Recommends the videos most similar to the video the caller names.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-vod-most-popular",
+        recipe_type: "USER_PERSONALIZATION",
+        domain: Some("VIDEO_ON_DEMAND"),
+        description: "Recommends the most watched videos.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-vod-top-picks",
+        recipe_type: "USER_PERSONALIZATION",
+        domain: Some("VIDEO_ON_DEMAND"),
+        description: "Recommends the videos a user is most likely to watch next.",
+        served_by: None,
+        supports_update: false,
+    },
+    RecipeEntry {
+        arn: "arn:aws:personalize:::recipe/aws-vod-trending-now",
+        recipe_type: "USER_PERSONALIZATION",
+        domain: Some("VIDEO_ON_DEMAND"),
+        description: "Recommends the videos whose interaction volume is rising fastest.",
         served_by: None,
         supports_update: false,
     },
@@ -149,6 +334,79 @@ pub const RECIPES: &[RecipeEntry] = &[
 /// The recipe `arn` names, or `None` when it names no recipe at all.
 pub fn recipe(arn: &str) -> Option<&'static RecipeEntry> {
     RECIPES.iter().find(|entry| entry.arn == arn)
+}
+
+/// What an operation resolving a `recipeArn` answers when the ARN names none of the
+/// recipes the service publishes: the ARN the caller asked for is the sentence's one
+/// variable part.
+///
+/// A recipe is not a resource an account creates — Amazon Personalize publishes a FIXED
+/// catalog of them — so an ARN that names no published recipe is refused through the
+/// INVALID-INPUT channel (`InvalidInputException`, 400: "Provide a valid value for the
+/// field or parameter"), not through the not-found one, exactly as this control plane
+/// refuses the other reference it cannot resolve while telling the caller WHICH kind of
+/// reference it was: the sentence is this service's "the given <kind> does not exist:
+/// <arn>" wording with the kind this one resolves.
+pub fn invalid_recipe_arn_message(arn: &str) -> String {
+    format!("The given recipe does not exist: {arn}")
+}
+
+/// The recipes a listing reports for `domain`, in ARN order.
+///
+/// "Filters returned recipes by domain for a Domain dataset group. Only recipes (Domain
+/// dataset group use cases) for this domain are included in the response. If you don't
+/// specify a domain, all recipes are returned" (`ListRecipes$domain`), so the member
+/// SELECTS a subset of one catalog: each domain's use cases, or — asked for no domain —
+/// every recipe the service publishes.
+///
+/// The order is the ARNs' own, so it is stable across calls and a page can resume after
+/// the ARN the page before it ended on.
+pub fn recipes_for_domain(domain: Option<&str>) -> Vec<&'static RecipeEntry> {
+    let mut selected: Vec<&'static RecipeEntry> = RECIPES
+        .iter()
+        .filter(|entry| domain.is_none_or(|domain| entry.domain == Some(domain)))
+        .collect();
+    selected.sort_by_key(|entry| entry.arn);
+    selected
+}
+
+/// The `Recipe` `DescribeRecipe` returns for a catalog entry.
+///
+/// Every member is a property of the published recipe — its name and ARN, the algorithm
+/// and feature transformation it trains with, what it does, its type — so two describes
+/// of one recipe agree and neither writes anything. `status` is `ACTIVE`: a recipe the
+/// service publishes is ready to be used the moment it can be named.
+pub fn recipe_of(entry: &RecipeEntry) -> Recipe {
+    Recipe {
+        name: Some(entry.name().to_string()),
+        recipe_arn: Some(entry.arn.to_string()),
+        algorithm_arn: Some(entry.algorithm_arn()),
+        feature_transformation_arn: Some(entry.feature_transformation_arn()),
+        status: Some(STATUS_ACTIVE.to_string()),
+        description: Some(entry.description.to_string()),
+        creation_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+        recipe_type: Some(entry.recipe_type.to_string()),
+        last_updated_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+    }
+}
+
+/// The `RecipeSummary` `ListRecipes` returns for a catalog entry.
+///
+/// A summary is the describe answer's shared members — "Provides a summary of the
+/// properties of a recipe. For a complete listing, call the DescribeRecipe API" — plus the
+/// `domain` a use case belongs to, and it is built from the SAME entry
+/// [`recipe_of`] reads, so a listing and a describe of one recipe cannot disagree.
+pub fn recipe_summary_of(entry: &RecipeEntry) -> RecipeSummary {
+    RecipeSummary {
+        name: Some(entry.name().to_string()),
+        recipe_arn: Some(entry.arn.to_string()),
+        status: Some(STATUS_ACTIVE.to_string()),
+        creation_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+        last_updated_date_time: Some(timestamp_of(recipe_catalog_date_time())),
+        // "The domain of the recipe (if the recipe is a Domain dataset group use case)":
+        // absent for a recipe that is not one.
+        domain: entry.domain.map(ToString::to_string),
+    }
 }
 
 /// The recipe a `performAutoML` solution is trained with, or `None` when the search has
@@ -164,8 +422,11 @@ pub fn recipe(arn: &str) -> Option<&'static RecipeEntry> {
 pub fn auto_ml_recipe(candidates: Option<&[String]>) -> Option<&'static RecipeEntry> {
     // "The AutoMLConfig object containing a list of recipes to search when AutoML is
     // performed" — a named candidate list narrows the search to the recipes it holds.
+    // A Domain dataset group use case is not a recipe a solution trains with, so the
+    // search is over the recipes that belong to no domain.
     RECIPES.iter().find(|entry| {
         entry.recipe_type == AUTO_ML_RECIPE_TYPE
+            && entry.domain.is_none()
             && candidates.is_none_or(|candidates| {
                 candidates.is_empty() || candidates.iter().any(|candidate| candidate == entry.arn)
             })

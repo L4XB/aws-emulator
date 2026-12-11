@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeRecipe
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeRecipe`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeRecipe::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Describes one recipe of the catalog Amazon Personalize publishes
+//! ([`crate::state::pipeline::RECIPES`]) — the same catalog `ListRecipes` reports — so the
+//! `Recipe` this returns carries the name, status and timestamps the listing's summary
+//! carries for that entry, plus the members only a describe serves (the algorithm and
+//! feature transformation it trains with, its description and its type).
+//!
+//! A pure read: a recipe is the SERVICE's resource, so nothing is written, and an ARN
+//! that names no recipe of the catalog is an invalid value for `recipeArn`
+//! (`InvalidInputException`, 400) rather than an invented recipe — a recipe is not a
+//! resource an account creates, so there is no account resource missing.
 //!
 //! ## Shape of an operation
 //!
@@ -141,20 +143,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeRecipe` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeRecipeErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeRecipe"))
+        use crate::state::pipeline::{invalid_recipe_arn_message, recipe, recipe_of};
+
+        // The recipes are the SERVICE's catalog, so this read resolves nothing out of the
+        // per-account store: the engine stays bound because it is this operation's
+        // construction-time dependency, not because a recipe is kept there.
+        let _ = &self.engine;
+
+        // The ARN names a recipe of the published catalog or no recipe at all — refused
+        // the way every operation resolving a `recipeArn` refuses one, so a describe and a
+        // `CreateSolution` word an unknown recipe the same.
+        let Some(entry) = recipe(&input.recipe_arn) else {
+            return Err(DescribeRecipeErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(invalid_recipe_arn_message(&input.recipe_arn)),
+                },
+            )
+            .into());
+        };
+
+        Ok(DescribeRecipeOutput {
+            recipe: Some(recipe_of(entry)),
+        })
     }
 }

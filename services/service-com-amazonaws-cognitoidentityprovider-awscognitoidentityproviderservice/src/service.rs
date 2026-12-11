@@ -137,8 +137,8 @@ use service_common::validation::{
     submitted_request_leaves, unanchored, SubmittedEcho, MAX_VIOLATIONS,
 };
 use service_common::validation_message::{
-    blob_byte_count, envelope_over, in_hashed_enum_order, in_length_floor_first_order,
-    in_stated_enum_order, quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+    blob_byte_count, envelope_over, in_hashed_enum_order, in_stated_enum_order,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
@@ -169,6 +169,10 @@ mod collection_constraints;
 /// member of one operation, where either is not the text this model declares
 /// ([`published_constraints`]).
 mod published_constraints;
+
+/// The ORDER the clauses about one member of one refusal are stated in, which this endpoint
+/// states per operation ([`clause_order::in_recorded_clause_order`]).
+mod clause_order;
 
 /// How a request's integer members are read: at a value the member's modelled integral type
 /// can represent, where the model declares no bound in that direction
@@ -216,7 +220,8 @@ const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 /// The operation a refusal the FRAMEWORK made names, where it names none: the refusal seam
 /// ([`EmulatedService::override_refusal`]) is handed the violations alone, so a rendering
 /// that is one operation's own ([`published_constraints`]) cannot be read there and the
-/// modelled text stands.
+/// modelled text stands, and the clause order is the one every operation that states no
+/// order of its own takes ([`clause_order`]).
 ///
 /// Every refusal of a request this protocol could read is stated by [`WithSubmittedValues`],
 /// which does know the operation it wraps, so what reaches that seam is a body the codec
@@ -685,26 +690,26 @@ fn requirement_as_stated(operation: &str, violation: &Violation) -> Violation {
     }
 }
 
-/// The clauses of one refusal in the order this endpoint states them: the members in the
-/// order the validating walk found them, and within ONE member the `@length` FLOOR its value
-/// falls short of ahead of the EXPRESSION that value does not match, with every other
-/// requirement behind that expression.
+/// The clauses of one refusal of `operation` in the order this endpoint states them: the
+/// members in the order the validating walk found them, and within ONE member the order that
+/// operation states a member's requirements in ([`clause_order`]).
 ///
 /// Amazon Cognito reports a value carrying too LITTLE for its member before it reports the
-/// FORM of that value: a member submitted EMPTY is reported as under its floor and then as
-/// outside its expression, whichever member it is and whichever operation carries it — the
-/// floor being the one requirement a value can fail by carrying nothing for the expression to
-/// be read as a measure of. Every other requirement follows the expression: a value both
-/// outside its `@pattern` and past its `@length` maximum is reported for its form first and
-/// for its ceiling second. The order is [`in_length_floor_first_order`], the tree's one
-/// statement of it; only the owned vector the renderers take is rebuilt here.
+/// FORM of that value on most of its operations: a member submitted EMPTY is reported as under
+/// its floor and then as outside its expression — the floor being the one requirement a value
+/// can fail by carrying nothing for the expression to be read as a measure of — while the
+/// operations recorded the other way round report the form first. Which operations those are is
+/// [`clause_order`]'s, the tree's one statement of it, and every other requirement follows the
+/// expression either way: a value both outside its `@pattern` and past its `@length` maximum
+/// is reported for its form first and for its ceiling second. Only the owned vector the
+/// renderers take is rebuilt here.
 ///
 /// Nothing but the order changes: each clause, its member path, the value it quotes and its
 /// requirement stay the ones [`requirement_as_stated`] and the framework's own walk wrote,
 /// and the set of clauses is the same one, so a request is never refused for more or fewer
 /// rules than it broke.
-fn in_stated_clause_order(violations: &[Violation]) -> Vec<Violation> {
-    in_length_floor_first_order(violations)
+fn in_stated_clause_order(operation: &str, violations: &[Violation]) -> Vec<Violation> {
+    clause_order::in_recorded_clause_order(operation, violations)
         .into_iter()
         .cloned()
         .collect()
@@ -1728,7 +1733,7 @@ where
             // ([`in_stated_clause_order`]), which is the order the refusal below reports
             // them in as well, so one request's clauses cannot be ordered one way here and
             // another there.
-            let refused: Vec<Violation> = in_stated_clause_order(&quoting_submitted_maps(
+            let refused: Vec<Violation> = in_stated_clause_order(O::NAME, &quoting_submitted_maps(
                 refusing
                     .into_iter()
                     .map(|(violation, echo)| quoting_the_submitted_value(O::NAME, violation, echo))
@@ -1927,7 +1932,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // The requirement rendering is the same one the wrapper states
                 // ([`requirement_as_stated`]), so one request's expression cannot be
                 // quoted two ways and one enum's set cannot be listed two ways; the clause
-                // ORDER is the same one too ([`in_stated_clause_order`]), so a member's
+                // ORDER is read the same way too ([`in_stated_clause_order`]), so a member's
                 // expression is not reported before its bounds here and after them there —
                 // and the sentences a request naming no pool, or asking for more allowed
                 // OAuth scopes than a pool admits, earn are the same ones
@@ -1940,6 +1945,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                     .or_else(|| scope_quota_sentence(violations))
                     .unwrap_or_else(|| {
                         let violations: Vec<Violation> = in_stated_clause_order(
+                            REFUSED_BEFORE_AN_OPERATION_WAS_RESOLVED,
                             &violations
                                 .iter()
                                 .map(|violation| {

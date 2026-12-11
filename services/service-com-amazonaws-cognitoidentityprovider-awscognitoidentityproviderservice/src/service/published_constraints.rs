@@ -27,8 +27,9 @@
 //!   ([`refused_by_the_published_expression`]), so an attribute name carrying whitespace is
 //!   refused for its form rather than carried to the handler.
 //!
-//! The ORDER a member's clauses are stated in follows from neither: it is one order for every
-//! member of every operation ([`super::in_stated_clause_order`]).
+//! The ORDER a member's clauses are stated in follows from neither: it is keyed by the
+//! operation alone, in its own table ([`super::clause_order`]), so a row here neither lifts a
+//! member's expression clause nor holds it back.
 //!
 //! Those are the two halves [`super::satisfies_the_published_expression`] and
 //! [`super::refused_by_the_published_expression`] apply to the publications keyed by the

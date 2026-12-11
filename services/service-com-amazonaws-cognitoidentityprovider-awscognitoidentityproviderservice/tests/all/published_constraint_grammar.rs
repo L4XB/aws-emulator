@@ -201,9 +201,12 @@ async fn a_clause_quotes_the_expression_the_called_operation_publishes() {
                    admits whitespace",
             operation: "AdminDeleteUser",
             body: json!({ "UserPoolId": WELL_FORMED_POOL_ID, "Username": "" }),
+            // That operation is one of the ones whose clauses state the expression ahead of
+            // the bounds the same value broke (`refusal_clause_order_by_operation.rs` is
+            // that rule's own suite); what this row is about is the expression QUOTED.
             expected: validation_errors(&[
-                withheld_clause("username", &at_least(1)),
                 withheld_clause("username", &must_match(USERNAME_EXPRESSION_PUBLISHED)),
+                withheld_clause("username", &at_least(1)),
             ]),
         },
         Row {

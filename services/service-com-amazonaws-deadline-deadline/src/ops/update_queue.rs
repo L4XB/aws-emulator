@@ -289,7 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "When updating the scheduling configuration, the entire configuration is
             // replaced" (`smithy_query(query="doc", shape="UpdateQueueRequest",
             // member="schedulingConfiguration")`), which is what this member does.
-            queue.scheduling_configuration = Some(scheduling_configuration);
+            queue.scheduling_configuration = scheduling_configuration;
         }
         queue.required_file_system_location_names = required_file_system_location_names;
         queue.allowed_storage_profile_ids = allowed_storage_profile_ids;

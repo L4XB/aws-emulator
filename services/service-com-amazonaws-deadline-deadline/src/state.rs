@@ -53,6 +53,10 @@ pub use worker_logs::*;
 mod scheduling;
 pub use scheduling::*;
 
+/// What a fleet is capable of, as its own configuration declares it.
+mod fleet_capabilities;
+pub use fleet_capabilities::*;
+
 /// The job entities a worker reads while it runs the work it was assigned.
 mod job_entities;
 pub use job_entities::*;
@@ -673,37 +677,6 @@ impl Fleet {
             ::std::cmp::Ordering::Greater => AUTO_SCALING_STATUS_SHRINKING,
         }
     }
-
-    /// What the fleet is capable of, as its configuration declares it.
-    ///
-    /// Only the capabilities the configuration NAMES are reported: the custom amounts and
-    /// attributes the fleet's worker capabilities carry. The model defines no names for
-    /// the built-in vCPU, memory, OS and architecture capabilities, so a fleet whose
-    /// configuration declares no custom capability reports none rather than a name this
-    /// emulator made up; `configuration` reports those built-in ranges verbatim.
-    /// `FleetAmountCapabilities`/`FleetAttributeCapabilities` are `len 1..25`, so an empty
-    /// list is left out instead of sent empty.
-    pub fn capabilities(&self) -> Option<crate::ops::types::FleetCapabilities> {
-        let (amounts, attributes) = match &self.configuration {
-            crate::ops::types::FleetConfiguration::customerManaged(managed) => (
-                managed.worker_capabilities.custom_amounts.clone(),
-                managed.worker_capabilities.custom_attributes.clone(),
-            ),
-            crate::ops::types::FleetConfiguration::serviceManagedEc2(managed) => (
-                managed.instance_capabilities.custom_amounts.clone(),
-                managed.instance_capabilities.custom_attributes.clone(),
-            ),
-        };
-        let amounts = amounts.filter(|amounts| !amounts.is_empty());
-        let attributes = attributes.filter(|attributes| !attributes.is_empty());
-        if amounts.is_none() && attributes.is_none() {
-            return None;
-        }
-        Some(crate::ops::types::FleetCapabilities {
-            amounts,
-            attributes,
-        })
-    }
 }
 
 /// Every lower/upper capability pair a fleet configuration declares, as
@@ -983,6 +956,21 @@ impl Budget {
     }
 }
 
+/// The scheduling configuration a queue carries when its create named none.
+///
+/// `SchedulingConfiguration` is a union (`smithy_query(query="shape",
+/// shape="SchedulingConfiguration")`: `priorityFifo`, `priorityBalanced`,
+/// `weightedBalanced`) and `priorityFifo` is documented as the default discipline, under
+/// which workers go to the highest-priority job first and, at equal priority, to the job
+/// submitted earliest. It carries no member of its own, so the active mode is the empty
+/// structure under its own name — which is how a read of the queue says which discipline
+/// the queue schedules by.
+pub fn default_scheduling_configuration() -> crate::ops::types::SchedulingConfiguration {
+    crate::ops::types::SchedulingConfiguration::priorityFifo(
+        crate::ops::types::PriorityFifoSchedulingConfiguration {},
+    )
+}
+
 /// A persisted queue, as `CreateQueue` stored it under its farm.
 #[derive(Debug, Clone)]
 pub struct Queue {
@@ -998,7 +986,10 @@ pub struct Queue {
     pub job_run_as_user: Option<crate::ops::types::JobRunAsUser>,
     pub required_file_system_location_names: Option<Vec<String>>,
     pub allowed_storage_profile_ids: Option<Vec<String>>,
-    pub scheduling_configuration: Option<crate::ops::types::SchedulingConfiguration>,
+    /// How this queue assigns workers to its jobs. Every queue schedules by one
+    /// discipline, so this is the configuration itself rather than an optional one: a
+    /// create that named none left the queue with [`default_scheduling_configuration`].
+    pub scheduling_configuration: crate::ops::types::SchedulingConfiguration,
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
     pub created_by: String,

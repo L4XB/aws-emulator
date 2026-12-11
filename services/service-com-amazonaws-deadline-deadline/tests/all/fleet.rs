@@ -286,15 +286,16 @@ async fn create_fleet_then_get_fleet_returns_what_was_created() {
             ),
             "case {case:?}: GetFleet reported another fleet's identity, body {fleet}"
         );
-        // `description` defaults to "" and `minWorkerCount` to 0, per the model; an empty
-        // description is nothing to report, so the member is left out.
+        // `description` has model `@length min 0`, so the empty string is a value the
+        // member holds: a fleet created without one reports it empty rather than leaving
+        // the member out. `minWorkerCount` defaults to 0, per the model.
         let expected_description = request
             .get("description")
             .and_then(Value::as_str)
-            .filter(|description| !description.is_empty());
+            .unwrap_or_default();
         assert_eq!(
             fleet.get("description").and_then(Value::as_str),
-            expected_description,
+            Some(expected_description),
             "case {case:?}: expected description {expected_description:?}, got {fleet}"
         );
         let min = request
@@ -369,25 +370,9 @@ async fn create_fleet_then_get_fleet_returns_what_was_created() {
             );
         }
 
-        // `capabilities` reports the capabilities the configuration NAMES, and a
-        // configuration that names none reports none.
-        let expected_amounts = at(requested_configuration, &format!("{member}.customAmounts"));
-        let expected_attributes =
-            at(requested_configuration, &format!("{member}.customAttributes"));
-        assert_eq!(
-            fleet
-                .get("capabilities")
-                .and_then(|capabilities| capabilities.get("amounts")),
-            expected_amounts,
-            "case {case:?}: expected the declared custom amounts as capabilities, got {fleet}"
-        );
-        assert_eq!(
-            fleet
-                .get("capabilities")
-                .and_then(|capabilities| capabilities.get("attributes")),
-            expected_attributes,
-            "case {case:?}: expected the declared custom attributes as capabilities, got {fleet}"
-        );
+        // `capabilities` is the requirement set the configuration declares, which the
+        // `fleet_capabilities` suite owns the rule for.
+        crate::fleet_capabilities::assert_capabilities(&fleet, requested_configuration, case);
 
         assert_eq!(
             fleet.get("hostConfiguration"),

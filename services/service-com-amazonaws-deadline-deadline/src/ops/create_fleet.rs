@@ -269,7 +269,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 role_arn: input.role_arn,
                 min_worker_count: input.min_worker_count,
                 max_worker_count: input.max_worker_count,
-                configuration: input.configuration,
+                // The configuration the fleet runs under: the one the request described,
+                // with every member the service decides for the fleet settled, so a read
+                // of the fleet reports what it is actually running under.
+                configuration: crate::state::stored_fleet_configuration(input.configuration),
                 host_configuration: input.host_configuration,
                 // The service stands the fleet up after answering, so it starts in the
                 // non-terminal status and the move to ACTIVE is owed by the clock.

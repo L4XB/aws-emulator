@@ -210,7 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             required_file_system_location_names: queue.required_file_system_location_names.clone(),
             allowed_storage_profile_ids: queue.allowed_storage_profile_ids.clone(),
             job_run_as_user: queue.job_run_as_user.clone(),
-            scheduling_configuration: queue.scheduling_configuration.clone(),
+            // Every queue schedules by one discipline, so the member is always reported:
+            // it is how a client reads back which discipline the queue uses.
+            scheduling_configuration: Some(queue.scheduling_configuration.clone()),
         })
     }
 }

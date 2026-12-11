@@ -261,7 +261,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             fleet.role_arn = role_arn;
         }
         if let Some(configuration) = input.configuration {
-            fleet.configuration = configuration;
+            // A replacement configuration is settled exactly as the create's was, so the
+            // members the service decides for the fleet are not lost by an update.
+            fleet.configuration = crate::state::stored_fleet_configuration(configuration);
         }
         if let Some(host_configuration) = input.host_configuration {
             // The model documents how a script is taken off a fleet: this operation with

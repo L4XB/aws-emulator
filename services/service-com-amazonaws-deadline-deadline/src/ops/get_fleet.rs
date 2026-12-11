@@ -215,11 +215,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by: fleet.created_by.clone(),
             updated_at: fleet.updated_at.map(crate::state::timestamp),
             updated_by: fleet.updated_by.clone(),
-            // `description` is optional on the response: a fleet created without one has
-            // nothing to report, so the member is left out rather than reported empty.
-            description: (!fleet.description.is_empty()).then(|| fleet.description.clone()),
+            // `description` has model `@length min 0`, so the empty string is a value the
+            // member holds rather than an absent member: a fleet created without a
+            // description reports it empty, exactly as every other read of a described
+            // resource in this service does.
+            description: Some(fleet.description.clone()),
             host_configuration: fleet.host_configuration.clone(),
-            capabilities: fleet.capabilities(),
+            capabilities: Some(fleet.capabilities()),
             role_arn: fleet.role_arn.clone(),
         })
     }

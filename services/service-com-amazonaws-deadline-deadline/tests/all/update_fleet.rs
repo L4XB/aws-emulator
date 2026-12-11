@@ -229,10 +229,10 @@ async fn update_fleet_applies_the_members_it_carries_and_leaves_the_rest() {
         },
         Applied {
             // `Description` is `len 0..100`, so the empty string is a value the member can
-            // take; an empty description is nothing to report, so the response leaves it out.
+            // take, and a read reports it as the value it is rather than leaving it out.
             case: "the empty description the model allows",
             patch: json!({"description": ""}),
-            changes: vec![("description", None)],
+            changes: vec![("description", Some(json!("")))],
         },
         Applied {
             // `smithy_query(query="shape", shape="HostConfiguration")` documents this as the
@@ -419,23 +419,9 @@ async fn update_fleet_replaces_the_fleet_configuration() {
             reported.get(replaced).is_none(),
             "case {case:?}: expected the replaced union member {replaced} to be gone, got {after}"
         );
-        // `capabilities` reports what the configuration NAMES, so it follows the replacement.
-        assert_eq!(
-            (
-                after
-                    .get("capabilities")
-                    .and_then(|capabilities| capabilities.get("amounts")),
-                after
-                    .get("capabilities")
-                    .and_then(|capabilities| capabilities.get("attributes")),
-            ),
-            (
-                at(&configuration, &format!("{capabilities}.customAmounts")),
-                at(&configuration, &format!("{capabilities}.customAttributes")),
-            ),
-            "case {case:?}: expected the reported capabilities to follow the configuration, \
-             got {after}"
-        );
+        // `capabilities` is the requirement set the configuration declares, so it follows
+        // the replacement (the `fleet_capabilities` suite owns that rule).
+        crate::fleet_capabilities::assert_capabilities(&after, &configuration, case);
         // The members this request did not carry are untouched by the replacement.
         assert_eq!(
             (

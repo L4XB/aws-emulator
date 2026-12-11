@@ -232,7 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_run_as_user: input.job_run_as_user,
             required_file_system_location_names: input.required_file_system_location_names,
             allowed_storage_profile_ids: input.allowed_storage_profile_ids,
-            scheduling_configuration: input.scheduling_configuration,
+            // A queue schedules by one discipline: the one the request named, or the
+            // default the service gives a queue that named none.
+            scheduling_configuration: input
+                .scheduling_configuration
+                .unwrap_or_else(crate::state::default_scheduling_configuration),
             tags: input.tags.unwrap_or_default(),
             created_at,
             created_by: crate::state::caller_principal(&*self.engine, ctx),

@@ -34,7 +34,7 @@
 //! report that publishes the same two addresses under their own entries.
 
 use crate::db_clusters::{
-    assert_endpoint_name_pair, assert_served_endpoint_pair, the_cluster,
+    assert_endpoint_name_pair, assert_served_address_pair, the_cluster,
 };
 use crate::db_instance_engine_endpoint::{
     wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
@@ -261,7 +261,7 @@ fn assert_published_pair(row: &Row, which: &str, cluster: &str) -> (String, Stri
     // the role label, one shared server-assigned label and one shared suffix. No port in
     // either.
     match row.minted_suffix {
-        None => assert_served_endpoint_pair(&case, &writer, &reader),
+        None => assert_served_address_pair(&case, &writer, &reader),
         Some(suffix) => {
             assert_endpoint_name_pair(&case, row.stored, REGION, suffix, &writer, &reader);
         }

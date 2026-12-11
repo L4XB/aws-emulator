@@ -271,12 +271,13 @@ async fn available_cluster(
             text(&settled, "Port")
         )
     });
-    // Both endpoint members are HOSTS the cluster mints beside its one `Port`; the READ path is
-    // answered on a socket of its own, which no member of the cluster names — the core binds
-    // every listener of a resource on ONE interface and the model gives the pair one `Port` — so
-    // the port that socket answers on is read where the listener itself lives.
+    // Both endpoint members are the ADDRESS this emulator answers the cluster's plane at, beside
+    // its one `Port`; the READ path is answered on a socket of its own, which no member of the
+    // cluster names — the core binds every listener of a resource on ONE interface and the model
+    // gives the pair one `Port` — so the port that socket answers on is read where the listener
+    // itself lives.
     let reader_member = text(&settled, "ReaderEndpoint");
-    crate::db_clusters::assert_served_endpoint_pair(
+    crate::db_clusters::assert_served_address_pair(
         row.case,
         &text(&settled, "Endpoint"),
         &reader_member,
@@ -327,10 +328,9 @@ async fn a_clusters_reader_endpoint_serves_the_writers_rows_and_refuses_every_wr
     for row in CLUSTERS {
         let (writer, reader) = available_cluster(&router, &engine, row).await;
         assert_eq!(
-            reader.0,
-            writer.0.replacen(".cluster-", ".cluster-ro-", 1),
-            "case {:?}: the read path is the name the cluster mints under its own role label, \
-             got {:?} beside the writer's {:?}",
+            reader.0, writer.0,
+            "case {:?}: both endpoint members are the address this emulator answers the \
+             cluster's plane at, got {:?} beside the writer's {:?}",
             row.case,
             reader.0,
             writer.0

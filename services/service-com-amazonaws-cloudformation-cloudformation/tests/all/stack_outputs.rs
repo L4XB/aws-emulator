@@ -302,6 +302,17 @@ fn is_rds_endpoint(value: &str, identifier: &str, infix: &str) -> bool {
     )
 }
 
+/// Whether `value` is the ADDRESS this emulator answers a resource's own data plane at, which is
+/// what an endpoint member in front of a plane it SERVES publishes: an address literal (an IPv6
+/// one bracketed, as RFC 3986 writes it) or the single label this emulator's own front door is
+/// reached at — never a name beneath a zone, which nothing tells a client of the emulator to
+/// resolve, and never a port, which the resource's own `Port` member carries.
+fn is_own_data_plane_address(value: &str) -> bool {
+    let host = value.trim_start_matches('[').trim_end_matches(']');
+    let literal = host.parse::<std::net::IpAddr>().is_ok();
+    (literal || !value.contains('.')) && (literal || !value.contains(':'))
+}
+
 /// Whether `value` is an Amazon RDS immutable resource id: `prefix-` and 26 UPPERCASE
 /// characters, the form `DbClusterResourceId` and `DbiResourceId` publish.
 fn is_rds_resource_id(value: &str, prefix: &str) -> bool {
@@ -1096,32 +1107,26 @@ fn output_cases() -> Vec<OutputCase> {
                 (
                     // The cluster's engine is one this emulator SERVES a native wire for, so
                     // the endpoint members Amazon RDS publishes — and so the stack's outputs
-                    // carry — are the two NAMES the cluster mints from its own identifier,
-                    // under the zone the interface its listeners are bound on is named in: a
-                    // client resolves and dials exactly what the control plane published, and
-                    // that zone resolves to this process. (That the endpoint ANSWERS there is
-                    // pinned in the RDS crate's own `cluster_endpoint_is_an_own_address` suite.)
+                    // carry — are the ADDRESS that plane is answered at: a client resolves and
+                    // dials exactly what the control plane published, so what is published has
+                    // to be an address this process is reached at. (That the endpoint ANSWERS
+                    // there is pinned in the RDS crate's own
+                    // `cluster_endpoint_is_an_own_address` suite.)
                     "ClusterEndpoint",
                     Expected::Form {
-                        described: "the writer name the cluster mints from its own identifier",
-                        check: |value| {
-                            value.starts_with("probe-app-cluster.cluster-")
-                                && !value.contains(".cluster-ro-")
-                                && !value.contains(':')
-                        },
+                        described: "the address the cluster's own data plane is answered at",
+                        check: |value| is_own_data_plane_address(value),
                     },
                 ),
                 (
-                    // The cluster's READ path is told apart from its write path by the NAME it
-                    // is published under — the same identifier and suffix under the cluster's
-                    // own read-only label — with the port left to the one `Port` member.
+                    // The cluster's READ path is a socket of its own over the same volume; the
+                    // model carries ONE `Port` for the pair, so the read path's own port is no
+                    // member of the envelope and this member is the same address as the write
+                    // path's.
                     "ClusterReaderEndpoint",
                     Expected::Form {
-                        described: "the reader name the cluster mints under its read-only label",
-                        check: |value| {
-                            value.starts_with("probe-app-cluster.cluster-ro-")
-                                && !value.contains(':')
-                        },
+                        described: "the address the cluster's own data plane is answered at",
+                        check: |value| is_own_data_plane_address(value),
                     },
                 ),
                 (

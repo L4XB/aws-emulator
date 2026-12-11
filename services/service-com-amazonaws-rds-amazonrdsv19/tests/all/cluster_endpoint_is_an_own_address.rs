@@ -4,13 +4,11 @@
 //! actually reach?
 //!
 //! The rule under test: **every endpoint member a DB cluster publishes in front of a data plane
-//! this emulator SERVES is a value a client RESOLVES and then DIALS, so it has to lead to the
-//! address that plane is answered at — the address the core reports for the listener it opened.
-//! The cluster's own two endpoints are the NAMES it mints from its own identifier, under the zone
-//! RFC 6761 reserves for the interface those listeners are bound on, so each resolves to that
-//! interface; a member in front of a plane no name of the cluster's own leads to carries that
-//! plane's address itself. A host in a zone AWS serves is neither, so no client can be told to
-//! connect to it.** A cluster this emulator serves no plane for keeps the DNS name AWS publishes
+//! this emulator SERVES is a value a client RESOLVES and then DIALS, so it IS the address that
+//! plane is answered at — the address the core reports for the listener it opened. A name minted
+//! here is not: nothing tells a client of this emulator to resolve one, and a host in a zone AWS
+//! serves resolves nowhere near this process, so neither is an endpoint a client can be told to
+//! connect to.** A cluster this emulator serves no plane for keeps the DNS name AWS publishes
 //! for it, there being no local plane to lead a client to.
 //!
 //! WHY it matters: a client reads `DBCluster$Endpoint` ("the connection endpoint for the primary
@@ -31,7 +29,7 @@
 use std::net::SocketAddr;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_own_endpoint_name, the_cluster};
+use crate::db_clusters::{assert_own_endpoint_host, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -246,10 +244,10 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
             );
         }
         for (which, member) in &published {
-            // Each member is a name that leads to the one interface the cluster's listeners are
-            // bound on, carrying no port of its own: the cluster's one `Port` names the socket a
+            // Each member is the address of the one interface the cluster's listeners are bound
+            // on, carrying no port of its own: the cluster's one `Port` names the socket a
             // client composes the address with.
-            assert_own_endpoint_name(row.case, which, member);
+            assert_own_endpoint_host(row.case, which, member);
             let resolved: Vec<SocketAddr> = tokio::net::lookup_host((member.as_str(), port))
                 .await
                 .unwrap_or_else(|error| {

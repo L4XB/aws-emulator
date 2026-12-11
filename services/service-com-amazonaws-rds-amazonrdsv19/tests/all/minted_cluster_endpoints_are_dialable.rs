@@ -2,18 +2,19 @@
 
 //! What a client is handed to DIAL by every operation that brings a DB CLUSTER into being.
 //!
-//! The rule under test: an endpoint member a client DIALS is the NAME the cluster mints from its
-//! own identifier, which RESOLVES to the address this emulator answers that cluster's plane at —
-//! the address the core reports for the listener it opened for the cluster's engine — beside the
+//! The rule under test: an endpoint member a client DIALS is the ADDRESS this emulator answers
+//! that cluster's plane at — the address the core reports for the listener it opened for the
+//! cluster's engine — beside the
 //! one `DBCluster$Port` ("the port that the database engine is listening on"), which is the port
 //! the core assigned that listener. Because the client resolves and dials exactly what the
-//! control plane published, the published name has to lead to an address this process is reached
-//! at: a name in a zone AWS serves resolves nowhere near the plane that answers the session.
+//! control plane published, the published value has to be an address this process is reached
+//! at: a name in a zone AWS serves resolves nowhere near the plane that answers the session, and
+//! nothing tells a client of this emulator to resolve a name minted here.
 //!
 //! The rows span what the rule generalises over: the OPERATIONS that mint a cluster — the
 //! create, the restore of a snapshot, the point-in-time restore of a live cluster, and the
 //! clone that restore makes with `RestoreType=copy-on-write` — and both wires this emulator
-//! speaks. Each minted cluster's published pair is checked against the listener this service
+//! speaks. Each cluster's published pair is checked against the listener this service
 //! holds for it, resolved, and then DIALLED over a real TCP connection with a row round-tripped
 //! through it, so a member naming an address this emulator does not answer on could not pass.
 //!
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 use service_com_amazonaws_rds_amazonrdsv19::state as st;
 
-use crate::db_clusters::{assert_served_endpoint_pair, the_cluster};
+use crate::db_clusters::{assert_served_address_pair, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login as login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -178,11 +179,11 @@ async fn assert_dialable(
     let writer = text(&settled, "Endpoint");
     let reader = text(&settled, "ReaderEndpoint");
     let port = text(&settled, "Port");
-    // The pair the cluster published: the NAMES the cluster mints, in the zone the interface
-    // this emulator answers its plane on is named in — never a name in a zone AWS serves.
-    assert_served_endpoint_pair(case, &writer, &reader);
+    // The pair the cluster published: the ADDRESS this emulator answers its plane at — never a
+    // name in a zone AWS serves, and never a name announced beneath one.
+    assert_served_address_pair(case, &writer, &reader);
     // And the pair LEADS to THIS cluster's own listener, read where that listener lives: the
-    // published port is its port, and both names resolve to the address it is answered at.
+    // published port is its port, and both members are the address it is answered at.
     let listener = listener_address(engine, case, identifier);
     assert_eq!(
         port, listener.1,

@@ -288,18 +288,10 @@ async fn every_published_connection_address_is_one_this_emulator_answers_on() {
     for row in RESOURCES {
         let (host, port) = published_address(&router, row).await;
 
-        // What the rule says: the host is one this emulator answers on — for a cluster, the NAME
-        // it mints in the zone the interface the core bound its listeners on is named in; for
-        // every other resource the address of that interface itself — and the port is the one
-        // that listener landed on.
-        match row.kind {
-            Kind::Cluster => {
-                crate::db_clusters::assert_own_endpoint_name(row.case, "published", &host);
-            }
-            Kind::Instance | Kind::CustomEndpoint => {
-                crate::db_clusters::assert_own_endpoint_host(row.case, "published", &host);
-            }
-        }
+        // What the rule says: the host is one this emulator answers on — the address of the
+        // interface the core bound its listeners on, for every kind of resource alike — and the
+        // port is the one that listener landed on.
+        crate::db_clusters::assert_own_endpoint_host(row.case, "published", &host);
         let resolved: Vec<std::net::SocketAddr> =
             tokio::net::lookup_host((host.as_str(), port))
                 .await
@@ -370,16 +362,15 @@ async fn every_published_connection_address_is_one_this_emulator_answers_on() {
 async fn a_clusters_reader_endpoint_names_the_interface_its_read_only_listener_is_reached_on() {
     let (router, _engine) = emulator_with_engine();
     // The read path of a cluster whose wire this emulator serves is a listener of the same
-    // plane, so the member a client reads for it is the name the cluster minted under the
-    // read-only label in the zone that plane is answered in — a name that resolves to the one
-    // interface of this process's a client of the emulator reaches it at.
+    // plane, so the member a client reads for it is the ADDRESS that plane is answered at — the
+    // one interface of this process's a client of the emulator reaches it at.
     let row = &RESOURCES[0];
     let identifier = "emu-pca-reader";
     create_cluster(&router, row, identifier).await;
     let settled = available_cluster(&router, row.case, identifier).await;
     let writer = text(&settled, "Endpoint");
     let reader = text(&settled, "ReaderEndpoint");
-    crate::db_clusters::assert_served_endpoint_pair(row.case, &writer, &reader);
+    crate::db_clusters::assert_served_address_pair(row.case, &writer, &reader);
     // A spelling of the loopback interface and nothing of AWS's own: a name in a zone AWS
     // serves would send the client out of the emulated environment.
     assert!(

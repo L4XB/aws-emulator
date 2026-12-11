@@ -186,9 +186,9 @@ fn assert_published_address(
             );
         }
         Expected::OwnListener => {
-            // A cluster whose own engine listener serves its data plane mints its pair in the
-            // zone that listener is reached in, for both of its members.
-            crate::db_clusters::assert_served_endpoint_pair(&case, &endpoint, &reader);
+            // A cluster whose own engine listener serves its data plane publishes the ADDRESS
+            // that listener is reached at, in both of its members.
+            crate::db_clusters::assert_served_address_pair(&case, &endpoint, &reader);
             assert!(
                 port.parse::<u16>().is_ok_and(|port| port != 0),
                 "case {case:?}: expected the port the cluster's listener answers on, got \

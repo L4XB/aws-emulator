@@ -37,7 +37,7 @@
 
 use std::net::SocketAddr;
 
-use crate::db_clusters::{assert_own_endpoint_host, assert_served_endpoint_pair, the_cluster};
+use crate::db_clusters::{assert_own_endpoint_host, assert_served_address_pair, the_cluster};
 use crate::db_engine_versions::list_members;
 use crate::db_instance_engine_endpoint::{
     endpoint_of, wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
@@ -270,7 +270,7 @@ async fn a_log_exporting_clusters_published_endpoint_is_one_a_client_can_dial() 
         });
         // Both endpoint members are the one address the cluster's plane is answered at, and
         // neither is a name beneath it or in a zone AWS itself serves.
-        assert_served_endpoint_pair(row.case, &writer, &reader);
+        assert_served_address_pair(row.case, &writer, &reader);
         assert_reaches_this_emulator(&engine, row.case, "writer endpoint", &writer, port).await;
         // The read path's own socket is not the one the cluster's `Port` names, so the member
         // carries that port itself.

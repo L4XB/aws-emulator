@@ -222,19 +222,12 @@ fn assert_engine_defaults(case: &str, label: &str, cluster: &str, row: &EngineCa
         row.expected_allocated_storage
     );
     let identifier = text(cluster, "DBClusterIdentifier");
-    // What a cluster's two endpoint members carry: the pair of names the cluster mints from its
-    // own identifier, in the zone this emulator answers its data plane in for a cluster whose
-    // own engine WIRE it serves, and under the endpoint domain of the control plane that owns
-    // its engine for a cluster it serves no data plane for. A cluster whose plane is answered on
-    // one socket for both paths under no name of its own — the DOCUMENT wire — publishes that
-    // socket's address in both members.
-    if row.serves_the_engines_wire {
-        crate::db_clusters::assert_served_endpoint_pair(
-            &case,
-            &text(cluster, "Endpoint"),
-            &text(cluster, "ReaderEndpoint"),
-        );
-    } else if row.publishes_an_own_host {
+    // What a cluster's two endpoint members carry: the ADDRESS this emulator answers its data
+    // plane at for a cluster it serves one for — its own engine WIRE and the DOCUMENT wire alike
+    // — and the pair of names the cluster mints from its own identifier, under the endpoint
+    // domain of the control plane that owns its engine, for a cluster it serves no data plane
+    // for.
+    if row.serves_the_engines_wire || row.publishes_an_own_host {
         crate::db_clusters::assert_served_address_pair(
             &case,
             &text(cluster, "Endpoint"),

@@ -451,11 +451,12 @@ fn identity_of(case: &str, identifier: &str, suffix: Option<&str>, cluster: &str
         "case {case:?}: expected 26 server-minted characters, got {resource_id:?}"
     );
 
-    // What the two endpoint members carry: the names the CLUSTER mints from its own identifier
-    // — the writer under `cluster-` and the reader under `cluster-ro-`, in which the
-    // server-assigned label this test reads is visible — in the zone this emulator answers the
-    // cluster's data plane in for a cluster it SERVES one for, and under the endpoint domain of
-    // the control plane that owns its engine for a cluster it serves none for.
+    // What the two endpoint members carry: the ADDRESS this emulator answers the cluster's data
+    // plane at for a cluster it SERVES one for — the value a client resolves and dials — and the
+    // names the CLUSTER mints from its own identifier (the writer under `cluster-` and the reader
+    // under `cluster-ro-`, in which the server-assigned label this test reads is visible) under
+    // the endpoint domain of the control plane that owns its engine for a cluster it serves none
+    // for.
     let endpoint = text(cluster, "Endpoint");
     let reader = text(cluster, "ReaderEndpoint");
     match suffix {
@@ -463,7 +464,7 @@ fn identity_of(case: &str, identifier: &str, suffix: Option<&str>, cluster: &str
             endpoint_name(case, identifier, "cluster-", domain, &endpoint);
             endpoint_name(case, identifier, "cluster-ro-", domain, &reader);
         }
-        None => crate::db_clusters::assert_served_endpoint_pair(case, &endpoint, &reader),
+        None => crate::db_clusters::assert_served_address_pair(case, &endpoint, &reader),
     }
 
     // The pair a client composes from the read path's member and the one `Port` beside it:

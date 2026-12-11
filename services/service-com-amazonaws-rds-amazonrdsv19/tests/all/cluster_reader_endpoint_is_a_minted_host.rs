@@ -1,44 +1,47 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two HOST NAMES a DB cluster mints for its own endpoints, and WHICH PATH each of them
-//! reaches.
+//! The two endpoint members a DB cluster publishes, and WHICH PATH each of them reaches.
 //!
-//! The rule under test: a DB cluster publishes each of its two endpoints as a DNS HOST NAME it
-//! MINTS from its own `DBClusterIdentifier` — `<identifier>.cluster-<label>` for the write path
-//! (`DBCluster$Endpoint`, "the connection endpoint for the primary instance of the DB cluster")
-//! and `<identifier>.cluster-ro-<label>` for the read path (`DBCluster$ReaderEndpoint`, which
-//! "load-balances connections across the Aurora Replicas that are available in a DB cluster")
-//! — over ONE server-assigned label and ONE shared DNS suffix, with the connection port
-//! reported only in the Integer `DBCluster$Port` ("the port that the database engine is
-//! listening on") and the zone only in `DBCluster$HostedZoneId`
-//! (`smithy_query(query="shape",shape="DBCluster")`). So neither member ever carries a
-//! `:<port>`, the writer is never the `cluster-ro-` name, and both names are minted by the
-//! CLUSTER — they exist whatever its membership is, a cluster with no Aurora Replica at all
-//! included, there being no member instance to read a name off.
+//! The rule under test: a DB cluster whose data plane this emulator ANSWERS publishes, in both
+//! `DBCluster$Endpoint` ("the connection endpoint for the primary instance of the DB cluster")
+//! and `DBCluster$ReaderEndpoint` (which "load-balances connections across the Aurora Replicas
+//! that are available in a DB cluster"), the ADDRESS this emulator answers that plane at — the
+//! address the core bound the cluster's listeners on — with the connection port reported only in
+//! the Integer `DBCluster$Port` ("the port that the database engine is listening on") and the
+//! zone only in `DBCluster$HostedZoneId` (`smithy_query(query="shape",shape="DBCluster")`). So
+//! neither member ever carries a `:<port>`, neither is a name no client of this emulator
+//! resolves, and both are published by the CLUSTER — they exist whatever its membership is, a
+//! cluster with no Aurora Replica at all included, there being no member instance to read an
+//! address off.
 //!
-//! The names are also what tells the two PATHS apart, so each has to reach the path it stands
-//! for: the last test opens a session on each published pair through the register an in-process
-//! client of this emulator dials through, and the reader's pair is answered by the read-only
-//! plane — it reports itself read-only and refuses a write the writer's pair takes — while both
-//! read the same rows, over the one cluster volume.
+//! The READ path is a second listener over the same cluster volume, so each path has to be
+//! answered by the plane it stands for: the last test opens a session on each of the cluster's
+//! two sockets through the register an in-process client of this emulator dials through, and the
+//! read path's socket is answered by the read-only plane — it reports itself read-only and
+//! refuses a write the write path takes — while both read the same rows, over the one cluster
+//! volume. The core binds every listener of one resource on ONE interface and the model carries
+//! one `Port` for the pair, so the read socket's own port is no member of the envelope and is
+//! read where that listener lives.
 //!
 //! The rows span what the rule generalises over: the MEMBERSHIP the cluster has (no DB instance
 //! at all — the Aurora Serverless v2 cluster nobody created an instance in — one member, and a
 //! writer beside a replica), the engines and so the wires (Aurora PostgreSQL, Aurora MySQL) and
 //! the other cluster type (a Multi-AZ DB cluster of a community engine), and the identifier
 //! SHAPES a request can name (the shortest `DBClusterIdentifier` admits, one of the published
-//! maximum length written in another case — "stored as a lowercase string", so the names follow
-//! the STORED spelling — and a hyphenated one). Every row is read through each operation that
-//! answers with a cluster envelope: the create, the describe, and `DescribeDBClusterEndpoints`,
-//! which publishes the same two names under their own entries.
+//! maximum length written in another case — "stored as a lowercase string" — and a hyphenated
+//! one). Every row is read through each operation that answers with a cluster envelope: the
+//! create, the describe, and `DescribeDBClusterEndpoints`, which publishes the same two values
+//! under their own entries.
 
 use std::sync::Arc;
 
-use crate::db_clusters::the_cluster;
+use crate::db_clusters::{
+    assert_served_address_pair, cluster_listener_address, cluster_reader_listener_port, the_cluster,
+};
 use crate::db_instance_engine_endpoint::{
     postgres_login_on, Transport, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
-use crate::db_instances::{call, emulator, emulator_with_engine, expect_ok, subtrees, text, REGION};
+use crate::db_instances::{call, emulator, emulator_with_engine, expect_ok, subtrees, text};
 use crate::lifecycle_poll_loops::poll_until;
 
 /// The instance class a member of an Aurora cluster is created with here.
@@ -54,8 +57,10 @@ const MULTI_AZ_SETTINGS: &[(&str, &str)] = &[
 ];
 
 /// The label a cluster's WRITER endpoint carries in front of its server-assigned one, and the
-/// label its READER endpoint carries in that same position: the published forms of the two names
-/// AWS mints for a cluster (Amazon Aurora User Guide, "Amazon Aurora connection management").
+/// label its READER endpoint carries in that same position, for a cluster this emulator answers
+/// NO plane for: the published forms of the two names AWS mints for a cluster (Amazon Aurora User
+/// Guide, "Amazon Aurora connection management"). A cluster whose plane this emulator answers
+/// publishes that plane's address instead, which is what these rows are.
 const WRITER_LABEL: &str = ".cluster-";
 const READER_LABEL: &str = ".cluster-ro-";
 
@@ -65,7 +70,7 @@ struct Row {
     /// The `DBClusterIdentifier` the create names.
     identifier: &'static str,
     /// What the service stores and reports it as — "this parameter is stored as a lowercase
-    /// string" — which is the spelling the two names are minted from.
+    /// string" — which is the spelling every value derived from the identifier follows.
     stored: &'static str,
     engine: &'static str,
     /// How many DB instances the row creates in the cluster.
@@ -207,69 +212,32 @@ async fn available_cluster(
     the_cluster(case, &body)
 }
 
-/// The server-assigned LABEL and the SUFFIX the name `published` carries behind `label`, after
-/// asserting the whole form: the stored identifier, the role label, one label of the cluster's
-/// own, and the region and suffix the pair shares — and no port anywhere in it.
-fn minted_tail(case: &str, member: &str, stored: &str, label: &str, published: &str) -> String {
-    let head = format!("{stored}{label}");
-    let tail = published.strip_prefix(head.as_str()).unwrap_or_else(|| {
-        panic!("case {case:?}: expected a <{member}> of the form {head}<label>.<suffix>, got {published:?}")
-    });
-    let (server_label, suffix) = tail.split_once('.').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected a server-assigned label and a DNS suffix behind {head:?} in \
-             <{member}>, got {published:?}"
-        )
-    });
-    assert!(
-        !server_label.is_empty(),
-        "case {case:?}: expected ONE server-assigned label in <{member}>, got {published:?}"
-    );
-    assert!(
-        suffix.starts_with(&format!("{REGION}.")) && suffix.len() > REGION.len() + 1,
-        "case {case:?}: expected the Region and a non-empty DNS suffix behind the label in \
-         <{member}>, got {published:?}"
-    );
-    assert!(
-        !published.contains(':'),
-        "case {case:?}: an endpoint member carries no port of its own — the cluster's one <Port> \
-         carries it — got {published:?}"
-    );
-    tail.to_string()
-}
-
 /// Assert the whole rule on ONE cluster envelope, answering with the pair and the port it
 /// published.
-fn assert_the_minted_pair(case: &str, row: &Row, which: &str, cluster: &str) -> (String, String, String) {
+fn assert_the_published_pair(case: &str, row: &Row, which: &str, cluster: &str) -> (String, String, String) {
     let case = format!("{case} ({which})");
     let writer = text(cluster, "Endpoint");
     let reader = text(cluster, "ReaderEndpoint");
     let port = text(cluster, "Port");
 
-    // The READ path's name: the identifier, the `cluster-ro-` label, one label of the cluster's
-    // own and the suffix the pair shares.
-    let reader_tail = minted_tail(&case, "ReaderEndpoint", row.stored, READER_LABEL, &reader);
-    // The WRITE path's: the same, under its own label — and never the reader's, which is the one
-    // thing in the answer that tells a read path from a write path.
-    let writer_tail = minted_tail(&case, "Endpoint", row.stored, WRITER_LABEL, &writer);
+    // Both members are the ADDRESS this emulator answers the cluster's plane at — never a name
+    // announced beneath it, and never a name in a zone AWS itself serves, neither of which a
+    // client of this emulator resolves.
+    assert_served_address_pair(&case, &writer, &reader);
     assert!(
-        !writer.contains(READER_LABEL),
-        "case {case:?}: the writer endpoint is never the read path's name, got {writer:?}"
+        !writer.contains(WRITER_LABEL) && !reader.contains(READER_LABEL),
+        "case {case:?}: a cluster whose plane this emulator answers publishes no minted name, \
+         got {writer:?} and {reader:?}"
     );
-    assert_ne!(
-        writer, reader,
-        "case {case:?}: the two endpoints of a cluster are distinct names, got {writer:?} for both"
-    );
-    // ONE server-assigned label and ONE suffix behind the role labels, so the role label is all
-    // that differs.
-    assert_eq!(
-        writer_tail, reader_tail,
-        "case {case:?}: both names carry the cluster's own label and one shared suffix, got \
-         {writer:?} and {reader:?}"
+    // The identifier is not read into either member of such a cluster: there is no name to mint
+    // it into.
+    assert!(
+        !writer.contains(row.stored),
+        "case {case:?}: expected the address of the cluster's plane, got {writer:?}"
     );
 
     // The port is the pair's, reported as an Integer of its own, and the zone is reported beside
-    // the names rather than glued into either.
+    // the members rather than glued into either.
     assert!(
         port.parse::<u16>().is_ok_and(|port| port != 0),
         "case {case:?}: expected the port the cluster's engine is listening on, got {port:?}"
@@ -283,22 +251,22 @@ fn assert_the_minted_pair(case: &str, row: &Row, which: &str, cluster: &str) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_cluster_publishes_a_minted_name_for_each_of_its_two_paths() {
+async fn every_cluster_publishes_its_planes_address_for_each_of_its_two_paths() {
     let router = emulator();
     for row in ROWS {
         let created = create_cluster(&router, row).await;
-        let from_create = assert_the_minted_pair(row.case, row, "CreateDBCluster", &created);
+        let from_create = assert_the_published_pair(row.case, row, "CreateDBCluster", &created);
 
         let settled = available_cluster(&router, row.case, row.identifier).await;
-        let from_describe = assert_the_minted_pair(row.case, row, "DescribeDBClusters", &settled);
+        let from_describe = assert_the_published_pair(row.case, row, "DescribeDBClusters", &settled);
         assert_eq!(
             from_create, from_describe,
             "case {:?}: the pair the create published must be the one the describe reports",
             row.case
         );
 
-        // The membership the row stood up, which the rule holds ACROSS: the names are the
-        // CLUSTER's, so neither is read off a member instance.
+        // The membership the row stood up, which the rule holds ACROSS: the published pair is
+        // the CLUSTER's, so neither member is read off a member instance.
         let members = subtrees(&settled, "DBClusterMember").len();
         assert_eq!(
             members, row.members,
@@ -313,7 +281,7 @@ async fn every_cluster_publishes_a_minted_name_for_each_of_its_two_paths() {
             );
         }
 
-        // And the endpoint REPORT publishes the same two names under their own entries, for the
+        // And the endpoint REPORT publishes the same two values under their own entries, for the
         // cluster class it "only applies to".
         if !row.aurora {
             continue;
@@ -347,16 +315,16 @@ async fn every_cluster_publishes_a_minted_name_for_each_of_its_two_paths() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_published_name_reaches_the_path_it_stands_for() {
+async fn each_published_socket_reaches_the_path_it_stands_for() {
     let (router, engine) = emulator_with_engine();
     // The row the issue's own flow creates: an Aurora PostgreSQL Serverless v2 cluster with no
-    // member instance at all, so both names exist with nothing to read them off.
+    // member instance at all, so both members exist with nothing to read them off.
     let row = &ROWS[0];
     let identifier = row.identifier;
     create_cluster(&router, row).await;
     let settled = available_cluster(&router, row.case, identifier).await;
     let (writer, reader, published_port) =
-        assert_the_minted_pair(row.case, row, "DescribeDBClusters", &settled);
+        assert_the_published_pair(row.case, row, "DescribeDBClusters", &settled);
     let port: u16 = published_port.parse().unwrap_or_else(|_| {
         panic!(
             "case {:?}: expected the port a client composes the address with, got \
@@ -364,11 +332,30 @@ async fn each_published_name_reaches_the_path_it_stands_for() {
             row.case
         )
     });
+    // The published pair is the WRITE path's socket: the address of the listener this service
+    // holds for the cluster, beside the port the core assigned it.
+    let listener = cluster_listener_address(&engine, row.case, identifier);
+    assert_eq!(
+        (writer.as_str(), port),
+        (listener.0.as_str(), listener.1),
+        "case {:?}: expected the address of the cluster's own listener, got {writer}:{port}",
+        row.case
+    );
+    // The READ path is a socket of its own over the same volume; the model carries one `Port` for
+    // the pair, so that socket's port is read where the listener itself lives.
+    let reader_port = cluster_reader_listener_port(&engine, row.case, identifier);
+    assert_ne!(
+        reader_port, port,
+        "case {:?}: the read path is answered on a listener of its own, got the write path's \
+         port {port} for both",
+        row.case
+    );
 
-    // What a client does with a published name: compose it with the one `Port` and open a
-    // session. Both pairs are opened through the register of the planes this emulator serves in
-    // process, which resolves the address exactly as the control plane published it.
-    let mut writes = session_on(&engine, row.case, "the writer's name", &writer, port).await;
+    // What a client does with a published address: compose it with the port the path it wants is
+    // answered on and open a session. Both are opened through the register of the planes this
+    // emulator serves in process, which resolves the address exactly as the control plane
+    // published it.
+    let mut writes = session_on(&engine, row.case, "the write path", &writer, port).await;
     for statement in [
         "CREATE TABLE ledger (id integer PRIMARY KEY, note text)",
         "INSERT INTO ledger (id, note) VALUES (1, 'written through the writer name')",
@@ -381,7 +368,7 @@ async fn each_published_name_reaches_the_path_it_stands_for() {
         });
     }
 
-    let mut reads = session_on(&engine, row.case, "the reader's name", &reader, port).await;
+    let mut reads = session_on(&engine, row.case, "the read path", &reader, reader_port).await;
     // The read path reports itself read-only — PostgreSQL's `transaction_read_only`, which a
     // session on a standby is in and cannot leave — and refuses the write the writer took.
     let reported = reads
@@ -445,9 +432,9 @@ async fn each_published_name_reaches_the_path_it_stands_for() {
 
 /// Open a PostgreSQL session on the pair `name`:`port` as an IN-PROCESS client of this emulator
 /// does: through the register of the planes this process has opened
-/// (`service_common::dialable_data_planes`), which is where the names the control plane
-/// published are recorded — so WHICH plane answers is decided by the name, exactly as it is for
-/// a client that resolves it.
+/// (`service_common::dialable_data_planes`), which is where the addresses this emulator answers a
+/// plane at are recorded — so WHICH plane answers is decided by the socket the client dialled,
+/// exactly as it is for a client that dials it from outside.
 async fn session_on(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,

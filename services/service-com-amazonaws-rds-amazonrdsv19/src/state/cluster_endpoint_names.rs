@@ -21,26 +21,19 @@
 //! read path from a write path — what a connection-pool configuration, a DSN builder or a Route
 //! 53 record keyed on the cluster's endpoints reads.
 //!
-//! WHICH clusters publish a name composed here: every cluster whose endpoints lead to a plane a
-//! name can be ANSWERED by, which is what the SUFFIX decides. An endpoint member is a value a
-//! client resolves and then dials, so the suffix a name carries has to be a zone that resolves
-//! to whoever answers the cluster's sessions:
+//! WHICH clusters publish a name composed here: only a cluster this emulator answers NO data
+//! plane for, which keeps the endpoint domain of the control plane that owns its engine
+//! ([`cluster_endpoint_suffix`]) — the name AWS publishes for it, there being no plane of this
+//! emulator's own for such a name to lead a client to.
 //!
-//! * a cluster whose own engine wire this emulator serves ([`super::data_plane::cluster_endpoint`])
-//!   is answered on listeners the core bound on ONE interface, and where that interface is the
-//!   loopback one its names are composed under the zone RFC 6761 reserves for it
-//!   ([`served_cluster_endpoint_suffix`]) — "localhost" and "any names falling within
-//!   '.localhost.'" name the loopback interface, so a resolver answers such a name with the
-//!   address the core bound and the pair `<name>` + `Port` reaches this process;
-//! * a cluster this emulator serves no plane for keeps the endpoint domain of the control plane
-//!   that owns its engine ([`cluster_endpoint_suffix`]): the name AWS publishes for it.
-//!
-//! A cluster whose plane this emulator answers at an address NO zone resolves to publishes that
-//! address instead ([`super::DbClusterRecord::endpoint`]): its DOCUMENT wire
-//! ([`super::document_plane`]), its plane served as an AWS API at this process's own front door
-//! ([`super::engine_data_plane_is_an_api`], which the core answers only on the interface it bound
-//! — `vendor/server/src/listeners.rs`), and an engine wire bound on an interface the loopback
-//! zone does not name.
+//! A cluster whose plane this emulator DOES answer publishes the ADDRESS that plane is answered
+//! at instead ([`super::DbClusterRecord::endpoint`]): the core binds a resource's listeners on
+//! the interface the operator chose and answers no name service of its own
+//! (`vendor/server/src/listeners.rs`), so a name minted here reaches no resolver on the machine a
+//! client runs on and the address is the only published value a session can be opened on. That
+//! holds for its own engine wire ([`super::data_plane::cluster_endpoint`]), its DOCUMENT wire
+//! ([`super::document_plane`]) and a plane served as an AWS API at this process's own front door
+//! ([`super::engine_data_plane_is_an_api`]) alike.
 
 /// The label a cluster's WRITER endpoint carries in front of its server-assigned one:
 /// `<identifier>.cluster-<label>.…`, the published form of "the connection endpoint for the
@@ -83,29 +76,11 @@ pub fn cluster_endpoint_host(
 /// ([`super::endpoint_domain`]), which is the domain AWS publishes that cluster's endpoints
 /// under. This is the suffix of a cluster this emulator serves NO plane for: there is no local
 /// plane for such a cluster to lead a client to, so the name AWS publishes for it is the name it
-/// keeps. A cluster whose plane this emulator DOES answer carries its names under the zone that
-/// plane is reached in ([`served_cluster_endpoint_suffix`]).
+/// keeps. A cluster whose plane this emulator DOES answer publishes the address that plane is
+/// answered at rather than a name at all ([`super::DbClusterRecord::endpoint`]).
 #[must_use]
 pub fn cluster_endpoint_suffix(engine_domain: &str) -> String {
     engine_domain.to_string()
-}
-
-/// The DNS SUFFIX the endpoint names of one SERVED cluster share: the control plane's own
-/// endpoint label — the first label of `engine_domain`, `rds` for an Amazon RDS cluster — under
-/// the `zone` this emulator announces its own names in.
-///
-/// A name under this suffix is one a client RESOLVES to the interface the cluster's listeners
-/// are bound on, which is what makes it an address: `zone` is the loopback zone RFC 6761
-/// reserves for that interface ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]), so
-/// `<identifier>.cluster-<label>.<region>.rds.localhost` resolves to the address the core bound
-/// and the pair it forms with the cluster's one `Port` is the address its engine answers on. The
-/// control plane's label is kept in front of the zone so the two names of one cluster sit where
-/// that control plane's names sit, exactly as [`cluster_endpoint_suffix`] keeps them under its
-/// endpoint domain.
-#[must_use]
-pub fn served_cluster_endpoint_suffix(engine_domain: &str, zone: &str) -> String {
-    let label = engine_domain.split('.').next().unwrap_or(engine_domain);
-    format!("{label}.{zone}")
 }
 
 #[cfg(test)]
@@ -193,54 +168,6 @@ mod tests {
                 "case {case:?}: expected a name in the zone AWS publishes the endpoint in, got \
                  {name:?}"
             );
-        }
-    }
-
-    /// RULE: the suffix the endpoint names of a SERVED cluster share keeps its control plane's
-    /// own endpoint label under the zone this emulator announces its names in, so each name
-    /// resolves to the interface the cluster's listeners are bound on and names no endpoint of
-    /// Amazon Web Services' own.
-    #[test]
-    fn a_served_clusters_suffix_names_the_interface_its_listeners_are_bound_on() {
-        let zone = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
-        // The rows span what the composition generalises over: the endpoint domain of each
-        // control plane an engine `CreateDBCluster` accepts belongs to, and a domain of a
-        // single label.
-        let rows: &[(&str, &str, &str)] = &[
-            ("the relational control plane", "rds.amazonaws.com", "rds.localhost"),
-            ("another control plane's domain", "docdb.amazonaws.com", "docdb.localhost"),
-            ("the graph control plane's domain", "neptune.amazonaws.com", "neptune.localhost"),
-            ("a domain of one label", "rds", "rds.localhost"),
-        ];
-        for (case, domain, expected) in rows {
-            let suffix = served_cluster_endpoint_suffix(domain, zone);
-            assert_eq!(
-                &suffix, expected,
-                "case {case:?}: expected the suffix {expected:?}, got {suffix:?}"
-            );
-            for role in [CLUSTER_WRITER_LABEL, CLUSTER_READER_LABEL] {
-                let name = cluster_endpoint_host(
-                    "emu-served",
-                    role,
-                    "abcdefghijkl",
-                    "us-west-2",
-                    &suffix,
-                );
-                assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(&name),
-                    "case {case:?}: expected a name of the interface this emulator answers the \
-                     cluster on, got {name:?}"
-                );
-                assert!(
-                    !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&name),
-                    "case {case:?}: a served cluster announces no name in a zone AWS serves, \
-                     got {name:?}"
-                );
-                assert!(
-                    !name.contains(':'),
-                    "case {case:?}: an endpoint member carries no port, got {name:?}"
-                );
-            }
         }
     }
 }

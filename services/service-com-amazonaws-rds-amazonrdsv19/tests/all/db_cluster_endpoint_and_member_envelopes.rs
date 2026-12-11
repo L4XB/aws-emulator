@@ -196,10 +196,10 @@ fn the_published_address(case: &str, row: &EndpointCase, which: &str, cluster: &
         );
     }
     match row.plane {
-        // A cluster whose engine wire this emulator serves publishes the two NAMES it mints, in
-        // the zone the listeners answering that wire are reached in.
+        // A cluster whose engine wire this emulator serves publishes the ADDRESS the listeners
+        // answering that wire are reached at, which is what a client resolves and dials.
         Plane::NativeWire => {
-            crate::db_clusters::assert_served_endpoint_pair(
+            crate::db_clusters::assert_served_address_pair(
                 &format!("{case} ({which})"),
                 &endpoint,
                 &reader,

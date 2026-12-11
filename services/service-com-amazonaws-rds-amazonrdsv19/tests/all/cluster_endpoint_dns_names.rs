@@ -4,12 +4,11 @@
 //!
 //! The rule under test: `DBCluster$Endpoint` and `DBCluster$ReaderEndpoint` are hosts, with
 //! the port reported only in `DBCluster$Port` and the zone in `DBCluster$HostedZoneId`. For a
-//! cluster whose engine wire this emulator SERVES, both are names the CLUSTER mints from its own
-//! identifier — the writer under `cluster-`, the reader under `cluster-ro-` — in the zone this
-//! emulator ANSWERS that cluster's data plane in, which is the zone RFC 6761 reserves for the
-//! interface the core bound its own listener on: an address a service hands a client is one the
-//! client resolves and dials, so each name resolves to that listener, while a name in a zone AWS
-//! serves resolves nowhere near this process.
+//! cluster whose engine wire this emulator SERVES, both are the ADDRESS this emulator ANSWERS
+//! that cluster's data plane at — the address the core bound its own listener on: an address a
+//! service hands a client is one the client resolves and dials, so a name minted here (which
+//! nothing tells a client to resolve) and a name in a zone AWS serves (which resolves nowhere
+//! near this process) are both no endpoint at all.
 //! Neither member is read off a member instance: a cluster with no DB instance in it at all
 //! publishes both.
 //!
@@ -31,7 +30,7 @@
 use std::net::SocketAddr;
 
 use crate::db_cluster_snapshot_restore::cluster_endpoint;
-use crate::db_clusters::{assert_served_endpoint_pair, the_cluster};
+use crate::db_clusters::{assert_served_address_pair, the_cluster};
 use crate::db_instance_engine_endpoint::{
     postgres_login, Transport, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -226,7 +225,7 @@ async fn every_cluster_publishes_the_address_of_its_plane_whatever_its_membershi
 
         let writer = text(&settled, "Endpoint");
         let reader = text(&settled, "ReaderEndpoint");
-        assert_served_endpoint_pair(row.case, &writer, &reader);
+        assert_served_address_pair(row.case, &writer, &reader);
         // The membership the row stood up, which the rule holds ACROSS: the two members name
         // the cluster's own plane either way.
         let members = subtrees(&settled, "DBClusterMember").len();
@@ -368,7 +367,7 @@ async fn a_restored_cluster_publishes_the_address_of_its_own_data_plane() {
     ] {
         let writer = text(envelope, "Endpoint");
         let reader = text(envelope, "ReaderEndpoint");
-        assert_served_endpoint_pair(&format!("{case} ({which})"), &writer, &reader);
+        assert_served_address_pair(&format!("{case} ({which})"), &writer, &reader);
         let pair = (writer, text(envelope, "Port"));
         assert_ne!(
             pair, source_pair,
@@ -403,7 +402,7 @@ async fn both_published_endpoint_names_lead_to_the_plane_they_name() {
     let settled = available_cluster(&router, case, identifier).await;
     let (writer, port) = cluster_endpoint(case, &settled);
     let reader = text(&settled, "ReaderEndpoint");
-    assert_served_endpoint_pair(case, &writer, &reader);
+    assert_served_address_pair(case, &writer, &reader);
 
     // Both members resolve to the interface the cluster's own listeners are bound on.
     for (which, name) in [("writer", &writer), ("reader", &reader)] {

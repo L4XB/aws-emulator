@@ -2,24 +2,23 @@
 
 //! The WHOLE VALUE a DB cluster publishes for each of its endpoints.
 //!
-//! The rule under test: what a DB cluster publishes for each of its two endpoints is the DNS
-//! host NAME it MINTS from the cluster's own stored identifier and ONE server-assigned label,
-//! under each endpoint's role label — `<identifier>.cluster-<label>` for the write path ("the
-//! connection endpoint for the primary instance of the DB cluster") and
-//! `<identifier>.cluster-ro-<label>` for the read path (the member that "load-balances
-//! connections across the Aurora Replicas that are available in a DB cluster",
-//! `smithy_query(query="shape", shape="DBCluster")`) — over ONE suffix the pair SHARES: the zone
-//! whoever answers that cluster's sessions is reached in.
+//! The rule under test: what a DB cluster publishes for each of its two endpoints depends on
+//! WHO answers that cluster's sessions.
 //!
-//! * For a cluster whose own engine wire this emulator SERVES, that suffix keeps the control
-//!   plane's own endpoint label under the zone RFC 6761 reserves for the interface the core bound
-//!   its listeners on, so each name is one a client RESOLVES to that interface and the pair it
-//!   forms with the one published `Port` is an address a session really opens on.
-//! * For a cluster this emulator serves NO data plane for it is the endpoint domain of the
-//!   control plane that owns its engine, which is what AWS publishes such a cluster under.
-//! * A cluster whose plane is answered at an ADDRESS no name leads to — Amazon DocumentDB's
-//!   document wire, answered on one socket for both paths — publishes that address in both
-//!   members instead, there being no name of the cluster's own to lead a client to it.
+//! * A cluster whose data plane this emulator ANSWERS publishes, in both members, the ADDRESS it
+//!   answers that plane at — the address the core bound the cluster's listeners on. An endpoint
+//!   member is a value a client RESOLVES and then DIALS, and nothing tells a client of this
+//!   emulator to resolve a name this process mints, so the address is the only published value a
+//!   session can be opened on. Its own engine wire and Amazon DocumentDB's document wire are
+//!   answered alike.
+//! * A cluster this emulator serves NO data plane for publishes the DNS host NAMES it MINTS from
+//!   the cluster's own stored identifier and ONE server-assigned label, under each endpoint's
+//!   role label — `<identifier>.cluster-<label>` for the write path ("the connection endpoint
+//!   for the primary instance of the DB cluster") and `<identifier>.cluster-ro-<label>` for the
+//!   read path (the member that "load-balances connections across the Aurora Replicas that are
+//!   available in a DB cluster", `smithy_query(query="shape", shape="DBCluster")`) — over ONE
+//!   suffix the pair SHARES: the endpoint domain of the control plane that owns its engine, which
+//!   is what AWS publishes such a cluster under.
 //!
 //! Either way the port is reported only in `Port` and never glued into a member.
 //!
@@ -43,13 +42,6 @@ use crate::lifecycle_poll_loops::poll_until;
 /// hosted-zone table names the same domain for that service's endpoints).
 const NEPTUNE_DOMAIN: &str = "neptune.amazonaws.com";
 
-/// The suffix the endpoint names of a cluster whose own engine wire this emulator SERVES share:
-/// the Amazon RDS control plane's own endpoint label (the first label of the `rds.amazonaws.com`
-/// domain the Amazon Route 53 hosted-zone table names for its endpoints) under the zone RFC 6761
-/// reserves for the loopback interface the core binds its listeners on — so a name under it
-/// resolves to the address those listeners are answered at.
-const SERVED_RDS_SUFFIX: &str = "rds.localhost";
-
 /// The four settings a Multi-AZ DB cluster is required to be created with, with an `Iops`
 /// inside the documented ratio of the allocated storage.
 const MULTI_AZ_SETTINGS: &[(&str, &str)] = &[
@@ -69,11 +61,10 @@ struct Row {
     stored: &'static str,
     engine: &'static str,
     /// The suffix BOTH published names must share, written out here rather than read from the
-    /// code under test: the domain that engine's endpoints are published under for a cluster
-    /// this emulator serves no data plane for, and the control plane's label under the loopback
-    /// zone for one whose own engine wire it serves ([`SERVED_RDS_SUFFIX`]). `None` for a cluster
-    /// whose plane is answered at an ADDRESS no name leads to, which publishes that address in
-    /// both members and mints no name.
+    /// code under test: the domain that engine's endpoints are published under, for a cluster
+    /// this emulator serves no data plane for. `None` for a cluster whose plane this emulator
+    /// ANSWERS, which publishes the address that plane is answered at in both members and mints
+    /// no name.
     minted_suffix: Option<&'static str>,
     /// The wire a client opens a session on, for a row whose engine this emulator serves one
     /// for; `None` for a row it serves none for, which has no plane to dial.
@@ -90,7 +81,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-aurora-pg",
         stored: "emu-cens-aurora-pg",
         engine: "aurora-postgresql",
-        minted_suffix: Some(SERVED_RDS_SUFFIX),
+        minted_suffix: None,
         wire: Some(Wire::Postgres),
         extra: &[
             ("ServerlessV2ScalingConfiguration.MinCapacity", "0.5"),
@@ -102,7 +93,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-aurora-mysql",
         stored: "emu-cens-aurora-mysql",
         engine: "aurora-mysql",
-        minted_suffix: Some(SERVED_RDS_SUFFIX),
+        minted_suffix: None,
         wire: Some(Wire::MySql),
         extra: &[],
     },
@@ -111,7 +102,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-multiaz",
         stored: "emu-cens-multiaz",
         engine: "postgres",
-        minted_suffix: Some(SERVED_RDS_SUFFIX),
+        minted_suffix: None,
         wire: Some(Wire::Postgres),
         extra: MULTI_AZ_SETTINGS,
     },
@@ -122,7 +113,7 @@ const ROWS: &[Row] = &[
         identifier: "d",
         stored: "d",
         engine: "aurora-postgresql",
-        minted_suffix: Some(SERVED_RDS_SUFFIX),
+        minted_suffix: None,
         wire: Some(Wire::Postgres),
         extra: &[],
     },
@@ -248,8 +239,8 @@ fn assert_name_pair(case: &str, row: &Row, cluster: &str) -> (String, String) {
     let writer = text(cluster, "Endpoint");
     let reader = text(cluster, "ReaderEndpoint");
     let Some(suffix) = row.minted_suffix else {
-        // A cluster whose plane is answered at one socket for both paths, under no name of its
-        // own: both members carry the address that socket is answered at.
+        // A cluster whose plane this emulator answers: both members carry the address that plane
+        // is answered at, which is what a client resolves and dials.
         assert_served_address_pair(case, &writer, &reader);
         return (writer, reader);
     };

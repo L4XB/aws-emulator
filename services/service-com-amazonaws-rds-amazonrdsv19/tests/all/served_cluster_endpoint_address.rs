@@ -26,7 +26,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_served_endpoint_pair, the_cluster};
+use crate::db_clusters::{assert_served_address_pair, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login as login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -189,10 +189,10 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
         );
 
         // And what that address IS: the published port is the port the core assigned the
-        // cluster's listener, and each published NAME resolves to the address that listener is
+        // cluster's listener, and each published member is the address that listener is
         // answered at — so what the client dials is the plane itself.
         let reader = text(&settled, "ReaderEndpoint");
-        assert_served_endpoint_pair(row.case, &endpoint, &reader);
+        assert_served_address_pair(row.case, &endpoint, &reader);
         let listener = listener_address(&engine, row.case, row.identifier);
         assert_eq!(
             port, listener.1,

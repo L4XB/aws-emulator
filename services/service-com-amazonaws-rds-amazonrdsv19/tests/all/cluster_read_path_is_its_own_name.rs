@@ -40,7 +40,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_endpoint_name_pair, assert_served_endpoint_pair, the_cluster};
+use crate::db_clusters::{assert_endpoint_name_pair, assert_served_address_pair, the_cluster};
 use crate::db_instance_engine_endpoint::{DATABASE, MASTER_PASSWORD, MASTER_USER};
 use crate::db_instances::{
     call, call_addressed_to, emulator_with_engine, expect_ok, subtrees, text, AWS_ENDPOINT, REGION,
@@ -268,7 +268,7 @@ fn published(row: &Row, which: &str, cluster: &str) -> (String, String, u16) {
     // cluster's sessions is reached in. A plane answered at an address no name of the cluster's
     // own leads to is published as that address instead.
     match row.plane {
-        Plane::OwnListener => assert_served_endpoint_pair(&case, &writer, &reader),
+        Plane::OwnListener => assert_served_address_pair(&case, &writer, &reader),
         Plane::ServedHere => {
             crate::db_clusters::assert_served_address_pair(&case, &writer, &reader);
         }

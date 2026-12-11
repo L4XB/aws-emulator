@@ -4,12 +4,11 @@
 //! after the cluster has been CHANGED?
 //!
 //! The rule under test: **every answer that reports a DB cluster whose engine wire this emulator
-//! serves publishes, for each of the cluster's two endpoint members, the NAME the cluster MINTS
-//! from the identifier it carries NOW — which resolves to the address the plane is answered at,
-//! the address of the listener the core opened for that cluster — beside the one
+//! serves publishes, for each of the cluster's two endpoint members, the ADDRESS the plane is
+//! answered at — the address of the listener the core opened for that cluster — beside the one
 //! `DBCluster$Port` ("the port that the database engine is listening on") that listener answers
 //! on. `DBCluster$Endpoint` is "the connection endpoint for the primary instance of the DB
-//! cluster": a value a client RESOLVES and DIALS, so it has to lead to an address this process is
+//! cluster": a value a client RESOLVES and DIALS, so it has to be an address this process is
 //! reached at, whatever has happened to the cluster since it was created. A name in a zone AWS
 //! serves resolves nowhere near the plane that serves the session, however well formed it is.**
 //!
@@ -43,7 +42,7 @@ use std::sync::Arc;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_backtrack_rewind::now_as_iso8601;
-use crate::db_clusters::{assert_served_endpoint_pair, cluster_listener_address, the_cluster};
+use crate::db_clusters::{assert_served_address_pair, cluster_listener_address, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -144,10 +143,9 @@ async fn available_member(
 }
 
 /// RULE: the pair `cluster` published leads to the address this emulator answers that cluster's
-/// engine wire at — both endpoint members are the NAMES the cluster mints, which resolve to the
-/// interface the core binds its listeners on, the one `Port` carries that listener's port, and
-/// the register an in-process client of this emulator dials through finds this service's plane
-/// at the pair.
+/// engine wire at — both endpoint members are that ADDRESS, the one `Port` carries that
+/// listener's port, and the register an in-process client of this emulator dials through finds
+/// this service's plane at the pair.
 async fn assert_published_pair_is_the_clusters_own_address(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -164,9 +162,9 @@ async fn assert_published_pair_is_the_clusters_own_address(
              {published_port:?}"
         )
     });
-    // The two names the cluster mints, differing in their role label alone, each in the zone the
-    // interface its listeners are bound on is named in — and neither in a zone AWS itself serves.
-    assert_served_endpoint_pair(&format!("{case} ({step})"), &writer, &reader);
+    // Both members are the address this emulator answers the cluster's plane at — neither a name
+    // announced beneath it nor a name in a zone AWS itself serves.
+    assert_served_address_pair(&format!("{case} ({step})"), &writer, &reader);
     // The address of the listener this emulator opened for the cluster, read through the one
     // lookup this test target shares: the interface every published name leads to.
     let (listener_host, listener_port) =
@@ -176,10 +174,10 @@ async fn assert_published_pair_is_the_clusters_own_address(
         "case {case:?} ({step}): expected the port of the listener this emulator opened for the \
          cluster, got {port}"
     );
-    assert!(
-        writer.starts_with(&format!("{identifier}.cluster-")),
-        "case {case:?} ({step}): expected the writer name the cluster mints from the identifier \
-         it carries now, got {writer:?}"
+    assert_eq!(
+        writer, listener_host,
+        "case {case:?} ({step}): expected the address of the listener this emulator holds for \
+         the cluster under the identifier it carries now, got {writer:?}"
     );
 
     for (which, name) in [("writer", &writer), ("reader", &reader)] {
@@ -350,11 +348,11 @@ async fn a_renamed_cluster_republishes_the_address_its_own_listener_answers_on()
         republished.port, first.port,
         "case {case:?}: a rename moves the cluster's NAME and not the socket it is reached on"
     );
-    assert_ne!(
+    assert_eq!(
         republished.host, first.host,
-        "case {case:?}: the names the cluster mints carry the identifier it holds now, so a \
-         rename moves them, got {:?} for both",
-        republished.host
+        "case {case:?}: the published member is the address the cluster's plane is answered at, \
+         which a rename does not move, got {:?} after it and {:?} before",
+        republished.host, first.host
     );
     assert_still_reads(case, "a rename", wire, &republished, "kept").await;
 

@@ -6,14 +6,13 @@
 //! then DIALS, so every such member a cluster whose data plane this emulator SERVES publishes
 //! — `DBCluster$Endpoint` ("the connection endpoint for the primary instance of the DB
 //! cluster") and `DBCluster$ReaderEndpoint` (the member that "load-balances connections across
-//! the Aurora Replicas") — is a name the CLUSTER mints from its own identifier in the zone this
-//! emulator ANSWERS that plane in: the two differ in the `cluster-`/`cluster-ro-` label alone,
-//! share one suffix, and each resolves to the address the core reports the cluster's own
-//! listener at, the only host of this process's a client of the emulator reaches that plane at.
-//! Neither member sits in a zone AWS serves, which would resolve nowhere near this process. A
-//! cluster this emulator serves no data plane for mints the same pair beneath the endpoint
-//! domain of the control plane that owns its engine: there is no local plane for such a cluster
-//! to lead a client to.
+//! the Aurora Replicas") — is the ADDRESS this emulator ANSWERS that plane at: the address the
+//! core reports for the listener it opened, the only host of this process's a client of the
+//! emulator reaches that plane at. Neither member sits in a zone AWS serves, which would resolve
+//! nowhere near this process, and neither is a name announced beneath one, which nothing tells a
+//! client to resolve. A cluster this emulator serves no data plane for mints the pair of names
+//! AWS publishes beneath the endpoint domain of the control plane that owns its engine: there is
+//! no local plane for such a cluster to lead a client to.
 //!
 //! The rows span what the rule generalises over: both engine wires this emulator speaks
 //! (PostgreSQL and MySQL), both cluster types (an Aurora cluster, including a Serverless v2
@@ -33,7 +32,7 @@ use std::net::SocketAddr;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
 use crate::db_clusters::{
-    assert_endpoint_name_pair, assert_served_address_pair, assert_served_endpoint_pair, the_cluster,
+    assert_endpoint_name_pair, assert_served_address_pair, the_cluster,
 };
 use crate::db_instance_engine_endpoint::{
     wire_login as login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
@@ -51,12 +50,9 @@ struct ClusterRow {
     wire: Option<Wire>,
     /// The DNS domain this row's endpoint NAMES sit in, for a cluster that publishes the AWS
     /// form: the endpoint domain of the control plane that owns the engine. `None` for a cluster
-    /// whose data plane this emulator serves, which mints its pair in the zone that plane is
-    /// answered in.
+    /// whose data plane this emulator serves, which publishes the address that plane is answered
+    /// at.
     unserved_domain: Option<&'static str>,
-    /// Whether this row's plane is answered at an ADDRESS no name of the cluster's own leads to
-    /// — the document wire — which is what such a cluster publishes in both members.
-    answered_at_an_address: bool,
     /// The parameters the create adds beyond the identifier, engine, database and master user.
     extra: &'static [(&'static str, &'static str)],
 }
@@ -68,7 +64,6 @@ const CLUSTERS: &[ClusterRow] = &[
         engine: "aurora-postgresql",
         wire: Some(Wire::Postgres),
         unserved_domain: None,
-        answered_at_an_address: false,
         extra: &[
             ("ServerlessV2ScalingConfiguration.MinCapacity", "0.5"),
             ("ServerlessV2ScalingConfiguration.MaxCapacity", "1.0"),
@@ -80,7 +75,6 @@ const CLUSTERS: &[ClusterRow] = &[
         engine: "aurora-mysql",
         wire: Some(Wire::MySql),
         unserved_domain: None,
-        answered_at_an_address: false,
         extra: &[],
     },
     ClusterRow {
@@ -89,7 +83,6 @@ const CLUSTERS: &[ClusterRow] = &[
         engine: "postgres",
         wire: Some(Wire::Postgres),
         unserved_domain: None,
-        answered_at_an_address: false,
         extra: MULTI_AZ_SETTINGS,
     },
     ClusterRow {
@@ -100,7 +93,6 @@ const CLUSTERS: &[ClusterRow] = &[
         // read rather than dialled; `tests/all/docdb_document_plane.rs` drives a session on it.
         wire: None,
         unserved_domain: None,
-        answered_at_an_address: true,
         extra: &[],
     },
     ClusterRow {
@@ -116,7 +108,6 @@ const CLUSTERS: &[ClusterRow] = &[
         // The endpoint domain of the control plane that owns the engine, which is where the
         // names such a cluster publishes sit.
         unserved_domain: Some("neptune.amazonaws.com"),
-        answered_at_an_address: false,
         extra: &[],
     },
 ];
@@ -144,12 +135,6 @@ fn published(case: &str, which: &str, cluster: &str) -> (String, String, u16) {
 fn assert_published_hosts(row: &ClusterRow, which: &str, cluster: &str) -> (String, String, u16) {
     let case = format!("{} ({which})", row.case);
     let (writer, reader, port) = published(&case, which, cluster);
-    if row.answered_at_an_address {
-        // A plane answered at one socket for both paths, under no name of the cluster's own:
-        // the address that socket is answered at is what both members publish.
-        assert_served_address_pair(&case, &writer, &reader);
-        return (writer, reader, port);
-    }
     match row.unserved_domain {
         // A cluster with no plane of this emulator's keeps the published AWS form for both
         // members: there is no local plane to lead a client to.
@@ -161,9 +146,9 @@ fn assert_published_hosts(row: &ClusterRow, which: &str, cluster: &str) -> (Stri
             &writer,
             &reader,
         ),
-        // A served cluster mints its pair in the zone this emulator answers its data plane in,
-        // so each name leads back to that plane — and to no name in a zone of AWS's own.
-        None => assert_served_endpoint_pair(&case, &writer, &reader),
+        // A served cluster publishes the address this emulator answers its data plane at, so
+        // each member leads back to that plane — and to no name in a zone of AWS's own.
+        None => assert_served_address_pair(&case, &writer, &reader),
     }
     (writer, reader, port)
 }

@@ -11,12 +11,16 @@
 //!   is another node afterwards, which every later read of the cluster reports;
 //! * the resources the call names are resolved from state — a cluster the store does not hold
 //!   is the not-found fault, a shard the cluster does not hold is the shard fault, and a
-//!   cluster that is not yet serving is the state fault.
+//!   cluster that is not yet serving is the state fault;
+//! * a cluster this operation cannot resolve is REPORTED BACK by the name the request
+//!   carried, which is the wording this operation states the condition in and not the one
+//!   the cluster update states.
 //!
 //! The harness is the parent suite's ([`super`]): one `MultiServiceRouter` with this service
 //! mounted on one shared engine, driven over `awsJson1_1` exactly as a client drives it.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_memorydb_amazonmemorydb::state::MAX_RESOURCE_NAME_LEN;
 
 use super::{call, error_code, error_message, ok, poll_cluster_status, router};
 
@@ -193,6 +197,89 @@ async fn a_shard_with_a_replica_moves_its_primary_role() {
         nodes_of(&answered["Cluster"], "0001", case).first(),
         before.get(2),
         "case {case:?}: a second failover must move the role on again"
+    );
+}
+
+/// RULE: a failover that cannot resolve the cluster it was asked about REPORTS THAT CLUSTER
+/// BACK — the fixed text states that the named cluster does not exist and its one variable
+/// part is the `ClusterName` the request carried, spelled as the request spelled it — while the
+/// cluster UPDATE keeps its own sentence for the same condition, so the two wordings stay
+/// distinct.
+#[tokio::test]
+async fn an_absent_cluster_is_reported_back_by_name() {
+    let router = router();
+    let case = "an absent cluster is named";
+    // One cluster in state, so the refusals below are the lookup and not a blanket answer.
+    available_cluster(&router, "present-cluster", 1, 1, case).await;
+
+    // The rows differ in the shape of a name that resolves to nothing: a plain one, one
+    // written in mixed case (the stores fold a name to resolve it, the sentence quotes the
+    // request), a one-character one, a hyphenated one and one at the length bound
+    // (`MAX_RESOURCE_NAME_LEN`, the service's own identifier bound).
+    let at_bound: String = std::iter::once('a')
+        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN - 1))
+        .collect();
+    let absent = [
+        "never-created".to_string(),
+        "Never-Created".to_string(),
+        "c".to_string(),
+        "a-b-c-9".to_string(),
+        at_bound,
+    ];
+    for name in &absent {
+        let row = format!("{case}: {name:?}");
+        let (status, body) = call(
+            &router,
+            "FailoverShard",
+            &json!({ "ClusterName": name, "ShardName": "0001" }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ClusterNotFoundFault"),
+            "case {row:?}: a cluster that is not in state must be the not-found fault, got \
+             {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body, &row),
+            format!("Cluster {name} does not exist."),
+            "case {row:?}: expected this operation's own sentence naming the requested \
+             cluster, got {body}"
+        );
+
+        // The cluster update is recorded wording the SAME condition without naming any
+        // cluster, so the failover's sentence is not shared with it.
+        let (status, updated) = call(
+            &router,
+            "UpdateCluster",
+            &json!({ "ClusterName": name, "Description": "moved" }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&updated).as_str()),
+            (400, "ClusterNotFoundFault"),
+            "case {row:?}: the update must refuse the same absent cluster, got {status} with \
+             {updated}"
+        );
+        assert_eq!(
+            error_message(&updated, &row),
+            "Cluster not found.",
+            "case {row:?}: the update keeps its own sentence, got {updated}"
+        );
+    }
+
+    // The same call against the cluster that IS in state is served.
+    let served = ok(
+        &router,
+        "FailoverShard",
+        &json!({ "ClusterName": "present-cluster", "ShardName": "0001" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        served["Cluster"]["Name"],
+        json!("present-cluster"),
+        "case {case:?}: a cluster in state must be failed over, got {served}"
     );
 }
 

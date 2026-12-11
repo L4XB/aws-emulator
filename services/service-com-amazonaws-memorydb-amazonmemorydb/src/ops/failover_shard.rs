@@ -182,9 +182,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.ensure_builtins(&region);
 
         let Some(cluster) = state.clusters.get_mut(&cluster_name) else {
+            // This operation REPORTS BACK the cluster it could not resolve, so the sentence
+            // carries the name the request spelled rather than the folded key the lookup
+            // used.
             return Err(FailoverShardErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {
-                    message: Some(crate::state::CLUSTER_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::failover_cluster_not_found_message(
+                        &input.cluster_name,
+                    )),
                 },
             )
             .into());

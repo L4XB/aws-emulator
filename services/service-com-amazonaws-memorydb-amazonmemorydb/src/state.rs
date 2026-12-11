@@ -3485,9 +3485,25 @@ pub const NO_SUCH_CLUSTER_MESSAGE: &str = "Specified cluster does not exist";
 ///
 /// Fixed text, end to end: the condition is stated and the name the request carried is
 /// NOT reported back. The service words this per operation — the delete's sentence is
-/// [`NO_SUCH_CLUSTER_MESSAGE`] and the describe's names the cluster it was asked about
-/// ([`not_found_message`]) — so each one states the sentence recorded for it.
+/// [`NO_SUCH_CLUSTER_MESSAGE`], the describe's names the cluster it was asked about
+/// ([`not_found_message`]) and the failover's states it does not exist
+/// ([`failover_cluster_not_found_message`]) — so each one states the sentence recorded
+/// for it.
 pub const CLUSTER_NOT_FOUND_MESSAGE: &str = "Cluster not found.";
+
+/// What a shard failover answers a `ClusterName` this store holds no cluster for with.
+///
+/// This operation REPORTS BACK the cluster it could not resolve: the fixed text states
+/// that the named cluster does not exist, and its one variable part is the name taken from
+/// the request's own member, spelled exactly as the request spelled it — the stores fold a
+/// name to RESOLVE it, which is not what a sentence quoting the request reports. One more
+/// per-operation wording of this condition, beside the delete's
+/// [`NO_SUCH_CLUSTER_MESSAGE`], the update's [`CLUSTER_NOT_FOUND_MESSAGE`], the describe's
+/// [`not_found_message`] and the referenced-cluster form
+/// ([`referenced_cluster_not_found_message`]).
+pub fn failover_cluster_not_found_message(name: &str) -> String {
+    format!("Cluster {name} does not exist.")
+}
 
 /// What a shard failover answers a shard whose layout holds no replica with.
 ///

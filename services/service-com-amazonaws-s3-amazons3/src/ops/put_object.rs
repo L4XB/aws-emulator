@@ -1244,9 +1244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             content_language: input.content_language.clone(),
             expires: input.expires.clone(),
             website_redirect_location: input.website_redirect_location.clone(),
-            // The user-defined metadata this write carried, as the object stores it: the TEXT
-            // each `x-amz-meta-` header value states, which for a value written as an RFC 2047
-            // encoded word is the text it encodes rather than the spelling
+            // The user-defined metadata this write carried, as the object stores it: the
+            // VALUE each `x-amz-meta-` header carried, kept as it arrived — the metadata of an
+            // object is opaque to S3, so nothing decodes or re-spells it
             // ([`crate::state::stored_user_metadata`]).
             metadata: crate::state::stored_user_metadata(input.metadata.as_ref(), ctx.parts()),
             // A write REPLACES the whole object, so the object it replaces takes its tag

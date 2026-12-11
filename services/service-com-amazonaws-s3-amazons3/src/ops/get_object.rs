@@ -890,9 +890,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // storage class objects" (`GetObjectOutput$StorageClass`).
             storage_class: Some(object.storage_class.clone())
                 .filter(|class| class != crate::state::DEFAULT_STORAGE_CLASS),
-            // The user-defined metadata the object holds, as a header field states each
-            // value: the text itself while it is US-ASCII, and the RFC 2047 encoded word that
-            // states text outside it ([`crate::state::reported_user_metadata`]).
+            // The user-defined metadata the object holds, reported as the write that stored
+            // it sent each value: an object's metadata is opaque to S3, so nothing here
+            // re-spells a value a header field can carry — and text a field value cannot carry
+            // at all is stated as the RFC 2047 encoded word a header field states such text
+            // with ([`crate::state::reported_user_metadata`]).
             metadata: Some(crate::state::reported_user_metadata(&object.metadata)),
             content_type: input
                 .response_content_type

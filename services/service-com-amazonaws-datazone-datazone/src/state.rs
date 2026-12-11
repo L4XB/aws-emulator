@@ -3923,6 +3923,7 @@ impl ResourceKind {
             Self::Glossary => GLOSSARY_NOT_FOUND_MESSAGE.to_string(),
             Self::GlossaryTerm => GLOSSARY_TERM_NOT_FOUND_MESSAGE.to_string(),
             Self::MetadataGenerationRun => METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE.to_string(),
+            Self::LineageNode => LINEAGE_NODE_NOT_FOUND_MESSAGE.to_string(),
             _ => format!("{} not found", self.as_str()),
         }
     }
@@ -3975,6 +3976,16 @@ pub const GLOSSARY_TERM_NOT_FOUND_MESSAGE: &str =
 /// text, so the two cannot drift.
 pub const METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE: &str =
     "Requested prediction cannot be found in domain";
+
+/// The `ResourceNotFoundException` message DataZone answers for a data lineage NODE it
+/// cannot find — [`ResourceKind::LineageNode`]'s not-found text, recorded from the
+/// service and worded the way a missing form type's, asset's and glossary's are
+/// ([`FORM_TYPE_NOT_FOUND_MESSAGE`]): the resource is named by its API type name, and
+/// nothing the caller sent appears in it. Every handler that resolves a node by its
+/// identifier (`GetLineageNode`, `ListLineageNodeHistory`) answers this one text, so they
+/// cannot drift.
+pub const LINEAGE_NODE_NOT_FOUND_MESSAGE: &str =
+    "The given LineageNode doesn't exist. Try creating LineageNode before accessing it.";
 
 impl std::fmt::Display for ResourceKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

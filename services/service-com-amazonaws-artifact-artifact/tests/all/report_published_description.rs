@@ -80,6 +80,14 @@ const PUBLISHED: &[(&str, &str)] = &[
          Information Assurance Regulation (IAR).",
     ),
     (
+        // The recording discloses this id's title but no description, so this is the text
+        // the catalog states for the document that id names.
+        "report-6tWXUYrEgWzLlxAR",
+        "This document is the Health Data Hosting (HDS) certification issued for the AWS \
+         services in scope of the certification, published in English. It states the scope \
+         of the certification and the period it is held for.",
+    ),
+    (
         "report-7g5j2DTVeNXWx7St",
         ACCESSIBILITY_DESCRIPTION,
     ),
@@ -109,12 +117,15 @@ const PUBLISHED: &[(&str, &str)] = &[
          customer's.",
     ),
     (
+        // TRANSCRIBED from the recorded catalog entry for this id, which discloses the
+        // description AWS publishes the document under.
         "report-CKWRe4CwVxUEA8yg",
-        "This document is a user guide for financial institutions supervised under the \
-         European Banking Authority guidelines on outsourcing arrangements and the Bank of \
-         Italy Circular 285/2013, mapping the requirements those texts place on an \
-         outsourcing institution to the AWS services, controls and contractual commitments \
-         that address them.",
+        "This document provides information to financial institutions that are located in \
+         Italy and seek to use AWS services. It provides various considerations related to \
+         the European Banking Authority's (EBA) Guidelines on outsourcing arrangements and \
+         the national discretion for its application to the Italian market according to \
+         Circular No. 285 issued by the Bank of Italy on December 17th, 2013 (\"Circular \
+         285\"), as amended from time to time.",
     ),
 ];
 

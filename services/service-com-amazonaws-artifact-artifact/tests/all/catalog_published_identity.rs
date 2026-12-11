@@ -34,8 +34,9 @@ use crate::harness::{
 /// The report ids the catalog publishes.
 ///
 /// Source: the ids a recording of a live `ListReports` discloses, which is what makes them
-/// published identities — `report-073F0fUCdVVNKJrF`, `report-5eevElBv6MyRmQsD` and
-/// `report-CKWRe4CwVxUEA8yg`, and `report-0QjvdIs6Bsw4uPxb`, `report-0c1IXmudeXuTlHJJ`,
+/// published identities — `report-073F0fUCdVVNKJrF`, `report-5eevElBv6MyRmQsD`,
+/// `report-6tWXUYrEgWzLlxAR` and `report-CKWRe4CwVxUEA8yg`, and `report-0QjvdIs6Bsw4uPxb`,
+/// `report-0c1IXmudeXuTlHJJ`,
 /// `report-7g5j2DTVeNXWx7St` and `report-EoPCqoQjoEEMygkU` of the
 /// accessibility-conformance class, plus `report-ACMviMe3x6fbaA9b`,
 /// `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2`, three more ids of the same
@@ -50,6 +51,7 @@ const PUBLISHED_IDS: &[&str] = &[
     "report-0QjvdIs6Bsw4uPxb",
     "report-0c1IXmudeXuTlHJJ",
     "report-5eevElBv6MyRmQsD",
+    "report-6tWXUYrEgWzLlxAR",
     "report-7g5j2DTVeNXWx7St",
     "report-ACMviMe3x6fbaA9b",
     "report-CKWRe4CwVxUEA8yg",

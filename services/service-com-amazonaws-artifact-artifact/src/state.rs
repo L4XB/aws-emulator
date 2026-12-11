@@ -3330,6 +3330,14 @@ const T2026JAN: u64 = 1_767_225_600;
 // so the report the recording names at three published versions carries that window and
 // its earlier versions the preceding years' windows.
 
+/// Seconds since the Unix epoch at 2016-11-01T00:00:00Z.
+const T2016NOV: u64 = 1_477_958_400;
+/// Seconds since the Unix epoch at 2017-10-31T00:00:00Z.
+const T2017OCT31: u64 = 1_509_408_000;
+/// Seconds since the Unix epoch at 2017-11-01T00:00:00Z.
+const T2017NOV: u64 = 1_509_494_400;
+/// Seconds since the Unix epoch at 2018-10-31T00:00:00Z.
+const T2018OCT31: u64 = 1_540_944_000;
 /// Seconds since the Unix epoch at 2018-11-01T00:00:00Z.
 const T2018NOV: u64 = 1_541_030_400;
 /// Seconds since the Unix epoch at 2019-10-31T00:00:00Z.

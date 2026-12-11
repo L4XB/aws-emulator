@@ -213,7 +213,8 @@ pub fn a_gated_report() -> &'static Expected {
 /// `@pattern` (a bound on what a REQUEST may send) does not admit.
 ///
 /// The rows differ along everything the rules generalise over: report series, category and
-/// how many versions a report has (one, two, three and seven), and the width its published
+/// how many versions a report has (one, two, three, seven and nine), and the width its
+/// published
 /// reporting period is stated at (none and three digits). The catalog holds every class AWS
 /// publishes: one row per compliance programme, one row per product evaluated for
 /// accessibility conformance (the `ACR` series), and the rows whose document is served only
@@ -262,6 +263,21 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 0,
         period_width_is_recorded: true,
         versions: &[1, 2, 3, 4, 5, 6, 7],
+    },
+    // The recorded catalog entry keyed `report-6tWXUYrEgWzLlxAR:9` discloses this report's
+    // published identity: the title below, the `Healthcare` series, the `Alignment
+    // Documents` category, `PASSTHROUGH` acceptance and nine published versions. It
+    // discloses that the entry reports a `periodStart` but not the text of it, so the width
+    // beside it is the catalog's own.
+    Expected {
+        id: "report-6tWXUYrEgWzLlxAR",
+        name: "HDS Certification in English",
+        series: "Healthcare",
+        category: "Alignment Documents",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9],
     },
     Expected {
         id: "report-7g5j2DTVeNXWx7St",

@@ -27,8 +27,15 @@
 //! Which reports those are is not something the model states (it fixes the shape of an
 //! entry, never the catalog's content), so the rows below are the ones a recording of a
 //! live `ListReports` discloses for this class: `report-073F0fUCdVVNKJrF`,
-//! `report-5eevElBv6MyRmQsD` and `report-CKWRe4CwVxUEA8yg`, each carrying the id, title and
-//! description AWS publishes it under. A row joins this class as a recording discloses the
+//! `report-5eevElBv6MyRmQsD`, `report-6tWXUYrEgWzLlxAR` and `report-CKWRe4CwVxUEA8yg`, each
+//! carrying the id, title and description AWS publishes it under.
+//!
+//! What a member CARRIES is the published value for the report its row names, reproduced:
+//! where a recording discloses the publisher's own text for a member, that text is
+//! transcribed into the row, because a sentence written about the document in its place is
+//! prose the publisher never published and a client that shows it to an auditor shows text
+//! AWS never wrote. A member no recording has disclosed is marked INFERRED on the row it is
+//! on, and a later reading of the published record decides it. A row joins this class as a recording discloses the
 //! published identity behind one of the listing's keys — that is the ONLY thing that admits
 //! one — which is why the class grows rather than being written out once. The reports of the accessibility-conformance class the same recording discloses
 //! are seeded in [`super::accessibility_reports`], the class that recording reports them
@@ -56,7 +63,7 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// The rows differ along what the report surface generalises over: the series and category
 /// a report is published under, the publication cycle its periods run on (the annual
 /// November one, and the mid-year one a guide applies from), and how many versions it
-/// publishes (two, three and seven) — a
+/// publishes (two, three, seven and nine) — a
 /// published title carries punctuation that `ShortStringAttribute`'s `@pattern` (a bound on
 /// what a REQUEST may send) does not admit, and a response reports the title as published.
 pub(super) const SEED: &[SeedReport] = &[
@@ -187,6 +194,106 @@ pub(super) const SEED: &[SeedReport] = &[
         ],
     },
     SeedReport {
+        // Id, title, series, category, acceptance type and published version count
+        // TRANSCRIBED from the recorded catalog entry keyed
+        // `arn:aws:artifact:us-east-1::report/report-6tWXUYrEgWzLlxAR:9`, which discloses
+        // this report's published identity: the title below, `series` "Healthcare",
+        // `category` "Alignment Documents", `acceptanceType` PASSTHROUGH and nine published
+        // versions.
+        id: "report-6tWXUYrEgWzLlxAR",
+        // The title AWS publishes this certification document under, spelled as published:
+        // the certification and the language the document is published in.
+        name: "HDS Certification in English",
+        // INFERRED, not transcribed: the recorded entry for this id discloses no
+        // description, so this states what the document IS — the health-data hosting
+        // certification of the AWS services in its scope — as the publisher of a
+        // certification document describes one. A later reading of the published record
+        // decides it.
+        description: "This document is the Health Data Hosting (HDS) certification issued \
+                      for the AWS services in scope of the certification, published in \
+                      English. It states the scope of the certification and the period it \
+                      is held for.",
+        series: "Healthcare",
+        category: "Alignment Documents",
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "HDS-Certification-in-English.pdf",
+        term_object: "HDS-Certification-in-English-Term.txt",
+        // INFERRED, not transcribed: the recorded entry discloses this id, its title and
+        // that it reports a `periodStart`, never the period text, so the width is the
+        // second resolution the rest of this class carries.
+        period_fraction: FractionalSeconds::Canonical,
+        // Published on the ANNUAL November cycle this class carries, one version per cycle
+        // for the nine the recorded key reports. A certification is issued for the period
+        // that FOLLOWS the audit which granted it, so a version's `published_at` opens the
+        // window it covers — unlike the assessment above, which reports on a period that
+        // has already elapsed.
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2016NOV,
+                period_end: T2017OCT31,
+                published_at: T2016NOV,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2017NOV,
+                period_end: T2018OCT31,
+                published_at: T2017NOV,
+                sequence_number: 2,
+            },
+            SeedVersion {
+                version: 3,
+                period_start: T2018NOV,
+                period_end: T2019OCT31,
+                published_at: T2018NOV,
+                sequence_number: 3,
+            },
+            SeedVersion {
+                version: 4,
+                period_start: T2019NOV,
+                period_end: T2020OCT31,
+                published_at: T2019NOV,
+                sequence_number: 4,
+            },
+            SeedVersion {
+                version: 5,
+                period_start: T2020NOV,
+                period_end: T2021OCT31,
+                published_at: T2020NOV,
+                sequence_number: 5,
+            },
+            SeedVersion {
+                version: 6,
+                period_start: T2021NOV,
+                period_end: T2022OCT31,
+                published_at: T2021NOV,
+                sequence_number: 6,
+            },
+            SeedVersion {
+                version: 7,
+                period_start: T2022NOV,
+                period_end: T2023OCT31,
+                published_at: T2022NOV,
+                sequence_number: 7,
+            },
+            SeedVersion {
+                version: 8,
+                period_start: T2023NOV,
+                period_end: T2024OCT31,
+                published_at: T2023NOV,
+                sequence_number: 8,
+            },
+            SeedVersion {
+                version: 9,
+                period_start: T2024NOV,
+                period_end: T2025OCT31,
+                published_at: T2024NOV,
+                sequence_number: 9,
+            },
+        ],
+    },
+    SeedReport {
         // Id, title, series, category, acceptance type and published reporting-period start
         // TRANSCRIBED from the recorded catalog entry keyed
         // `arn:aws:artifact:us-east-1::report/report-CKWRe4CwVxUEA8yg:2`, which discloses
@@ -200,15 +307,18 @@ pub(super) const SEED: &[SeedReport] = &[
         // send) does not admit, and a response reports the title as published.
         name: "AWS User Guide to the European Banking Authority Guidelines and Bank of \
                Italy\u{2019}s Circular 285/2013",
-        // INFERRED, not transcribed: the recorded entry for this id discloses no
-        // description, so this states what the document IS — a guide written for the
-        // regulated audience about the texts it covers — as the publisher of an alignment
-        // document describes one.
-        description: "This document is a user guide for financial institutions supervised \
-                      under the European Banking Authority guidelines on outsourcing \
-                      arrangements and the Bank of Italy Circular 285/2013, mapping the \
-                      requirements those texts place on an outsourcing institution to the \
-                      AWS services, controls and contractual commitments that address them.",
+        // TRANSCRIBED from the recorded catalog entry for this id, which discloses the
+        // description AWS publishes the document under: who the guide is written for, the
+        // supervisory guidance it relates to and the national circular it applies that
+        // guidance through. A published description is reported AS PUBLISHED — a summary
+        // written about the document in its place is prose its publisher never wrote.
+        description: "This document provides information to financial institutions that are \
+                      located in Italy and seek to use AWS services. It provides various \
+                      considerations related to the European Banking Authority's (EBA) \
+                      Guidelines on outsourcing arrangements and the national discretion \
+                      for its application to the Italian market according to Circular No. \
+                      285 issued by the Bank of Italy on December 17th, 2013 (\"Circular \
+                      285\"), as amended from time to time.",
         series: "Laws and Regulations",
         category: "Alignment Documents",
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,

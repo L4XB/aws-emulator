@@ -506,6 +506,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And the other sentences about that same destination: the allowed
+        // destinations "depend on the location of the targeted resources", so a
+        // schedule may create its snapshots only where the policy's own
+        // `ResourceLocations` allows — in the same Region as resources in a
+        // Region, in the same Local Zone or its parent Region for resources in a
+        // Local Zone, on the same Outpost or its parent Region for resources on
+        // an Outpost. Judged per schedule, after the rules that say which
+        // members the policy may state at all and before anything is stored.
+        if let Some(refusal) =
+            crate::state::creation_destination_violation(input.policy_details.as_ref())
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
+        // The region this request belongs to: the region the policy it mints
+        // lives in, and the region its ARN names.
+        let region = crate::state::request_region(ctx.parts());
+
+        // And, for the cross-Region copy settings of a MultiAvailabilityZone
+        // policy, the two sentences `Destinations` states about the list itself:
+        // "You can specify each Region only once, and you can't specify the
+        // Region in which the policy is created." Judged on whichever place
+        // stated the settings, after the rule that says WHICH place a policy may
+        // state them in, and before anything is stored, so no stored
+        // configuration repeats a Region or names the policy's own.
+        if let Some(refusal) = (crate::state::CrossRegionCopyDestinations {
+            region: &region,
+            body: input.cross_region_copy_configuration.as_ref(),
+            details: input.policy_details.as_ref(),
+        })
+        .violation()
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // A caller may not SET a tag key under the reserved `aws:` prefix, here
         // or through `TagResource`, and the refusal is the same class, status and
         // prose on both paths (`crate::state::reserved_tag_key_refused`).
@@ -521,7 +560,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // The store is bounded: past its bound a create is refused rather than

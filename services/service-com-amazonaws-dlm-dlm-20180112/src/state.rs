@@ -46,6 +46,22 @@ mod cross_region_copy_location;
 
 pub use cross_region_copy_location::cross_region_copy_location_violation;
 
+/// Where a policy may create the snapshots of the resources it targets — the
+/// sentences pairing `CreateRule$Location` with the
+/// `PolicyDetails$ResourceLocations` beside it — which both write paths judge
+/// through [`creation_destination_violation`] before their first write.
+mod creation_destination;
+
+pub use creation_destination::creation_destination_violation;
+
+/// Which Regions a MultiAvailabilityZone policy may copy its snapshots to — the
+/// two sentences `CrossRegionCopyConfiguration$Destinations` states about the
+/// list itself — which both write paths judge through
+/// [`CrossRegionCopyDestinations::violation`] before their first write.
+mod cross_region_copy_destinations;
+
+pub use cross_region_copy_destinations::CrossRegionCopyDestinations;
+
 /// The configuration ONE request states for the policy it writes, which the
 /// rules about WHICH members a policy may state are judged over: the two
 /// modules below are the two dimensions of them, and this is the configuration,
@@ -2167,6 +2183,11 @@ pub const POLICY_TYPE_MEMBER: &str = "PolicyType";
 /// The wire name of the `PolicyDetails` member that states what a CUSTOM
 /// snapshot or AMI policy targets: `PolicyDetails$ResourceTypes`.
 pub const RESOURCE_TYPES_MEMBER: &str = "ResourceTypes";
+
+/// The wire name of the `PolicyDetails` member that states WHERE the resources a
+/// custom snapshot or AMI policy targets live:
+/// `PolicyDetails$ResourceLocations`.
+pub const RESOURCE_LOCATIONS_MEMBER: &str = "ResourceLocations";
 
 /// The member of the policy's identity `details` asks to CHANGE, by its own
 /// wire name, or `None` when the replacement configuration asks for no change

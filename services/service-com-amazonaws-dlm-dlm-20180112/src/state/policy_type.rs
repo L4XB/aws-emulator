@@ -157,7 +157,7 @@ const TYPE_RESTRICTED_MEMBERS: [RestrictedMember; 17] = [
         stated: resource_types_stated,
     },
     RestrictedMember {
-        name: "ResourceLocations",
+        name: RESOURCE_LOCATIONS_MEMBER,
         admitted: SNAPSHOT_AND_IMAGE_TYPES,
         container: None,
         stated: resource_locations_stated,

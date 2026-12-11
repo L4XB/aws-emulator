@@ -416,6 +416,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And, as at create, the other sentences about that same destination:
+        // the allowed destinations "depend on the location of the targeted
+        // resources", so a schedule of the replacement configuration may create
+        // its snapshots only where that configuration's own `ResourceLocations`
+        // allows. Judged per schedule, after the rules that say which members
+        // the policy may state at all and before the first write, so a refused
+        // update leaves the stored policy exactly as it was.
+        if let Some(refusal) =
+            crate::state::creation_destination_violation(input.policy_details.as_ref())
+        {
+            return Err(
+                UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
+        // And, for the cross-Region copy settings of a MultiAvailabilityZone
+        // policy, the two sentences `Destinations` states about the list itself,
+        // by the same rule as at create: "You can specify each Region only once,
+        // and you can't specify the Region in which the policy is created."
+        // Judged on whichever place this request stated the settings in,
+        // against the region the addressed policy lives in, and before the first
+        // write.
+        if let Some(refusal) = (crate::state::CrossRegionCopyDestinations {
+            region: &region,
+            body: input.cross_region_copy_configuration.as_ref(),
+            details: input.policy_details.as_ref(),
+        })
+        .violation()
+        {
+            return Err(
+                UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // The documented numeric domain of a default policy's cadence, as at
         // create: the creation frequency's 1-to-7 days, the retention period's
         // 2-to-14 days, and a retention period greater than the creation

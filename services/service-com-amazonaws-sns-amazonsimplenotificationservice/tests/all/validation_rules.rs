@@ -591,7 +591,7 @@ async fn a_tag_key_in_the_reserved_namespace_is_refused_from_a_caller() {
             400,
             "InvalidParameter",
             Some(
-                "Invalid parameter: TagKeys Reason: Caller is an end user and not \
+                "Invalid parameter: Tags Reason: Caller is an end user and not \
                  allowed to mutate system tags",
             ),
         );

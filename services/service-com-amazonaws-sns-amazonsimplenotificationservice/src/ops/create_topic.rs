@@ -303,7 +303,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The reserved tag namespace is the same here as on `TagResource`: a create
         // cannot put a tag there either.
         if let Some(message) = state::reserved_tag_key_refusal(
-            "Tags",
             requested_tags.keys().map(String::as_str),
             state::tag_key_origin(ctx),
         ) {

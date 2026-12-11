@@ -124,6 +124,13 @@ pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Ta
     }
 }
 
+/// The parameter a refusal of a write to the reserved tag namespace names: the
+/// resource's TAG SET, not whichever input member of the call the keys travelled in.
+/// The guard is on the tag set a write would leave the resource holding, so it is the
+/// same word on the calls that add tags (where the member happens to be spelled this
+/// way) and on the one that removes them by key.
+pub const SYSTEM_TAG_PARAMETER: &str = "Tags";
+
 /// The sentence a tag key under the reserved prefix is refused with, or `None` when every
 /// key of `keys` is one a request of this `origin` may write.
 ///
@@ -132,14 +139,11 @@ pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Ta
 /// naming such a key is refused rather than applied beside the service's own, while the
 /// in-process provisioning path that records them keeps writing them. Shared by every
 /// operation that writes a topic's tag set — the two that add tags and the one that
-/// removes them — so the reserved namespace is the same whichever call carried the
-/// write. The sentence states the condition and names the member the keys arrived in,
-/// and nothing of the request: the caller named the keys it sent.
-pub fn reserved_tag_key_refusal<'a, I>(
-    member: &str,
-    keys: I,
-    origin: TagKeyOrigin,
-) -> Option<String>
+/// removes them — so both the reserved namespace and the sentence are the same whichever
+/// call carried the write. The sentence states the condition and names the tag set
+/// ([`SYSTEM_TAG_PARAMETER`]) the write was refused on, and nothing of the request: the
+/// caller named the keys it sent.
+pub fn reserved_tag_key_refusal<'a, I>(keys: I, origin: TagKeyOrigin) -> Option<String>
 where
     I: IntoIterator<Item = &'a str>,
 {
@@ -148,8 +152,8 @@ where
     }
     keys.into_iter().any(is_reserved_tag_key).then(|| {
         format!(
-            "Invalid parameter: {member} Reason: Caller is an end user and not allowed \
-             to mutate system tags"
+            "Invalid parameter: {SYSTEM_TAG_PARAMETER} Reason: Caller is an end user and \
+             not allowed to mutate system tags"
         )
     })
 }

@@ -478,11 +478,9 @@ fn tags_accepted(tags: &HashMap<String, String>) -> Result<(), NativeRefusal> {
     // A resource model's tags are the ones a CALLER named, so the reserved namespace is
     // refused here for the same reason the owning service's own tagging operations refuse
     // it: nothing writes a tag set into its store that its own API would not take.
-    if let Some(message) = sns::reserved_tag_key_refusal(
-        TAGS,
-        tags.keys().map(String::as_str),
-        sns::TagKeyOrigin::Caller,
-    ) {
+    if let Some(message) =
+        sns::reserved_tag_key_refusal(tags.keys().map(String::as_str), sns::TagKeyOrigin::Caller)
+    {
         return Err(NativeRefusal::Rejected(message));
     }
     Ok(())

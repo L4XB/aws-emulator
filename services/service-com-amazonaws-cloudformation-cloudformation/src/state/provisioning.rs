@@ -442,6 +442,27 @@ mod mediaconvert_resources;
 /// `AWS::CloudFormation::Stack`: the NESTED STACK a stack declares, created in
 /// CloudFormation itself ([`nested_stack`]).
 mod nested_stack;
+
+/// Whether the request being served is the deployment of a NESTED stack — one this service's
+/// own provisioning made while deploying the stack that declares it, as against a call a
+/// client made on a stack itself ([`nested_stack::deploying_a_nested_stack`]).
+///
+/// A stack operation reads it to tell the two apart: the deployment of a stack reconciles
+/// every child stack it declares, so what that deployment asks of a child is carried out even
+/// where it restates the configuration the child already carries — which is how a child
+/// reports the deployment it took part in. A client's own call carries nothing of the kind.
+///
+/// All a request carrying it can ask for is the deployment of the template the stack already
+/// has, which a client can ask for anyway by submitting a revision of it: the work it sets off
+/// is held to exactly the bounds every other deployment is, and the nesting a chain may reach
+/// through is bounded by the chain itself ([`nested_stack`]), which a longer value only makes
+/// shorter.
+pub(crate) fn deploying_a_nested_stack(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+) -> bool {
+    nested_stack::deploying_a_nested_stack(ctx)
+}
+
 /// Whether the request being served is a read THIS service made while provisioning, and which
 /// stack it is about — what keeps one client call to one pass per stack ([`progress_probe`]).
 mod progress_probe;
@@ -2821,7 +2842,14 @@ pub async fn reconcile(
             // deployment that puts such a resource back declares its configuration again
             // whatever the records say ([`StackProvenance::reapplied`]).
             let changed = declared_properties != existing.properties
-                || stack.reapplied.contains(&resource.logical_id);
+                || stack.reapplied.contains(&resource.logical_id)
+                // ...and a resource the owning service re-deploys on EVERY deployment of the
+                // stack that declares it is asked for whatever the records say about its
+                // declaration: a nested stack is a stack of its own, and the update of the
+                // stack that declares it is an update of that stack too
+                // ([`Owner::reconciled_by_every_update`]).
+                || owner_for(&resource.resource_type)
+                    .is_some_and(Owner::reconciled_by_every_update);
             carry_forward(existing, &mut resource);
             if changed {
                 // ...but this deployment asks for a DIFFERENT configuration of a resource

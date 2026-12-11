@@ -2400,6 +2400,25 @@ impl Owner {
         )
     }
 
+    /// Whether a resource of this type is put through its owning service's own UPDATE by
+    /// EVERY deployment of the stack that declares it — a deployment that restates its
+    /// declaration unchanged included.
+    ///
+    /// A nested stack is the one resource that is itself a STACK ([`nested_stack`]): what the
+    /// declaration names is a deployment of its own, so an update of the stack that declares
+    /// it is an update of the tree below it — each child stack takes an update of its own and
+    /// reaches its own `UPDATE_COMPLETE`, whether the template the parent hands it is the one
+    /// it already carries or a revised one. That is what lets a client tell whether a
+    /// deployment reached every stack of a hierarchy: a child left reporting the status its
+    /// creation ended in is one no later deployment reconciled. Nothing about the child is
+    /// replaced by it — the update its parent asks for is the in-place one.
+    ///
+    /// Every other type here holds a CONFIGURATION, and a declaration restating the
+    /// configuration in force asks the service that owns it for nothing.
+    pub(super) fn reconciled_by_every_update(self) -> bool {
+        matches!(self, Self::NestedStack)
+    }
+
     /// Which `HandlerErrorCode` class this type's provider reports a resource it could NOT
     /// BRING UP under — see
     /// [`Provisioner::reported_failure_class`](super::provisioner::Provisioner::reported_failure_class).

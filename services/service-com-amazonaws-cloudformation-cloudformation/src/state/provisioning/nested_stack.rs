@@ -249,6 +249,15 @@ fn chain_in_flight(ctx: &smithy_server_runtime::OperationContext<'_>) -> Vec<Str
         .unwrap_or_default()
 }
 
+/// Whether the request being served is one this service's own provisioning made while
+/// deploying a NESTED stack ([`CHAIN_HEADER`]) — the deployment of a child by the stack that
+/// declares it, as against a call a client made on a stack itself.
+pub(super) fn deploying_a_nested_stack(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+) -> bool {
+    ctx.parts().headers.contains_key(CHAIN_HEADER)
+}
+
 /// `Some(refusal)` for a child the bounds of this module do not allow to be deployed: one past
 /// [`MAX_NESTING_DEPTH`], and one whose own reference the chain above it is already deploying
 /// (a cycle, which a template that nests itself is).
@@ -358,16 +367,20 @@ async fn called_carrying(
     }
 }
 
-/// Apply a CHANGED declaration to the nested stack that already exists, through the owning
+/// Put the nested stack that already exists through its own update, through the owning
 /// service's own `UpdateStack` — the call that changes a stack that exists, under the id
 /// CloudFormation knows it by, so the child keeps its identity and its resources. The members
 /// that call takes are all sent: the template reference, the parameters passed down, the tag
 /// set the child must carry and the topics it notifies.
 ///
-/// A revision the child reads as no change at all is an update CloudFormation refuses ("No
-/// updates are to be performed"), and that is not a failure of this resource: the child is
-/// already in the state the declaration asks for, so the change is reported as applied. Every
-/// other refusal is the owning service's own and fails the resource.
+/// This is asked of the child whatever the declaration says, a declaration restated UNCHANGED
+/// included ([`super::Owner::reconciled_by_every_update`]): the child is a stack, and the
+/// update of the stack that declares it is an update of it — so the call is made, the child
+/// deploys the template this declaration names and reaches its own `UPDATE_COMPLETE`, which
+/// is what says the deployment reached that stack. A refusal is the owning service's own and
+/// fails the resource; an update of a child that would change nothing about it is not one of
+/// them, that refusal being a rule about a request a client makes
+/// ([`crate::state::provisioning::deploying_a_nested_stack`]).
 ///
 /// `Ok(None)` — the change reported as NOT applied — for a declaration that changes
 /// `TimeoutInMinutes`: it is a member of `CreateStack` and of no call that changes a stack
@@ -442,9 +455,9 @@ pub(super) async fn update(
 ///
 /// IDEMPOTENT: the set in force is read first (`DescribeStacks`), entry by entry so a tag the
 /// answer carries without a value cannot pair a later value with the wrong key
-/// ([`xml_member_structures`]) — so a child whose tags already agree with it has
-/// nothing written, which also keeps a deployment that changed nothing from re-deploying the
-/// child's template.
+/// ([`xml_member_structures`]) — so a child whose tags already agree with it has nothing
+/// written, and the one update it takes from its parent's deployment is the one [`update`]
+/// makes.
 ///
 /// BOUNDED like every other re-entry: `UsePreviousTemplate` re-deploys the template the child
 /// already carries, so the walk enters every nested stack declared inside it again. The call

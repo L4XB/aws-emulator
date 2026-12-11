@@ -45,6 +45,12 @@
 //! changes nothing — the stack keeps the template, the parameters and the resources it has,
 //! and the update fails carrying the transform's own reason.
 //!
+//! That refusal is about a request a CLIENT makes on a stack. The update of a NESTED stack is
+//! made by the deployment of the stack that declares it, which reconciles every child it
+//! declares: such an update is carried out even where it restates what the child already
+//! carries, so each stack of a hierarchy reports the deployment it took part in
+//! ([`crate::state::provisioning::deploying_a_nested_stack`]).
+//!
 //! A submitted template is VALIDATED before the stack is touched, by the same pass a
 //! create's body goes through ([`crate::state::template_validation`]): a body whose own
 //! declarations CloudFormation cannot resolve is refused with HTTP 400 `ValidationError`
@@ -977,7 +983,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // serves is ASCII ([`crate::state::stored_template_body`]), so a client that
         // resubmits what `GetTemplate` answered has submitted the template the stack already
         // carries — which is this refusal and not an update.
-        if !crate::state::status_preserved_a_failure(&previous.status)
+        // ...and so is the update of a NESTED stack made by the deployment of the stack that
+        // declares it ([`crate::state::provisioning::deploying_a_nested_stack`]). Such a
+        // deployment reconciles every child stack it declares, so each child is put through
+        // an update of its own and reaches the status that deployment ends in, whether the
+        // template it is handed is a revision or the one it already carries: a child left
+        // reporting the status its own creation ended in is one no later deployment of its
+        // parent reconciled. The refusal below is a rule about a request a CLIENT makes on a
+        // stack, which is the only kind of request that can be answered with nothing to do.
+        if !crate::state::provisioning::deploying_a_nested_stack(ctx)
+            && !crate::state::status_preserved_a_failure(&previous.status)
             && !matches!(processing, crate::state::include::Processed::Failed(_))
             && previous
                 .included_template_body

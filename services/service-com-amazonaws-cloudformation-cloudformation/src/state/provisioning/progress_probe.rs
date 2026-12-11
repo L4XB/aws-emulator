@@ -68,17 +68,13 @@ pub(crate) struct Scope {
 impl Scope {
     /// The scope the request being served asks for ([`PROGRESS_SCOPE_HEADER`]).
     ///
-    /// Read only off a request that also carries the nested-stack CHAIN this service's own
-    /// provisioning puts on every call it makes ([`super::nested_stack::CHAIN_HEADER`]): a
-    /// scope NARROWS a pass, and the only reads one is for are the ones made from inside a
-    /// pass. A client's own call carries no chain, so it is served by the Region's pass
-    /// whatever headers it sends.
+    /// Read only off a request that is this service's own provisioning deploying a nested
+    /// stack ([`super::nested_stack::deploying_a_nested_stack`], the ONE reading of the chain
+    /// every call such a deployment makes carries): a scope NARROWS a pass, and the only reads
+    /// one is for are the ones made from inside a pass. A client's own call is served by the
+    /// Region's pass whatever else it sends.
     pub(crate) fn of(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Self {
-        if !ctx
-            .parts()
-            .headers
-            .contains_key(super::nested_stack::CHAIN_HEADER)
-        {
+        if !super::nested_stack::deploying_a_nested_stack(ctx) {
             return Self::default();
         }
         Self {

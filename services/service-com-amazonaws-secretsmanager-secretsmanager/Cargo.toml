@@ -46,6 +46,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # resource, so every service that enforces authorization decides alike. `iam_role` and
 # `arn`: which IAM entity a principal ARN names, and whether a `SecretId` is an ARN.
 service-common = { path = "../common" }
+# The ACCOUNT store, for the Regions this account has turned on: the regional endpoint a
+# request reached serves it only while that Region is enabled, and the opt-in status is the
+# Account API's own state (`state::region_opt_in`).
+service-com-amazonaws-account-account = { workspace = true }
 # The KMS store, for the judgement a secret's own key makes about the caller a seal or an
 # open is performed for: `kms:GenerateDataKey` on a write and `kms:Decrypt` on a read are
 # KMS's own decisions, taken where the key policy and the grants on the key live.

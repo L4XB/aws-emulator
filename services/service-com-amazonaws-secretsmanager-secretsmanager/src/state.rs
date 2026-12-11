@@ -84,6 +84,10 @@ pub mod managed_rotation;
 pub mod tag_key_origin;
 pub use tag_key_origin::*;
 
+/// Whether the regional endpoint a request reached serves this account at all: the Regions
+/// the account has turned on, read from the Account API's own store.
+pub mod region_opt_in;
+
 /// The calendar a `cron()` rotation schedule names, the statements of the service's own
 /// wildcard dialect included.
 pub mod cron_dialect;

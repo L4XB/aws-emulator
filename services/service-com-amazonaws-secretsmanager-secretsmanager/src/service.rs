@@ -86,6 +86,14 @@
 //! reaches the centralized walk anyway through the SAME module, so the two paths cannot word
 //! one constraint differently — that one simply has no list to quote.
 //!
+//! ## Which Regions this endpoint serves
+//!
+//! Secrets Manager is reached through a REGIONAL endpoint, and an account reaches a Region
+//! only once that Region is turned on for it. A request addressed to a Region the account has
+//! not turned on is therefore refused ahead of every operation ([`region_admission`], with
+//! the rule in [`crate::state::region_opt_in`]) rather than answered with an empty result: it
+//! is a fact of the endpoint the request reached and not of the operation it named.
+//!
 //! ## Every served call is a management event
 //!
 //! Secrets Manager is a CloudTrail-integrated service: every control-plane call of an
@@ -114,6 +122,9 @@ use ::service_common::unusable_credential::UnusableCredential;
 /// This front door's AUDIT leg: every call it serves is a management event of this service,
 /// recorded where CloudTrail's `LookupEvents` reads it.
 pub mod management_events;
+/// The REGION ADMISSION ahead of every operation: whether the regional endpoint the request
+/// reached serves this account at all.
+pub mod region_admission;
 mod validation;
 
 /// The error code this service answers a signed request whose credential it will not accept
@@ -161,6 +172,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     engine: Arc<Eng>,
     /// Answers a request presenting a credential this account will not accept.
     unusable_credential: UnusableCredential,
+    /// The admission in front of every operation: whether the Region the request was
+    /// addressed to is one this account has turned on ([`region_admission`]). Held on the
+    /// service because [`Service::override_operation`] hands back a borrow of one of its own
+    /// operations, and holding the shared engine because the opt-in is read from the Account
+    /// API's store on it.
+    region_admission: region_admission::RegionAdmission<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -178,6 +195,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // that table as well, or it is served by a path that records nothing and a clause
         // about one of its lists quotes no list; the test below fails when one is missing.
         let audited = management_events::audited_table(&engine);
+        let region_admission = region_admission::RegionAdmission::new(Arc::clone(&engine));
         Self {
             entry: AuthenticationRefusalDefinition::new(
                 // The audited table is the INNERMOST wrapper, so every layer that resolves
@@ -192,6 +210,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             ),
             engine,
             unusable_credential: UnusableCredential::stated_as(UNUSABLE_CREDENTIAL_CODE),
+            region_admission,
         }
     }
 }
@@ -359,16 +378,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return Some(refused);
         }
-        // Otherwise NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — the AUDITED operation
-        // wrapped in [`StatedPerOperation`], so a served call is recorded as a management
-        // event of this service and a refused request is worded the way this service words
-        // it, with the list a clause states read from the request. A key the model does not
-        // name resolves to `None` here exactly as it does in the generated table, so the
-        // router's routing-error path is unchanged, and the wrapper declares the wrapped
-        // operation's own auth schemes, so nothing about signing changes.
+        // Otherwise NOT a re-route: the request is served by the operation the generated
+        // table's own protocol resolves for it — the AUDITED operation wrapped in
+        // [`StatedPerOperation`], so a served call is recorded as a management event of this
+        // service and a refused request is worded the way this service words it, with the
+        // list a clause states read from the request. What stands in front of it is the
+        // endpoint's own REGION ADMISSION ([`region_admission`]), which resolves that very
+        // operation and hands the request to it once the Region the request was addressed to
+        // is one this account has turned on: the Region and the path the request arrived on
+        // are read off the request CONTEXT, which only a claimed operation is handed, so the
+        // decision cannot be taken in this seam itself.
+        //
+        // Claimed only for a routing key the generated table actually serves, so a request
+        // naming no operation of this service still reaches `override_routing_error` rather
+        // than a layer with nothing to run, and the layer declares no auth schemes of its
+        // own, so the modelled operation's still decide how a request is signed.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        self.entry.routing_table().get(key)
+        self.entry.routing_table().get(key)?;
+        Some(&self.region_admission as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

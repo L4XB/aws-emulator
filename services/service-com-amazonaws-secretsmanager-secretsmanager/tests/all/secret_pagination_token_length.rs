@@ -3,15 +3,15 @@
 //! What a paginated read answers for a continuation token at every length such a token can
 //! be sent at.
 //!
-//! The rule: the `@length` bound a member declares is checked against the value the request
-//! carried before the handler reads it, and a value outside it is the constraint refusal
-//! (HTTP 400, `ValidationException`) stating the member, the value as submitted and the bound
-//! it broke — `NextToken` included, since it targets a shape that declares one
-//! (`NextTokenType`, `@length` 1..4096, this service's Smithy model). The invalid-token class
-//! every paginated operation of this model declares (`InvalidNextTokenException`, HTTP 400)
-//! answers the other case: a token the bound ADMITS that names no page the read can resume
-//! from. A refusal changes nothing a later caller sees, so the same read still serves the same
-//! secrets afterwards.
+//! The rule: a continuation token a paginated read cannot resume from is refused as that —
+//! HTTP 400 under the invalid-token class every paginated operation of this model declares
+//! (`InvalidNextTokenException`), carrying the one fixed sentence that class states — and a
+//! token LONGER than the maximum its shape declares (`NextTokenType`, `@length` 1..4096, this
+//! service's Smithy model) is one of those, since no read could resume from it. The constraint
+//! refusal (HTTP 400, `ValidationException`) stating the member, the value as submitted and the
+//! bound it broke answers the other end of that bound: a token below the minimum, which
+//! presents no cursor at all. A refusal changes nothing a later caller sees, so the same read
+//! still serves the same secrets afterwards.
 //!
 //! The rows differ along what the rule generalises over: the operation that pages (all four
 //! this model declares a token on), the length of the token relative to each published bound
@@ -24,9 +24,6 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-// How a clause of this service echoes a rejected value is stated once, where this service's
-// other refusal sentences are asserted.
-use crate::secret_refusal_classes_and_sentences::echoed_value;
 use service_com_amazonaws_secretsmanager_secretsmanager::state::INVALID_NEXT_TOKEN_MESSAGE;
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -116,9 +113,10 @@ async fn create(router: &MultiServiceRouter, name: &str, case: &str) {
     .await;
 }
 
-/// The refusal a `NextToken` carrying `sent` earns: the constraint clause stating the bound
-/// it broke when it is outside the published `@length`, and the modelled invalid-token
-/// refusal when the bound admits it and no page can be resumed from it.
+/// The refusal a `NextToken` carrying `sent` earns: the constraint clause stating the floor it
+/// broke when it carries no cursor at all, and the modelled invalid-token refusal for every
+/// token this read cannot resume from — one the published `@length` admits, and one longer than
+/// that length alike.
 fn expected_refusal(sent: &str) -> (&'static str, String) {
     // `@length` on a string counts CHARACTERS, which is what the shape declares a bound on.
     let length = sent.chars().count();
@@ -128,16 +126,6 @@ fn expected_refusal(sent: &str) -> (&'static str, String) {
             format!(
                 "1 validation error detected: Value '{sent}' at 'nextToken' failed to satisfy \
                  constraint: Member must have length greater than or equal to {NEXT_TOKEN_MIN}"
-            ),
-        );
-    }
-    if length > NEXT_TOKEN_MAX {
-        return (
-            CONSTRAINT,
-            format!(
-                "1 validation error detected: Value '{}' at 'nextToken' failed to satisfy \
-                 constraint: Member must have length less than or equal to {NEXT_TOKEN_MAX}",
-                echoed_value(sent)
             ),
         );
     }
@@ -221,7 +209,7 @@ async fn batch_read_names(router: &MultiServiceRouter, case: &str) -> Vec<String
 }
 
 #[tokio::test]
-async fn a_token_outside_the_declared_length_is_refused_for_that_length() {
+async fn a_token_no_read_can_resume_from_is_refused_as_an_invalid_cursor() {
     let router = emulator();
     create(&router, SECRET, "setup").await;
     let served = batch_read_names(&router, "before any refusal").await;

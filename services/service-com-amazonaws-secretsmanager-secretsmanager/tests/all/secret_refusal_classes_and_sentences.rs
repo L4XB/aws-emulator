@@ -2247,17 +2247,18 @@ async fn a_listing_filter_value_outside_its_declared_set_is_the_constraint_refus
     }
 }
 
-/// THE RULE: the `@length` bound a pagination-token member declares is checked like every
-/// other declared rule, before the token is read — so a token outside it is the constraint
-/// refusal naming the member, the value as sent and the bound it broke, while the
-/// invalid-pagination-token class every paginated operation of this service models answers a
-/// token INSIDE that bound which names no page the read can resume from.
+/// THE RULE: a continuation token a paginated read cannot resume from is refused as that — the
+/// invalid-pagination-token class every paginated operation of this service models, carrying
+/// the one fixed sentence it states — and a token past the maximum its shape declares is one of
+/// those, since no read could resume from it. The constraint refusal naming the member, the
+/// value as sent and the bound it broke answers the floor of that bound, where the member
+/// carries no cursor at all.
 ///
 /// The rows run over every operation that pages and over the published floor and ceiling of
 /// `NextTokenType` from either side: inside the bound, at each bound, one past the maximum,
 /// far past it, and the empty value below the minimum.
 #[tokio::test]
-async fn a_pagination_tokens_declared_length_is_checked_before_the_token_is_read() {
+async fn a_pagination_token_no_read_can_resume_from_is_refused_as_a_cursor() {
     let router = emulator();
     create(&router, "tokens", "setup").await;
     let name_filter = json!([{"Key": "name", "Values": ["tokens"]}]);
@@ -2294,9 +2295,9 @@ async fn a_pagination_tokens_declared_length_is_checked_before_the_token_is_read
     }
 }
 
-/// The refusal a `NextToken` of `sent` earns: the constraint clause stating the bound it
-/// broke when it is outside `NextTokenType`'s published `@length`, and the modelled
-/// invalid-token refusal when the bound admits it and no page can be resumed from it.
+/// The refusal a `NextToken` of `sent` earns: the constraint clause stating the floor it broke
+/// when it carries no cursor at all, and the modelled invalid-token refusal for every token the
+/// read cannot resume from — one the published `@length` admits, and one past that length alike.
 fn expected_token_refusal(sent: &str) -> (&'static str, String) {
     let length = sent.chars().count();
     if length < NEXT_TOKEN_MIN {
@@ -2305,16 +2306,6 @@ fn expected_token_refusal(sent: &str) -> (&'static str, String) {
             one_violation(&format!(
                 "Value '{sent}' at 'nextToken' failed to satisfy constraint: Member must have \
                  length greater than or equal to {NEXT_TOKEN_MIN}"
-            )),
-        );
-    }
-    if length > NEXT_TOKEN_MAX {
-        return (
-            CONSTRAINT,
-            one_violation(&format!(
-                "Value '{}' at 'nextToken' failed to satisfy constraint: Member must have \
-                 length less than or equal to {NEXT_TOKEN_MAX}",
-                echoed_value(sent)
             )),
         );
     }

@@ -35,12 +35,16 @@
 //!   itself ([`STATED_GRAMMARS`]), states that operation's own modelled refusal instead of a
 //!   constraint clause \u2014 as does a `SecretId` past the size a `SecretId` may be
 //!   ([`crate::state::SECRET_ID_TOO_LONG_MESSAGE`]);
-//!   A PAGINATION TOKEN is in none of those tables: the length its shape declares is a rule
-//!   of the member like any other, so a token outside it keeps the shared constraint clause,
-//!   and the invalid-token refusal every paginated operation of this model declares
-//!   ([`INVALID_TOKEN_CODE`], [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) is the answer for
-//!   a token INSIDE that length this service cannot resume from
-//!   ([`crate::state::decode_next_token`]) — a refusal a handler states, never the boundary;
+//!   A PAGINATION TOKEN is the one member whose own ceiling is read as a TOKEN rather than as
+//!   a bound: a value longer than the maximum its shape declares is still a cursor the read
+//!   cannot resume from, so every operation that pages refuses it with the invalid-token
+//!   refusal its model binds ([`INVALID_TOKEN_CODE`],
+//!   [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`], [`PAGINATED_READS`]) — the same answer its
+//!   handler gives a token INSIDE that length it cannot resume from
+//!   ([`crate::state::decode_next_token`]), so one unusable cursor reads alike whichever side
+//!   refused it, and no paginated read answers a cursor under a code its model does not
+//!   declare. A token below the MINIMUM is a member left empty rather than a cursor past a
+//!   ceiling, so it keeps the shared constraint clause stating that floor;
 //! * a constraint one of a LIST member's elements broke is stated at that member, carrying
 //!   the element shape's whole declared constraint set ([`element_set`]) and the list the
 //!   REQUEST held there, where the framework reports the offending element alone and the one
@@ -184,11 +188,108 @@ const SECRET_ID_PATH: &str = "secretId";
 /// (`InvalidNextTokenException`, HTTP 400, "The `NextToken` value is invalid." — this
 /// service's Smithy model), which every operation that carries a token models.
 ///
-/// A HANDLER's refusal: it is the answer for a token the boundary admitted — one inside the
-/// length `NextTokenType` declares — that names no page this read can resume from. The length
-/// itself is a rule of the member like every other, so a token outside it never reaches a
-/// handler and is stated as the constraint it broke.
+/// Stated on BOTH sides of the walk, because both are the same unusable cursor: a handler
+/// answers it for a token inside the length `NextTokenType` declares that names no page the
+/// read can resume from ([`crate::state::decode_next_token`]), and the boundary answers it for
+/// a token LONGER than that length, which no read can resume from either
+/// ([`unresumable_pagination_token`]).
 const INVALID_TOKEN_CODE: &str = "InvalidNextTokenException";
+
+/// The trait a paginated operation of this model declares its continuation token on, which is
+/// where the member carrying one is read from ([`PAGINATED_READS`]).
+const PAGINATED_TRAIT: &str = "smithy.api#paginated";
+
+/// Every operation of this model that refuses a continuation token it cannot resume from, each
+/// against the member path such a token is reported at.
+///
+/// Read off [`MODEL_JSON`] rather than listed here: an operation belongs to this table because
+/// its own model BINDS that refusal ([`INVALID_TOKEN_CODE`]) and declares the input member it
+/// pages on (`@paginated`), so an operation this model starts paging is covered without a
+/// second list to keep in step with it — and an operation that models no such refusal cannot
+/// be answered with one.
+static PAGINATED_READS: LazyLock<HashMap<String, String>> =
+    LazyLock::new(|| paginated_reads(MODEL_JSON.as_str()));
+
+/// The operations `model_json` pages and binds [`INVALID_TOKEN_CODE`] on, each against the
+/// member path its continuation token is reported at — the `@paginated` input member, spelled
+/// the way the validating walk spells a member of an input.
+///
+/// A model that cannot be read yields an empty table, which refuses no token for its length and
+/// so keeps the shared constraint clause: the answer this seam gives without the table at all.
+fn paginated_reads(model_json: &str) -> HashMap<String, String> {
+    let model: ::serde_json::Value =
+        ::serde_json::from_str(model_json).unwrap_or(::serde_json::Value::Null);
+    let Some(shapes) = model.get("shapes").and_then(::serde_json::Value::as_object) else {
+        return HashMap::new();
+    };
+    shapes
+        .iter()
+        .filter(|(_, shape)| {
+            shape.get("type").and_then(::serde_json::Value::as_str) == Some("operation")
+        })
+        .filter(|(_, shape)| binds_the_invalid_token_refusal(shape))
+        .filter_map(|(id, shape)| {
+            let operation = id.rsplit('#').next()?;
+            let token = paged_input_member(shape)?;
+            Some((
+                operation.to_string(),
+                ::aws_smithy_schema_server::constraints::path::member(token),
+            ))
+        })
+        .collect()
+}
+
+/// Whether the operation node `shape` binds [`INVALID_TOKEN_CODE`] — the refusal a read that
+/// pages states for a cursor it cannot resume from.
+fn binds_the_invalid_token_refusal(shape: &::serde_json::Value) -> bool {
+    shape
+        .get("errors")
+        .and_then(::serde_json::Value::as_array)
+        .is_some_and(|errors| {
+            errors.iter().any(|error| {
+                error
+                    .get("target")
+                    .and_then(::serde_json::Value::as_str)
+                    .is_some_and(|target| target.rsplit('#').next() == Some(INVALID_TOKEN_CODE))
+            })
+        })
+}
+
+/// The input member the operation node `shape` carries its continuation token on
+/// (`@paginated(inputToken)`), or `None` for an operation that does not page.
+fn paged_input_member(shape: &::serde_json::Value) -> Option<&str> {
+    shape
+        .get("traits")?
+        .get(PAGINATED_TRAIT)?
+        .get("inputToken")?
+        .as_str()
+}
+
+/// How a paginated read states a continuation token it cannot resume from, or `None` when
+/// `violations` are about no such token — which leaves the shared constraint clause to answer.
+///
+/// The one length a token is not held to as a bound: a value past the maximum its shape
+/// declares is a cursor no read could resume from, so the read states the refusal its model
+/// binds for exactly that ([`INVALID_TOKEN_CODE`]) instead of a clause carrying a code it does
+/// not declare. Keyed by the operation ([`PAGINATED_READS`]), so the seam that does not know
+/// which operation a refusal belongs to keeps the clause, and the member is that operation's
+/// own paged member rather than a name assumed here.
+///
+/// A MAXIMUM, not a minimum: a value below the floor is a member left empty, which presents no
+/// cursor at all and keeps the clause stating that floor.
+fn unresumable_pagination_token(
+    operation: Option<&str>,
+    violations: &[Violation],
+) -> Option<Refused> {
+    let token = PAGINATED_READS.get(operation?)?;
+    let unresumable = violations.iter().any(|violation| {
+        violation.path == *token && matches!(violation.kind, ViolationKind::MaxLength(_))
+    });
+    unresumable.then(|| Refused {
+        code: INVALID_TOKEN_CODE.to_string(),
+        message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+    })
+}
 
 /// Whether `violation` is a `SecretId` past the size a `SecretId` may be.
 ///
@@ -288,10 +389,10 @@ const STATED_MAXIMUMS: &[StatedMaximum] = &[
         code: PARAMETER_CODE,
         message: crate::state::filter_value_too_long_message,
     },
-    // A pagination token is deliberately absent from this table: the length `NextTokenType`
-    // declares is a rule the MODEL states about the member, so a token outside it keeps the
-    // shared constraint clause — which names the member and the bound it broke — rather than
-    // one operation's own stated maximum.
+    // A pagination token is deliberately absent from this table: its ceiling is not a limit
+    // stated as a sentence of its own but a cursor the read cannot resume from, so it is
+    // answered with the invalid-token refusal the operation's model binds
+    // ([`unresumable_pagination_token`]).
 ];
 
 /// The sentence a document past [`crate::state::RESOURCE_POLICY_CHARS`] is refused with,
@@ -577,6 +678,12 @@ pub(super) fn reword_quoting(
     // A collection the request left EMPTY is answered the same way, with the sentence naming
     // the member that says what it was for ([`STATED_EMPTY_LISTS`]).
     if let Some(stated) = stated_empty_list(operation, violations, leaves) {
+        return Some(stated);
+    }
+    // A continuation token longer than the maximum its shape declares is a cursor the read
+    // cannot resume from, so it is refused as that rather than for the length it broke
+    // ([`unresumable_pagination_token`]).
+    if let Some(stated) = unresumable_pagination_token(operation, violations) {
         return Some(stated);
     }
     // A `SecretId` past the size a `SecretId` may be is refused for its SIZE, with the
@@ -1176,80 +1283,142 @@ mod tests {
         }
     }
 
-    /// RULE: the `@length` bound a pagination-token member declares is a rule of that member
-    /// like every other, so a token outside it is the shared constraint clause naming the
-    /// member, the value as sent and the bound it broke — never one of this service's own
-    /// stated refusals, and never the invalid-token refusal, which answers a token the
-    /// boundary ADMITTED that resumes nothing.
+    /// RULE: a continuation token LONGER than the maximum its shape declares is a cursor the
+    /// read cannot resume from, so every operation that pages refuses it with the invalid-token
+    /// refusal its model binds and the one sentence that refusal carries — never with a
+    /// constraint clause, whose code such an operation does not declare. A token below the
+    /// MINIMUM presents no cursor and keeps that clause.
     ///
-    /// The rows run over both ends of the declared bound, over every operation that pages
-    /// (and over the seam that does not know which one it is), and over a token beside
-    /// another broken rule, where both clauses are stated.
+    /// The rows run over both ends of the declared bound, over every operation that pages (and
+    /// over the seam that does not know which one it is, and an operation that does not page),
+    /// over the size of the token past the ceiling, and over a token beside another broken
+    /// rule.
     #[test]
-    fn a_pagination_token_outside_the_declared_length_states_the_constraint_it_broke() {
-        // Both ends of `NextTokenType`'s `@length` 1..4096 (this service's Smithy model), as
-        // the walk reports each, beside the clause each earns.
-        let outside = [
+    fn a_pagination_token_past_its_declared_maximum_is_refused_as_a_cursor() {
+        // Past `NextTokenType`'s `@length` maximum (1..4096, this service's Smithy model), as
+        // the walk reports a token of each size: one character past the ceiling, and far past
+        // it, where the walk's own echo is already elided.
+        let past_the_ceiling = [
             (
-                "a token past the declared maximum",
+                "a token one character past the declared maximum",
                 violation("nextToken", ViolationKind::MaxLength(4096), Some("QQQQ")),
-                "Value 'QQQQ' at 'nextToken' failed to satisfy constraint: Member must have \
-                 length less than or equal to 4096",
             ),
             (
-                "a token below the declared minimum",
-                violation("nextToken", ViolationKind::MinLength(1), Some("")),
-                "Value '' at 'nextToken' failed to satisfy constraint: Member must have length \
-                 greater than or equal to 1",
+                "a token far past the declared maximum",
+                violation(
+                    "nextToken",
+                    ViolationKind::MaxLength(4096),
+                    Some("Q".repeat(MAX_ECHOED_VALUE * 2).as_str()),
+                ),
             ),
         ];
+        // The clause the MINIMUM end keeps, which is the other half of the rule.
+        let below_the_floor = (
+            "a token below the declared minimum",
+            violation("nextToken", ViolationKind::MinLength(1), Some("")),
+            "Value '' at 'nextToken' failed to satisfy constraint: Member must have length \
+             greater than or equal to 1",
+        );
         for operation in [
             "BatchGetSecretValue",
             "ListSecrets",
             "ListSecretVersionIds",
             "ListResourcePolicies",
         ] {
-            for (case, broken, clause) in outside.clone() {
+            for (case, broken) in past_the_ceiling.clone() {
                 let stated = answered(operation, broken);
-                let expected = format!("1 validation error detected: {clause}");
                 assert_eq!(
                     (stated.code.as_str(), stated.message.as_str()),
-                    (CONSTRAINT_CODE, expected.as_str()),
-                    "case {case:?} at {operation}: expected the constraint clause, got {stated:?}"
+                    (INVALID_TOKEN_CODE, crate::state::INVALID_NEXT_TOKEN_MESSAGE),
+                    "case {case:?} at {operation}: expected the invalid-token refusal, got \
+                     {stated:?}"
                 );
             }
-        }
-        // The seam that is handed the violations with no operation to name states the same
-        // clause: a bound the model declares belongs to the member, not to the operation.
-        for (case, broken, clause) in outside.clone() {
-            let stated = reword(&Refusal::Invalid(vec![broken]))
-                .expect("a token outside the declared length is worded");
+            let (case, broken, clause) = below_the_floor.clone();
+            let stated = answered(operation, broken);
             let expected = format!("1 validation error detected: {clause}");
             assert_eq!(
                 (stated.code.as_str(), stated.message.as_str()),
                 (CONSTRAINT_CODE, expected.as_str()),
-                "case {case:?} with no operation named: expected the constraint clause, got \
-                 {stated:?}"
+                "case {case:?} at {operation}: expected the constraint clause, got {stated:?}"
             );
         }
-        // Beside another broken rule the report counts both: the token's clause is one of the
-        // request's violations rather than a reading that replaces them.
-        for (case, broken, clause) in outside {
-            let stated = reword(&Refusal::Invalid(vec![
-                broken,
-                violation("description", ViolationKind::MaxLength(2048), Some("d")),
-            ]))
+        // Beside another broken rule the token still decides: the request named a cursor this
+        // read cannot resume from, which is what a paginating client acts on.
+        for (case, broken) in past_the_ceiling.clone() {
+            let stated = reword_quoting(
+                Some("ListSecrets"),
+                &Refusal::Invalid(vec![
+                    broken,
+                    violation(
+                        "maxResults",
+                        ViolationKind::MaxValue("100".to_string()),
+                        Some("500"),
+                    ),
+                ]),
+                HashMap::new,
+                Vec::new,
+            )
             .expect("a request with another broken rule is worded");
-            let expected = format!(
-                "2 validation errors detected: {clause}; Value 'd' at 'description' failed to \
-                 satisfy constraint: Member must have length less than or equal to 2048"
-            );
             assert_eq!(
                 (stated.code.as_str(), stated.message.as_str()),
-                (CONSTRAINT_CODE, expected.as_str()),
-                "case {case:?} beside another broken rule: expected both clauses, got {stated:?}"
+                (INVALID_TOKEN_CODE, crate::state::INVALID_NEXT_TOKEN_MESSAGE),
+                "case {case:?} beside another broken rule: expected the invalid-token refusal, \
+                 got {stated:?}"
             );
         }
+        // The seam that is handed the violations with no operation to name cannot tell which
+        // read the token belongs to, and an operation that does not page refuses no cursor at
+        // all: both keep the shared clause.
+        for (case, broken) in past_the_ceiling {
+            let value = broken
+                .value
+                .clone()
+                .expect("the row carries the value the walk echoed");
+            let expected = format!(
+                "1 validation error detected: Value '{}' at 'nextToken' failed to satisfy \
+                 constraint: Member must have length less than or equal to 4096",
+                echoed(&value)
+            );
+            let seamless = reword(&Refusal::Invalid(vec![broken.clone()]))
+                .expect("a token outside the declared length is worded");
+            assert_eq!(
+                (seamless.code.as_str(), seamless.message.as_str()),
+                (CONSTRAINT_CODE, expected.as_str()),
+                "case {case:?} with no operation named: expected the constraint clause, got \
+                 {seamless:?}"
+            );
+            let unpaged = answered("CreateSecret", broken);
+            assert_eq!(
+                (unpaged.code.as_str(), unpaged.message.as_str()),
+                (CONSTRAINT_CODE, expected.as_str()),
+                "case {case:?} at an operation that does not page: expected the constraint \
+                 clause, got {unpaged:?}"
+            );
+        }
+    }
+
+    /// RULE: which operations refuse a cursor they cannot resume from, and the member each
+    /// carries one on, are the MODEL's answer: every operation whose model binds that refusal
+    /// and declares the input member it pages on, and no other.
+    #[test]
+    fn every_paginated_read_of_this_model_refuses_a_cursor_on_its_own_paged_member() {
+        let mut paged: Vec<(&str, &str)> = PAGINATED_READS
+            .iter()
+            .map(|(operation, token)| (operation.as_str(), token.as_str()))
+            .collect();
+        paged.sort_unstable();
+        assert_eq!(
+            paged,
+            vec![
+                ("BatchGetSecretValue", "nextToken"),
+                ("ListResourcePolicies", "nextToken"),
+                ("ListSecretVersionIds", "nextToken"),
+                ("ListSecrets", "nextToken"),
+            ],
+            "case \"the paginated surface\": expected every operation this model binds \
+             {INVALID_TOKEN_CODE} on, each on its own paged member, got {paged:?}"
+        );
     }
 
     /// RULE: a filter value outside the character set a search value may be built from is

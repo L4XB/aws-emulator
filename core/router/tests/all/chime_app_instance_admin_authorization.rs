@@ -361,9 +361,12 @@ async fn only_an_identity_promoted_by_chime_sdk_identity_administers_a_messaging
     )
     .await;
     assert_eq!(
-        read_back.status, 403,
-        "case {:?}: a deleted message must not be readable, got {} {:?}",
-        "after the delete", read_back.status, read_back.body
+        (read_back.status, read_back.error_code()),
+        (404, "NotFoundException"),
+        "case {:?}: a deleted message must be reported absent, got {} {:?}",
+        "after the delete",
+        read_back.status,
+        read_back.body
     );
     let listed_messages = call(
         &router,

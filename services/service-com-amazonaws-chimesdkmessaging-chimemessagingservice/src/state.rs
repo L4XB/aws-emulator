@@ -764,10 +764,13 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// Resolving a channel ARN for the caller is an ACCESS decision, not a lookup that
     /// reports absence: an ARN this service holds no channel for names a channel scope it
     /// cannot resolve, so the REQUIREMENT is the modelled `ForbiddenException` — HTTP 403
-    /// with `Code` `Forbidden` — carrying [`INSUFFICIENT_ACCESS_MESSAGE`]. That is also
-    /// the only terminal client error most of the operations that resolve a channel
-    /// model: all but one of them declare no `NotFoundException` at all, so a 404 is an
-    /// error they cannot raise. The error CLASS is the one this service's other
+    /// with `Code` `Forbidden` — carrying [`INSUFFICIENT_ACCESS_MESSAGE`]. That holds
+    /// whatever else the operation's own error list declares: the CHANNEL is the scope the
+    /// request is admitted into, and a scope the service will not admit the caller to is a
+    /// refusal, never an absence — so an operation that does declare a
+    /// `NotFoundException` raises it only for a sub-resource of a channel it HAS resolved
+    /// for this caller ([`MESSAGE_NOT_FOUND_MESSAGE`], [`NOT_BANNED_MESSAGE`],
+    /// [`NOT_A_MODERATOR_MESSAGE`]). The error CLASS is the one this service's other
     /// ARN-addressed resource is refused with too, which words the sentence from how far
     /// the ARN resolves ([`Self::resolve_channel_flow`]).
     pub fn resolve_channel(&self, channel_arn: &str) -> Result<&ChannelRecord, &'static str> {
@@ -1989,6 +1992,20 @@ pub const NOT_BANNED_MESSAGE: &str = "App instance user is not banned from the s
 /// names neither the user nor the channel, so it is the same sentence for every caller.
 pub const NOT_A_MODERATOR_MESSAGE: &str =
     "App instance user is not a moderator of the specified Channel.";
+
+/// The `Message` a read of a MESSAGE the resolved channel does not hold is refused with,
+/// beside the modelled `NotFoundException` (HTTP 404, `Code` `NotFound`) that
+/// `GetChannelMessage` declares — the one message operation whose error list has it.
+///
+/// A message is addressed by a `MessageId` INSIDE a channel the caller may already read, so
+/// an id the channel holds no message for is an absent resource rather than a resource the
+/// caller may not reach: the same verdict [`NOT_BANNED_MESSAGE`] and
+/// [`NOT_A_MODERATOR_MESSAGE`] state for the other sub-resources of a readable channel. The
+/// sentence follows the one this service words for the other resource it reports absent on
+/// that 404 — [`CHANNEL_FLOW_NOT_FOUND_MESSAGE`], naming the resource KIND the request
+/// addressed — and it is FIXED text: it carries neither the `MessageId` asked for nor the
+/// channel it was asked on, so it is the same sentence for every absent message.
+pub const MESSAGE_NOT_FOUND_MESSAGE: &str = "The specified message was not found.";
 
 /// The `Message` a `DeleteChannelFlow` naming a channel flow that is still associated
 /// with a channel is refused with, beside the modelled `ForbiddenException` (HTTP 403,

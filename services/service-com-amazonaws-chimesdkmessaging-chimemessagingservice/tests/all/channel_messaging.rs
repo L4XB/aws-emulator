@@ -62,7 +62,9 @@ const PADDING_VALUE_BYTES: usize = 512;
 /// A three-byte UTF-8 character, so a case can be short in characters and long in bytes.
 const THREE_BYTE_CHAR: &str = "€";
 // The `Message` this service answers an authorization refusal with is stated ONCE for
-// this test binary, in `channel_membership.rs`, and read from there.
+// this test binary, in `channel_membership.rs`, and read from there; the sentence an absent
+// MESSAGE is reported with likewise lives in `absent_channel_message.rs`.
+use crate::absent_channel_message::MESSAGE_NOT_FOUND;
 use crate::channel_membership::INSUFFICIENT_ACCESS;
 
 /// One response, reduced to the two things the wire contract pins: the HTTP status and
@@ -683,18 +685,26 @@ async fn get_channel_message_returns_the_message_that_was_sent() {
         );
 
         // `Persistence` is what the model says controls whether a message is persisted on
-        // the back end, so a NON_PERSISTENT message is not there to be read back.
+        // the back end, so the channel holds no message for the id a NON_PERSISTENT send
+        // answered with: the read reports it absent, on the 404 the operation declares.
         if case.persistence == "NON_PERSISTENT" {
             let got = emulator.get_message(&channel, &message_id).await;
             assert_eq!(
-                got.status, 403,
+                got.status, 404,
                 "case {:?}: a NON_PERSISTENT message must not be readable, got {} {:?}",
                 case.label, got.status, got.body
             );
             assert_eq!(
                 got.error_code(),
-                "ForbiddenException",
+                "NotFoundException",
                 "case {:?}: wrong error code for a NON_PERSISTENT read-back, body {:?}",
+                case.label,
+                got.body
+            );
+            assert_eq!(
+                got.body["Message"].as_str(),
+                Some(MESSAGE_NOT_FOUND),
+                "case {:?}: wrong absence message for a NON_PERSISTENT read-back, body {:?}",
                 case.label,
                 got.body
             );
@@ -1402,8 +1412,9 @@ async fn list_channels_filters_by_app_instance_and_privacy_and_pages() {
 /// `GetChannelMessage` and `ListChannelMessages` refuse it and `ListChannels` no longer
 /// lists it — and its messages go with it. A channel ARN this service cannot resolve is an
 /// ACCESS decision, so each of those refusals is the modelled 403 `ForbiddenException`
-/// carrying the service's fixed insufficient-access sentence, which is also the only
-/// terminal client error those operations model.
+/// carrying the service's fixed insufficient-access sentence, whatever else the operation's
+/// own error list declares: a channel the service will not resolve for the caller is never
+/// reported as an absent resource.
 #[tokio::test]
 async fn deleting_a_channel_is_observable_to_every_later_read() {
     let emulator = Emulator::new();
@@ -1547,15 +1558,23 @@ async fn reads_of_a_resource_that_does_not_exist_are_refused() {
         emulator.get_message(&channel, "no-such-message").await,
     )];
     for (label, reply) in absent_message {
+        // The channel resolves and the caller may read it, so the message is reported
+        // ABSENT on the 404 this operation declares — not refused as the channel is.
         assert_eq!(
-            reply.status, 403,
-            "case {label:?}: must answer 403, got {} {:?}",
+            reply.status, 404,
+            "case {label:?}: must answer 404, got {} {:?}",
             reply.status, reply.body
         );
         assert_eq!(
             reply.error_code(),
-            "ForbiddenException",
+            "NotFoundException",
             "case {label:?}: wrong error code, body {:?}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body["Message"].as_str(),
+            Some(MESSAGE_NOT_FOUND),
+            "case {label:?}: wrong absence message, body {:?}",
             reply.body
         );
     }
@@ -1896,8 +1915,8 @@ async fn a_channel_keeps_at_most_the_capped_number_of_messages() {
 
     let evicted = emulator.get_message(&channel, &first_message_id).await;
     assert_eq!(
-        evicted.status, 403,
-        "case the evicted message: GetChannelMessage must refuse a message the channel no longer holds, got {} {:?}",
+        evicted.status, 404,
+        "case the evicted message: GetChannelMessage must report a message the channel no longer holds absent, got {} {:?}",
         evicted.status, evicted.body
     );
 }
@@ -1977,8 +1996,8 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
     );
     let evicted = emulator.get_message(&channel, &first_message_id).await;
     assert_eq!(
-        evicted.status, 403,
-        "case the evicted big message: GetChannelMessage must refuse a message the channel no longer holds, got {} {:?}",
+        evicted.status, 404,
+        "case the evicted big message: GetChannelMessage must report a message the channel no longer holds absent, got {} {:?}",
         evicted.status, evicted.body
     );
 

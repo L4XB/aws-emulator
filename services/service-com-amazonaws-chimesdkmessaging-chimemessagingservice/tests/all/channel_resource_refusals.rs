@@ -8,10 +8,10 @@
 //! membership the bearer cannot resolve are all the modelled `ForbiddenException` — HTTP
 //! 403, `Code` `Forbidden`, `x-amzn-errortype` `ForbiddenException` — carrying the fixed
 //! sentence the service words it with, which names no value from the request. No operation
-//! answers an error its own model does not declare: all but one of the operations below
-//! declare no `NotFoundException` at all, and the two that report a channel ATTRIBUTE a
-//! resolved channel does not hold to a permitted reader (a ban, a moderator) answer the
-//! modelled 404 with their own fixed sentence.
+//! answers an error its own model does not declare: most of the operations below declare
+//! no `NotFoundException` at all, and those that report a SUB-RESOURCE a resolved channel
+//! does not hold to a permitted reader (a ban, a moderator, a message) answer the modelled
+//! 404 with their own fixed sentence.
 //!
 //! Every case drives real HTTP through the production router — restJson1 on the wire both
 //! ways — and the table spans what the rule generalises over: the operation (every one
@@ -36,7 +36,10 @@ use serde_json::{json, Value};
 
 // ONE bearer-aware harness and ONE percent-encoder per test binary: the suites in
 // `tests/all.rs` share `channel_membership.rs`'s `Emulator`/`Reply` and
-// `channel_messaging.rs`'s `@httpLabel` encoder rather than copying either.
+// `channel_messaging.rs`'s `@httpLabel` encoder rather than copying either. The sentence an
+// absent MESSAGE is reported with is stated once in `absent_channel_message.rs`, the suite
+// whose whole subject it is.
+use crate::absent_channel_message::MESSAGE_NOT_FOUND;
 use crate::channel_membership::{
     Emulator, APP_INSTANCE, BANNED, CREATOR, INSUFFICIENT_ACCESS, MEMBER, OUTSIDER,
 };
@@ -500,6 +503,8 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
             error_type: "ForbiddenException",
             message: INSUFFICIENT_ACCESS,
         },
+        // ---- the sub-resources a RESOLVED channel reports absent, each with the
+        // ---- modelled 404 its own error list declares and its own fixed sentence ----
         Case {
             label: "GetChannelMessage, a message the channel does not hold",
             bearer: CREATOR,
@@ -510,13 +515,11 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
                 encode(ABSENT_MESSAGE_ID)
             ),
             body: None,
-            status: 403,
-            code: "Forbidden",
-            error_type: "ForbiddenException",
-            message: INSUFFICIENT_ACCESS,
+            status: 404,
+            code: "NotFound",
+            error_type: "NotFoundException",
+            message: MESSAGE_NOT_FOUND,
         },
-        // ---- the two attributes a RESOLVED channel reports absent, each with the
-        // ---- modelled 404 its own error list declares and its own fixed sentence ----
         Case {
             label: "DescribeChannelModerator, an identity that does not moderate",
             bearer: CREATOR,

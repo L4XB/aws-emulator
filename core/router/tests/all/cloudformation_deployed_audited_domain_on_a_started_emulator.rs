@@ -24,19 +24,16 @@
 //! Every assertion quotes the emulator's own log, which is where a call it refused or a
 //! delivery it could not make says so.
 //!
-//! The start-and-sign harness below is this module's own, as it is in each of the sibling
-//! suites that start the same binary
-//! (`all/cloudtrail_api_call_events_on_a_started_emulator`,
-//! `all/cfn_deployed_pipeline_on_a_started_emulator`): each of those holds its copy private to
-//! its own module, so there is nothing a third suite can reach for.
+//! The emulator itself is started by the harness every suite of this kind shares
+//! ([`crate::started_emulator`]); what is this suite's own is the call shapes the estate is
+//! driven through.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+use crate::started_emulator::Started as StartedEmulator;
 
 use crate::query_wire::{elements, form_encode, opt_element, outputs_of};
 
@@ -50,14 +47,10 @@ use crate::cloudformation_deployed_audited_domain_lifecycle::{
     REGION,
 };
 
-/// How long a start may take to publish its files, and how long a condition is waited on.
-/// Every wait is on a CONDITION; the spans are generous, so a loaded host spends none of them.
-const STARTUP_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a condition is waited on, and how often it is looked at meanwhile. Every wait is
+/// on a CONDITION; the spans are generous, so a loaded host spends none of them.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 const LOOK_INTERVAL: Duration = Duration::from_millis(200);
-
-/// Ends an emulator a crashed test left behind, as `tests/emulator_core` does.
-const ORPHAN_IDLE_TIMEOUT_SECS: &str = "120";
 
 /// The stack the estate is deployed as, and the status a completed deployment reports. The
 /// name is a long one, as a deployment's own is: the domain's name is CloudFormation's to
@@ -90,97 +83,28 @@ struct Sent<'r> {
     body: Vec<u8>,
 }
 
-/// A running emulator, killed and its home folder removed once dropped, however a test ends.
-struct Started {
-    child: Child,
-    home: PathBuf,
-    folder: PathBuf,
-    port: u16,
-    client: reqwest::blocking::Client,
-    key: String,
-    secret: String,
-}
+/// The started emulator, with the call shapes this estate is driven through on top of the
+/// shared harness: the spawn, the trusted certificate, the published key pair, the signing and
+/// the log are that harness's ([`StartedEmulator`]), reached through this wrapper's `Deref`.
+struct Started(StartedEmulator);
 
-impl Drop for Started {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
+impl std::ops::Deref for Started {
+    type Target = StartedEmulator;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
 impl Started {
-    /// Start the built binary on a free port in a home folder of its own, and wait until it
-    /// has published the files a client reads its port, its certificate and its credentials
-    /// from.
     fn start() -> Self {
-        let home = new_home();
-        let log = std::fs::File::create(home.join("emulator.log")).expect("create the log file");
-        let mut command = Command::new(emulator_binary());
-        command.env_clear().env("HOME", &home);
-        command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
-        command.env("EMULATOR_TELEMETRY", "off");
-        command.args(["-p", "0", "--idle-timeout", ORPHAN_IDLE_TIMEOUT_SECS]);
-        command.stdin(Stdio::null());
-        command.stderr(log.try_clone().expect("duplicate the log file"));
-        let child = command.stdout(log).spawn().expect("start the emulator binary");
-        let mut started = Self {
-            child,
-            home,
-            folder: PathBuf::new(),
-            port: 0,
-            client: reqwest::blocking::Client::new(),
-            key: String::new(),
-            secret: String::new(),
-        };
-        let giving_up_at = Instant::now() + STARTUP_DEADLINE;
-        let folder = loop {
-            if let Some(status) = started.child.try_wait().expect("read the emulator's state") {
-                panic!(
-                    "the emulator exited with {status}; its log:\n{}",
-                    started.log()
-                );
-            }
-            if let Some(folder) = folder_publishing_config(&started.home, 4) {
-                break folder;
-            }
-            assert!(
-                Instant::now() < giving_up_at,
-                "the emulator published no files inside {STARTUP_DEADLINE:?}; its log:\n{}",
-                started.log()
-            );
-            std::thread::sleep(LOOK_INTERVAL);
-        };
-        started.port = folder
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse().ok())
-            .unwrap_or_else(|| panic!("{folder:?} names no port"));
-        started.folder = folder;
-        let credentials = std::fs::read_to_string(started.file("emulator_credentials"))
-            .expect("read the published credentials");
-        started.key = profile_value(&credentials, "aws_access_key_id")
-            .expect("the published access key id");
-        started.secret = profile_value(&credentials, "aws_secret_access_key")
-            .expect("the published secret");
-        started.client = trusting_client(&started.file("ca.pem"));
-        started
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.folder.join(name)
-    }
-
-    /// Everything the emulator has written to its own log, which is where a call it refused
-    /// or a delivery it could not make says so.
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join("emulator.log")).unwrap_or_default()
+        Self(StartedEmulator::start("emulator-audited-domain"))
     }
 
     /// The authority of the emulator's own front door, where every service endpoint is
     /// served.
     fn front_door(&self) -> String {
-        format!("127.0.0.1:{}", self.port)
+        format!("127.0.0.1:{}", self.port())
     }
 
     /// One signed call sent to [`Sent::authority`], answered with its status and body text.
@@ -194,67 +118,14 @@ impl Started {
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&sent.body));
         request = request.header("x-amz-content-sha256", digest);
         let request = request.body(sent.body).expect("a well-formed request");
-        let signed = self.signed(request, sent.signing_name);
+        let signed = self.signed(request, sent.signing_name, REGION);
         let response = self
-            .client
+            .client()
             .execute(signed.try_into().expect("a request reqwest can send"))
             .expect("the emulator answers");
         let status = response.status().as_u16();
         let text = response.text().unwrap_or_default();
         (status, text)
-    }
-
-    /// `request` signed with the published key pair for `signing_name`, as an SDK signs it.
-    fn signed(
-        &self,
-        mut request: http::Request<Vec<u8>>,
-        signing_name: &str,
-    ) -> http::Request<Vec<u8>> {
-        use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-        use aws_sigv4::sign::v4::SigningParams;
-
-        let identity = aws_credential_types::Credentials::new(
-            &self.key,
-            &self.secret,
-            None,
-            None,
-            "the published key pair",
-        )
-        .into();
-        let params = SigningParams::builder()
-            .identity(&identity)
-            .region(REGION)
-            .name(signing_name)
-            .time(std::time::SystemTime::now())
-            .settings(SigningSettings::default())
-            .build()
-            .expect("signing parameters")
-            .into();
-        let (method, uri) = (request.method().to_string(), request.uri().to_string());
-        let headers: Vec<(String, String)> = request
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().unwrap_or_default().to_string(),
-                )
-            })
-            .collect();
-        let declared = headers
-            .iter()
-            .find(|(name, _)| name == "x-amz-content-sha256")
-            .map(|(_, value)| value.clone());
-        let borrowed = headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        let bytes = SignableBody::Bytes(request.body());
-        let body = declared.map_or(bytes, SignableBody::Precomputed);
-        let signable =
-            SignableRequest::new(&method, &uri, borrowed, body).expect("a signable request");
-        let (instructions, _) = sign(signable, &params).expect("a signature").into_parts();
-        instructions.apply_to_request_http1x(&mut request);
-        request
     }
 
     /// One awsQuery call of `service`, answered with its status and the XML body.
@@ -436,70 +307,6 @@ fn parsed(text: &str) -> Value {
         return Value::Null;
     }
     serde_json::from_str(text).unwrap_or(Value::Null)
-}
-
-/// The binary Cargo built for this package, named at COMPILE time rather than looked up among
-/// the variables of the running process, as the sibling suites that start the same binary name
-/// it.
-fn emulator_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_aws-emulator"))
-}
-
-/// A new folder to serve as an emulator's home: never one another user created first.
-fn new_home() -> PathBuf {
-    static STARTS: AtomicU32 = AtomicU32::new(0);
-    let name = format!("emulator-audited-domain-{}", std::process::id());
-    let home = std::env::temp_dir().join(format!(
-        "{name}-{}",
-        STARTS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut owner_only = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut owner_only, 0o700);
-    owner_only
-        .create(&home)
-        .map(|()| home)
-        .expect("create the emulator's home folder")
-}
-
-/// The value of `name` in an AWS shared credentials file.
-fn profile_value(text: &str, name: &str) -> Option<String> {
-    let mut pairs = text.lines().filter_map(|line| line.split_once('='));
-    let (_, value) = pairs.find(|(key, _)| key.trim() == name)?;
-    Some(value.trim().to_string())
-}
-
-/// A blocking HTTPS client trusting only the certificate this start published.
-fn trusting_client(ca_pem: &Path) -> reqwest::blocking::Client {
-    use rustls::pki_types::pem::PemObject;
-
-    let mut roots = rustls::RootCertStore::empty();
-    let certificate =
-        rustls::pki_types::CertificateDer::from_pem_file(ca_pem).expect("read the certificate");
-    roots.add(certificate).expect("trust the certificate");
-    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .expect("a TLS configuration");
-    let tls = builder.with_root_certificates(roots).with_no_client_auth();
-    reqwest::blocking::Client::builder()
-        .use_preconfigured_tls(tls)
-        .timeout(SETTLE_DEADLINE)
-        .build()
-        .expect("build the client")
-}
-
-/// The folder under `folder` holding a fully written `config`, published last, and not a link.
-fn folder_publishing_config(folder: &Path, depth_left: usize) -> Option<PathBuf> {
-    let config = folder.join("config");
-    let is_file = std::fs::symlink_metadata(&config).is_ok_and(|file| file.is_file());
-    if is_file && std::fs::read_to_string(config).is_ok_and(|text| text.ends_with('\n')) {
-        return Some(folder.to_path_buf());
-    }
-    let entries = std::fs::read_dir(folder).ok().filter(|_| depth_left > 0)?;
-    let is_folder = |entry: &std::fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
-    let mut folders = entries.flatten().filter(is_folder);
-    folders.find_map(|entry| folder_publishing_config(&entry.path(), depth_left - 1))
 }
 
 /// The log group the deployed domain publishes `log_type` to — the one group this suite reads

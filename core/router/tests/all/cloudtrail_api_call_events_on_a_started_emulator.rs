@@ -26,10 +26,9 @@
 //! Every assertion quotes the emulator's own log, which is where a delivery that could not be
 //! made says so.
 //!
-//! The start-and-sign harness below is this module's own, as it is in each of the sibling
-//! suites that start the same binary (`all/ddb_stream_lambda_esm_filter_criteria_on_a_started_emulator`,
-//! `all/cfn_deployed_pipeline_on_a_started_emulator`): each of those holds its copy private to
-//! its own module, so there is nothing a third suite can reach for.
+//! The emulator itself is started by the harness every suite of this kind shares
+//! ([`crate::started_emulator`]); what is this suite's own is the call shapes the fan-out is
+//! driven through and the estate it installs.
 
 use std::time::{Duration, Instant};
 

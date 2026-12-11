@@ -26,9 +26,9 @@
 //! Every assertion quotes the emulator's own log, which is where a delivery that could not be
 //! made says so.
 //!
-//! The start-and-sign harness below is this module's own, as it is in each of the sibling
-//! suites that start the same binary: each of those holds its copy private to its own module,
-//! so there is nothing a third suite can reach for.
+//! The emulator itself is started by the harness every suite of this kind shares
+//! ([`crate::started_emulator`]); what is this suite's own is the call shapes it drives the
+//! fan-out through.
 
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,9 @@ impl ::std::ops::Deref for Suite {
 
 impl Suite {
     /// One signed call in `region`, answered with its status and body text.
+    ///
+    /// The authority an SDK pointed at this emulator sends is the endpoint it was given, not
+    /// one of AWS's own names.
     fn call(
         &self,
         signing_name: &str,

@@ -1076,6 +1076,15 @@ pub struct StoredExtension {
     /// per alias `SetTypeConfiguration` has written under, in the order they were first
     /// written. Bounded at [`MAX_TYPE_CONFIGURATIONS`], oldest reclaimed first.
     pub configurations: Vec<StoredTypeConfiguration>,
+    /// The TYPE POLICY this Region's registry holds for the extension, which is what shares a
+    /// private resource type with the other accounts of this organization: `PutTypePolicy`
+    /// writes it, `GetTypePolicy` reads it back and `DeleteTypePolicy` removes it.
+    ///
+    /// At most ONE, held per extension rather than per version the way a configuration is —
+    /// "each type has no more than one type policy. If a policy already exists,
+    /// `PutTypePolicy` replaces it" — and `None` for a record nothing has shared, which is
+    /// every record until that write ([`crate::state::type_policy`]).
+    pub type_policy: Option<crate::state::type_policy::StoredTypePolicy>,
     /// Every version the registry holds, in the order they entered it.
     pub versions: Vec<StoredTypeVersion>,
 }
@@ -1099,6 +1108,7 @@ impl StoredExtension {
             is_activated: None,
             auto_update: None,
             configurations: Vec::new(),
+            type_policy: None,
             versions: Vec::new(),
         }
     }
@@ -1878,6 +1888,9 @@ fn published_catalog_record(region: &str, published: &PublishedExtension) -> Sto
         auto_update: None,
         // Nothing has configured it: a configuration is what `SetTypeConfiguration` writes.
         configurations: Vec::new(),
+        // A type policy shares a PRIVATE resource type of this account, so a public
+        // extension carries none.
+        type_policy: None,
         versions: vec![version],
     }
 }
@@ -2067,6 +2080,9 @@ pub fn published_record(
         // A configuration is what `SetTypeConfiguration` writes against an extension in an
         // account and Region; publishing one configures it nowhere.
         configurations: Vec::new(),
+        // A type policy shares a PRIVATE resource type of this account; publishing one
+        // shares it with nobody.
+        type_policy: None,
         versions: vec![version],
     }
 }
@@ -2171,6 +2187,9 @@ fn aws_published_record(region: &str, type_name: &str) -> StoredExtension {
         auto_update: None,
         // Nothing has configured it: a configuration is what `SetTypeConfiguration` writes.
         configurations: Vec::new(),
+        // A type policy shares a PRIVATE resource type of this account, so an extension
+        // Amazon Web Services published carries none.
+        type_policy: None,
         versions: vec![version],
     }
 }

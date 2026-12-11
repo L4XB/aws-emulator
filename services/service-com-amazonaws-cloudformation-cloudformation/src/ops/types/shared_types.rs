@@ -711,7 +711,7 @@ pub const VERSION_BUMP_VALUES: &[&str] = &["MAJOR", "MINOR"];
 
 
 /// The values `Visibility` accepts on the wire.
-pub const VISIBILITY_VALUES: &[&str] = &["PRIVATE", "PUBLIC"];
+pub const VISIBILITY_VALUES: &[&str] = &["ORG", "PRIVATE", "PUBLIC"];
 
 
 /// The values `WarningType` accepts on the wire.

@@ -365,6 +365,10 @@ pub mod resource_types;
 /// Region holds, and the versions of each.
 pub mod registry;
 
+/// The type policy a private resource type carries: what `PutTypePolicy` writes,
+/// `GetTypePolicy` reads back and `DeleteTypePolicy` removes.
+pub mod type_policy;
+
 /// This account's extension-publisher registration: what `RegisterPublisher` writes and
 /// `DescribePublisher` reads back.
 pub mod publisher;

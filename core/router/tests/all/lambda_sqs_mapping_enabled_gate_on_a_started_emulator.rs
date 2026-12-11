@@ -32,6 +32,10 @@
 //! a loaded host delays a leg instead of weakening it. The absence leg looks again over a quiet
 //! window instead of trusting one look: nothing is polling the queue then, so a delivery that
 //! was going to be made has every chance to show up.
+//!
+//! The emulator itself is started by the harness every suite of this kind shares
+//! ([`crate::started_emulator`]); what is this suite's own is the call shapes the gate is
+//! driven through and the estate it installs.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

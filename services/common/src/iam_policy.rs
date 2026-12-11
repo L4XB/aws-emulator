@@ -307,10 +307,15 @@ pub fn statements_carry_element(text: &str, element: &str) -> bool {
 /// statement written as the object itself rather than as a list. Empty for a document
 /// that is not an object or declares no statement.
 ///
-/// `pub(crate)` so the reading of WHO a document's grants reach
-/// ([`super::public_resource_policy`]) walks the same statements this grammar does, rather
-/// than carrying a second reading of that element.
-pub(crate) fn statements(document: &::serde_json::Value) -> Vec<&::serde_json::Value> {
+/// Public so the reading of WHO a document's grants reach
+/// ([`super::public_resource_policy`]) and a SERVICE whose API states a rule about one
+/// statement's own elements — the principal it names, the comparison it holds its grant
+/// under — walk the same statements this grammar does, rather than carrying a second reading
+/// of that element. A service that needs no more than the values of one element across the
+/// whole document asks the readings above instead ([`action_values`],
+/// [`resource_element_values`], [`statements_carry_element`]).
+#[must_use]
+pub fn statements(document: &::serde_json::Value) -> Vec<&::serde_json::Value> {
     match document.get("Statement") {
         Some(::serde_json::Value::Array(entries)) => entries.iter().collect(),
         Some(statement @ ::serde_json::Value::Object(_)) => vec![statement],
@@ -329,7 +334,13 @@ fn resource_values(statement: &::serde_json::Value) -> Vec<String> {
 
 /// `element`'s values: a policy element is written as one string or as a list of them,
 /// and anything else names no value.
-fn element_values(element: &::serde_json::Value) -> Vec<String> {
+///
+/// The language's own reading of "a string or an array of strings", which is the form every
+/// value-bearing element takes, so a service reading ONE element of one statement
+/// ([`statements`]) against a rule of its own API reads its values here rather than spelling
+/// that form again.
+#[must_use]
+pub fn element_values(element: &::serde_json::Value) -> Vec<String> {
     match element {
         ::serde_json::Value::String(value) => vec![value.clone()],
         ::serde_json::Value::Array(entries) => entries.iter().flat_map(element_values).collect(),

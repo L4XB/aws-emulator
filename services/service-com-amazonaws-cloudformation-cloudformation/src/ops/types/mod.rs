@@ -32,6 +32,7 @@ pub mod delete_generated_template_types;
 pub mod delete_stack_instances_types;
 pub mod delete_stack_set_types;
 pub mod delete_stack_types;
+pub mod delete_type_policy_types;
 pub mod deregister_type_types;
 pub mod describe_account_limits_types;
 pub mod describe_change_set_hooks_types;
@@ -64,6 +65,7 @@ pub mod get_hook_result_types;
 pub mod get_stack_policy_types;
 pub mod get_template_summary_types;
 pub mod get_template_types;
+pub mod get_type_policy_types;
 pub mod import_stacks_to_stack_set_types;
 pub mod list_change_sets_types;
 pub mod list_exports_types;
@@ -87,6 +89,7 @@ pub mod list_type_registrations_types;
 pub mod list_type_versions_types;
 pub mod list_types_types;
 pub mod publish_type_types;
+pub mod put_type_policy_types;
 pub mod record_handler_progress_types;
 pub mod register_publisher_types;
 pub mod register_type_types;
@@ -144,6 +147,8 @@ pub use delete_stack_instances_types::*;
 pub use delete_stack_set_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_stack_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_type_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use deregister_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -209,6 +214,8 @@ pub use get_template_summary_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_template_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_type_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use import_stacks_to_stack_set_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_change_sets_types::*;
@@ -254,6 +261,8 @@ pub use list_type_versions_types::*;
 pub use list_types_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use publish_type_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_type_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use record_handler_progress_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -37,14 +37,13 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use bytes::BytesMut;
 use serde_json::{json, Value};
+
+use crate::started_emulator::Started as StartedEmulator;
 // The MQTT codec the broker itself reads and writes the protocol with, reached through the
 // service whose operations report on the sessions it holds: the device below speaks the wire a
 // client library speaks rather than laying packets out by hand.
@@ -72,105 +71,32 @@ const CONNECT_EVENT: &str = "Connect";
 /// See [`CONNECT_EVENT`].
 const PUBLISH_IN_EVENT: &str = "Publish-In";
 
-/// How long the suite waits for the emulator to publish its files, and for a CONDITION of the
-/// flow to hold (an entry a delivery puts in the group); and how often it looks meanwhile.
-/// Generous: what is asserted is that the condition holds at all, never how fast the host runs.
-const STARTUP_DEADLINE: Duration = Duration::from_secs(120);
+/// How long the suite waits for a CONDITION of the flow to hold (an entry a delivery puts in
+/// the group), and how often it looks meanwhile. Generous: what is asserted is that the
+/// condition holds at all, never how fast the host runs.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Seconds of idleness after which an emulator this suite started stops on its own, so a killed
-/// test leaves no process behind.
-const ORPHAN_IDLE_TIMEOUT_SECS: &str = "300";
+/// The started emulator, with the call shapes this flow is driven through on top of the shared
+/// harness: the spawn, the trusted certificate, the published key pair, the signing and the log
+/// are that harness's ([`StartedEmulator`]), reached through this wrapper's `Deref`.
+struct Started(StartedEmulator);
 
-/// A running emulator, killed and its home folder removed once dropped, however a test ends.
-struct Started {
-    child: Child,
-    home: PathBuf,
-    folder: PathBuf,
-    port: u16,
-    client: reqwest::blocking::Client,
-    key: String,
-    secret: String,
-}
+impl std::ops::Deref for Started {
+    type Target = StartedEmulator;
 
-impl Drop for Started {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
 impl Started {
-    /// Start the built binary on a free port in a home folder of its own, and wait until it has
-    /// published the files a client reads its port, its certificate and its credentials from.
     fn start() -> Self {
-        let home = new_home();
-        let log = std::fs::File::create(home.join("emulator.log")).expect("create the log file");
-        let mut command = Command::new(emulator_binary());
-        command.env_clear().env("HOME", &home);
-        command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
-        command.env("EMULATOR_TELEMETRY", "off");
-        command.args(["-p", "0", "--idle-timeout", ORPHAN_IDLE_TIMEOUT_SECS]);
-        command.stdin(Stdio::null());
-        command.stderr(log.try_clone().expect("duplicate the log file"));
-        let child = command.stdout(log).spawn().expect("start the emulator binary");
-        let mut started = Self {
-            child,
-            home,
-            folder: PathBuf::new(),
-            port: 0,
-            client: reqwest::blocking::Client::new(),
-            key: String::new(),
-            secret: String::new(),
-        };
-        let giving_up_at = Instant::now() + STARTUP_DEADLINE;
-        let folder = loop {
-            if let Some(status) = started.child.try_wait().expect("read the emulator's state") {
-                panic!(
-                    "the emulator exited with {status}; its log:\n{}",
-                    started.log()
-                );
-            }
-            if let Some(folder) = folder_publishing_config(&started.home, 4) {
-                break folder;
-            }
-            assert!(
-                Instant::now() < giving_up_at,
-                "the emulator published no files inside {STARTUP_DEADLINE:?}; its log:\n{}",
-                started.log()
-            );
-            std::thread::sleep(LOOK_INTERVAL);
-        };
-        started.port = folder
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse().ok())
-            .unwrap_or_else(|| panic!("{folder:?} names no port"));
-        started.folder = folder;
-        let credentials = std::fs::read_to_string(started.file("emulator_credentials"))
-            .expect("read the published credentials");
-        started.key = profile_value(&credentials, "aws_access_key_id")
-            .expect("the published access key id");
-        started.secret = profile_value(&credentials, "aws_secret_access_key")
-            .expect("the published secret");
-        started.client = trusting_client(&started.file("ca.pem"));
-        started
+        Self(StartedEmulator::start("emulator-iot-v2-logging"))
     }
 
-    fn file(&self, name: &str) -> PathBuf {
-        self.folder.join(name)
-    }
-
-    /// Everything the emulator has written to its own log, which is where a delivery it could
-    /// not make says so.
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join("emulator.log")).unwrap_or_default()
-    }
-
-    /// One signed call on the emulator's front door, answered with its status and the text it
-    /// answered with.
+    /// One signed call on the emulator's front door, in the Region this suite's client is
+    /// configured for, answered with its status and the text it answered with.
     fn call(
         &self,
         signing_name: &str,
@@ -180,7 +106,7 @@ impl Started {
         payload: Vec<u8>,
     ) -> (u16, String) {
         let host = format!("{signing_name}.{REGION}.amazonaws.com");
-        let authority = format!("127.0.0.1:{}", self.port);
+        let authority = format!("127.0.0.1:{}", self.port());
         let mut request = http::Request::builder()
             .method(method)
             .uri(format!("https://{authority}{path}"))
@@ -191,9 +117,9 @@ impl Started {
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&payload));
         request = request.header("x-amz-content-sha256", digest);
         let request = request.body(payload).expect("a well-formed request");
-        let signed = self.signed(request, signing_name);
+        let signed = self.signed(request, signing_name, REGION);
         let response = self
-            .client
+            .client()
             .execute(signed.try_into().expect("a request reqwest can send"))
             .expect("the emulator answers");
         let status = response.status().as_u16();
@@ -452,128 +378,6 @@ impl Started {
             self.log()
         );
     }
-
-    /// Sign `request` for `signing_name` with the published key pair, as an SDK signs it.
-    fn signed(
-        &self,
-        mut request: http::Request<Vec<u8>>,
-        signing_name: &str,
-    ) -> http::Request<Vec<u8>> {
-        use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-        use aws_sigv4::sign::v4::SigningParams;
-
-        let identity = aws_credential_types::Credentials::new(
-            &self.key,
-            &self.secret,
-            None,
-            None,
-            "the published key pair",
-        )
-        .into();
-        let params = SigningParams::builder()
-            .identity(&identity)
-            .region(REGION)
-            .name(signing_name)
-            .time(SystemTime::now())
-            .settings(SigningSettings::default())
-            .build()
-            .expect("signing parameters")
-            .into();
-        let (method, uri) = (request.method().to_string(), request.uri().to_string());
-        let headers: Vec<(String, String)> = request
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().expect("a text header").to_string(),
-                )
-            })
-            .collect();
-        let signable = SignableRequest::new(
-            &method,
-            &uri,
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-            SignableBody::Bytes(request.body()),
-        )
-        .expect("the request is signable");
-        let (instructions, _) = sign(signable, &params)
-            .expect("the request signs")
-            .into_parts();
-        instructions.apply_to_request_http1x(&mut request);
-        request
-    }
-}
-
-fn emulator_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_aws-emulator"))
-}
-
-fn new_home() -> PathBuf {
-    static STARTS: AtomicU32 = AtomicU32::new(0);
-    let name = format!("emulator-iot-v2-logging-{}", std::process::id());
-    let home = std::env::temp_dir().join(format!(
-        "{name}-{}",
-        STARTS.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut owner_only = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut owner_only, 0o700);
-    owner_only
-        .create(&home)
-        .map(|()| home)
-        .expect("create the emulator's home folder")
-}
-
-fn profile_value(text: &str, name: &str) -> Option<String> {
-    let mut pairs = text.lines().filter_map(|line| line.split_once('='));
-    let (_, value) = pairs.find(|(key, _)| key.trim() == name)?;
-    Some(value.trim().to_string())
-}
-
-/// The TLS configuration a client of this emulator uses: the certificate the started binary
-/// published, trusted as a device trusts its endpoint's.
-fn emulator_trust(ca_pem: &Path) -> rustls::ClientConfig {
-    use rustls::pki_types::pem::PemObject;
-
-    let mut roots = rustls::RootCertStore::empty();
-    let certificate =
-        rustls::pki_types::CertificateDer::from_pem_file(ca_pem).expect("read the certificate");
-    roots.add(certificate).expect("trust the certificate");
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .expect("a TLS configuration")
-        .with_root_certificates(roots)
-        .with_no_client_auth()
-}
-
-fn trusting_client(ca_pem: &Path) -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .use_preconfigured_tls(emulator_trust(ca_pem))
-        .timeout(SETTLE_DEADLINE)
-        .build()
-        .expect("build the client")
-}
-
-fn folder_publishing_config(folder: &Path, depth_left: usize) -> Option<PathBuf> {
-    let config = folder.join("config");
-    let is_file = std::fs::symlink_metadata(&config).is_ok_and(|file| file.is_file());
-    if is_file && std::fs::read_to_string(config).is_ok_and(|text| text.ends_with('\n')) {
-        return Some(folder.to_path_buf());
-    }
-    if depth_left == 0 {
-        return None;
-    }
-    let mut found = None;
-    for entry in std::fs::read_dir(folder).ok()?.flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            found = found.or_else(|| folder_publishing_config(&entry.path(), depth_left - 1));
-        }
-    }
-    found
 }
 
 /// The TLS connection a device of this endpoint speaks MQTT inside.
@@ -719,7 +523,9 @@ fn epoch_millis(at: SystemTime) -> i64 {
 #[test]
 fn a_started_emulators_broker_delivers_its_session_events_and_the_switch_suspends_them() {
     let emulator = Started::start();
-    let trust = emulator_trust(&emulator.file("ca.pem"));
+    let trust = crate::cfn_deployed_pipeline_on_a_started_emulator::trusting_tls(
+        &emulator.file("ca.pem"),
+    );
 
     let case = "defaultLogLevel=DEBUG, disableAllLogs=false";
     // The identity IoT writes the account's logs as, built the way the recorded flow builds it.

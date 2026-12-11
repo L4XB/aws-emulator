@@ -84,6 +84,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::UpdatePackageAnswer;
 use crate::state::{
     package_not_found, OwedStatus, PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING,
     PACKAGE_VERSION_QUOTA, PROVISIONING,
@@ -155,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for UpdatePackage<Eng>
 {
     type Input = UpdatePackageInput;
-    type Output = UpdatePackageOutput;
+    type Output = UpdatePackageAnswer;
     type Error = UpdatePackageError;
 
     const NAME: &'static str = "UpdatePackage";
@@ -291,8 +292,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Answered from the STORED record, through the projection every read path
         // reports a package with.
-        Ok(UpdatePackageOutput {
+        Ok(UpdatePackageAnswer(UpdatePackageOutput {
             package_details: Some(package.to_details()),
-        })
+        }))
     }
 }

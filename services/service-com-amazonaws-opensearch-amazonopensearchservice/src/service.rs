@@ -82,6 +82,11 @@ pub(crate) mod validation;
 /// emulator publishes on its own endpoint.
 pub mod application_ui;
 
+/// This service's HAND-AUTHORED type modules, whose own `mod` lines cannot live in the
+/// `@generated` `src/ops/types/mod.rs`; see `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// What the SERVICE, rather than the caller, puts in a domain's configuration: the
 /// storage performance members it refuses, the option blocks it defaults for a request
 /// that named none, and the members a descriptor derives at the moment of the read.

@@ -100,6 +100,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::instance_type_records_wire::ListInstanceTypeDetailsAnswer;
+
 /// The largest value `MaxResults` takes: it is `@range(max: 100)`.
 const MAX_PAGE_SIZE: i32 = 100;
 
@@ -169,7 +171,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for ListInstanceTypeDetails<Eng>
 {
     type Input = ListInstanceTypeDetailsInput;
-    type Output = ListInstanceTypeDetailsOutput;
+    // Answered as [`ListInstanceTypeDetailsAnswer`], so every entry's
+    // `AvailabilityZones` is reported — null for a read that asked for no zones.
+    type Output = ListInstanceTypeDetailsAnswer;
     type Error = ListInstanceTypeDetailsError;
 
     const NAME: &'static str = "ListInstanceTypeDetails";
@@ -247,8 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "An optional parameter that specifies the Availability Zones for the
-        // domain": the zones are reported only when the caller asked for them, so
-        // every other request carries no `AvailabilityZones` member at all.
+        // domain": the zones are reported only when the caller asked for them, so for
+        // every other request the `AvailabilityZones` member is reported as a null
+        // ([`ListInstanceTypeDetailsAnswer`]) rather than as a zone list of its own.
         let availability_zones = input
             .retrieve_a_zs
             .unwrap_or(false)
@@ -301,9 +306,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        Ok(ListInstanceTypeDetailsOutput {
+        Ok(ListInstanceTypeDetailsAnswer(ListInstanceTypeDetailsOutput {
             instance_type_details: Some(listed),
             next_token: None,
-        })
+        }))
     }
 }

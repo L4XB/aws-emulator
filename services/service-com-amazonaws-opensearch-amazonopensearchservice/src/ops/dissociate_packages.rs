@@ -88,6 +88,7 @@ use super::types::*;
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 
+use crate::service::types_local::package_records_wire::DissociatePackagesAnswer;
 use crate::state::{
     batch_package_not_found, duplicate_packages_in_request, internal_failure,
     package_not_associated, AssociationRefusal, Package,
@@ -153,7 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DissociatePackages<Eng>
 {
     type Input = DissociatePackagesInput;
-    type Output = DissociatePackagesOutput;
+    type Output = DissociatePackagesAnswer;
     type Error = DissociatePackagesError;
 
     const NAME: &'static str = "DissociatePackages";
@@ -243,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reported.push(details);
         }
 
-        Ok(DissociatePackagesOutput {
+        Ok(DissociatePackagesAnswer(DissociatePackagesOutput {
             domain_package_details_list: Some(reported),
-        })
+        }))
     }
 }
 

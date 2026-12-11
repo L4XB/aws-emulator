@@ -91,6 +91,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::CreatePackageAnswer;
 use crate::state::{
     new_package_id, package_name_exists, OwedStatus, Package, FIRST_PACKAGE_VERSION, PACKAGE_QUOTA,
     PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PROVISIONING,
@@ -157,7 +158,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for CreatePackage<Eng>
 {
     type Input = CreatePackageInput;
-    type Output = CreatePackageOutput;
+    type Output = CreatePackageAnswer;
     type Error = CreatePackageError;
 
     const NAME: &'static str = "CreatePackage";
@@ -311,8 +312,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Answered from the STORED record, through the projection every read path
         // reports a package with.
-        Ok(CreatePackageOutput {
+        Ok(CreatePackageAnswer(CreatePackageOutput {
             package_details: Some(store.insert_package(package).to_details()),
-        })
+        }))
     }
 }

@@ -207,13 +207,24 @@ pub(crate) fn narrowed(answer: &Answer, case: &str) -> Vec<Value> {
                 entry["AvailabilityZones"].is_array(),
                 "case {case}: expected the zones the narrowed read asked for, got {entry:?}"
             );
-            let mut without = entry.clone();
-            if let Some(members) = without.as_object_mut() {
-                members.remove("AvailabilityZones");
-            }
-            without
+            without_zones(entry)
         })
         .collect()
+}
+
+/// One entry with its `AvailabilityZones` member dropped, so two reads that asked for
+/// different zone information can be compared on everything else.
+///
+/// The member is reported on EVERY entry — as the Region's zones where the read asked
+/// for them and as a null where it did not — so dropping it is what lets a narrowed
+/// read (which has to ask for them) be compared against the same type's entry in an
+/// unnarrowed listing.
+pub(crate) fn without_zones(entry: &Value) -> Value {
+    let mut without = entry.clone();
+    if let Some(members) = without.as_object_mut() {
+        members.remove("AvailabilityZones");
+    }
+    without
 }
 
 /// The `InstanceTypeDetails` list of an answer, with the case named on failure.
@@ -1125,8 +1136,12 @@ async fn instance_type_filter_reports_exactly_that_type() {
             1,
             "case {instance_type}: the filter names one instance type, got {filtered:?}"
         );
+        // Both entries are compared without their `AvailabilityZones` member: the
+        // narrowed read had to ask for the zones, while the unnarrowed listing reports
+        // the member as a null, so everything else is what the two have to agree on.
         assert_eq!(
-            &filtered[0], expected,
+            &filtered[0],
+            &without_zones(expected),
             "case {instance_type}: expected the entry the listing reports, got {:?}",
             filtered[0]
         );

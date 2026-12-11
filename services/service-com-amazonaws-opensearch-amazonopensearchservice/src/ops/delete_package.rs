@@ -81,6 +81,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
+use crate::service::types_local::package_records_wire::DeletePackageAnswer;
 use crate::state::{package_in_use, package_not_found};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -143,7 +144,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DeletePackage<Eng>
 {
     type Input = DeletePackageInput;
-    type Output = DeletePackageOutput;
+    type Output = DeletePackageAnswer;
     type Error = DeletePackageError;
 
     const NAME: &'static str = "DeletePackage";
@@ -213,8 +214,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Information about the deleted package", answered from the STORED record
         // through the projection every read path reports a package with.
-        Ok(DeletePackageOutput {
+        Ok(DeletePackageAnswer(DeletePackageOutput {
             package_details: Some(package.to_details()),
-        })
+        }))
     }
 }

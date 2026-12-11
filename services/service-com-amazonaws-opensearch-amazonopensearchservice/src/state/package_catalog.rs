@@ -100,8 +100,10 @@ pub struct PublishedPackage {
     /// which is what a ZIP plugin package installs. It satisfies that member's own
     /// constraints (`@length(3, 256)`, `@pattern("^[a-z][a-z0-9\\-]+$")`).
     pub name: &'static str,
-    /// `PackageDetails$PackageDescription` and `PluginProperties$Description` — what
-    /// the plugin does.
+    /// `PackageDetails$PackageDescription` and `PluginProperties$Description` — the
+    /// plugin's own published description, carried VERBATIM as its vendor publishes it
+    /// rather than summarised or re-worded here: both members report the one text, so a
+    /// client that renders either reads what the catalog publishes.
     pub description: &'static str,
     /// `PluginProperties$ClassName` — "the name of the class to load", the plugin's
     /// entry point in the engine.
@@ -164,15 +166,11 @@ pub struct PublishedPackage {
 /// ```
 pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[PublishedPackage {
     name: "babel-street-match",
-    description: "Babel Street Match is an AI-powered name screening solution for high-stakes \
-                  name matching. It finds, scores and ranks matches for the names of people, \
-                  organizations and places, together with the addresses and dates recorded \
-                  beside them, in over 24 languages and their writing systems, so a search \
-                  returns the records an analyst would recognise as the same entity even where a \
-                  name was transliterated differently, abbreviated, reordered, misspelled or \
-                  written in another script, and where a date or an address was recorded in \
-                  another format. It is licensed separately from the service and is installed on \
-                  a domain as a plugin package.",
+    description: "Babel Street Match Plugin for OpenSearch is an AI-powered solution for \
+                  high-stakes name screening that accurately matches names, organizations, \
+                  addresses, and dates in over 24 languages, enhancing security operations and \
+                  regulatory compliance while reducing false positives and increasing \
+                  operational efficiency.",
     class_name: "com.basistech.rni.os.plugin.RNIPlugin",
     uncompressed_size_in_bytes: 268_435_456,
     publisher: PACKAGE_PUBLISHER_BABEL_STREET,

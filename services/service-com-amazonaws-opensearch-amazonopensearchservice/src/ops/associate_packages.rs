@@ -87,6 +87,7 @@ use super::types::*;
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 
+use crate::service::types_local::package_records_wire::AssociatePackagesAnswer;
 use crate::state::{
     batch_package_not_found, domain_does_not_exist, domain_not_found,
     duplicate_packages_in_request, AssociationRefusal, AssociationRequest, Package,
@@ -152,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for AssociatePackages<Eng>
 {
     type Input = AssociatePackagesInput;
-    type Output = AssociatePackagesOutput;
+    type Output = AssociatePackagesAnswer;
     type Error = AssociatePackagesError;
 
     const NAME: &'static str = "AssociatePackages";
@@ -273,9 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reported.push(details);
         }
 
-        Ok(AssociatePackagesOutput {
+        Ok(AssociatePackagesAnswer(AssociatePackagesOutput {
             domain_package_details_list: Some(reported),
-        })
+        }))
     }
 }
 

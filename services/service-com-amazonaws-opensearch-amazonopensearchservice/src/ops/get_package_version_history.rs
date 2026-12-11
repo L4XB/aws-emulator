@@ -89,6 +89,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::GetPackageVersionHistoryAnswer;
 use crate::state::{
     invalid_next_token, max_results_out_of_range, package_not_found, package_version_label,
 };
@@ -162,7 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetPackageVersionHistory<Eng>
 {
     type Input = GetPackageVersionHistoryInput;
-    type Output = GetPackageVersionHistoryOutput;
+    // Answered as [`GetPackageVersionHistoryAnswer`], so every entry's `CommitMessage`
+    // is reported — null for a version nothing recorded a message for.
+    type Output = GetPackageVersionHistoryAnswer;
     type Error = GetPackageVersionHistoryError;
 
     const NAME: &'static str = "GetPackageVersionHistory";
@@ -258,23 +261,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(size) => size.min(MAX_PAGE),
         };
 
-        Ok(GetPackageVersionHistoryOutput {
-            // Answered from the STORED record's own id, so the history and the package
-            // it is reported for cannot disagree.
-            package_id: Some(package.package_id.clone()),
-            package_version_history_list: Some(
-                history()
-                    .skip(start)
-                    .take(page_size)
-                    .map(|version| version.to_history())
-                    .collect(),
-            ),
-            // "When nextToken is returned, there are more results available": the token
-            // is the next version in the history, and there is none once this page
-            // ended it.
-            next_token: history()
-                .nth(start.saturating_add(page_size))
-                .map(|version| package_version_label(version.version)),
-        })
+        Ok(GetPackageVersionHistoryAnswer(
+            GetPackageVersionHistoryOutput {
+                // Answered from the STORED record's own id, so the history and the
+                // package it is reported for cannot disagree.
+                package_id: Some(package.package_id.clone()),
+                package_version_history_list: Some(
+                    history()
+                        .skip(start)
+                        .take(page_size)
+                        .map(|version| version.to_history())
+                        .collect(),
+                ),
+                // "When nextToken is returned, there are more results available": the
+                // token is the next version in the history, and there is none once this
+                // page ended it.
+                next_token: history()
+                    .nth(start.saturating_add(page_size))
+                    .map(|version| package_version_label(version.version)),
+            },
+        ))
     }
 }

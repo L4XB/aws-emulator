@@ -88,6 +88,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::ListPackagesForDomainAnswer;
 use crate::state::{invalid_next_token, max_results_out_of_range};
 
 /// The largest page this operation answers with: `MaxResults` is `@range(max: 100)`,
@@ -158,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for ListPackagesForDomain<Eng>
 {
     type Input = ListPackagesForDomainInput;
-    type Output = ListPackagesForDomainOutput;
+    type Output = ListPackagesForDomainAnswer;
     type Error = ListPackagesForDomainError;
 
     const NAME: &'static str = "ListPackagesForDomain";
@@ -273,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        Ok(ListPackagesForDomainOutput {
+        Ok(ListPackagesForDomainAnswer(ListPackagesForDomainOutput {
             domain_package_details_list: Some(page),
             // "When nextToken is returned, there are more results available": the token
             // is the association the next page starts at, and there is none once this
@@ -281,6 +282,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token: associations
                 .get(end)
                 .map(|association| association.package_id.clone()),
-        })
+        }))
     }
 }

@@ -88,6 +88,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
+use crate::service::types_local::package_records_wire::DissociatePackageAnswer;
 use crate::state::{
     domain_not_on_latest_software_version, internal_failure, package_not_found, AssociationRefusal,
 };
@@ -152,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DissociatePackage<Eng>
 {
     type Input = DissociatePackageInput;
-    type Output = DissociatePackageOutput;
+    type Output = DissociatePackageAnswer;
     type Error = DissociatePackageError;
 
     const NAME: &'static str = "DissociatePackage";
@@ -212,9 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
-        Ok(DissociatePackageOutput {
+        Ok(DissociatePackageAnswer(DissociatePackageOutput {
             domain_package_details: Some(details),
-        })
+        }))
     }
 }
 

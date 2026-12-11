@@ -80,6 +80,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::types_local::package_records_wire::DescribePackagesAnswer;
 use crate::state::{invalid_next_token, max_results_out_of_range, Package};
 
 /// The largest page this operation answers with: `MaxResults` is `@range(max: 100)`,
@@ -173,7 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for DescribePackages<Eng>
 {
     type Input = DescribePackagesInput;
-    type Output = DescribePackagesOutput;
+    // Answered as [`DescribePackagesAnswer`], so every entry's `ErrorDetails` is
+    // reported — null on a package in no error state, as that member's documentation
+    // defines its unset state.
+    type Output = DescribePackagesAnswer;
     type Error = DescribePackagesError;
 
     const NAME: &'static str = "DescribePackages";
@@ -262,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let end = start.saturating_add(page_size).min(matching.len());
 
-        Ok(DescribePackagesOutput {
+        Ok(DescribePackagesAnswer(DescribePackagesOutput {
             package_details_list: Some(
                 matching[start..end]
                     .iter()
@@ -275,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token: matching
                 .get(end)
                 .map(|package| package.package_id.clone()),
-        })
+        }))
     }
 }
 

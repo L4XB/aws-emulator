@@ -27,6 +27,10 @@ use service_com_amazonaws_pcaconnectorad_pcaconnectorad::state::{
     MAX_TEMPLATES_PER_CONNECTOR,
 };
 
+// The values the model declares for `IpAddressType`, read off the crate's own
+// rendering of the enum so the table below is the model's and not a copy of it.
+use service_com_amazonaws_pcaconnectorad_pcaconnectorad::ops::types::IP_ADDRESS_TYPE_VALUES;
+
 /// The Microsoft AD certificate-template OID arc a template's `ObjectIdentifier`
 /// sits under (see `state::template_object_identifier`).
 const AD_TEMPLATE_OID_ARC: &str = "1.3.6.1.4.1.311.21.8";
@@ -300,6 +304,48 @@ async fn create_connector_mints_a_modelled_arn_and_get_connector_reads_the_recor
             connector["StatusReason"].is_null(),
             "case {}: a connector that did not fail carries no StatusReason, got {connector}",
             case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_ip_address_type_the_model_admits_is_persisted_and_reported_back() {
+    let router = router();
+
+    // The table is the MODELLED enum itself rather than a second hand-written list,
+    // so a value the next model update adds to `IpAddressType` is driven here too
+    // instead of being silently left out.
+    for (index, ip_address_type) in IP_ADDRESS_TYPE_VALUES.iter().enumerate() {
+        let body = json!({
+            // One directory per row: a directory carries at most one registration,
+            // and `DirectoryId` is modelled `^d-[0-9a-f]{10}$`.
+            "DirectoryId": format!("d-{index:010x}"),
+            "CertificateAuthorityArn": format!(
+                "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
+                 33333333-4444-5555-6666-777777777777"
+            ),
+            "VpcInformation": {
+                "IpAddressType": ip_address_type,
+                "SecurityGroupIds": ["sg-0123456789abcdef0"],
+            },
+        });
+        let arn = create_connector(&router, &body).await;
+
+        let (status, parsed) = get_connector(&router, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {ip_address_type}: expected GetConnector 200, got {status} / {parsed}"
+        );
+        let connector = &parsed["Connector"];
+        assert_eq!(
+            connector["VpcInformation"]["IpAddressType"].as_str(),
+            Some(*ip_address_type),
+            "case {ip_address_type}: the IpAddressType the create carried must come back, \
+             got {connector}"
+        );
+        assert_eq!(
+            connector["VpcInformation"], body["VpcInformation"],
+            "case {ip_address_type}: the whole VpcInformation must round-trip, got {connector}"
         );
     }
 }
@@ -686,6 +732,241 @@ async fn create_template_persists_the_definition_and_get_template_reads_it_back(
         assert!(
             template["CreatedAt"].is_number() && template["UpdatedAt"].is_number(),
             "case {}: CreatedAt/UpdatedAt must be set, got {template}",
+            case.name
+        );
+    }
+}
+
+/// Every `SubjectNameFlags*` member the model declares, each set to a value of its
+/// own so a flag dropped or confused with its neighbour cannot pass: the ten
+/// booleans `SubjectNameFlagsV2`, `V3` and `V4` all carry.
+fn every_subject_name_flag() -> Value {
+    json!({
+        "SanRequireDomainDns": true,
+        "SanRequireSpn": false,
+        "SanRequireDirectoryGuid": true,
+        "SanRequireUpn": false,
+        "SanRequireEmail": true,
+        "SanRequireDns": false,
+        "RequireDnsAsCn": true,
+        "RequireEmail": false,
+        "RequireCommonName": true,
+        "RequireDirectoryPath": false,
+    })
+}
+
+/// Every `EnrollmentFlags*` member the model declares, as [`every_subject_name_flag`].
+fn every_enrollment_flag() -> Value {
+    json!({
+        "IncludeSymmetricAlgorithms": true,
+        "UserInteractionRequired": false,
+        "RemoveInvalidCertificateFromPersonalStore": true,
+        "NoSecurityExtension": false,
+        "EnableKeyReuseOnNtTokenKeysetStorageFull": true,
+    })
+}
+
+/// A `KeyUsage` carrying its optional `Critical` and every one of the five
+/// `KeyUsageFlags` the model declares.
+fn every_key_usage_flag() -> Value {
+    json!({
+        "Critical": true,
+        "UsageFlags": {
+            "DigitalSignature": true,
+            "NonRepudiation": false,
+            "KeyEncipherment": true,
+            "DataEncipherment": false,
+            "KeyAgreement": true,
+        },
+    })
+}
+
+/// `Extensions*`' optional `ApplicationPolicies`, carrying BOTH members of the
+/// `ApplicationPolicy` union: a `PolicyType` from the modelled enum
+/// (`APPLICATION_POLICY_TYPE_VALUES`) and a `PolicyObjectIdentifier`, whose own
+/// expression admits the dotted arcs below.
+fn application_policies() -> Value {
+    json!({
+        "Critical": true,
+        "Policies": [
+            { "PolicyType": "SMART_CARD_LOGIN" },
+            { "PolicyObjectIdentifier": "1.3.6.1.4.1.311.20.2.2" },
+        ],
+    })
+}
+
+/// A `TemplateV2` carrying every member the shape declares, required and optional
+/// alike, with `ValidityPeriod$Period` at the modelled maximum (8766000) and
+/// `MinimalKeyLength` at its modelled minimum (1).
+fn maximal_template_v2() -> Value {
+    json!({ "TemplateV2": {
+        "CertificateValidity": {
+            "ValidityPeriod": { "PeriodType": "HOURS", "Period": 8_766_000i64 },
+            "RenewalPeriod": { "PeriodType": "DAYS", "Period": 1 },
+        },
+        "SupersededTemplates": ["Legacy Machine", "Older Machine"],
+        "PrivateKeyAttributes": {
+            "MinimalKeyLength": 1,
+            "KeySpec": "SIGNATURE",
+            "CryptoProviders": [
+                "Microsoft Enhanced Cryptographic Provider v1.0",
+                "Microsoft Base Cryptographic Provider v1.0",
+            ],
+        },
+        "PrivateKeyFlags": {
+            "ExportableKey": true,
+            "StrongKeyProtectionRequired": false,
+            "ClientVersion": "WINDOWS_SERVER_2003",
+        },
+        "EnrollmentFlags": every_enrollment_flag(),
+        "SubjectNameFlags": every_subject_name_flag(),
+        "GeneralFlags": { "AutoEnrollment": true, "MachineType": false },
+        "Extensions": {
+            "KeyUsage": every_key_usage_flag(),
+            "ApplicationPolicies": application_policies(),
+        },
+    }})
+}
+
+/// A `TemplateV3` carrying every member the shape declares, with the
+/// `KeyUsageProperty` union's `PropertyFlags` member (the variant the minimal
+/// definitions elsewhere in this suite do not reach).
+fn maximal_template_v3() -> Value {
+    json!({ "TemplateV3": {
+        "CertificateValidity": {
+            "ValidityPeriod": { "PeriodType": "MONTHS", "Period": 12 },
+            "RenewalPeriod": { "PeriodType": "HOURS", "Period": 8_766_000i64 },
+        },
+        "SupersededTemplates": ["Legacy User"],
+        "PrivateKeyAttributes": {
+            "MinimalKeyLength": 4096,
+            "KeySpec": "KEY_EXCHANGE",
+            "CryptoProviders": ["Microsoft Software Key Storage Provider"],
+            "KeyUsageProperty": {
+                "PropertyFlags": { "Decrypt": true, "KeyAgreement": false, "Sign": true },
+            },
+            "Algorithm": "ECDH_P521",
+        },
+        "PrivateKeyFlags": {
+            "ExportableKey": false,
+            "StrongKeyProtectionRequired": true,
+            "RequireAlternateSignatureAlgorithm": true,
+            "ClientVersion": "WINDOWS_SERVER_2008",
+        },
+        "EnrollmentFlags": every_enrollment_flag(),
+        "SubjectNameFlags": every_subject_name_flag(),
+        "GeneralFlags": { "AutoEnrollment": false, "MachineType": true },
+        "HashAlgorithm": "SHA512",
+        "Extensions": {
+            "KeyUsage": every_key_usage_flag(),
+            "ApplicationPolicies": application_policies(),
+        },
+    }})
+}
+
+/// A `TemplateV4` carrying every member the shape declares — including the two
+/// `PrivateKeyFlagsV4` members no other version has (`RequireSameKeyRenewal`,
+/// `UseLegacyProvider`) and the optional `HashAlgorithm`, `KeyUsageProperty` and
+/// `Algorithm` this shape declares where `TemplateV3` requires them.
+fn maximal_template_v4() -> Value {
+    json!({ "TemplateV4": {
+        "CertificateValidity": {
+            "ValidityPeriod": { "PeriodType": "YEARS", "Period": 2 },
+            "RenewalPeriod": { "PeriodType": "WEEKS", "Period": 6 },
+        },
+        "SupersededTemplates": ["Legacy Machine", "Legacy User", "Older User"],
+        "PrivateKeyAttributes": {
+            "MinimalKeyLength": 2048,
+            "KeySpec": "KEY_EXCHANGE",
+            "CryptoProviders": ["Microsoft Platform Crypto Provider"],
+            "KeyUsageProperty": { "PropertyType": "ALL" },
+            "Algorithm": "RSA",
+        },
+        "PrivateKeyFlags": {
+            "ExportableKey": true,
+            "StrongKeyProtectionRequired": true,
+            "RequireAlternateSignatureAlgorithm": false,
+            "RequireSameKeyRenewal": true,
+            "UseLegacyProvider": false,
+            "ClientVersion": "WINDOWS_SERVER_2012",
+        },
+        "EnrollmentFlags": every_enrollment_flag(),
+        "SubjectNameFlags": every_subject_name_flag(),
+        "GeneralFlags": { "AutoEnrollment": true, "MachineType": true },
+        "HashAlgorithm": "SHA384",
+        "Extensions": {
+            "KeyUsage": every_key_usage_flag(),
+            "ApplicationPolicies": application_policies(),
+        },
+    }})
+}
+
+/// The same three union members as [`TEMPLATE_CASES`], each at its FULLEST: every
+/// optional member of every nested shape set, both members of the
+/// `KeyUsageProperty` and `ApplicationPolicy` unions reached, and the published
+/// bounds of `Period` and `MinimalKeyLength` sat on.
+const MAXIMAL_TEMPLATE_CASES: &[TemplateCase] = &[
+    TemplateCase {
+        name: "TemplateV2, every member",
+        expected_policy_schema: 2,
+        definition: maximal_template_v2,
+    },
+    TemplateCase {
+        name: "TemplateV3, every member",
+        expected_policy_schema: 3,
+        definition: maximal_template_v3,
+    },
+    TemplateCase {
+        name: "TemplateV4, every member",
+        expected_policy_schema: 4,
+        definition: maximal_template_v4,
+    },
+];
+
+#[tokio::test]
+async fn a_definition_carrying_every_modelled_member_round_trips_through_get_template() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+
+    for case in MAXIMAL_TEMPLATE_CASES {
+        let definition = (case.definition)();
+        let template_name = format!("Full-{}", case.expected_policy_schema);
+        let (status, parsed) =
+            create_template(&router, &connector_arn, &template_name, &definition).await;
+        assert_eq!(
+            status, 200,
+            "case {}: CreateTemplate must accept every member the model declares, \
+             got {status} / {parsed}",
+            case.name
+        );
+        let template_arn = parsed["TemplateArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {}: no TemplateArn: {parsed}", case.name))
+            .to_string();
+
+        let (status, parsed) = call(
+            &router,
+            "GET",
+            &format!("/templates/{}", encode_label(&template_arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {}: expected GetTemplate 200, got {status} / {parsed}",
+            case.name
+        );
+        let template = &parsed["Template"];
+        assert_eq!(
+            template["Definition"], definition,
+            "case {}: every member of the definition must come back exactly as supplied, \
+             got {template}",
+            case.name
+        );
+        assert_eq!(
+            template["PolicySchema"].as_i64(),
+            Some(case.expected_policy_schema),
+            "case {}: PolicySchema is the definition's own version, got {template}",
             case.name
         );
     }

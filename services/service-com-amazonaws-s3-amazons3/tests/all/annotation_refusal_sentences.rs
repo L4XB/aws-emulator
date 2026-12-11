@@ -10,15 +10,16 @@
 //!
 //! The two rules under test:
 //!
-//! * A call that asks a DIRECTORY bucket for an object's annotations is refused for the
-//!   capability of the bucket it addressed: "annotations are not supported by the following
-//!   features: … and S3 Express One Zone (directory buckets)" (`PutObjectAnnotation`'s own
-//!   documentation), so S3 answers HTTP 501 `NotImplemented` under one sentence — fixed text
-//!   about that bucket's capability, naming neither the bucket, the key nor the annotation —
-//!   for every call that asks for the plane: the four annotation operations, and a copy whose
-//!   directive would carry a source object's annotations into such a bucket. Nothing is
-//!   recorded, the addressed object is left as it was, and the same annotation lands normally
-//!   on a general purpose bucket.
+//! * A call that asks a DIRECTORY bucket for an object's annotations is refused HTTP 501
+//!   `NotImplemented` under the fixed sentence its own error class publishes, naming neither
+//!   the bucket, the key nor the annotation: the four annotation operations state the
+//!   capability of the bucket they addressed ("annotations are not supported by the following
+//!   features: … and S3 Express One Zone (directory buckets)", `PutObjectAnnotation`'s own
+//!   documentation), and a copy whose directive would carry a source object's annotations into
+//!   such a bucket states the copy and its remedy ("use `EXCLUDE` to copy objects to directory
+//!   buckets without errors", `CopyObjectRequest$AnnotationDirective`). Nothing is recorded,
+//!   the addressed object is left as it was, and the same annotation lands normally on a
+//!   general purpose bucket.
 //! * An update that DISABLES one of an S3 Metadata configuration's tables cannot change that
 //!   table's encryption in the same request: S3 answers HTTP 400 `InvalidRequest` under the
 //!   sentence that states the combination it refuses and the member to drop, about the table
@@ -65,6 +66,13 @@ const NOT_IMPLEMENTED_STATUS: u16 = 501;
 /// branches on and not the implementation's spelling of it: fixed text about the CAPABILITY of
 /// the bucket the call addressed, with nothing of the request in it.
 const ANNOTATIONS_UNSUPPORTED_MESSAGE: &str = "This bucket does not support Object Annotation.";
+/// See [`NOT_IMPLEMENTED_CODE`] — the sentence a COPY that would carry a source object's
+/// annotations into such a bucket carries instead, which is about the copy and the remedy the
+/// model states for it ("use `EXCLUDE` to copy objects to directory buckets without errors",
+/// `CopyObjectRequest$AnnotationDirective`) rather than about the addressed bucket's
+/// capability. Spelled out here for the reason [`ANNOTATIONS_UNSUPPORTED_MESSAGE`] is.
+const COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE: &str =
+    "Annotations are not supported for S3 directory buckets.";
 
 /// The sentence an update that disables the ANNOTATION table while carrying an encryption
 /// configuration for it is refused with — spelled out here for the reason
@@ -149,10 +157,9 @@ fn zonal_rows() -> Vec<ZonalRow> {
 
 /// RULE: every call that asks a directory bucket for an object's annotations — the four
 /// annotation operations, and a copy whose directive would carry a source object's annotations
-/// into one — is refused HTTP 501 `NotImplemented` under the one sentence that states the
-/// capability of the bucket addressed, records nothing, and leaves the object it addressed
-/// exactly as it was, while the same annotation lands and reads back on a general purpose
-/// bucket.
+/// into one — is refused HTTP 501 `NotImplemented` under the fixed sentence its own error class
+/// publishes, records nothing, and leaves the object it addressed exactly as it was, while the
+/// same annotation lands and reads back on a general purpose bucket.
 #[tokio::test]
 async fn an_annotation_call_against_a_directory_bucket_states_the_buckets_capability() {
     let router = router();
@@ -205,23 +212,31 @@ async fn an_annotation_call_against_a_directory_bucket_states_the_buckets_capabi
             (
                 "PutObjectAnnotation",
                 put_annotation(&router, zonal, key, annotation, b"payload", &[]).await,
+                ANNOTATIONS_UNSUPPORTED_MESSAGE,
             ),
             (
                 "GetObjectAnnotation",
                 get_annotation(&router, zonal, key, annotation).await,
+                ANNOTATIONS_UNSUPPORTED_MESSAGE,
             ),
             (
                 "ListObjectAnnotations",
                 list_annotations(&router, zonal, key).await,
+                ANNOTATIONS_UNSUPPORTED_MESSAGE,
             ),
             (
                 "DeleteObjectAnnotation",
                 delete_annotation(&router, zonal, key, annotation, "", &[]).await,
+                ANNOTATIONS_UNSUPPORTED_MESSAGE,
             ),
-            ("CopyObject asking for the source's annotations", copied),
+            (
+                "CopyObject asking for the source's annotations",
+                copied,
+                COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE,
+            ),
         ];
 
-        for (call, refused) in &refusals {
+        for (call, refused, sentence) in &refusals {
             assert_eq!(
                 refused.status, NOT_IMPLEMENTED_STATUS,
                 "case {case:?} / {call}: expected HTTP {NOT_IMPLEMENTED_STATUS}, got {} with \
@@ -238,9 +253,8 @@ async fn an_annotation_call_against_a_directory_bucket_states_the_buckets_capabi
             );
             assert_eq!(
                 refused.error_message(),
-                ANNOTATIONS_UNSUPPORTED_MESSAGE,
-                "case {case:?} / {call}: expected the published sentence \
-                 {ANNOTATIONS_UNSUPPORTED_MESSAGE:?}, got {:?}",
+                *sentence,
+                "case {case:?} / {call}: expected the published sentence {sentence:?}, got {:?}",
                 refused.error_message()
             );
         }

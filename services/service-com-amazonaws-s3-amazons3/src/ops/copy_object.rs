@@ -1318,10 +1318,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // would carry a source's annotations across; `EXCLUDE` is the remedy the member names,
         // and it is served. Judged before anything is written.
         //
-        // Both forms carry the ONE sentence that rule publishes
-        // ([`crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE`], the same one
-        // the annotation operations themselves answer such a bucket with), because what they
-        // ask for is the same thing and the remedy the member states is the same.
+        // Both forms carry the sentence THAT rule publishes
+        // ([`crate::service::directory_bucket::COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE`]), which is
+        // not the one the annotation operations themselves answer such a bucket with
+        // ([`crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE`]): the two are
+        // different error classes — a copy told what to do instead, and a statement about the
+        // capability of the bucket the annotation API was addressed at — and the sentence is the
+        // only thing that tells a caller which of them it earned.
         let copies_annotations = !excludes_annotations;
         let states_the_directive = input.annotation_directive.is_some();
         if into_a_directory_bucket
@@ -1331,7 +1334,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::NOT_IMPLEMENTED_CODE,
                 crate::state::NOT_IMPLEMENTED_STATUS,
-                crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE,
+                crate::service::directory_bucket::COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE,
             ));
         }
 

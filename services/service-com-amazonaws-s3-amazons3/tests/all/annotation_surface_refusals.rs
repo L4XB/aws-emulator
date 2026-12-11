@@ -113,9 +113,16 @@ const PRECONDITION_FAILED_MESSAGE: &str = "At least one of the pre-conditions yo
 
 /// The refusal every call asking a DIRECTORY bucket for annotations earns.
 const NOT_IMPLEMENTED_CODE: &str = "NotImplemented";
-/// See [`NOT_IMPLEMENTED_CODE`] — the sentence that refusal publishes: the capability of the
-/// bucket the call addressed, with nothing of the request in it.
+/// See [`NOT_IMPLEMENTED_CODE`] — the sentence the four ANNOTATION operations' refusal
+/// publishes: the capability of the bucket the call addressed, with nothing of the request in
+/// it.
 const ANNOTATIONS_UNSUPPORTED_MESSAGE: &str = "This bucket does not support Object Annotation.";
+/// See [`NOT_IMPLEMENTED_CODE`] — the sentence a COPY asking for a source object's annotations
+/// in a directory bucket publishes instead, stating the remedy the model names: "use `EXCLUDE`
+/// to copy objects to directory buckets without errors"
+/// (`CopyObjectRequest$AnnotationDirective`).
+const COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE: &str =
+    "Annotations are not supported for S3 directory buckets.";
 
 /// The sentence a self-copy that would change nothing about the object earns.
 const SELF_COPY_MESSAGE: &str = "This copy request is illegal because it is trying to copy an \
@@ -956,8 +963,9 @@ async fn a_copy_asking_for_annotations_in_a_directory_bucket_is_refused() {
                 );
                 assert_eq!(
                     copied.error_message(),
-                    ANNOTATIONS_UNSUPPORTED_MESSAGE,
-                    "case {case:?}: expected the published sentence, got {:?}",
+                    COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE,
+                    "case {case:?}: expected the published sentence \
+                     {COPY_ANNOTATIONS_UNSUPPORTED_MESSAGE:?}, got {:?}",
                     copied.error_message()
                 );
                 // The refused copy wrote nothing at the destination key.

@@ -480,8 +480,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Store to ask.
         let resolvable_parameters = if resolve_alias {
             let mut resolvable =
-                store.public_ssm_parameter_image_ids(::engine::emulator_account_id());
-            resolvable.extend(resolved_references);
+                store.public_ssm_parameter_image_ids_in_region(::engine::emulator_account_id(), &region);
+            resolvable.extend(resolved_references.into_iter().filter(|(_, id)| {
+                store.image_is_in_region(id, &region)
+            }));
             resolvable
         } else {
             BTreeMap::new()

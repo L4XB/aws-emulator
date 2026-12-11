@@ -2335,7 +2335,22 @@ impl ComAmazonawsEc2Amazonec2State {
             }
             inserted.push(self.insert_image(spec));
         }
+        for (region, spec) in super::canonical_noble_specs() {
+            if !self.has_image_capacity() {
+                break;
+            }
+            let id = self.insert_image(spec);
+            self.published_image_regions.insert(id.clone(), region);
+            inserted.push(id);
+        }
         inserted
+    }
+
+    /// Regional entries are visible only at the endpoint in which they are published.
+    pub fn image_is_in_region(&self, image_id: &str, region: &str) -> bool {
+        self.published_image_regions
+            .get(image_id)
+            .is_none_or(|published_region| *published_region == region)
     }
 
     /// Whether `image_id` is an AMI id this service COULD HAVE ISSUED — the reading of an
@@ -2553,10 +2568,22 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Only an image `account` can see resolves: a parameter whose image has been
     /// deregistered or recycled names no AMI, the same way the describe reports none.
     pub fn public_ssm_parameter_image_ids(&self, account: &str) -> BTreeMap<String, String> {
+        self.public_ssm_parameter_image_ids_in_region(account, super::DEFAULT_REGION)
+    }
+
+    /// Map public parameters to images available in the requesting Region.
+    pub fn public_ssm_parameter_image_ids_in_region(
+        &self,
+        account: &str,
+        region: &str,
+    ) -> BTreeMap<String, String> {
         let mut resolved: BTreeMap<String, String> = self
             .images
             .values()
             .filter(|image| image_is_visible(image, account))
+            .filter(|image| {
+                image.image_id.as_deref().is_some_and(|id| self.image_is_in_region(id, region))
+            })
             .filter_map(|image| {
                 Some((
                     image.public_ssm_parameter_name.clone()?,
@@ -2564,7 +2591,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 ))
             })
             .collect();
-        for (alias, published_as) in super::PUBLIC_SSM_PARAMETER_ALIASES {
+        for (alias, published_as) in super::PUBLIC_SSM_PARAMETER_ALIASES
+            .iter()
+            .chain(super::CANONICAL_NOBLE_ALIASES)
+        {
             if let Some(image_id) = resolved.get(*published_as).cloned() {
                 resolved.insert((*alias).to_string(), image_id);
             }
@@ -2833,6 +2863,14 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
     specs.extend(pcs_sample_image_specs());
     // The images a service publishes a METADATA hierarchy about rather than a bare alias.
     specs.extend(super::published_image_metadata_specs());
+    specs
+}
+
+/// The published catalogue entries an endpoint can serve.
+pub fn published_image_specs_in_region(region: &str) -> Vec<ImageSpec> {
+    let mut specs = published_image_specs();
+    specs.extend(super::canonical_noble_specs()
+        .filter_map(|(published_region, spec)| (published_region == region).then_some(spec)));
     specs
 }
 

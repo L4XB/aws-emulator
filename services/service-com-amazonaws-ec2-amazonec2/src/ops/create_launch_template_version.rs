@@ -266,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // launch and the other writer take. The AMI id it answers is not stored: the version
         // keeps the reference.
         if let (Some(reference), Some(resolution)) = (image_alias.as_deref(), resolved_alias) {
-            crate::state::resolved_image_alias_id(&store, reference, resolution)?;
+            crate::state::resolved_image_alias_id(&store, reference, resolution, &region)?;
         }
 
         // "You must specify an existing launch template, either by name or ID"

@@ -257,7 +257,7 @@ pub fn published_records<Eng: Send + Sync + 'static>(
         let store = state.lock();
         records.extend(
             store
-                .public_ssm_parameter_values(::engine::emulator_account_id())
+                .public_ssm_parameter_values(::engine::emulator_account_id(), region)
                 .into_iter()
                 .map(|(name, published)| {
                     let published_at = published

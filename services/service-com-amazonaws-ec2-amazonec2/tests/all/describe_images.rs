@@ -19,15 +19,14 @@ use ec2::ops::types::{
 };
 use ec2::state::{
     AMAZON_IMAGE_OWNER_ID, ComAmazonawsEc2Amazonec2State as Ec2State, IMAGE_PLATFORM_WINDOWS,
-    IMAGE_STATE_DISABLED, ImageSpec, image_is_free_tier_eligible, published_image_specs,
+    IMAGE_STATE_DISABLED, ImageSpec, image_is_free_tier_eligible, published_image_specs_in_region,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{elements, error_code, filters, indexed, unescaped};
 
-/// The Region every call here is signed for. The image store is per account rather than
-/// per Region, so the Region only selects the ec2Query envelope.
+/// The default Region of the requests in this suite.
 const REGION: &str = "us-east-1";
 
 /// Another account, which publishes one public image and keeps one private.
@@ -247,7 +246,7 @@ impl Seeded {
 /// The names of the published catalog images, from the store's own catalog rather than a
 /// copy of it, so the tables cannot drift from what a fresh account holds.
 fn catalog_names() -> Vec<String> {
-    published_image_specs()
+    published_image_specs_in_region(REGION)
         .into_iter()
         .map(|spec| spec.name)
         .collect()
@@ -260,7 +259,7 @@ fn catalog_names() -> Vec<String> {
 /// time that is still AHEAD, so it is reported without the flag.
 fn undeprecated_catalog_names() -> Vec<String> {
     let now = std::time::SystemTime::now();
-    published_image_specs()
+    published_image_specs_in_region(REGION)
         .into_iter()
         .filter(|spec| !ec2::state::image_spec_is_deprecated(spec, now))
         .map(|spec| spec.name)
@@ -275,7 +274,7 @@ fn undeprecated_catalog_names() -> Vec<String> {
 static DEPRECATED_CATALOG_NAMES: std::sync::LazyLock<Vec<String>> =
     std::sync::LazyLock::new(|| {
         let now = std::time::SystemTime::now();
-        published_image_specs()
+        published_image_specs_in_region(REGION)
             .into_iter()
             .filter(|spec| ec2::state::image_spec_is_deprecated(spec, now))
             .map(|spec| spec.name)
@@ -287,7 +286,7 @@ static DEPRECATED_CATALOG_NAMES: std::sync::LazyLock<Vec<String>> =
 /// row cannot drift as the catalog grows: every image this account can SEE whose own billing
 /// adds nothing to the instance's, which is all of them but the Marketplace appliance.
 fn free_tier_names(account: &str) -> Vec<String> {
-    published_image_specs()
+    published_image_specs_in_region(REGION)
         .into_iter()
         .chain(seeded_specs(account))
         // Another account's private image is not visible to this one at all, so no filter
@@ -310,7 +309,7 @@ fn borrowed(names: &[String]) -> Vec<&str> {
 /// Systems Manager alias, across every Amazon Linux family — is covered without rewriting
 /// the table.
 fn catalog_names_where(selects: impl Fn(&ImageSpec) -> bool) -> Vec<String> {
-    published_image_specs()
+    published_image_specs_in_region(REGION)
         .into_iter()
         .filter(|spec| selects(spec))
         .map(|spec| spec.name)
@@ -339,7 +338,10 @@ fn seed(engine: &engine::InMemoryEngine) -> Seeded {
     let ids_by_name: BTreeMap<String, String> = guard
         .images
         .values()
-        .filter_map(|image| Some((image.name.clone()?, image.image_id.clone()?)))
+        .filter_map(|image| {
+            let id = image.image_id.as_ref()?;
+            guard.image_is_in_region(id, REGION).then_some((image.name.clone()?, id.clone()))
+        })
         .collect();
     let id_of = |name: &str| {
         ids_by_name
@@ -434,6 +436,7 @@ fn seed(engine: &engine::InMemoryEngine) -> Seeded {
 async fn a_fresh_account_sees_the_published_images_and_describing_them_changes_nothing() {
     let (router, engine) = super::ec2_query::emulator();
 
+    let stored_count = engine.state::<Ec2State>().lock().images.len();
     let (status, first) = describe(&router, &[]).await;
     assert_eq!(
         status, 200,
@@ -459,14 +462,12 @@ async fn a_fresh_account_sees_the_published_images_and_describing_them_changes_n
             row.state, "available",
             "fresh account: a published image is available, got {row:?}"
         );
-        assert_eq!(
-            row.owner_alias, "amazon",
-            "fresh account: a published image carries the amazon alias, got {row:?}"
-        );
-        assert_eq!(
-            row.owner_id, AMAZON_IMAGE_OWNER_ID,
-            "fresh account: a published image is owned by Amazon, got {row:?}"
-        );
+        let spec = published_image_specs_in_region(REGION)
+            .into_iter()
+            .find(|spec| spec.name == row.name)
+            .expect("reported image belongs to regional catalogue");
+        assert_eq!(row.owner_alias, spec.owner_alias.unwrap_or_default());
+        assert_eq!(row.owner_id, spec.owner_id);
         assert_eq!(
             row.public, "true",
             "fresh account: a published image is public, got {row:?}"
@@ -489,7 +490,7 @@ async fn a_fresh_account_sees_the_published_images_and_describing_them_changes_n
     );
     assert_eq!(
         engine.state::<Ec2State>().lock().images.len(),
-        published_image_specs().len(),
+        stored_count,
         "describing images must not write to the store"
     );
 }
@@ -534,7 +535,7 @@ async fn the_newest_image_matching_a_name_pattern_can_be_launched() {
     // schedule gives it: that row's expected name is read off the catalog the service
     // publishes rather than written out here, which is also the one place that says which
     // variant of the family is the newest of a release.
-    let newest_al2_x86_64_gp2 = ec2::state::published_image_specs()
+    let newest_al2_x86_64_gp2 = published_image_specs_in_region(REGION)
         .into_iter()
         .filter(|spec| {
             spec.name.starts_with("amzn2-ami-")
@@ -1741,7 +1742,7 @@ async fn a_published_build_of_a_supported_family_reports_when_it_is_deprecated()
 
     // Rows: every published build whose family is still in support — read off the catalog
     // rather than written out, so a family the catalog gains later is covered too.
-    let supported: Vec<ImageSpec> = published_image_specs()
+    let supported: Vec<ImageSpec> = published_image_specs_in_region(REGION)
         .into_iter()
         .filter(|spec| !ec2::state::image_spec_is_deprecated(spec, now))
         .filter(|spec| spec.deprecation_time.is_some())
@@ -1798,5 +1799,35 @@ async fn a_published_build_of_a_supported_family_reports_when_it_is_deprecated()
             "case {case:?}: the published build's root volume reports the documented gp3 \
              default, got {reported:?}"
         );
+    }
+}
+
+
+#[tokio::test]
+async fn canonical_noble_owner_filters_and_by_id_are_regional() {
+    let (router, _) = super::ec2_query::emulator();
+    for (name_arch, ec2_arch) in [("amd64", "x86_64"), ("arm64", "arm64")] {
+        let pattern = format!("ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-{name_arch}-server-*");
+        let mut query = indexed("Owner", &["099720109477"]);
+        query.extend(filters(&[("name", &[&pattern]), ("architecture", &[ec2_arch])]));
+        let (status, east) = super::ec2_query::call(&router, "us-east-1", "DescribeImages", &query).await;
+        assert_eq!(status, 200, "{east}");
+        let east = image_rows(&east);
+        assert_eq!(east.len(), 1);
+        assert_eq!(east[0].owner_id, "099720109477");
+
+        let (status, west) = super::ec2_query::call(&router, "us-west-2", "DescribeImages", &query).await;
+        assert_eq!(status, 200, "{west}");
+        let west = image_rows(&west);
+        assert_eq!(west.len(), 1);
+        assert_ne!(east[0].image_id, west[0].image_id);
+
+        let by_id = indexed("ImageId", &[&east[0].image_id]);
+        let (status, here) = super::ec2_query::call(&router, "us-east-1", "DescribeImages", &by_id).await;
+        assert_eq!(status, 200, "{here}");
+        assert_eq!(image_rows(&here), east);
+        let (status, foreign) = super::ec2_query::call(&router, "us-west-2", "DescribeImages", &by_id).await;
+        assert_eq!(status, 400, "{foreign}");
+        assert_eq!(error_code(&foreign), "InvalidAMIID.NotFound");
     }
 }

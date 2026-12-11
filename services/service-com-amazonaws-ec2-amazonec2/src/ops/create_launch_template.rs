@@ -366,7 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it refuses is refused in the same words wherever it is read. The AMI id it answers is
         // not stored: the template keeps the reference.
         if let (Some(reference), Some(resolution)) = (image_alias.as_deref(), resolved_alias) {
-            crate::state::resolved_image_alias_id(&store, reference, resolution)?;
+            crate::state::resolved_image_alias_id(&store, reference, resolution, &region)?;
         }
 
         // Idempotency: one ClientToken names the one template it created, so a repeat of

@@ -196,9 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         let requested_ids: &[String] = input.image_ids.as_deref().unwrap_or_default();
         let owners: &[String] = input.owners.as_deref().unwrap_or_default();
@@ -320,7 +318,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !store
                 .images
                 .get(image_id.as_str())
-                .is_some_and(|image| image_is_visible(image, account))
+                .is_some_and(|image| image_is_visible(image, account) && store.image_is_in_region(image_id, &region))
             {
                 return Err(invalid_ami_id_not_found(image_id));
             }
@@ -351,6 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .images
             .values()
             .filter(|image| image_is_visible(image, account))
+            .filter(|image| image.image_id.as_deref().is_some_and(|id| store.image_is_in_region(id, &region)))
             .filter(|image| {
                 !named_ids
                     || requested_ids

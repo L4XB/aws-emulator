@@ -996,7 +996,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let image_id = match (image_alias.as_deref(), resolved_alias) {
                 (Some(reference), Some(resolution)) => {
                     let resolved = crate::state::resolved_image_alias_id(
-                        &store, reference, resolution,
+                        &store, reference, resolution, &region,
                     )?;
                     if !issued_image_id_is_well_formed(&resolved) {
                         return Err(invalid_ami_id_malformed_expecting_ami(&resolved));
@@ -1005,6 +1005,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 _ => image_id,
             };
+            if !store.image_is_in_region(&image_id, &region) {
+                return Err(crate::state::invalid_ami_id_not_found(&image_id));
+            }
             let root_block_device = store
                 .launch_root_block_device(
                     Some(&image_id),

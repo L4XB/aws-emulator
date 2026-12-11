@@ -2578,6 +2578,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// plus any image a writer stores later. Ordered by id, which is the order the
     /// describe reports and pages over.
     pub images: BTreeMap<String, Image>,
+    /// Region of public images that have distinct IDs at each endpoint.
+    pub(super) published_image_regions: BTreeMap<String, &'static str>,
     /// Every identifier this store has spent on an AMI, whatever became of the image that
     /// carried it.
     ///
@@ -4594,6 +4596,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             network_insights_analyses: BTreeMap::new(),
             network_insights_analysis_client_tokens: HashMap::new(),
             images: BTreeMap::new(),
+            published_image_regions: BTreeMap::new(),
             // This store has spent no identifier on an AMI until it publishes Amazon's own
             // catalog below, which is what records the ones it spends.
             issued_image_identifiers: BTreeSet::new(),

@@ -3479,6 +3479,8 @@ mod images_and_zone_facts;
 /// each one's id is published under — the POPULATION of the public AMI alias namespace, in a
 /// file of its own rather than as more rows of `images_and_zone_facts`. Everything it
 /// declares is re-exported below.
+mod published_canonical_noble;
+use published_canonical_noble::{CANONICAL_NOBLE_ALIASES, canonical_noble_specs};
 mod published_amazon_linux;
 pub use published_amazon_linux::*;
 /// The Windows Server images Amazon publishes and the public Systems Manager parameter name

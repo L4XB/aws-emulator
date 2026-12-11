@@ -636,8 +636,9 @@ impl ComAmazonawsEc2Amazonec2State {
     pub fn public_ssm_parameter_values(
         &self,
         account: &str,
+        region: &str,
     ) -> BTreeMap<String, PublicSsmParameterValue> {
-        let ids = self.public_ssm_parameter_image_ids(account);
+        let ids = self.public_ssm_parameter_image_ids_in_region(account, region);
         let published_at = |image_id: &str| -> Option<String> {
             self.images
                 .get(image_id)

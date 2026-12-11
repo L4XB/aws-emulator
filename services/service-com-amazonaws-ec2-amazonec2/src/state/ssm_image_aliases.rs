@@ -125,12 +125,14 @@ pub fn resolved_image_alias_id<E>(
     store: &ComAmazonawsEc2Amazonec2State,
     reference: &str,
     resolution: AliasResolution,
+    region: &str,
 ) -> Result<String, Scaffolded<E>> {
     match resolution {
-        AliasResolution::Value(value) => Ok(value),
+        AliasResolution::Value(value) if store.image_is_in_region(&value, region) => Ok(value),
+        AliasResolution::Value(_) => Err(invalid_ssm_image_aliases([reference])),
         AliasResolution::Unresolved => Err(invalid_ssm_image_aliases([reference])),
         AliasResolution::Unknown => store
-            .public_ssm_parameter_image_ids(::engine::emulator_account_id())
+            .public_ssm_parameter_image_ids_in_region(::engine::emulator_account_id(), region)
             .remove(reference)
             .ok_or_else(|| invalid_ssm_image_aliases([reference])),
     }

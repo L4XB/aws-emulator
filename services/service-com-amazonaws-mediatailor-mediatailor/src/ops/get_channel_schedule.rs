@@ -209,26 +209,39 @@ fn schedule_entry(record: &ProgramRecord, audience: Option<&str>) -> ScheduleEnt
             .collect(),
     };
 
-    let (source_location_name, live_source_name, vod_source_name, duration_millis, ad_breaks) =
-        match alternate {
-            Some(media) => (
-                media
-                    .source_location_name
-                    .clone()
-                    .unwrap_or_else(|| record.source_location_name.clone()),
-                media.live_source_name.clone(),
-                media.vod_source_name.clone(),
-                media.duration_millis.or(record.duration_millis),
-                media.ad_breaks.clone().unwrap_or_default(),
-            ),
-            None => (
-                record.source_location_name.clone(),
-                record.live_source_name.clone(),
-                record.vod_source_name.clone(),
-                record.duration_millis,
-                record.ad_breaks.clone(),
-            ),
-        };
+    // The SCTE-35 markers of the media the entry plays. An alternate media item
+    // carries its own configuration, "configured independently of the parent
+    // program's markers" (`AlternateMedia$Scte35Markers`), so an entry playing
+    // alternate media reports THAT item's configuration and does not inherit the
+    // program's — an alternate that configures none emits none.
+    let (
+        source_location_name,
+        live_source_name,
+        vod_source_name,
+        duration_millis,
+        ad_breaks,
+        scte35_markers,
+    ) = match alternate {
+        Some(media) => (
+            media
+                .source_location_name
+                .clone()
+                .unwrap_or_else(|| record.source_location_name.clone()),
+            media.live_source_name.clone(),
+            media.vod_source_name.clone(),
+            media.duration_millis.or(record.duration_millis),
+            media.ad_breaks.clone().unwrap_or_default(),
+            media.scte35_markers.clone(),
+        ),
+        None => (
+            record.source_location_name.clone(),
+            record.live_source_name.clone(),
+            record.vod_source_name.clone(),
+            record.duration_millis,
+            record.ad_breaks.clone(),
+            record.scte35_markers.clone(),
+        ),
+    };
 
     ScheduleEntry {
         // A program's duration is stored in milliseconds and reported in whole
@@ -257,6 +270,9 @@ fn schedule_entry(record: &ProgramRecord, audience: Option<&str>) -> ScheduleEnt
         source_location_name,
         vod_source_name,
         audiences: Some(audiences),
+        // Reported only when the media the entry plays configures markers, so a
+        // program with no marker configuration carries no member.
+        scte35_markers,
     }
 }
 

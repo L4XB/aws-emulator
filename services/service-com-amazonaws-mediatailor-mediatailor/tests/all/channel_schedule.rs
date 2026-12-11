@@ -25,12 +25,14 @@
 //! audiences, scheduled in the past and the future, two sharing one start
 //! instant, inserted in an order that is not the schedule's; page sizes from one
 //! to the published maximum; windows from zero minutes to past the whole
-//! schedule; and audiences the programs define and one they do not.
+//! schedule; audiences the programs define and one they do not; and programs
+//! and alternate media items that configure SCTE-35 markers and that configure
+//! none, in every combination of the two.
 
 use serde_json::Value;
 
 use service_com_amazonaws_mediatailor_mediatailor::ops::types::{
-    AdBreak, AlternateMedia, AudienceMedia, SlateSource,
+    AdBreak, AlternateMedia, AudienceMedia, ProgramStartEndMarkers, Scte35Markers, SlateSource,
 };
 use service_com_amazonaws_mediatailor_mediatailor::state::{service_state, ProgramRecord};
 
@@ -94,6 +96,38 @@ fn program_arn(channel: &str, program: &str) -> String {
     format!("arn:aws:mediatailor:us-east-1:000000000000:program/{channel}/{program}")
 }
 
+/// A SCTE-35 marker configuration as a row states it: the
+/// `(SegmentationUpidType, SegmentationUpid)` pair `ProgramStartEndMarkers`
+/// requires both members of
+/// (`smithy_query(query="shape",shape="ProgramStartEndMarkers")`). `None` is a
+/// program, or an alternate media item, that configures no markers.
+type Markers = Option<(i32, &'static str)>;
+
+/// The stored marker configuration a row states, and none when it states none:
+/// markers are emitted "only when `ProgramStartEndMarkers` is specified"
+/// (`Scte35Markers`), so an unconfigured program holds no container at all.
+fn stored_markers(stated: Markers) -> Option<Scte35Markers> {
+    stated.map(|(upid_type, upid)| Scte35Markers {
+        program_start_end_markers: Some(ProgramStartEndMarkers {
+            segmentation_upid_type: upid_type,
+            segmentation_upid: upid.to_string(),
+        }),
+    })
+}
+
+/// The same configuration as a schedule entry reports it on the wire, and
+/// `None` for a configuration that was never made.
+fn reported_markers(stated: Markers) -> Option<Value> {
+    stated.map(|(upid_type, upid)| {
+        serde_json::json!({
+            "ProgramStartEndMarkers": {
+                "SegmentationUpidType": upid_type,
+                "SegmentationUpid": upid,
+            }
+        })
+    })
+}
+
 /// One program a row seeds, stated the way the row reads.
 struct Seed {
     name: &'static str,
@@ -106,8 +140,28 @@ struct Seed {
     /// The offset of each ad break programmed into it, from its own start.
     ad_break_offsets: &'static [i64],
     /// The audiences it defines media for, each with the VOD source that
-    /// audience's alternate media plays, and that media's own duration.
-    audience_media: &'static [(&'static str, &'static str, i64)],
+    /// audience's alternate media plays, that media's own duration, and the
+    /// SCTE-35 markers that alternate media configures for itself.
+    audience_media: &'static [(&'static str, &'static str, i64, Markers)],
+    /// The SCTE-35 markers the program itself configures.
+    scte35_markers: Markers,
+}
+
+impl Seed {
+    /// The markers an entry read for `audience` reports: an alternate media
+    /// item's own configuration when that audience sees alternate media — it is
+    /// "configured independently of the parent program's markers"
+    /// (`AlternateMedia$Scte35Markers`) — and otherwise the program's own.
+    fn markers_for(&self, audience: Option<&str>) -> Markers {
+        match audience.and_then(|wanted| {
+            self.audience_media
+                .iter()
+                .find(|(defined, _, _, _)| *defined == wanted)
+        }) {
+            Some((_, _, _, markers)) => *markers,
+            None => self.scte35_markers,
+        }
+    }
 }
 
 impl Seed {
@@ -139,19 +193,23 @@ impl Seed {
             audience_media: self
                 .audience_media
                 .iter()
-                .map(|(audience, vod_source, duration_millis)| AudienceMedia {
-                    audience: Some((*audience).to_string()),
-                    alternate_media: Some(vec![AlternateMedia {
-                        source_location_name: Some(ALTERNATE_LOCATION.to_string()),
-                        live_source_name: None,
-                        vod_source_name: Some((*vod_source).to_string()),
-                        clip_range: None,
-                        scheduled_start_time_millis: None,
-                        ad_breaks: None,
-                        duration_millis: Some(*duration_millis),
-                    }]),
-                })
+                .map(
+                    |(audience, vod_source, duration_millis, markers)| AudienceMedia {
+                        audience: Some((*audience).to_string()),
+                        alternate_media: Some(vec![AlternateMedia {
+                            source_location_name: Some(ALTERNATE_LOCATION.to_string()),
+                            live_source_name: None,
+                            vod_source_name: Some((*vod_source).to_string()),
+                            clip_range: None,
+                            scheduled_start_time_millis: None,
+                            ad_breaks: None,
+                            duration_millis: Some(*duration_millis),
+                            scte35_markers: stored_markers(*markers),
+                        }]),
+                    },
+                )
                 .collect(),
+            scte35_markers: stored_markers(self.scte35_markers),
         }
     }
 }
@@ -229,6 +287,7 @@ const PROJECTION_SEEDS: &[Seed] = &[
         vod_source_name: Some("vod-last"),
         ad_break_offsets: &[0, 5 * MINUTE_MILLIS],
         audience_media: &[],
+        scte35_markers: None,
     },
     Seed {
         name: "b-tie",
@@ -237,7 +296,13 @@ const PROJECTION_SEEDS: &[Seed] = &[
         live_source_name: None,
         vod_source_name: Some("vod-tie-b"),
         ad_break_offsets: &[],
-        audience_media: &[("en", "vod-en", 60_000), ("fr", "vod-fr", 120_000)],
+        // The `en` alternate media configures markers of its own; the `fr` one
+        // configures none, so it reports none even though the program does.
+        audience_media: &[
+            ("en", "vod-en", 60_000, Some((9, "alt-upid-en"))),
+            ("fr", "vod-fr", 120_000, None),
+        ],
+        scte35_markers: Some((12, "program-upid")),
     },
     Seed {
         name: "a-tie",
@@ -247,6 +312,9 @@ const PROJECTION_SEEDS: &[Seed] = &[
         vod_source_name: None,
         ad_break_offsets: &[1_000],
         audience_media: &[],
+        // `SegmentationUpidType` 0 is "not used", and for it "`SegmentationUpid`
+        // must be an empty string".
+        scte35_markers: Some((0, "")),
     },
     Seed {
         name: "c-first",
@@ -256,6 +324,9 @@ const PROJECTION_SEEDS: &[Seed] = &[
         vod_source_name: None,
         ad_break_offsets: &[],
         audience_media: &[],
+        // 17 is the largest `SegmentationUpidType`
+        // (`ProgramStartEndMarkers$SegmentationUpidType`, range 0..17).
+        scte35_markers: Some((17, "upid-seventeen")),
     },
 ];
 
@@ -355,11 +426,17 @@ async fn the_schedule_reports_every_program_in_scheduled_order_with_its_own_medi
             Some(&Value::Array(
                 seed.audience_media
                     .iter()
-                    .map(|(audience, _, _)| Value::String((*audience).to_string()))
+                    .map(|(audience, ..)| Value::String((*audience).to_string()))
                     .collect()
             )),
             "case {case:?}: expected the audiences the program defines media for, got {:?}",
             item.get("Audiences")
+        );
+        assert_eq!(
+            item.get("Scte35Markers").filter(|value| !value.is_null()),
+            reported_markers(seed.markers_for(None)).as_ref(),
+            "case {case:?}: expected the program's own SCTE-35 marker configuration, got {:?}",
+            item.get("Scte35Markers")
         );
 
         // Every ad break programmed into the program is reported at the instant
@@ -617,6 +694,7 @@ async fn the_window_bounds_the_far_end_of_the_schedule() {
             vod_source_name: None,
             ad_break_offsets: &[],
             audience_media: &[],
+            scte35_markers: None,
         },
         Seed {
             name: "soon",
@@ -626,6 +704,7 @@ async fn the_window_bounds_the_far_end_of_the_schedule() {
             vod_source_name: Some("vod-soon"),
             ad_break_offsets: &[],
             audience_media: &[],
+            scte35_markers: None,
         },
         Seed {
             name: "later",
@@ -635,6 +714,7 @@ async fn the_window_bounds_the_far_end_of_the_schedule() {
             vod_source_name: Some("vod-later"),
             ad_break_offsets: &[],
             audience_media: &[],
+            scte35_markers: None,
         },
     ];
     for row in rows {
@@ -721,12 +801,26 @@ async fn an_audience_read_reports_the_media_that_audience_sees() {
         for (position, name) in PROJECTION_ORDER.iter().enumerate() {
             let item = reply.get(&format!("/Items/{position}"));
             let case = format!("{audience} / {name}");
+            let seed = PROJECTION_SEEDS
+                .iter()
+                .find(|seed| seed.name == *name)
+                .expect("every reported program is a seeded row");
             assert_eq!(
                 item.get("Audiences"),
                 Some(&Value::Array(vec![Value::String((*audience).to_string())])),
                 "case {case:?}: expected the entry to report the audience it was read for, \
                  got {:?}",
                 item.get("Audiences")
+            );
+            // The markers belong to the media the entry plays: an alternate
+            // media item's own configuration for an audience that sees one, and
+            // the program's own otherwise.
+            assert_eq!(
+                item.get("Scte35Markers").filter(|value| !value.is_null()),
+                reported_markers(seed.markers_for(Some(audience))).as_ref(),
+                "case {case:?}: expected the SCTE-35 markers of the media this audience sees, \
+                 got {:?}",
+                item.get("Scte35Markers")
             );
             if *name == "b-tie" {
                 assert_eq!(
@@ -775,8 +869,12 @@ async fn an_audience_read_reports_the_media_that_audience_sees() {
     // An audience no program defines media for sees every program's default
     // media.
     let reply = schedule(&emulator, CHANNEL, &[("audience", "de")]).await;
-    for position in 0..PROJECTION_ORDER.len() {
+    for (position, name) in PROJECTION_ORDER.iter().enumerate() {
         let item = reply.get(&format!("/Items/{position}"));
+        let seed = PROJECTION_SEEDS
+            .iter()
+            .find(|seed| seed.name == *name)
+            .expect("every reported program is a seeded row");
         assert_eq!(
             item.get("ScheduleEntryType").and_then(Value::as_str),
             Some("PROGRAM"),
@@ -789,6 +887,103 @@ async fn an_audience_read_reports_the_media_that_audience_sees() {
             "case {position}: expected the program's own source location, got {:?}",
             item.get("SourceLocationName")
         );
+        assert_eq!(
+            item.get("Scte35Markers").filter(|value| !value.is_null()),
+            reported_markers(seed.scte35_markers).as_ref(),
+            "case {position}: expected the program's own SCTE-35 markers, got {:?}",
+            item.get("Scte35Markers")
+        );
+    }
+}
+
+/// The rows the marker table spans: every combination of a program that
+/// configures markers or none with an alternate media item that configures
+/// markers or none, so the independence of the two configurations is visible in
+/// both directions. The `SegmentationUpidType`s span the published range — 0
+/// ("not used", whose UPID "must be an empty string"), 17 (the largest) and a
+/// value in between — and none of them is a value the schedule derives.
+const MARKER_SEEDS: &[Seed] = &[
+    Seed {
+        name: "mk-none-none",
+        offset_millis: 0,
+        duration_millis: Some(MINUTE_MILLIS),
+        live_source_name: None,
+        vod_source_name: Some("vod-none-none"),
+        ad_break_offsets: &[],
+        audience_media: &[("en", "vod-alt-none-none", MINUTE_MILLIS, None)],
+        scte35_markers: None,
+    },
+    Seed {
+        name: "mk-none-some",
+        offset_millis: MINUTE_MILLIS,
+        duration_millis: Some(MINUTE_MILLIS),
+        live_source_name: None,
+        vod_source_name: Some("vod-none-some"),
+        ad_break_offsets: &[],
+        audience_media: &[("en", "vod-alt-none-some", MINUTE_MILLIS, Some((0, "")))],
+        scte35_markers: None,
+    },
+    Seed {
+        name: "mk-some-none",
+        offset_millis: 2 * MINUTE_MILLIS,
+        duration_millis: Some(MINUTE_MILLIS),
+        live_source_name: Some("live-some-none"),
+        vod_source_name: None,
+        ad_break_offsets: &[],
+        audience_media: &[("en", "vod-alt-some-none", MINUTE_MILLIS, None)],
+        scte35_markers: Some((6, "upid-six")),
+    },
+    Seed {
+        name: "mk-some-some",
+        offset_millis: 3 * MINUTE_MILLIS,
+        duration_millis: Some(MINUTE_MILLIS),
+        live_source_name: None,
+        vod_source_name: Some("vod-some-some"),
+        ad_break_offsets: &[],
+        audience_media: &[(
+            "en",
+            "vod-alt-some-some",
+            MINUTE_MILLIS,
+            Some((17, "upid-seventeen")),
+        )],
+        scte35_markers: Some((2, "upid-two")),
+    },
+];
+
+#[tokio::test]
+async fn an_entry_reports_the_scte35_markers_of_the_media_it_plays() {
+    let emulator = emulator_with_channel().await;
+    for seed in MARKER_SEEDS {
+        seed_program(&emulator, seed.record(CHANNEL, BASE_MILLIS));
+    }
+
+    // Read without an audience, which plays every program's default media, and
+    // for the audience every row defines alternate media for.
+    for audience in [None, Some("en")] {
+        let query: Vec<(&str, &str)> = audience
+            .map(|audience| vec![("audience", audience)])
+            .unwrap_or_default();
+        let reply = schedule(&emulator, CHANNEL, &query).await;
+        assert_eq!(
+            reply.status, SCHEDULE_STATUS,
+            "case {audience:?}: expected the schedule to be served, got {} {:?}",
+            reply.status, reply.body
+        );
+
+        for seed in MARKER_SEEDS {
+            let case = format!("{audience:?} / {}", seed.name);
+            let items = reply.get("/Items").as_array().cloned().unwrap_or_default();
+            let item = items
+                .iter()
+                .find(|item| item.get("ProgramName").and_then(Value::as_str) == Some(seed.name))
+                .unwrap_or_else(|| panic!("case {case:?}: expected the program to be scheduled"));
+            assert_eq!(
+                item.get("Scte35Markers").filter(|value| !value.is_null()),
+                reported_markers(seed.markers_for(audience)).as_ref(),
+                "case {case:?}: expected the markers of the media the entry plays, got {:?}",
+                item.get("Scte35Markers")
+            );
+        }
     }
 }
 

@@ -22,6 +22,7 @@ pub struct CreateProgramInput {
     pub source_location_name: String,
     pub vod_source_name: Option<String>,
     pub audience_media: Option<Vec<AudienceMedia>>,
+    pub scte35_markers: Option<Scte35Markers>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
@@ -57,6 +58,7 @@ pub struct CreateProgramOutput {
     pub clip_range: Option<ClipRange>,
     pub duration_millis: Option<i64>,
     pub audience_media: Option<Vec<AudienceMedia>>,
+    pub scte35_markers: Option<Scte35Markers>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

@@ -680,6 +680,14 @@ pub struct ProgramRecord {
     /// entry per audience the program defines media for; empty when every
     /// audience sees the default media.
     pub audience_media: Vec<AudienceMedia>,
+    /// The SCTE-35 marker configuration the program carries, and none when it
+    /// carries none: "Markers are emitted only when `ProgramStartEndMarkers` is
+    /// specified" (`Scte35Markers`), so a program configured without markers is
+    /// reported without the member rather than with an empty container. An
+    /// audience's alternate media carries its OWN configuration, held on the
+    /// `AlternateMedia` in [`Self::audience_media`] and "configured
+    /// independently of the parent program's markers".
+    pub scte35_markers: Option<Scte35Markers>,
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

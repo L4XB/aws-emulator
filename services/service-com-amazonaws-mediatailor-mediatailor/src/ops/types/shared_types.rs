@@ -86,6 +86,19 @@ pub struct LogConfigurationForChannel {
     pub log_types: Option<Vec<String>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#Scte35Markers")]
+#[derive(Debug, Clone, Default)]
+pub struct Scte35Markers {
+    pub program_start_end_markers: Option<ProgramStartEndMarkers>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#ProgramStartEndMarkers")]
+#[derive(Debug, Clone, Default)]
+pub struct ProgramStartEndMarkers {
+    pub segmentation_upid_type: i32,
+    pub segmentation_upid: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#AdBreak")]
 #[derive(Debug, Clone, Default)]
 pub struct AdBreak {
@@ -156,6 +169,7 @@ pub struct AlternateMedia {
     pub scheduled_start_time_millis: Option<i64>,
     pub ad_breaks: Option<Vec<AdBreak>>,
     pub duration_millis: Option<i64>,
+    pub scte35_markers: Option<Scte35Markers>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#HttpRequestConfiguration")]

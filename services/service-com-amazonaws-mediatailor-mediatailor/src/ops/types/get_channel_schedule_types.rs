@@ -42,6 +42,7 @@ pub struct ScheduleEntry {
     pub source_location_name: String,
     pub vod_source_name: Option<String>,
     pub audiences: Option<Vec<String>>,
+    pub scte35_markers: Option<Scte35Markers>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#ScheduleAdBreak")]

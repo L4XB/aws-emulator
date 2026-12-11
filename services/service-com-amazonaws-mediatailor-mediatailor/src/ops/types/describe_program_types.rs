@@ -33,6 +33,7 @@ pub struct DescribeProgramOutput {
     pub clip_range: Option<ClipRange>,
     pub duration_millis: Option<i64>,
     pub audience_media: Option<Vec<AudienceMedia>>,
+    pub scte35_markers: Option<Scte35Markers>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

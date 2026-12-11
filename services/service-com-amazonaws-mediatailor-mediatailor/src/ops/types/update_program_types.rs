@@ -19,6 +19,7 @@ pub struct UpdateProgramInput {
     pub program_name: String,
     pub schedule_configuration: UpdateProgramScheduleConfiguration,
     pub audience_media: Option<Vec<AudienceMedia>>,
+    pub scte35_markers: Option<Scte35Markers>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#UpdateProgramScheduleConfiguration")]
@@ -50,6 +51,7 @@ pub struct UpdateProgramOutput {
     pub duration_millis: Option<i64>,
     pub scheduled_start_time: Option<::aws_smithy_types::DateTime>,
     pub audience_media: Option<Vec<AudienceMedia>>,
+    pub scte35_markers: Option<Scte35Markers>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

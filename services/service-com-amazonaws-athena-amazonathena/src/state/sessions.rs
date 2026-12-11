@@ -143,10 +143,20 @@ pub const EXECUTOR_TYPE_COORDINATOR: &str = "COORDINATOR";
 /// documented CREATING state.
 pub const SESSION_CREATION: Duration = Duration::from_secs(3);
 
-/// How long after a session is asked to shut down the shutdown is complete: the same kind
-/// of emulator-chosen span as [`SESSION_CREATION`], so the documented TERMINATING state a
-/// session passes through is observable rather than skipped.
-pub const SESSION_TERMINATION: Duration = Duration::from_secs(3);
+/// How long after a session is asked to shut down the shutdown is complete.
+///
+/// The same kind of emulator-chosen span as [`SESSION_CREATION`] — AWS publishes no duration
+/// for a shutdown either — but a RELEASE rather than an acquisition, and the two are not owed
+/// the same span: nothing has to be provisioned for a session's resources to stop running,
+/// and what a caller does with the span is WAIT ON it, because the resources a session ran
+/// under (its execution role, its results bucket, its workgroup) are only safe to delete once
+/// the session reports them gone ("TERMINATED - The session and its resources are no longer
+/// running"). So a shutdown settles inside the interval such a caller looks again after,
+/// rather than holding a teardown for as long as a start takes — and it is still never zero,
+/// so the documented TERMINATING state a session passes through ("TERMINATING - The session
+/// is in the process of shutting down") is observable rather than skipped, both in the answer
+/// the terminate itself gives and in a read made straight after it.
+pub const SESSION_TERMINATION: Duration = Duration::from_millis(500);
 
 /// The session idle timeout a start that names none is given, in minutes.
 ///

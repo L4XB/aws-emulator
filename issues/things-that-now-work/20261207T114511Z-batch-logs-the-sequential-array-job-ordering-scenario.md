@@ -1,3 +1,29 @@
+Issue-Resolution: PARTIAL
+Issue-Resolution-Note: Every FACT this check grades is served and pinned by tests, and the
+ wall clock a SEQUENTIAL array of three children spends has been halved: a wait a container's
+ program names is spent on this emulator's own compressed clock again rather than in the
+ request's own seconds (the Amazon ECS crate's `state::wait_ceiling` floor stood at six work
+ spans, 18 s, so every wait named between 7 s and 18 s — the band this scenario's `sleep 15`
+ sits in — was handed back in full by the clamp; it is now the window a watching client
+ actually samples a hold over, two spans). The chain of three children went from 54 s to 27 s,
+ and `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/chained_named_waits_reach_their_verdicts.rs`
+ plus `services/service-com-amazonaws-batch-awsbatchv20160810/tests/all/zz_timing_probe.rs`
+ pin the reading and its per-child consequence.
+ The replay key above still times out and that half is OPEN, for the reason
+ 20261130T122116Z-batch-logs-a-sequential-array-job-s-index.md recorded: of the 60 s per-check
+ budget, about 48 s is polling fixed regardless of this emulator (compute environment VALID on
+ a 5 s grid, job queue VALID on a 3 s grid, a 10 s grid on the array's terminal status and a
+ log-group convergence gate of three identical reads 10 s apart, spent after everything is
+ already final), so the chain would have to settle in under ~10 s — about 3 s per child.
+ Measured here, a child costs about 2.5 s of placement (the dependency release, the placement
+ and Amazon ECS's own task ladder) plus its container's run, and the run cannot go below Amazon
+ ECS's container work span, so three children cannot settle in under ~18 s whatever the wait is
+ compressed to: replaying this check with the named wait compressed to nothing still timed out
+ at 60 s, and so did a run with the work span cut to a third. Reaching ~3 s per child means
+ cutting this project's transient spans below the 2-5 s band it holds everywhere, which would
+ make a running job unobservable to a client polling at AWS's own cadence and regress
+ 20261127T172359Z-batch-logs-a-container-job-s-running-window.md. That trade is not this
+ issue's to make.
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral

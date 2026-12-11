@@ -334,7 +334,7 @@ const EXIT_SUCCESS: i32 = 0;
 ///   written to be there for longer is there for longer — which is what a client that places
 ///   such a container to hold a slot, a licence seat or a queue's turn depends on;
 /// * never less than the window a client WATCHING what the container holds samples it over
-///   ([`wait_floor`]) — such a client judges the hold from SEVERAL reads a few seconds apart,
+///   ([`wait_floor`]) — such a client judges the hold from SEVERAL reads at its own cadence,
 ///   so a wait that ran out inside that window would report the container gone while the
 ///   client was still watching it hold what it holds, which is the same reading the cap below
 ///   is chosen against — and never more than the wait itself, because a wait of a second costs
@@ -405,11 +405,11 @@ fn wait_ceiling_capped(stated: Duration, cap: Duration) -> Duration {
 /// EMULATOR-CHOSEN, and chosen against that client rather than against the request: what such a
 /// client reads is the hold itself — the quantity of a consumable resource in use, the vCPUs a
 /// compute environment has left, the slot its own turn is behind — and it judges the hold from
-/// SEVERAL reads a few seconds apart rather than from one, because one read cannot tell a hold
-/// from a coincidence. So the shortest window it can reach a verdict over is several of this
-/// emulator's own clock spans ([`WAIT_FLOOR_WORK_SPANS`] of [`CONTAINER_WORK_SPAN`]), and a
-/// wait that ran out inside it would report the container gone — and everything it held free —
-/// while the client was still watching it hold them.
+/// SEVERAL reads at its own cadence rather than from one, because one read cannot tell a hold
+/// from a coincidence. So the shortest window it can reach a verdict over is that handful of
+/// reads ([`WAIT_FLOOR_WORK_SPANS`] of [`CONTAINER_WORK_SPAN`]), and a wait that ran out inside
+/// it would report the container gone — and everything it held free — while the client was
+/// still watching it hold them.
 ///
 /// It is a FLOOR under the ordered reading and never a stretch of the wait itself: a wait that
 /// names less than this costs exactly what it names ([`wait_ceiling_capped`] takes the lesser
@@ -425,16 +425,19 @@ const WAIT_DIVISOR: u32 = 3;
 /// How many spans of a standalone task's work the window a watching client samples a hold over
 /// is ([`wait_floor`]).
 ///
-/// SIX, which is the SMALLEST number of them that covers such a client's own sampling: a client
-/// polling at AWS's own cadence reads again every few seconds — one work span is that "few
-/// seconds" ([`CONTAINER_WORK_SPAN`]) — and it takes SEVERAL of those reads, half a dozen in the
-/// shape this emulator is driven in, before it judges what it saw. So the window is six of them,
-/// and a floor below six would put the whole tens-of-seconds band a dwelling workload is written
-/// in back inside it: a third of forty seconds is thirteen, which is fewer reads than such a
-/// client has taken when it looks at what it placed. It is not raised beyond that either, because
-/// every one of those spans is wall clock a client serialised behind such a container pays
-/// ([`WAIT_CEILING_WORK_SPANS`] bounds the other end of the same reading).
-const WAIT_FLOOR_WORK_SPANS: u32 = 6;
+/// TWO, which is that window itself rather than a multiple of it: such a client reads the hold
+/// again about once a second and judges it from half a dozen of those reads, so the span the
+/// hold has to outlast is a handful of seconds, and two of this emulator's own
+/// ([`CONTAINER_WORK_SPAN`]) cover it with room over. It is not widened past that, because every
+/// span above the window is wall clock paid by the OTHER client the same reading serves: the one
+/// whose work is SERIALISED behind a chain of such containers — one per turn of a queue that
+/// admits one at a time, one per unit of a scarce resource — which pays the ceiling once per
+/// link. A floor several spans wide put every wait named in the band such a workload is written
+/// in back onto the REQUEST's own seconds, because the clamp answers the wait itself whenever the
+/// floor stands above it, so a chain of a few links spent the best part of a minute and the
+/// chain's verdict fell outside one client's budget ([`WAIT_CEILING_WORK_SPANS`] bounds the other
+/// end of the same reading).
+const WAIT_FLOOR_WORK_SPANS: u32 = 2;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
 const WAIT_CEILING_WORK_SPANS: u32 = 10;

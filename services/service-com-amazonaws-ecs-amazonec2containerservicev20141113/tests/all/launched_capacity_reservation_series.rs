@@ -24,9 +24,9 @@
 //! pinned in [`crate::hosted_capacity_holds_its_reservation`].
 //!
 //! The rows span what the rule generalises over: a wait SHORTER than the work span, one at it,
-//! the tens-of-seconds band where the two readings part company, the minutes-long band a
-//! long-lived workload is written in, and waits far beyond the cap — plus the invariants over a
-//! sweep of the whole range.
+//! one at the floor, the tens-of-seconds band where the two readings still agree, the
+//! minutes-long band a long-lived workload is written in where they part company, and waits far
+//! beyond the cap — plus the invariants over a sweep of the whole range.
 
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
 const CAP_PERIODS: u32 = 5;
-const FLOOR_WORK_SPANS: u32 = 6;
+const FLOOR_WORK_SPANS: u32 = 2;
 
 /// One row of the reading table: the seconds a wait names, and the wall clock one wait of it
 /// may spend in a container that is occupying a container instance's capacity.
@@ -52,7 +52,7 @@ struct Reading {
 
 /// The table. Its expectations are computed from the documented reading — a third of the
 /// seconds named, held between the window a watching client samples a hold over
-/// ([`FLOOR_WORK_SPANS`] spans of `state::CONTAINER_WORK_SPAN`, 18 s) and [`CAP_PERIODS`]
+/// ([`FLOOR_WORK_SPANS`] spans of `state::CONTAINER_WORK_SPAN`, 6 s) and [`CAP_PERIODS`]
 /// publish periods of the series the capacity is reported on (`state::PUBLISH_INTERVAL`, 60 s),
 /// and never above the wait itself — rather than read back off the implementation.
 const READINGS: &[Reading] = &[
@@ -74,7 +74,8 @@ const READINGS: &[Reading] = &[
         spends_millis: 3_000,
     },
     Reading {
-        // Still under the floor, so still spent in full.
+        // Exactly at the floor, where the ordered reading and the window a watching client
+        // samples the hold over meet.
         case: "a wait of six seconds",
         stated_millis: 6_000,
         spends_millis: 6_000,
@@ -82,7 +83,7 @@ const READINGS: &[Reading] = &[
     Reading {
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 18_000,
+        spends_millis: 10_000,
     },
     Reading {
         // Past the span a container holding no host's capacity is given: a client reading the

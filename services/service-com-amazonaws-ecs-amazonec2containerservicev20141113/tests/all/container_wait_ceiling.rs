@@ -24,10 +24,10 @@
 //! serialised client this bound exists for).
 //!
 //! The rows span what the rule generalises over: a wait SHORTER than the work span, one exactly
-//! at it, one just above it, one just under the floor and one at it, the tens-of-seconds band a
-//! batch workload is written in, and one far beyond the cap — plus the two invariants over a
-//! sweep of the whole range (never longer than the wait named, never longer than the cap, and
-//! never shorter for a longer wait).
+//! at it, one just under the floor and one at it, the band just above the floor where the floor
+//! is what decides, the tens-of-seconds band a batch workload is written in, and one far beyond
+//! the cap — plus the two invariants over a sweep of the whole range (never longer than the wait
+//! named, never longer than the cap, and never shorter for a longer wait).
 
 use std::time::Duration;
 
@@ -41,7 +41,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
 const CAP_WORK_SPANS: u32 = 10;
-const FLOOR_WORK_SPANS: u32 = 6;
+const FLOOR_WORK_SPANS: u32 = 2;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
 struct Row {
@@ -75,43 +75,57 @@ const ROWS: &[Row] = &[
         spends_millis: 3_000,
     },
     Row {
-        // Still under the floor, so still spent in full.
-        case: "a wait of six seconds",
-        stated_millis: 6_000,
-        spends_millis: 6_000,
-    },
-    Row {
         // Just under the floor: spent in full, because the floor is never a stretch.
         case: "a wait a second under the floor",
-        stated_millis: 17_000,
-        spends_millis: 17_000,
+        stated_millis: 5_000,
+        spends_millis: 5_000,
     },
     Row {
         // Exactly at the floor, where the two readings meet.
         case: "a wait of exactly the floor",
-        stated_millis: 18_000,
-        spends_millis: 18_000,
+        stated_millis: 6_000,
+        spends_millis: 6_000,
     },
     Row {
+        // Just above the floor: the request's own seconds are no longer spent in full, and a
+        // third of them is still inside the window a watching client samples the hold over, so
+        // the floor is what decides.
+        case: "a wait a second over the floor",
+        stated_millis: 7_000,
+        spends_millis: 6_000,
+    },
+    Row {
+        // The band a dwelling batch workload is written in: a third of fifteen seconds is still
+        // inside that window, so the floor decides here too.
+        case: "a wait of fifteen seconds",
+        stated_millis: 15_000,
+        spends_millis: 6_000,
+    },
+    Row {
+        // Three times the floor, where the ordered reading meets it again.
+        case: "a wait of eighteen seconds",
+        stated_millis: 18_000,
+        spends_millis: 6_000,
+    },
+    Row {
+        // Past three times the floor, where a third of the seconds named decides.
         case: "a wait of thirty seconds",
         stated_millis: 30_000,
-        spends_millis: 18_000,
+        spends_millis: 10_000,
     },
     Row {
-        // The band a dwelling batch workload is written in: a third of these seconds is still
-        // inside the window a client watching the hold samples it over, so the floor decides.
         case: "a wait of forty-two seconds",
         stated_millis: 42_000,
-        spends_millis: 18_000,
+        spends_millis: 14_000,
     },
     Row {
         case: "a wait of forty-five seconds",
         stated_millis: 45_000,
-        spends_millis: 18_000,
+        spends_millis: 15_000,
     },
     Row {
-        // Past the floor, where a third of the seconds named decides again. The seconds are
-        // divisible by the divisor, so the expectation is an exact number of milliseconds.
+        // The seconds are divisible by the divisor, so the expectation is an exact number of
+        // milliseconds.
         case: "a wait of a minute",
         stated_millis: 60_000,
         spends_millis: 20_000,

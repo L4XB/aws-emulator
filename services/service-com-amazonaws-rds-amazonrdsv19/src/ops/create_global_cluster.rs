@@ -449,10 +449,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map(|source| vec![source.arn.clone()])
                 .unwrap_or_default(),
-            // A global database with no member cluster has no writer for its endpoint to
-            // lead a client to, so what it publishes is the address this emulator was
-            // reached at — see
-            // [`crate::state::ComAmazonawsRdsAmazonrdsv19State::global_cluster_writer_endpoint`].
+            // The address this create reached this emulator at, which is the zone the writer
+            // endpoint this global database mints sits in — see
+            // [`crate::state::GlobalClusterRecord::writer_endpoint`].
             served_host: crate::state::reached_emulator_host(ctx),
             // Nothing is being applied to a global database this call has just created, so
             // the clock owes it no transition; `ModifyGlobalCluster` is what puts one here.

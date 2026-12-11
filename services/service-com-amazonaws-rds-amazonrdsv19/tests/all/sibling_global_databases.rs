@@ -21,8 +21,8 @@
 //!   removed, and only then is the identifier not found;
 //! * such a global database reports only the `GlobalCluster` members its OWN control plane
 //!   publishes: the `EngineLifecycleSupport` and `StorageEncryptionType` of this model are
-//!   members no sibling's `GlobalCluster` has, and so is the `Endpoint` a global database
-//!   with a primary cluster publishes.
+//!   members no sibling's `GlobalCluster` has, and so is the `Endpoint` a global database of
+//!   this model mints from its identifier.
 //!
 //! Every call goes over the wire through the harness in `db_instances.rs`, so each
 //! assertion reads the XML this emulator itself answered with.
@@ -263,16 +263,19 @@ async fn a_global_database_is_created_on_every_engine_a_control_plane_here_publi
 
 /// The members of this model's `GlobalCluster` that no sibling control plane's
 /// `GlobalCluster` publishes and that a global database carries from its create onwards:
-/// neither `com.amazonaws.neptune#GlobalCluster` nor `com.amazonaws.docdb#GlobalCluster`
-/// carries either of them (`smithy_query(query="shape",shape="GlobalCluster")` on either
+/// none of `com.amazonaws.neptune#GlobalCluster` and `com.amazonaws.docdb#GlobalCluster`
+/// carries any of them (`smithy_query(query="shape",shape="GlobalCluster")` on either
 /// model).
 ///
-/// This model's third such member, `Endpoint`, is published only once the global database
-/// HAS a primary cluster for its writer endpoint to point at, so an empty global database of
-/// this model carries none either; `global_cluster_writer_endpoint.rs` pins what it carries
-/// when one joins.
-const MEMBERS_OF_THIS_MODEL_ALONE: [&str; 2] =
-    ["EngineLifecycleSupport", "StorageEncryptionType"];
+/// `Endpoint` is one of them: a global database of this model publishes the writer endpoint it
+/// MINTS from its identifier whatever its membership is, and one of a sibling's engine is a
+/// resource of THAT control plane, whose model carries no such member —
+/// `global_cluster_writer_endpoint.rs` pins the derivation.
+const MEMBERS_OF_THIS_MODEL_ALONE: [&str; 3] = [
+    "EngineLifecycleSupport",
+    "StorageEncryptionType",
+    "Endpoint",
+];
 
 #[tokio::test]
 async fn a_global_database_reports_only_the_members_its_own_control_plane_publishes() {
@@ -317,15 +320,20 @@ async fn a_global_database_reports_only_the_members_its_own_control_plane_publis
                 );
             }
         }
-        // The writer endpoint of a global database created EMPTY points at nothing,
-        // whichever control plane owns it: there is no primary cluster to lead a client to.
-        for (source, body) in [("the create", &created), ("the report", &reported)] {
-            assert_eq!(
-                optional_text(body, "Endpoint"),
-                None,
-                "case {engine:?}: {source} of a global database with no member cluster \
-                 publishes no writer endpoint, got {body}"
-            );
+        // The writer endpoint of a global database of THIS model leads with the identifier it
+        // was created under; a sibling's publishes none at all, which the walk above covered.
+        if !a_siblings_engine {
+            for (source, body) in [("the create", &created), ("the report", &reported)] {
+                let endpoint = optional_text(body, "Endpoint").unwrap_or_else(|| {
+                    panic!("case {engine:?}: {source} must publish a writer endpoint, got {body}")
+                });
+                assert_eq!(
+                    endpoint.split('.').next(),
+                    Some(identifier.as_str()),
+                    "case {engine:?}: {source} must lead the writer endpoint with the \
+                     identifier, got {endpoint:?} in {body}"
+                );
+            }
         }
     }
 }

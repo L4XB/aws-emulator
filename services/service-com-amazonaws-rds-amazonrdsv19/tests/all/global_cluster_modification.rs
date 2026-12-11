@@ -220,11 +220,20 @@ async fn a_metadata_modify_is_in_force_when_it_answers_and_every_later_call_sees
                 row.case
             );
         }
+        // The writer endpoint is the name the global database mints from the identifier it is
+        // addressed by NOW, so a rename moves its leading label with the record
+        // (`global_cluster_writer_endpoint.rs` holds the whole derivation).
+        let endpoint = optional_text(&modified, "Endpoint").unwrap_or_else(|| {
+            panic!(
+                "case {:?}: a global database publishes a writer endpoint, got {modified}",
+                row.case
+            )
+        });
         assert_eq!(
-            optional_text(&modified, "Endpoint"),
-            None,
-            "case {:?}: a global database with no member cluster has no writer to point an \
-             endpoint at, got {modified}",
+            endpoint.split('.').next(),
+            Some(row.stored_as),
+            "case {:?}: expected the stored identifier as the endpoint's leading label, got \
+             {endpoint:?} in {modified}",
             row.case
         );
 

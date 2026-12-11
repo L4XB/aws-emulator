@@ -506,6 +506,8 @@ pub use pagination::*;
 // the faults about it are worded as.
 mod global_clusters;
 pub use global_clusters::*;
+mod global_cluster_endpoint_names;
+pub use global_cluster_endpoint_names::*;
 pub use cluster_lookup::*;
 pub use ca_certificates::*;
 pub use engine_defaults::*;

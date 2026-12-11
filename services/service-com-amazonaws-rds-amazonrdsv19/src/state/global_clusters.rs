@@ -98,12 +98,11 @@ pub struct GlobalClusterRecord {
     /// its own — an in-process call with no socket behind it, or one addressed to a host AWS
     /// itself publishes.
     ///
-    /// It is what the writer endpoint leads a client to while the global database has no
-    /// primary cluster to lead one to
-    /// ([`ComAmazonawsRdsAmazonrdsv19State::global_cluster_writer_endpoint`]): the global
-    /// database is served HERE, and the only hosts that reach this process are its own.
-    /// Stored at the create rather than read per response, so every later read of one global
-    /// database publishes the one address.
+    /// It is the address the ZONE the writer endpoint this global database mints sits in is
+    /// read off ([`Self::writer_endpoint`]): the global database is served HERE, so the name
+    /// it publishes has to lead back to the address this process is reached at. Stored at the
+    /// create rather than read per response, so every later read of one global database
+    /// publishes the one name.
     pub served_host: Option<String>,
     /// The status this record owes, and when; see [`PendingStatus`]. A global cluster is
     /// `available` from its create onwards and only a modify puts it in a transient status,
@@ -212,12 +211,41 @@ impl GlobalClusterRecord {
         false
     }
 
-    /// Project the stored record onto the modelled `GlobalCluster` output shape.
+    /// The writer endpoint this global database publishes: `GlobalCluster$Endpoint`, "the
+    /// writer endpoint for the new global database cluster. This endpoint always points to
+    /// the writer DB instance in the current primary cluster".
     ///
-    /// `writer_endpoint` is the address of the writer this global database's endpoint leads
-    /// a client to, resolved from the store that holds its member clusters
-    /// ([`ComAmazonawsRdsAmazonrdsv19State::global_cluster_writer_endpoint`]), and `None`
-    /// for a global database that has no primary cluster to lead one to.
+    /// The name the GLOBAL DATABASE mints from the identifier it is addressed by, under its
+    /// own server-assigned label and the zone this emulator announces its names in
+    /// ([`global_cluster_endpoint_host`]): the identifier leads the name, so a client that
+    /// built a connection string out of a global-database read, or tooling that matches an
+    /// endpoint back to the resource that owns it, tells one global database's endpoint from
+    /// another's. Minted from the record, so it exists whatever the membership is — "you can
+    /// create a global database that is initially empty" — and a rename moves it with the
+    /// identifier.
+    ///
+    /// The name leads to the plane this emulator answers the primary cluster's writer
+    /// sessions on: the zone it sits in resolves to the interface the core bound
+    /// ([`global_cluster_endpoint_suffix`], read off [`Self::served_host`]), and the port a
+    /// client composes it with is the primary member cluster's own `Port` — this shape
+    /// carries none — which is the port that cluster's engine answers on
+    /// ([`DbClusterRecord::published_port`]).
+    ///
+    /// The DOMAIN follows the engine, as every endpoint name of this family does
+    /// ([`endpoint_domain`]); a global database of a sibling control plane's engine publishes
+    /// no `Endpoint` at all ([`Self::to_wire`]).
+    pub fn writer_endpoint(&self) -> String {
+        global_cluster_endpoint_host(
+            &self.identifier,
+            global_cluster_endpoint_label(&self.resource_id),
+            &global_cluster_endpoint_suffix(
+                endpoint_domain(self.engine.as_deref().unwrap_or_default()),
+                self.served_host.as_deref(),
+            ),
+        )
+    }
+
+    /// Project the stored record onto the modelled `GlobalCluster` output shape.
     ///
     /// Three of this model's members belong to this model ALONE: neither sibling control
     /// plane's `GlobalCluster` publishes an `Endpoint`, an `EngineLifecycleSupport` or a
@@ -227,7 +255,7 @@ impl GlobalClusterRecord {
     /// the member list, the failover state and the tags, and nothing else). A global
     /// database of one of their engines is a resource of THAT control plane, so it reports
     /// the members its own API has and not this model's extra three.
-    pub fn to_wire(&self, writer_endpoint: Option<String>) -> GlobalCluster {
+    pub fn to_wire(&self) -> GlobalCluster {
         let own_control_plane =
             !is_sibling_control_plane_engine(self.engine.as_deref().unwrap_or_default());
         GlobalCluster {
@@ -245,10 +273,9 @@ impl GlobalClusterRecord {
             // cluster" — see [`Self::storage_encryption_type`].
             storage_encryption_type: own_control_plane
                 .then(|| self.storage_encryption_type().to_string()),
-            // The global database's own writer endpoint — the address of the writer DB
-            // instance in its current primary cluster, which is the endpoint that cluster
-            // publishes ([`ComAmazonawsRdsAmazonrdsv19State::global_cluster_writer_endpoint`]).
-            endpoint: writer_endpoint.filter(|_| own_control_plane),
+            // The global database's own writer endpoint: the name it MINTS from the
+            // identifier it was created under ([`Self::writer_endpoint`]).
+            endpoint: own_control_plane.then(|| self.writer_endpoint()),
             deletion_protection: Some(self.deletion_protection),
             global_cluster_members: Some(
                 self.member_cluster_arns
@@ -273,51 +300,13 @@ impl GlobalClusterRecord {
 }
 
 impl ComAmazonawsRdsAmazonrdsv19State {
-    /// The writer endpoint a global database publishes, and `None` where it has none.
-    ///
-    /// `GlobalCluster$Endpoint` is "the writer endpoint for the new global database
-    /// cluster. This endpoint always points to the writer DB instance in the current
-    /// primary cluster", so the address it leads a client to is the one the PRIMARY cluster
-    /// publishes for its own writer ([`DbClusterRecord::endpoint`]) — the address of the
-    /// data plane this emulator serves that cluster at, where it serves one. Reading it off
-    /// the primary rather than composing a name of this global database's own is what keeps
-    /// the two in step: a client handed the global writer endpoint reaches the very plane
-    /// the primary's own endpoint reaches, and never a name nothing answers on.
-    ///
-    /// The primary is the FIRST member cluster ([`GlobalClusterRecord::member_cluster_arns`],
-    /// the order `GlobalClusterMember$IsWriter` is reported from), resolved in the region of
-    /// its own ARN since a global database spans regions.
-    ///
-    /// A global database with no member at all — "you can create a global database that is
-    /// initially empty" — has no writer cluster to lead a client to, and publishes the
-    /// address this emulator itself was reached at ([`GlobalClusterRecord::served_host`]):
-    /// the global database is a resource of THIS process, so that is the only address naming
-    /// it that a client of this emulator can reach at all. Where that create reached this
-    /// emulator at no address of its own there is nothing to publish, and the member is
-    /// omitted rather than carrying a host nothing here answers on.
-    ///
-    /// A member ARN is only ever written from a DB cluster this store RESOLVED (the create
-    /// that adopted it, and the create of a cluster that named this global database), and a
-    /// detach removes it, so a first member that names no stored cluster would be an
-    /// inconsistency of this store rather than anything a request can ask for; nothing is
-    /// published for one, since there is no cluster to read an address off.
-    pub fn global_cluster_writer_endpoint(&self, record: &GlobalClusterRecord) -> Option<String> {
-        let Some(primary) = record.member_cluster_arns.first() else {
-            return record.served_host.clone();
-        };
-        let region = arn_region(primary)?;
-        self.resolve_db_cluster(region, primary)
-            .map(|primary| primary.endpoint())
-    }
-
-    /// `record` projected onto the modelled `GlobalCluster`, with the writer endpoint its
-    /// primary cluster publishes ([`Self::global_cluster_writer_endpoint`]).
+    /// `record` projected onto the modelled `GlobalCluster`, with the writer endpoint the
+    /// global database mints ([`GlobalClusterRecord::writer_endpoint`]).
     ///
     /// The ONE projection every operation of this service answers a global database with, so
-    /// a create, a modify, a promotion and a read cannot disagree about the address it is
-    /// reached at.
+    /// a create, a modify, a promotion and a read cannot disagree about what it publishes.
     pub fn global_cluster_to_wire(&self, record: &GlobalClusterRecord) -> GlobalCluster {
-        record.to_wire(self.global_cluster_writer_endpoint(record))
+        record.to_wire()
     }
 
     /// The immutable resource id the global database `named` publishes for itself

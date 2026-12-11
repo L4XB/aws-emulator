@@ -218,11 +218,18 @@ fn assert_reported(case: &str, label: &str, xml: &str, row: &GlobalClusterCase) 
         },
         "case {case:?}: expected the encryption type the setting implies, got {xml}"
     );
+    // The writer endpoint is the name the global database MINTS from the identifier it was
+    // created under — the identifier leads it — whatever its membership is: a global database
+    // created empty publishes the endpoint its writer will be reached at, and
+    // `global_cluster_writer_endpoint.rs` holds the whole derivation.
+    let endpoint = optional_text(xml, "Endpoint").unwrap_or_else(|| {
+        panic!("case {case:?}: a global database publishes a writer endpoint, got {xml}")
+    });
     assert_eq!(
-        optional_text(xml, "Endpoint"),
-        None,
-        "case {case:?}: a global database created empty has no primary cluster to point a \
-         writer endpoint at, got {xml}"
+        endpoint.split('.').next(),
+        Some(row.stored_identifier),
+        "case {case:?}: expected the stored identifier as the endpoint's leading label, got \
+         {endpoint:?} in {xml}"
     );
     assert_eq!(
         text(xml, "DeletionProtection"),
@@ -271,8 +278,8 @@ async fn create_persists_every_member_and_describe_reads_it_back() {
         ] {
             assert_reported(row.case, label, xml, row);
         }
-        // A global database created empty has no primary cluster to point a writer endpoint
-        // at, and the create and the read agree about that.
+        // A global database created empty publishes the writer endpoint it minted from its
+        // identifier, and the create and the read agree about it.
         assert_eq!(
             optional_text(&created, "Endpoint"),
             optional_text(&described, "Endpoint"),

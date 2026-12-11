@@ -83,6 +83,11 @@ const SYNCHRONOUS_QUOTA: usize = 6 * 1024 * 1024;
 /// "For asynchronous invocations, the maximum payload size is 1 MB" (the same sentence).
 const ASYNCHRONOUS_QUOTA: usize = 1024 * 1024;
 
+/// The serialized request entity the invoke action accepts at all, one read buffer above the
+/// synchronous quota: past it the request is refused before it is read as any invocation
+/// type's payload.
+const ENTITY_CEILING: usize = SYNCHRONOUS_QUOTA + 64 * 1024;
+
 /// The error code AWS answers a payload past the quota with, and the status the modelled
 /// `RequestTooLargeException` declares (`@httpError(413)`).
 const TOO_LARGE_CODE: &str = "RequestEntityTooLargeException";
@@ -277,13 +282,14 @@ fn payload_of(bytes: usize) -> Vec<u8> {
 const ECHO: &str = "def lambda_handler(event, context):\n    return {'ok': True}\n";
 
 /// RULE: an oversize invocation is refused 413 in the sentence of the ceiling that refused it:
-/// one that NAMED its invocation type passed the cap of that type and is refused with AWS's
-/// payload sentence — the size submitted, that invocation type and that cap — whatever the
-/// type and however far past the cap it is, while one that named no type is held to the
-/// request-size ceiling published for the operation and refused naming that ceiling and the
+/// one read as a payload passed the quota of ITS invocation type — the type it named, or the
+/// synchronous default when it named none — and is refused with AWS's payload sentence (the
+/// size submitted, that invocation type and that quota), whatever the type and however far
+/// past the quota it is, while one past the serialized-request-entity ceiling of the invoke
+/// action is never read as a payload and is refused naming the published request quota and the
 /// operation.
 ///
-/// The rows span both caps the model publishes, the ceiling the operation publishes, and the
+/// The rows span both quotas the model publishes, the entity ceiling of the action, and the
 /// size classes around each: under it, exactly it, one byte over it, and far over it.
 #[tokio::test]
 async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap() {
@@ -300,10 +306,11 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
     const INVOKE_ACTION: &str = "InvokeFunction";
     /// Which ceiling a row's request passes, and so which sentence must refuse it.
     enum Refused {
-        /// The cap of the invocation type the request NAMED, which that sentence states.
+        /// The payload quota of the invocation type the request is for, which that sentence
+        /// states.
         PayloadCap(usize),
-        /// The request-size ceiling published for the operation, which is what refuses a
-        /// request that named no invocation type.
+        /// The serialized-request-entity ceiling of the invoke action, stated as the request
+        /// quota published for the operation.
         OperationCeiling(usize),
     }
     // (case, the invocation type the request names, the payload's size, the ceiling it is
@@ -317,9 +324,21 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
             None,
         ),
         (
-            "no type named, one byte over the operation's request ceiling",
+            "no type named, one byte over the synchronous quota",
             None,
             SYNCHRONOUS_QUOTA + 1,
+            Some(Refused::PayloadCap(SYNCHRONOUS_QUOTA)),
+        ),
+        (
+            "no type named, one byte past the entity ceiling",
+            None,
+            ENTITY_CEILING + 1,
+            Some(Refused::OperationCeiling(SYNCHRONOUS_QUOTA)),
+        ),
+        (
+            "RequestResponse, far past the entity ceiling",
+            Some("RequestResponse"),
+            ENTITY_CEILING + 9_001,
             Some(Refused::OperationCeiling(SYNCHRONOUS_QUOTA)),
         ),
         (
@@ -406,8 +425,8 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
                     answered.message()
                 );
             }
-            // The operation's own ceiling names the ceiling and the operation and nothing of
-            // the request: no invocation type was chosen for it to name.
+            // Past the entity ceiling the request is not read as a payload, so the sentence
+            // names the published quota and the operation and nothing of the request.
             Some(Refused::OperationCeiling(ceiling)) => {
                 assert_eq!(
                     answered.status,

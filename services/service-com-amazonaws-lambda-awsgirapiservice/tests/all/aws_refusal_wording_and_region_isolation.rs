@@ -5,13 +5,14 @@
 //! Four rules are under test, each over a table of inputs the recorded case is one row of:
 //!
 //! 1. **An oversize invocation is refused in the sentence of the ceiling that refused it** —
-//!    one that NAMED its invocation type passed the cap of that type and carries AWS's own
-//!    payload sentence, `<size> byte payload is too large for the <InvocationType> invocation
-//!    type (limit <limit> bytes)`, naming the size the request actually carried, that
-//!    invocation type and that cap, while one that named no type is held to the request-size
-//!    ceiling published for the operation and carries `Request must be smaller than <ceiling>
-//!    bytes for the <operation> operation`. The rows span the invocation type (named, not
-//!    named) and the size class (under, exactly at, one byte over, far over each ceiling).
+//!    one read as a payload passed the quota of ITS invocation type (the type it named, or the
+//!    synchronous default when it named none) and carries AWS's own payload sentence, `<size>
+//!    byte payload is too large for the <InvocationType> invocation type (limit <limit>
+//!    bytes)`, naming the size the request actually carried, that invocation type and that
+//!    quota, while one past the serialized-request-entity ceiling of the invoke action is
+//!    never read as a payload and carries `Request must be smaller than <quota> bytes for the
+//!    <operation> operation`. The rows span the invocation type (named, not named) and the
+//!    size class (under, exactly at, one byte over, far over each ceiling).
 //! 2. **A Lambda function is a REGIONAL resource, so a `FunctionName` given as a full ARN
 //!    whose Region field is not the endpoint's names a function this endpoint cannot reach**
 //!    and is refused with the modelled 404 naming the two Regions that disagree —
@@ -83,6 +84,11 @@ const SYNCHRONOUS_QUOTA: usize = 6 * 1024 * 1024;
 /// "For asynchronous invocations, the maximum payload size is 1 MB" (the model's own
 /// `Invoke` documentation).
 const ASYNCHRONOUS_QUOTA: usize = 1024 * 1024;
+
+/// The serialized request entity the invoke action accepts at all, one read buffer above the
+/// synchronous quota: past it the request is refused before it is read as any invocation
+/// type's payload.
+const ENTITY_CEILING: usize = SYNCHRONOUS_QUOTA + 64 * 1024;
 
 /// The quota on a handler's RESPONSE, which Lambda states in its own refusal for a response
 /// past it (`Response payload size exceeded maximum allowed payload size (<n> bytes).`).
@@ -298,9 +304,10 @@ async fn invoke(
 }
 
 /// RULE 1: an oversize invocation is refused in the sentence of the ceiling that refused it —
-/// the size submitted, the invocation type the request NAMED and that type's cap for a request
-/// that named one; the ceiling and the operation for a request that named none — one row per
-/// invocation type and size class.
+/// the size submitted, the invocation type the request is for and that type's quota for one
+/// read as a payload; the published quota and the operation for one past the
+/// serialized-request-entity ceiling of the action — one row per invocation type and size
+/// class.
 #[tokio::test]
 async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_the_cap() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -325,12 +332,20 @@ async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_t
             None,
         ),
         (
-            "no type named, one byte over the operation's request ceiling",
+            "no type named, one byte over the synchronous quota",
             None,
             SYNCHRONOUS_QUOTA + 1,
-            // A request that named no invocation type named no cap of a type: the sentence
-            // states the ceiling published for the operation, under the name AWS states it
-            // against (the invoke action, not the modelled operation name).
+            // An invocation that named no type is one of the synchronous default type, so the
+            // sentence states that type and its quota.
+            Some("RequestResponse"),
+        ),
+        (
+            "no type named, one byte past the entity ceiling",
+            None,
+            ENTITY_CEILING + 1,
+            // Past the entity ceiling the request is never read as a payload: the sentence
+            // states the request quota published for the invocation, under the name AWS
+            // states it against (the invoke action, not the modelled operation name).
             Some("InvokeFunction"),
         ),
         (
@@ -394,12 +409,13 @@ async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_t
                     SYNCHRONOUS_QUOTA
                 };
                 // AWS states a payload refusal as the size the request carried, the
-                // invocation type whose cap it passed, and that cap; a request that named no
-                // type passed the operation's own ceiling instead, which is stated as that
-                // ceiling and the operation.
-                let expected = if kind.is_none() {
+                // invocation type whose quota it passed, and that quota; a request past the
+                // entity ceiling of the action was never read as a payload, and is stated as
+                // the published request quota and the operation.
+                let expected = if *bytes > ENTITY_CEILING {
                     format!(
-                        "Request must be smaller than {limit} bytes for the {named} operation"
+                        "Request must be smaller than {SYNCHRONOUS_QUOTA} bytes for the \
+                         {named} operation"
                     )
                 } else {
                     format!(

@@ -9,17 +9,18 @@
 //! 1. **An oversize invocation is refused `413` with the error code AWS answers
 //!    (`RequestEntityTooLargeException`, the wire code of the modelled
 //!    `RequestTooLargeException`, `@httpError(413)`) in the sentence of the ceiling that
-//!    refused it**: one that NAMED its invocation type passed the cap of that type and is
-//!    refused naming the size the request actually carried, that invocation type and that cap
-//!    — `<size> byte payload is too large for the <InvocationType> invocation type (limit
-//!    <limit> bytes)`, the three things a caller acts on, since they say how far over the
-//!    request was and which choice imposed the cap — while one that named no type chose no
-//!    such cap and is refused against the request-size ceiling published for the operation,
-//!    naming that ceiling and the operation. The rows differ along what the rule generalises
-//!    over: the entry point the payload arrives through (`Invoke`,
-//!    `InvokeWithResponseStream`), the invocation type (named, not named), the cap that type
-//!    is held to (the synchronous one, the asynchronous one) and the size class around it (far
-//!    under, exactly at, one byte over, far over).
+//!    refused it**: one read as a payload passed the quota of ITS invocation type — the type it
+//!    named, or the synchronous default when it named none — and is refused naming the size the
+//!    request actually carried, that invocation type and that quota — `<size> byte payload is
+//!    too large for the <InvocationType> invocation type (limit <limit> bytes)`, the three
+//!    things a caller acts on, since they say how far over the request was and which choice
+//!    imposed the quota — while one past the serialized-request-entity ceiling the invoke
+//!    action accepts at all is never read as a payload and is refused naming the request quota
+//!    published for the operation and the name AWS publishes it against. The rows differ along
+//!    what the rule generalises over: the entry point the payload arrives through (`Invoke`,
+//!    `InvokeWithResponseStream`), the invocation type (named, not named), the quota that type
+//!    is held to (the synchronous one, the asynchronous one) and the size class around each
+//!    figure (far under, exactly at, one byte over, far over).
 //! 2. **A request refused at that cap is no invocation of the function**: it never reaches
 //!    the function, so it contributes no `AWS/Lambda` `Invocations` datapoint, while an
 //!    admitted invocation beside it contributes exactly one. That half is read where a client
@@ -45,6 +46,11 @@ const SYNCHRONOUS_CAP: usize = 6 * 1024 * 1024;
 
 /// "For asynchronous invocations, the maximum payload size is 1 MB" (the same sentence).
 pub(crate) const ASYNCHRONOUS_CAP: usize = 1024 * 1024;
+
+/// The serialized request entity the invoke action accepts at all, one read buffer above the
+/// synchronous payload quota: past it the request is refused before it is read as any
+/// invocation type's payload.
+const ENTITY_CEILING: usize = SYNCHRONOUS_CAP + 64 * 1024;
 
 /// The error code AWS answers a payload past its cap with, and the status the modelled
 /// `RequestTooLargeException` declares (`@httpError(413)`).
@@ -121,11 +127,12 @@ struct Row {
 /// Which ceiling a row's request passes, and so which sentence states it.
 #[derive(Clone, Copy, Debug)]
 enum Refusal {
-    /// The cap of the invocation type the request NAMED: `(the type the sentence must name,
-    /// that cap)`.
+    /// The payload quota of the invocation type the request IS for: `(the type the sentence
+    /// must name, that quota)`.
     PayloadCap(&'static str, usize),
-    /// The request-size ceiling published for the operation, which is what refuses a request
-    /// that named no invocation type: `(the name the sentence must state, that ceiling)`.
+    /// The serialized-request-entity ceiling of the invoke action, which refuses a request
+    /// before it is read as a payload and is stated as the request quota published for the
+    /// operation: `(the name the sentence must state, that quota)`.
     OperationCeiling(&'static str, usize),
 }
 
@@ -146,13 +153,29 @@ const ROWS: &[Row] = &[
         bytes: SYNCHRONOUS_CAP,
         refused: None,
     },
-    // A request that named no invocation type named no cap of a type: the ceiling published
-    // for the operation is what refuses it, in that ceiling's own sentence.
+    // A request that named no invocation type is one of the synchronous default type: the
+    // quota of that type is what refuses it, in that quota's own sentence.
     Row {
-        case: "no type named, one byte over the operation's request ceiling",
+        case: "no type named, one byte over the synchronous cap",
         surface: Surface::Invoke,
         invocation_type: None,
         bytes: SYNCHRONOUS_CAP + 1,
+        refused: Some(Refusal::PayloadCap(DEFAULT_TYPE, SYNCHRONOUS_CAP)),
+    },
+    // Past the entity ceiling nothing of the invocation is read, so the sentence is the
+    // per-operation one and states the published request quota.
+    Row {
+        case: "no type named, one byte past the entity ceiling",
+        surface: Surface::Invoke,
+        invocation_type: None,
+        bytes: ENTITY_CEILING + 1,
+        refused: Some(Refusal::OperationCeiling(INVOKE_ACTION, SYNCHRONOUS_CAP)),
+    },
+    Row {
+        case: "RequestResponse, far past the entity ceiling",
+        surface: Surface::Invoke,
+        invocation_type: Some("RequestResponse"),
+        bytes: ENTITY_CEILING + 4_096,
         refused: Some(Refusal::OperationCeiling(INVOKE_ACTION, SYNCHRONOUS_CAP)),
     },
     Row {
@@ -426,15 +449,13 @@ async fn a_payload_past_its_invocation_types_cap_names_the_size_the_type_and_the
                 }
                 let expected = match refusal {
                     Refusal::PayloadCap(named_type, cap) => {
-                        // The invocation type the message names is the one the request
-                        // named, so a row that named none is never answered this sentence
-                        // through the buffered entry point.
+                        // The invocation type the message names is the one the request is
+                        // for: the type it named, or the synchronous default when it named
+                        // none.
                         assert_eq!(
-                            Some(named_type),
-                            row.invocation_type.or_else(|| {
-                                (row.surface == Surface::ResponseStream).then_some(DEFAULT_TYPE)
-                            }),
-                            "case {case:?}: the row must expect the type the request named, \
+                            named_type,
+                            row.invocation_type.unwrap_or(DEFAULT_TYPE),
+                            "case {case:?}: the row must expect the type the request is for, \
                              got {named_type:?}"
                         );
                         payload_sentence(row.bytes, named_type, cap)

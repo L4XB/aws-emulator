@@ -249,8 +249,8 @@ async fn each_reported_member_keeps_its_own_shapes_clause_order() {
 /// RequestResponse`).
 const EVENT: &str = "Event";
 
-/// The per-OPERATION request-size sentence, which an invocation that NAMED its invocation type
-/// is never refused with: the cap it passed is that type's, not the operation's.
+/// The per-OPERATION request-size sentence, which an invocation read as a payload is never
+/// refused with: the cap it passed is its invocation type's, not the operation's.
 const PER_OPERATION_SENTENCE: &str = "Request must be smaller than";
 
 /// One row of the payload table: how a failing assertion names it, the function name the

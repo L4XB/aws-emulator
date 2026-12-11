@@ -3,32 +3,33 @@
 //! WHICH sentence this service refuses an oversize request in, with both size refusals it
 //! owns driven in ONE table so neither sentence can be worded globally for the other's path.
 //!
-//! RULE: a size refusal states the ceiling that refused it, and WHICH ceiling that is follows
-//! from the request rather than from how far over it was. An invocation that NAMES its
-//! invocation type is held to the cap of the type it named and refused `413` naming the size
-//! the request carried, that invocation type and that cap — `<size> byte payload is too large
-//! for the <InvocationType> invocation type (limit <limit> bytes)` — because the cap is the
-//! TYPE's, and switching type or splitting the payload is what gets the request under it. A
-//! request that names no type chose no cap of a type, and every other request is held to the
-//! request-size ceiling published for the OPERATION it addresses: that one is refused `413`
-//! naming the ceiling and the operation — `Request must be smaller than <quota> bytes for the
-//! <operation> operation` — because the ceiling is the operation's and no choice of the
-//! caller's moves it. Both are answered under the error code AWS's own answer names
-//! (`RequestEntityTooLargeException`, the wire code of the modelled `RequestTooLargeException`,
-//! `@error("client")` with `@httpError(413)`:
+//! RULE: a size refusal states the ceiling that refused it. An invocation is held to the
+//! payload quota of ITS invocation type — the type it named, or the synchronous default an
+//! invocation naming none is for — and refused `413` naming the size the request carried, that
+//! invocation type and that quota — `<size> byte payload is too large for the
+//! <InvocationType> invocation type (limit <limit> bytes)` — because the quota is the TYPE's,
+//! and switching type or splitting the payload is what gets the request under it. Past the
+//! serialized-request-entity ceiling the invoke action accepts at all, the request is never
+//! read as a payload of any type, and that refusal — like every other request held to the
+//! request-size ceiling published for the OPERATION it addresses — states the published quota
+//! and the name AWS publishes it against: `Request must be smaller than <quota> bytes for the
+//! <operation> operation`, with nothing of the request in it. Both are answered under the
+//! error code AWS's own answer names (`RequestEntityTooLargeException`, the wire code of the
+//! modelled `RequestTooLargeException`, `@error("client")` with `@httpError(413)`:
 //! `smithy_query(query="shape", shape="RequestTooLargeException")`), so the code alone does
 //! not say which ceiling was passed — the sentence does.
 //!
-//! The rows differ along what the rule generalises over: which ceiling the request passes (the
-//! cap of a type it named, an operation's request ceiling, none at all), the entry point the
-//! bytes arrive through (`Invoke`, `InvokeWithResponseStream`, `AddPermission`), the invocation
-//! type (named `Event`, named `RequestResponse`, named `DryRun`, named not at all), the cap
-//! that type is held to (the asynchronous one, the synchronous one) and the size class around
-//! it (exactly at, one byte over, far over). Each refused row asserts the WHOLE sentence, with
-//! its size slot taken from the bytes the request actually carried, so a wording chosen for
-//! the other path — or one chosen for both paths at once — fails the row it does not belong
-//! to, a pair of rows that differ only in how far over the ceiling they are is refused in the
-//! same sentence, and a row inside every ceiling asserts neither sentence appears at all.
+//! The rows differ along what the rule generalises over: which ceiling the request passes (its
+//! invocation type's payload quota, the entity ceiling of the invocation, an operation's
+//! request ceiling, none at all), the entry point the bytes arrive through (`Invoke`,
+//! `InvokeWithResponseStream`, `AddPermission`), the invocation type (named `Event`, named
+//! `RequestResponse`, named `DryRun`, named not at all), the quota that type is held to (the
+//! asynchronous one, the synchronous one) and the size class around each figure (exactly at,
+//! one byte over, far over). Each refused row asserts the WHOLE sentence, with its size slot
+//! taken from the bytes the request actually carried, so a wording chosen for the other path —
+//! or one chosen for both paths at once — fails the row it does not belong to, a pair of rows
+//! that differ only in whether the type was named is refused in the same sentence, and a row
+//! inside every ceiling asserts neither sentence appears at all.
 
 use std::sync::Arc;
 
@@ -46,6 +47,12 @@ const SYNCHRONOUS_CAP: usize = 6 * 1024 * 1024;
 
 /// "For asynchronous invocations, the maximum payload size is 1 MB" (the same sentence).
 const ASYNCHRONOUS_CAP: usize = 1024 * 1024;
+
+/// The serialized request entity the invoke action accepts at all: a request past this one is
+/// refused before it is read as any invocation type's payload, so the sentence that refuses it
+/// is the per-operation one. It sits one read buffer above the synchronous payload quota,
+/// written out here rather than read from the crate under test.
+const ENTITY_CEILING: usize = SYNCHRONOUS_CAP + 64 * 1024;
 
 /// The request-body quota AWS publishes for `AddPermission`, in bytes — the figure its own
 /// refusal states.
@@ -151,10 +158,10 @@ const ROWS: &[Row] = &[
         bytes: SYNCHRONOUS_CAP - 1,
         passed: Passed::InvocationType("Event", ASYNCHRONOUS_CAP),
     },
-    // A named type's cap is what refused the request even where the operation's own ceiling is
-    // passed too: the caller named the type, so the cap it named is the one stated.
+    // A type's own quota is what refused the request even where the synchronous quota is
+    // passed too: the request is of that type, so the quota of that type is the one stated.
     Row {
-        case: "an Event invocation over the operation's request ceiling as well",
+        case: "an Event invocation over the synchronous cap as well",
         call: Call::Invoke(Some("Event")),
         bytes: SYNCHRONOUS_CAP + 2_048,
         passed: Passed::InvocationType("Event", ASYNCHRONOUS_CAP),
@@ -172,26 +179,47 @@ const ROWS: &[Row] = &[
         passed: Passed::InvocationType("RequestResponse", SYNCHRONOUS_CAP),
     },
     // The same cap, the same sentence, a request that overshoots it by a margin rather than by
-    // one byte: how far over the request was is no part of which sentence refuses it.
+    // one byte: inside the entity ceiling, how far over the quota the request was is no part of
+    // which sentence refuses it.
     Row {
         case: "a RequestResponse invocation far over the synchronous cap",
         call: Call::Invoke(Some("RequestResponse")),
-        bytes: SYNCHRONOUS_CAP + 65_611,
+        bytes: SYNCHRONOUS_CAP + 32_768,
         passed: Passed::InvocationType("RequestResponse", SYNCHRONOUS_CAP),
     },
-    // An invocation that named no type named no cap of a type either, so what refuses it is the
-    // request-size ceiling published for the operation — one byte over it and far over it
-    // alike, and in the operation's own sentence.
+    // An invocation that named no type is one of the synchronous default type, so the quota
+    // that refuses it is that type's and the sentence names it — one byte over it and far over
+    // it alike, exactly as for the request that named the type.
     Row {
-        case: "an invocation naming no type, one byte over the operation's ceiling",
+        case: "an invocation naming no type, one byte over the synchronous cap",
         call: Call::Invoke(None),
         bytes: SYNCHRONOUS_CAP + 1,
+        passed: Passed::InvocationType(DEFAULT_TYPE, SYNCHRONOUS_CAP),
+    },
+    Row {
+        case: "an invocation naming no type, far over the synchronous cap",
+        call: Call::Invoke(None),
+        bytes: SYNCHRONOUS_CAP + 9_001,
+        passed: Passed::InvocationType(DEFAULT_TYPE, SYNCHRONOUS_CAP),
+    },
+    Row {
+        case: "an invocation at the entity ceiling, still read as a payload",
+        call: Call::Invoke(None),
+        bytes: ENTITY_CEILING,
+        passed: Passed::InvocationType(DEFAULT_TYPE, SYNCHRONOUS_CAP),
+    },
+    // Past the entity ceiling the request is refused before it is read as a payload, so the
+    // sentence is the per-operation one whether the request named its type or not.
+    Row {
+        case: "an invocation naming no type, one byte past the entity ceiling",
+        call: Call::Invoke(None),
+        bytes: ENTITY_CEILING + 1,
         passed: Passed::Operation(INVOKE_ACTION, SYNCHRONOUS_CAP),
     },
     Row {
-        case: "an invocation naming no type, far over the operation's ceiling",
-        call: Call::Invoke(None),
-        bytes: SYNCHRONOUS_CAP + 9_001,
+        case: "an invocation naming RequestResponse, far past the entity ceiling",
+        call: Call::Invoke(Some("RequestResponse")),
+        bytes: ENTITY_CEILING + 65_611,
         passed: Passed::Operation(INVOKE_ACTION, SYNCHRONOUS_CAP),
     },
     Row {

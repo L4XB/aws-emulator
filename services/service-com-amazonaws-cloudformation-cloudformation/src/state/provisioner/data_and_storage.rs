@@ -4014,11 +4014,11 @@ pub(super) async fn describe_bucket(
 /// `AWS::S3::BucketPolicy`: not a resource of Amazon S3's own but the POLICY of the bucket
 /// it names — the sub-resource `PutBucketPolicy` writes, `GetBucketPolicy` reads and
 /// `DeleteBucketPolicy` removes.
-pub(super) const S3_BUCKET_POLICY: &str = "AWS::S3::BucketPolicy";
+pub(in crate::state) const S3_BUCKET_POLICY: &str = "AWS::S3::BucketPolicy";
 
 /// The property naming the bucket whose policy this resource IS, which is the bucket every
 /// call of this arm addresses.
-pub(super) const S3_BUCKET_POLICY_BUCKET_PROPERTY: &str = "Bucket";
+pub(in crate::state) const S3_BUCKET_POLICY_BUCKET_PROPERTY: &str = "Bucket";
 
 /// The property carrying the policy itself. A template declares it as a JSON document
 /// where `PutBucketPolicy$Policy` takes "the bucket policy as a JSON document", so what

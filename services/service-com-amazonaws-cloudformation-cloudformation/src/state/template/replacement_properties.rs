@@ -298,6 +298,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // resource, while the DOCUMENT itself is what `PutFileSystemPolicy` "creates or
         // replaces" in place.
         s3files_resources::S3FILES_FILE_SYSTEM_POLICY => &["FileSystemId"],
+        // An Amazon S3 BUCKET POLICY is the same case: the policy IS the document on one bucket
+        // — `PutBucketPolicy` "applies an Amazon S3 bucket policy to an Amazon S3 bucket",
+        // `GetBucketPolicy` reads it and `DeleteBucketPolicy` removes it, each addressing it by
+        // that bucket alone, and Amazon S3 publishes no call that moves a policy to another
+        // bucket — so a declaration naming another bucket asks for a DIFFERENT policy, which
+        // CloudFormation replaces, while the `PolicyDocument` itself is what that put replaces in
+        // place. The type declares no name of its own, so [`name_is_create_only`] has nothing to
+        // catch here and the replacement's identity is the fresh generated name the rename pass
+        // gives it ([`crate::state::replacing_update`]).
+        crate::state::provisioner::S3_BUCKET_POLICY => {
+            &[crate::state::provisioner::S3_BUCKET_POLICY_BUCKET_PROPERTY]
+        }
         // A session is encrypted under the key it was created with: `encryptionKeyArn` is a
         // member of `CreateSession` and of no member of `UpdateSession` (which takes a
         // session's identifier and its metadata alone), so a declaration naming another key

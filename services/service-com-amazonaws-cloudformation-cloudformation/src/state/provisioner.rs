@@ -4552,6 +4552,12 @@ pub(in crate::state) use data_and_storage::{
     LIFECYCLE_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
     OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION,
 };
+// The bucket POLICY type and the property naming the bucket whose policy it is, re-exported for
+// the catalogue of create-only properties ([`crate::state::template::replacement_properties`]):
+// that catalogue says a policy cannot be moved to another bucket, and it names the property
+// through the same constant this arm addresses the bucket by, so one declaration cannot mean two
+// things.
+pub(in crate::state) use data_and_storage::{S3_BUCKET_POLICY, S3_BUCKET_POLICY_BUCKET_PROPERTY};
 use firehose_delivery_streams::*;
 use emr_resources::*;
 

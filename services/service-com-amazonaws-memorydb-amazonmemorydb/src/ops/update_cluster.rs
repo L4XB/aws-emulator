@@ -121,6 +121,16 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// How this service refuses modifying a cluster that is not `available`.
+///
+/// Wholly fixed text — neither the cluster's name nor the status it carries now appears in
+/// it, because the refusal states the status this class of call ADMITS:
+/// `InvalidClusterStateFault` is "the cluster is not in a valid state for the requested
+/// operation". The sibling refusals of the operations that act on a cluster
+/// (`CreateSnapshot`, `FailoverShard`) word their own the same way, each naming what IT
+/// admits the cluster for.
+const CLUSTER_NOT_AVAILABLE_MESSAGE: &str = "Cluster must be in available state to modify.";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -342,6 +352,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateClusterErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {
                     message: Some(crate::state::CLUSTER_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // WHICH STATUS THE CLUSTER IS IN, before what the request asks of it: MemoryDB
+        // modifies a cluster only while it is serving, so a cluster that is still
+        // `creating`, is already `updating` from a change the clock has not settled, or is
+        // being copied into a snapshot is refused the modification outright — the same
+        // rule, read in the same place, that `CreateSnapshot` and `FailoverShard` admit a
+        // cluster for ([`crate::state::cluster_is_available`]). Refused BEFORE anything is
+        // applied, so the cluster is left exactly as it was.
+        if !state
+            .clusters
+            .get(&cluster_name)
+            .is_some_and(crate::state::cluster_is_available)
+        {
+            return Err(UpdateClusterErrorModeled::InvalidClusterStateFault(
+                InvalidClusterStateFault {
+                    message: Some(CLUSTER_NOT_AVAILABLE_MESSAGE.to_string()),
                 },
             )
             .into());

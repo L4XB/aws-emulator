@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, error_code, ok, router};
+use crate::cluster_lifecycle::{call, error_code, ok, poll_cluster_status, router};
 
 /// A node type MemoryDB publishes, for every cluster this suite creates.
 const NODE_TYPE: &str = "db.t4g.small";
@@ -281,6 +281,9 @@ async fn a_cluster_write_only_names_resources_that_exist() {
         "setup",
     )
     .await;
+    // A cluster takes a modification only while it is serving, so the stored cluster the
+    // update rows below act on is waited for once here.
+    poll_cluster_status(&router, "stored-cluster", "available", "setup").await;
 
     // The rows differ in the SHAPE of the name that resolves to nothing: a name of a
     // kind that can be created but was not, one written in mixed case, and the name of a
@@ -399,6 +402,9 @@ async fn a_cluster_write_only_names_resources_that_exist() {
             json!(stored),
             "case {case:?}: expected the cluster to point at {stored:?}, got {created}"
         );
+        // The repoint that is SERVED leaves the cluster `updating`, so the next one waits
+        // for the clock to carry it back to serving first.
+        poll_cluster_status(&router, "stored-cluster", "available", case).await;
         let updated = ok(
             &router,
             "UpdateCluster",
@@ -644,6 +650,9 @@ async fn a_description_longer_than_the_bound_is_refused_on_every_write_path() {
             json!(&description),
             "case {case:?}: expected the stored description, got {read_back}"
         );
+        // A served update leaves the cluster `updating`, so each control row waits for the
+        // clock to carry it back to serving before it asks for the next one.
+        poll_cluster_status(&router, "described-cluster", "available", &case).await;
         let updated = ok(
             &router,
             "UpdateCluster",

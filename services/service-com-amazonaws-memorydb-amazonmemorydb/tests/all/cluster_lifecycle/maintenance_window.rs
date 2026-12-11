@@ -14,7 +14,7 @@
 
 use serde_json::json;
 
-use super::{call, error_code, error_message, ok, router};
+use super::{call, error_code, error_message, ok, poll_cluster_status, router};
 
 /// The fewest minutes a maintenance window may span, from the service's own published floor
 /// (`MaintenanceWindow`: "The minimum maintenance window is a 60 minute period").
@@ -157,8 +157,10 @@ async fn an_update_keeps_the_window_a_refused_request_did_not_replace() {
     )
     .await;
 
-    // A window the service accepts replaces the one the cluster carried.
+    // A window the service accepts replaces the one the cluster carried — once the cluster
+    // is serving, which is the only state a modification is served in.
     let replacement = "fri:01:00-fri:03:00";
+    poll_cluster_status(&router, "updated", "available", case).await;
     let updated = ok(
         &router,
         "UpdateCluster",

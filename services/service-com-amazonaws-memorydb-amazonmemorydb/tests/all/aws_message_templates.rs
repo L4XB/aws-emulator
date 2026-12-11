@@ -123,7 +123,9 @@ async fn refused(
     );
 }
 
-/// Create one cluster the update cases can act on.
+/// Create one cluster the update cases can act on, and leave it SERVING: a modification
+/// of a cluster is served only while the cluster is `available`, so the sentence each case
+/// drives is its own rather than the cluster-state gate's.
 async fn cluster(router: &MultiServiceRouter, name: &str) {
     ok(
         router,
@@ -132,6 +134,7 @@ async fn cluster(router: &MultiServiceRouter, name: &str) {
         name,
     )
     .await;
+    poll_cluster_status(router, name, "available", name).await;
 }
 
 /// The names of the default parameter groups the account holds, each with the family and
@@ -1028,8 +1031,9 @@ async fn the_snapshot_surface_states_an_absent_resource_in_the_services_own_sent
     }
 
     // The same three paths, against the resources that ARE in state: the snapshot is
-    // described, another snapshot of the cluster is taken, and the settled snapshot is
-    // deleted — after which a read of it states the very sentence the absent names got.
+    // described, another snapshot of the cluster is taken — once the clock has carried the
+    // cluster back out of the status the first one held it in — and the settled snapshot is
+    // deleted, after which a read of it states the very sentence the absent names got.
     let case = "resources in state";
     let described = ok(
         &router,
@@ -1043,6 +1047,7 @@ async fn the_snapshot_surface_states_an_absent_resource_in_the_services_own_sent
         json!("kept"),
         "case {case:?}: the snapshot in state must be described, got {described}"
     );
+    poll_cluster_status(&router, "snapshot-source", "available", case).await;
     ok(
         &router,
         "CreateSnapshot",

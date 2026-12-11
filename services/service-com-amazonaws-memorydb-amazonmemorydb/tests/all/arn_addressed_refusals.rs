@@ -32,7 +32,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, call_signed, error_code, ok, router};
+use crate::cluster_lifecycle::{call, call_signed, error_code, ok, poll_cluster_status, router};
 
 /// The region the suite-wide harness signs its requests for
 /// (`crate::cluster_lifecycle::REGION`), which every ARN the emulator mints carries.
@@ -135,6 +135,10 @@ async fn seeded() -> MultiServiceRouter {
         "seed cluster",
     )
     .await;
+    // The seeded cluster is left SERVING: a modification of a cluster is served only in
+    // that state, so a row that asks the seeded cluster for one drives its own refusal
+    // rather than the cluster-state gate.
+    poll_cluster_status(&router, PRESENT_CLUSTER, "available", "seed cluster").await;
     router
 }
 

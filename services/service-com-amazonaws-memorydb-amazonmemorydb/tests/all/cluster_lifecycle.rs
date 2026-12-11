@@ -91,6 +91,12 @@ mod maintenance_window;
 #[path = "cluster_lifecycle/shard_failover.rs"]
 mod shard_failover;
 
+/// The status a cluster carries while the service works on it, and the gate every call that
+/// acts on a cluster passes through. A child module of this suite for the same reason
+/// [`snapshots`] is: it drives this suite's harness rather than standing up a second one.
+#[path = "cluster_lifecycle/snapshot_cluster_status.rs"]
+mod snapshot_cluster_status;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,
@@ -327,6 +333,10 @@ async fn a_resource_keeps_the_region_it_was_created_in() {
     .1;
     let created_arn = created["Cluster"]["ARN"].clone();
     let created_endpoint = created["Cluster"]["ClusterEndpoint"].clone();
+
+    // A cluster is modified only while it is serving, so the test waits for the transition
+    // the clock owes the create before it asks for the resize.
+    poll_cluster_status(&router, "homed", "available", case).await;
 
     // The resize is signed for ANOTHER region. It must not move the cluster.
     let (status, resized) = call_signed(
@@ -821,6 +831,8 @@ async fn an_update_relays_out_the_shards_it_resizes() {
             &case,
         )
         .await;
+        // A resize is a modification, so it is served only once the cluster is serving.
+        poll_cluster_status(&router, &name, "available", &case).await;
 
         let mut request = json!({ "ClusterName": name });
         if let Some(shard_count) = shard_count {
@@ -1035,7 +1047,9 @@ async fn an_acl_lists_the_clusters_that_reference_it() {
         "initial"
     );
 
-    // Repointing a cluster at another ACL moves it between the two lists.
+    // Repointing a cluster at another ACL moves it between the two lists — once the
+    // cluster it repoints is serving, which is the only state a modification is served in.
+    poll_cluster_status(&router, "two", "available", "repointed").await;
     ok(
         &router,
         "UpdateCluster",
@@ -1076,6 +1090,9 @@ async fn resolution_and_conflict_faults_come_from_state() {
         "setup",
     )
     .await;
+    // The rows below ask the stored cluster for modifications, which are served only while
+    // it is serving, so the refusal each row drives is its own rather than the state gate's.
+    poll_cluster_status(&router, "taken", "available", "setup").await;
 
     let cases: &[(&str, Value, u16, &str)] = &[
         (
@@ -1431,6 +1448,7 @@ async fn a_non_tls_cluster_is_served_only_by_the_built_in_open_access_acl() {
     // And the UPDATE reads the same rule, with the flag off the STORED cluster: a non-TLS
     // cluster cannot be repointed at a customer ACL, while a cluster with encryption can.
     let case = "repointing a non-TLS cluster at a customer ACL";
+    poll_cluster_status(&router, "tls-row-3", "available", case).await;
     let (status, body) = call(
         &router,
         "UpdateCluster",
@@ -1462,6 +1480,7 @@ async fn a_non_tls_cluster_is_served_only_by_the_built_in_open_access_acl() {
     );
 
     let case = "repointing a cluster with encryption at a customer ACL";
+    poll_cluster_status(&router, "tls-row-5", "available", case).await;
     let updated = ok(
         &router,
         "UpdateCluster",

@@ -257,11 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // A cluster can only be copied once it is serving: one still `creating`, or
-        // `updating` from a change the clock has not settled, is refused with the
-        // modelled state fault, whose sentence states the status this class of call
-        // ADMITS rather than the one the cluster carries now.
-        if cluster.status != crate::state::cluster_status::AVAILABLE {
+        // A cluster can only be copied once it is serving: one still `creating`,
+        // `updating` from a change the clock has not settled, or already being copied
+        // into another snapshot, is refused with the modelled state fault, whose sentence
+        // states the status this class of call ADMITS rather than the one the cluster
+        // carries now. The status every call that acts on a cluster admits is read
+        // through the one rule ([`crate::state::cluster_is_available`]).
+        if !crate::state::cluster_is_available(cluster) {
             return Err(CreateSnapshotErrorModeled::InvalidClusterStateFault(
                 InvalidClusterStateFault {
                     message: Some(SOURCE_CLUSTER_NOT_AVAILABLE_MESSAGE.to_string()),
@@ -295,7 +297,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreateSnapshot` has no `ShowDetail` member, so the shards it just captured are
         // reported here; `DescribeSnapshots` gates them on that flag.
         let response = snapshot.to_api(true);
+        // The source cluster is BUSY for as long as this snapshot is being taken: it
+        // leaves `available` for the snapshot's own due instant, so a client polling the
+        // cluster learns that a backup is in flight and every other call on the cluster is
+        // refused meanwhile. The clock carries both back together.
+        let snapshot_settles_at = snapshot.settles_at;
         state.snapshots.insert(snapshot_name, snapshot);
+        crate::state::hold_cluster_snapshotting(&mut state, &cluster_name, snapshot_settles_at);
         // No event is recorded: `Event$SourceType`'s value set (the generated
         // `crate::ops::types::SOURCE_TYPE_VALUES` catalog `DescribeEvents` validates
         // against) has no token for a snapshot, so this change belongs to no source type

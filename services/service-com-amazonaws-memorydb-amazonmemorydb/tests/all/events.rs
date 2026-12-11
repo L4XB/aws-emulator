@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The suite-wide harness: ONE SigV4 request builder, ONE router constructor and ONE
 // error-code reader for every suite in this crate.
-use crate::cluster_lifecycle::{call, error_code, ok, router};
+use crate::cluster_lifecycle::{call, error_code, ok, poll_cluster_status, router};
 use crate::user_lifecycle::create_user;
 
 /// The `SourceType` tokens the model publishes
@@ -251,6 +251,9 @@ async fn drive_every_kind_of_change(router: &MultiServiceRouter) -> Vec<Reported
         "CreateCluster",
     )
     .await;
+    // A cluster is modified only while it is serving, so the wait for the transition the
+    // clock owes the create comes before the update — and it records no event of its own.
+    poll_cluster_status(router, "cl-one", "available", "CreateCluster").await;
     ok(
         router,
         "UpdateCluster",

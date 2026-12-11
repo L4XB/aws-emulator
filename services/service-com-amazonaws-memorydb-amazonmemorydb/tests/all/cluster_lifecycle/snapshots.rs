@@ -110,6 +110,30 @@ async fn served_cluster(
     available_cluster(router, name, &members, case).await
 }
 
+/// Take a snapshot named `name` of the cluster `cluster`, then wait until the clock has
+/// carried that cluster back to `available`, and answer the create's body.
+///
+/// Taking a snapshot is work the service runs ON the source cluster, so the cluster is held
+/// out of `available` until the snapshot settles and no other call on it is served
+/// meanwhile. A suite that takes SEVERAL snapshots of one cluster therefore waits for the
+/// cluster between them, exactly as a client does.
+async fn snapshot_and_wait(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    cluster: &str,
+    name: &str,
+    case: &str,
+) -> Value {
+    let created = ok(
+        router,
+        "CreateSnapshot",
+        &json!({ "ClusterName": cluster, "SnapshotName": name }),
+        case,
+    )
+    .await;
+    super::poll_cluster_status(router, cluster, "available", case).await;
+    created
+}
+
 /// Poll `DescribeSnapshots` for the snapshot `name` until it reports `status`, as a
 /// client polls for the transition the clock owes it, and answer the snapshot that
 /// reported it.
@@ -629,22 +653,10 @@ async fn the_snapshot_listing_selects_and_pages_over_state() {
     let mut expected: Vec<String> = Vec::with_capacity(count);
     for index in 0..count {
         let name = format!("listed-snapshot-{index:03}");
-        ok(
-            &router,
-            "CreateSnapshot",
-            &json!({ "ClusterName": "listed", "SnapshotName": &name }),
-            case,
-        )
-        .await;
+        snapshot_and_wait(&router, "listed", &name, case).await;
         expected.push(name);
     }
-    ok(
-        &router,
-        "CreateSnapshot",
-        &json!({ "ClusterName": "other", "SnapshotName": "other-snapshot" }),
-        case,
-    )
-    .await;
+    snapshot_and_wait(&router, "other", "other-snapshot", case).await;
     expected.sort();
 
     // Every page size the window admits, AT each bound, pages over the whole selection
@@ -785,22 +797,12 @@ async fn snapshot_calls_are_refused_from_state() {
     );
     super::poll_cluster_status(&router, "refusals", "available", case).await;
 
-    // A name AT the length bound is accepted; one past it is refused.
+    // A name AT the length bound is accepted; one past it is refused. The cluster is
+    // waited for between the two snapshots: it is held out of `available` while each is
+    // being taken.
     let longest = format!("s{}", "n".repeat(MAX_NAME_LEN - 1));
-    ok(
-        &router,
-        "CreateSnapshot",
-        &json!({ "ClusterName": "refusals", "SnapshotName": &longest }),
-        case,
-    )
-    .await;
-    ok(
-        &router,
-        "CreateSnapshot",
-        &json!({ "ClusterName": "refusals", "SnapshotName": "taken" }),
-        case,
-    )
-    .await;
+    snapshot_and_wait(&router, "refusals", &longest, case).await;
+    snapshot_and_wait(&router, "refusals", "taken", case).await;
 
     // (case, operation, request, status, code, the sentence when the service words one)
     let rows: Vec<Refusal> = vec![
@@ -818,7 +820,7 @@ async fn snapshot_calls_are_refused_from_state() {
             json!({ "ClusterName": "refusals", "SnapshotName": "taken" }),
             FAULT_STATUS,
             "SnapshotAlreadyExistsFault",
-            Some("Snapshot taken already exists.".to_string()),
+            Some("Snapshot with specified name already exists.".to_string()),
         ),
         (
             "the same name in another letter case",
@@ -826,7 +828,7 @@ async fn snapshot_calls_are_refused_from_state() {
             json!({ "ClusterName": "refusals", "SnapshotName": "TAKEN" }),
             400,
             "SnapshotAlreadyExistsFault",
-            Some("Snapshot taken already exists.".to_string()),
+            Some("Snapshot with specified name already exists.".to_string()),
         ),
         (
             "a name one character past the bound",
@@ -1243,13 +1245,7 @@ async fn the_page_size_window_the_snapshot_listing_serves_is_its_own_surfaces() 
     let mut expected: Vec<String> = Vec::new();
     for index in 0..3 {
         let name = format!("windowed-snapshot-{index:03}");
-        ok(
-            &router,
-            "CreateSnapshot",
-            &json!({ "ClusterName": "windowed", "SnapshotName": &name }),
-            case,
-        )
-        .await;
+        snapshot_and_wait(&router, "windowed", &name, case).await;
         expected.push(name);
     }
     expected.sort();

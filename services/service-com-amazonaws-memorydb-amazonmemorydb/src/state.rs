@@ -34,10 +34,10 @@ pub use network_types::{group_network_types, reported_network_types, subnet_netw
 /// The snapshots a cluster's copies are kept as, and what one captures of its source.
 pub mod snapshots;
 pub use snapshots::{
-    captured_cluster_data, restore_cluster_data, snapshot_arn, snapshot_of_cluster,
-    snapshot_not_found_message, snapshot_source, snapshot_status, source_selection,
-    vpc_of_cluster, NewSnapshot, StoredClusterConfiguration, StoredShardDetail, StoredSnapshot,
-    INVALID_SNAPSHOT_SOURCE_MESSAGE, MAX_SNAPSHOTS,
+    captured_cluster_data, hold_cluster_snapshotting, restore_cluster_data, snapshot_arn,
+    snapshot_of_cluster, snapshot_not_found_message, snapshot_source, snapshot_status,
+    source_selection, vpc_of_cluster, NewSnapshot, StoredClusterConfiguration, StoredShardDetail,
+    StoredSnapshot, INVALID_SNAPSHOT_SOURCE_MESSAGE, MAX_SNAPSHOTS,
 };
 
 /// The socket a cluster's own clients speak RESP on, and the address the control plane
@@ -1701,7 +1701,28 @@ pub mod cluster_status {
     pub const CREATING: &str = "creating";
     pub const AVAILABLE: &str = "available";
     pub const UPDATING: &str = "updating";
+    /// The status a cluster carries while the service is taking a snapshot of it. The
+    /// model does not enumerate the member's values, so it is the status MemoryDB reports
+    /// for a cluster a backup is in flight over, and the clock carries the cluster back to
+    /// [`AVAILABLE`] when that snapshot reaches its terminal status
+    /// ([`super::hold_cluster_snapshotting`]).
+    pub const SNAPSHOTTING: &str = "snapshotting";
     pub const DELETING: &str = "deleting";
+}
+
+/// Whether `cluster` is in the ONE status a call that acts on the cluster in place is
+/// served in.
+///
+/// MemoryDB works on a cluster one change at a time: a cluster that is still being
+/// created, is applying an update, or is being copied into a snapshot has work in flight
+/// over it, and every operation that would act on the cluster itself — `UpdateCluster`,
+/// `CreateSnapshot`, `FailoverShard` — is refused with the modelled
+/// `InvalidClusterStateFault` until the clock has carried it back to
+/// [`cluster_status::AVAILABLE`]. ONE place reads the rule, so no two of those operations
+/// can disagree about the status they admit; each words its own refusal, because each
+/// states what IT admits the cluster for.
+pub fn cluster_is_available(cluster: &StoredCluster) -> bool {
+    cluster.status == cluster_status::AVAILABLE
 }
 
 /// `ACL$Status`: "Indicates ACL status. Can be \"creating\", \"active\",
@@ -3041,6 +3062,9 @@ pub fn already_exists_message(kind: ResourceKind, name: &str) -> String {
         // A cluster's own template names NO cluster: it states that the name the request
         // carried is taken, in the service's own words.
         ResourceKind::Cluster => "Cluster with specified name already exists.".to_string(),
+        // And neither does a snapshot's, which is worded the same way: the refusal is
+        // about the NAME the request carried, and AWS interpolates none of it.
+        ResourceKind::Snapshot => "Snapshot with specified name already exists.".to_string(),
         _ => format!("{} {name} already exists.", kind.label()),
     }
 }

@@ -115,8 +115,11 @@ fn an_accepted_maintenance_action_becomes_terminal_on_a_started_emulator() {
 
     let deadline = Instant::now() + SETTLE_DEADLINE;
     let node_id = loop {
-        let (status, body) =
-            started.call("GET", &format!("{PREFIX}/opensearch/domain/{name}/nodes"), None);
+        let (status, body) = started.call(
+            "GET",
+            &format!("{PREFIX}/opensearch/domain/{name}/nodes"),
+            None,
+        );
         let found = body["DomainNodesStatusList"]
             .as_array()
             .and_then(|nodes| nodes.first())

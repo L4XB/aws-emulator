@@ -190,9 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // A shard can only be failed over while the cluster is serving: one still
-        // `creating`, or `updating` from a change the clock has not settled, has no settled
-        // layout to move a role around in.
-        if cluster.status != crate::state::cluster_status::AVAILABLE {
+        // `creating`, `updating` from a change the clock has not settled, or being copied
+        // into a snapshot, has no settled layout to move a role around in. The status
+        // every call that acts on a cluster admits is read through the one rule
+        // ([`crate::state::cluster_is_available`]).
+        if !crate::state::cluster_is_available(cluster) {
             return Err(FailoverShardErrorModeled::InvalidClusterStateFault(
                 InvalidClusterStateFault {
                     message: Some(CLUSTER_NOT_AVAILABLE_MESSAGE.to_string()),

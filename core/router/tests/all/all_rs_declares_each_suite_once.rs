@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `tests/all.rs` declares every suite exactly once, and every declaration names a file.
+//! Every crate in this workspace declares each of its suites exactly once, and every
+//! declaration names a suite file that exists.
 //!
-//! The integration-test target has ONE crate root, so each `mod <name>;` in it introduces
-//! `<name>` into a single module namespace: a second declaration of the same name is
-//! `error[E0428]: the name ... is defined multiple times` and the whole `all` target fails
-//! to compile, taking every suite in it down with it. Suites land concurrently and each
-//! appends its own `#[path]`/`mod` pair to such a list, so the same name arriving twice —
-//! once in the sorted span beside its own name and once in the appended tail — is the
-//! collision this suite pins.
+//! A repeated `mod` in a declaration root is the one mistake that cannot report itself: it
+//! makes that crate's own `all` target fail to compile, so none of the suites inside it ever
+//! runs. This target is the one that links every service crate, so it is where the rule is read
+//! for all of them.
 //!
 //! It also pins the other half of a declaration: the `#[path]` attribute that points the
 //! module into `tests/all/` (a bare `mod` would resolve to a sibling of `tests/all.rs`,
@@ -287,7 +285,7 @@ fn every_crate_holding_suites_has_one_of_the_two_roots_that_compile_them() {
 /// These are the files, beside the root itself, that the crate's `all` target compiles, so a
 /// sibling suite checking a rule about what such a file may contain reads them from here
 /// rather than walking `tests/all/` — a file no root declares is compiled nowhere, and
-/// [`every_declaration_names_a_suite_file_that_exists`] is what reports a declaration
+/// [`every_crate_in_the_workspace_declares_each_suite_once`] is what reports a declaration
 /// whose file is absent, so one is skipped here instead of panicking.
 pub(crate) fn declared_suite_files(declaration_root: &Path) -> Vec<PathBuf> {
     let source = fs::read_to_string(declaration_root)

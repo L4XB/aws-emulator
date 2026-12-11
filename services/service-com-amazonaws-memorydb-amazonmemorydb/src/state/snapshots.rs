@@ -414,6 +414,35 @@ pub struct NewSnapshot {
     pub taken_at: SystemTime,
 }
 
+/// Hold the cluster `cluster_name` in the status it carries while a snapshot of it is
+/// being taken, until `settles_at`.
+///
+/// Taking a snapshot is work the service runs ON the source cluster, so the cluster leaves
+/// [`super::cluster_status::AVAILABLE`] for as long as that work is in flight and the
+/// CLOCK carries it back ([`ComAmazonawsMemorydbAmazonmemorydbState::settle`] restores
+/// every cluster whose due instant has passed). `settles_at` is the snapshot's OWN due
+/// instant, so the cluster is idle again exactly when the snapshot it was taken for
+/// reaches its terminal status, and a client polling the cluster's status learns from it
+/// whether a backup is still being taken — which is also what refuses another call on the
+/// cluster meanwhile ([`super::cluster_is_available`]).
+///
+/// A cluster the store no longer holds is left alone: nothing is written for a snapshot
+/// whose source is gone.
+pub fn hold_cluster_snapshotting(
+    store: &mut ComAmazonawsMemorydbAmazonmemorydbState,
+    cluster_name: &str,
+    settles_at: Option<Instant>,
+) {
+    let Some(settles_at) = settles_at else {
+        return;
+    };
+    let Some(cluster) = store.clusters.get_mut(cluster_name) else {
+        return;
+    };
+    cluster.status = super::cluster_status::SNAPSHOTTING.to_string();
+    cluster.settles_at = Some(settles_at);
+}
+
 /// The VPC the cluster `cluster`'s subnet group reported, or `None` for a cluster in no
 /// subnet group (or one whose group resolved no VPC, because the service that owns the
 /// subnets answered none).

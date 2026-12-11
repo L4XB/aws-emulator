@@ -42,7 +42,7 @@ use service_com_amazonaws_memorydb_amazonmemorydb::state::{
 
 // The suite-wide helpers: ONE SigV4 request builder and ONE error-code reader for every
 // suite in this crate.
-use crate::cluster_lifecycle::{call, error_code, ok, router};
+use crate::cluster_lifecycle::{call, error_code, ok, poll_cluster_status, router};
 
 /// A password that breaks none of the documented password rules (16..=128 printable
 /// ASCII characters).
@@ -1004,6 +1004,9 @@ async fn a_cluster_takes_only_an_engine_version_its_engine_publishes() {
         ),
     ];
     for (case, request, accepted) in updates {
+        // A cluster takes a modification only while it is serving, and a served one leaves
+        // it `updating`, so each row waits for the transition the clock owes it first.
+        poll_cluster_status(&router, "engine-update", "available", case).await;
         let (status, body) = call(&router, "UpdateCluster", request).await;
         if *accepted {
             assert_eq!(

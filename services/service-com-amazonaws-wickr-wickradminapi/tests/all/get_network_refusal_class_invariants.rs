@@ -13,12 +13,12 @@
 //! * an id this store minted and DELETED — the permission class, the modelled
 //!   `ForbiddenError` (`@httpError(403)`, from
 //!   `smithy_query(query="operation",operation="GetNetwork")`) with the "gone" sentence:
-//!   the resource behind the label is one these credentials may not be shown;
+//!   the label still places as a network of this account, and the resource behind it is
+//!   gone;
 //! * a well-formed id this store cannot PLACE as a network of this account — the
-//!   permission class too, `ForbiddenError` (403) with the denial sentence: the request is
-//!   authenticated, so it is denied being SHOWN the label rather than told its credentials
-//!   are missing or expired (the authentication class, `UnauthorizedError`,
-//!   `@httpError(401)`, which no refusal of an authenticated read travels in);
+//!   authentication class, the modelled `UnauthorizedError` (`@httpError(401)`) with the
+//!   denial sentence: the label resolves to no network these credentials reach, and the
+//!   refusal discloses nothing about whether such a network exists;
 //! * a label outside `NetworkId` (`@length(8, 8)`, `@pattern ^[0-9]{8}$`, from
 //!   `smithy_query(query="shape",shape="NetworkId")`) — the permission class,
 //!   `ForbiddenError` (403), denied at the boundary in front of the operation.
@@ -28,6 +28,8 @@
 //!
 //! * NON-DISCLOSURE — a refusal states only the fixed sentence for its class and repeats
 //!   neither the label it was asked about nor anything about whether a network holds it;
+//! * THE CLASSES STAY APART — the authentication class is the answer for an id this store
+//!   cannot place as a network of this account, and for no other label;
 //! * IDEMPOTENCE — asking again answers identically, so a refusal is a function of the
 //!   store's placement of the label and of nothing accumulated by asking;
 //! * A READ DOES NOT WRITE — after any number of refused reads the networks this store
@@ -57,7 +59,7 @@ use smithy_server_runtime::MultiServiceRouter;
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// The status the model declares for `UnauthorizedError` — the authentication class, which
-/// no refusal of an authenticated read travels in.
+/// a read of an id this store cannot place as a network of this account travels in.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// How long a `NetworkId` is: `@length(8, 8)` with `@pattern ^[0-9]{8}$`.
@@ -123,7 +125,8 @@ impl Expected {
     fn status(self) -> u16 {
         match self {
             Self::Reported => 200,
-            Self::Gone | Self::Unplaceable | Self::OutsideTheShape => FORBIDDEN_STATUS,
+            Self::Unplaceable => UNAUTHORIZED_STATUS,
+            Self::Gone | Self::OutsideTheShape => FORBIDDEN_STATUS,
         }
     }
 
@@ -131,7 +134,8 @@ impl Expected {
     fn shape(self) -> &'static str {
         match self {
             Self::Reported => "",
-            Self::Gone | Self::Unplaceable | Self::OutsideTheShape => "ForbiddenError",
+            Self::Unplaceable => "UnauthorizedError",
+            Self::Gone | Self::OutsideTheShape => "ForbiddenError",
         }
     }
 
@@ -484,13 +488,16 @@ async fn the_answer_to_a_network_read_follows_only_from_what_the_store_can_place
                  nothing beyond its shape and its fixed sentence, got {members:?} in {}",
                 answer.body
             );
-            // An authenticated read is never refused in the authentication class: that
-            // status tells a client its credentials are missing or expired, which is not
-            // what any of these labels is.
-            assert_ne!(
-                answer.status, UNAUTHORIZED_STATUS,
-                "seed {SEED:?} case {case} ({label:?} is {expected:?}): an authenticated read is \
-                 never refused in the authentication class, got {}",
+            // The two refusal classes stay apart: the authentication class, which states
+            // that these credentials reach no such network, is the answer for an id this
+            // store cannot place as a network of this account and for no other label.
+            assert_eq!(
+                answer.status == UNAUTHORIZED_STATUS,
+                expected == Expected::Unplaceable,
+                "seed {SEED:?} case {case} ({label:?} is {expected:?}): the authentication class \
+                 is the answer for an id this store cannot place and for no other label, got {} \
+                 with {}",
+                answer.status,
                 answer.body
             );
         }

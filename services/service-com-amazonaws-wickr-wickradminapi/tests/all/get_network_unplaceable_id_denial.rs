@@ -3,31 +3,27 @@
 //! Which class an AUTHENTICATED read of one network is refused in, driven over HTTP
 //! against one running emulator.
 //!
-//! The rule under test: a request this API cannot serve from a network of the caller's
-//! account is refused in the PERMISSION class — the modelled `ForbiddenError`
-//! (`@httpError(403)`, from `smithy_query(query="operation",operation="GetNetwork")`) with
-//! the fixed denial sentence — because the request carries credentials and what it is
-//! denied is being SHOWN the label or the resource behind it. The AUTHENTICATION class
-//! (`UnauthorizedError`, `@httpError(401)`), which states that the credentials are missing
-//! or expired, is therefore not the answer for ANY id an authenticated caller asks about:
-//! not one the store cannot place as a network of this account, not one it placed and the
-//! account has deleted, and not a label outside `NetworkId` at all.
+//! The rule under test: a well-formed `networkId` this API cannot PLACE as a network of
+//! the caller's account resolves to no network these credentials reach, so it is refused in
+//! the AUTHENTICATION class — the modelled `UnauthorizedError` (`@httpError(401)`, from
+//! `smithy_query(query="operation",operation="GetNetwork")`) with this API's fixed denial
+//! sentence. An id that DOES place as a network of this account whose resource is gone is
+//! the PERMISSION class instead (`ForbiddenError`, `@httpError(403)`) with the service's
+//! own "gone" sentence, so the two refusals stay apart in both status and message.
 //!
-//! What this suite adds beside the tables in `get_network_refusal_class.rs` and the
-//! generated property in `get_network_refusal_class_invariants.rs` is the dimension the
-//! rule must NOT depend on: WHAT THE STORE HOLDS while the read is made. Each case is a
-//! store population — empty, one network, several networks, and a store whose networks
-//! have all been deleted — crossed with the ids an account cannot be shown: the two
-//! published bounds of the `NetworkId` space (`@length(8, 8)`, `@pattern ^[0-9]{8}$`, from
+//! What this suite adds beside the table in
+//! `get_network_refusal_class_by_resolution.rs` and the generated property in
+//! `get_network_refusal_class_invariants.rs` is the dimension the rule must NOT depend on:
+//! WHAT THE STORE HOLDS while the read is made. Each case is a store population — empty,
+//! one network, several networks, and a store whose networks have all been deleted —
+//! crossed with the ids an account cannot be shown: the two published bounds of the
+//! `NetworkId` space (`@length(8, 8)`, `@pattern ^[0-9]{8}$`, from
 //! `smithy_query(query="shape",shape="NetworkId")`), an id with leading zeros, one digit
 //! repeated, the middle of the space, and an id computed one digit away from a network the
 //! store does hold.
 //!
-//! The controls keep the rule from collapsing into "every read is refused": a network the
-//! store holds is reported with 200 in each population that has one, and an id the account
-//! owned and DELETED is refused in the same class but with the service's own "gone"
-//! sentence, so the two outcomes stay distinguishable by their message while sharing their
-//! class.
+//! The control keeps the rule from collapsing into "every read is refused": a network the
+//! store holds is reported with 200 in each population that has one.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response
@@ -41,8 +37,12 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
+/// authentication class, which a read of an id this store cannot place travels in.
+const UNAUTHORIZED_STATUS: u16 = 401;
+
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class every refusal of an authenticated network read travels in.
+/// class, which a read of a network of this account that is gone travels in.
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
@@ -154,24 +154,31 @@ async fn delete_network(router: &MultiServiceRouter, case: &str, network_id: &st
     );
 }
 
-/// Assert `answer` is this API's denial: the permission class, the modelled shape in both
-/// places it travels, the expected fixed sentence, nothing naming the id that was asked
-/// about, and never the authentication class.
-fn assert_denied_in_the_permission_class(case: &str, answer: &Answer, message: &str, asked: &str) {
+/// Assert `answer` is this API's refusal of a label it cannot serve: the class this
+/// outcome decides, the modelled shape in both places it travels, the expected fixed
+/// sentence, and nothing naming the id that was asked about.
+fn assert_refused(
+    case: &str,
+    answer: &Answer,
+    status: u16,
+    shape: &str,
+    message: &str,
+    asked: &str,
+) {
     assert_eq!(
-        answer.status, FORBIDDEN_STATUS,
-        "case {case:?}: expected the permission class ({FORBIDDEN_STATUS}), got {} with {}",
+        answer.status, status,
+        "case {case:?}: expected the class this outcome decides ({status}), got {} with {}",
         answer.status, answer.body
     );
     assert_eq!(
         answer.wire_code(),
-        "ForbiddenError",
-        "case {case:?}: expected the modelled ForbiddenError in the body, got {}",
+        shape,
+        "case {case:?}: expected the modelled {shape} in the body, got {}",
         answer.body
     );
     assert_eq!(
-        answer.error_type, "ForbiddenError",
-        "case {case:?}: expected x-amzn-errortype ForbiddenError, got {:?}",
+        answer.error_type, shape,
+        "case {case:?}: expected x-amzn-errortype {shape}, got {:?}",
         answer.error_type
     );
     assert_eq!(
@@ -234,7 +241,7 @@ const UNPLACEABLE_IDS: &[(&str, &str)] = &[
 ];
 
 #[tokio::test]
-async fn an_id_the_store_cannot_place_is_denied_in_the_permission_class_whatever_it_holds() {
+async fn an_id_the_store_cannot_place_is_refused_in_the_authentication_class_whatever_it_holds() {
     for (population_index, population) in POPULATIONS.iter().enumerate() {
         let case_prefix = population.case;
         let router = emulator();
@@ -263,7 +270,14 @@ async fn an_id_the_store_cannot_place_is_denied_in_the_permission_class_whatever
             }
             let case = format!("{case_prefix}, {which}");
             let answer = call(&router, "GET", &format!("/networks/{id}"), None).await;
-            assert_denied_in_the_permission_class(&case, &answer, ACCESS_DENIED_MESSAGE, id);
+            assert_refused(
+                &case,
+                &answer,
+                UNAUTHORIZED_STATUS,
+                "UnauthorizedError",
+                ACCESS_DENIED_MESSAGE,
+                id,
+            );
         }
 
         // An id one digit away from a network this store does hold is still an id it
@@ -277,9 +291,11 @@ async fn an_id_the_store_cannot_place_is_denied_in_the_permission_class_whatever
             );
             if !held.contains(&neighbour) {
                 let answer = call(&router, "GET", &format!("/networks/{neighbour}"), None).await;
-                assert_denied_in_the_permission_class(
+                assert_refused(
                     &case,
                     &answer,
+                    UNAUTHORIZED_STATUS,
+                    "UnauthorizedError",
                     ACCESS_DENIED_MESSAGE,
                     &neighbour,
                 );
@@ -287,12 +303,20 @@ async fn an_id_the_store_cannot_place_is_denied_in_the_permission_class_whatever
         }
 
         // The controls, per population: a network the store still holds is REPORTED, and
-        // one the account deleted shares the class but keeps its own sentence.
+        // one the account deleted is refused in the permission class with its own
+        // sentence, because its id still places as a network of this account.
         for id in &held {
             let answer = call(&router, "GET", &format!("/networks/{id}"), None).await;
             if population.deleted {
                 let case = format!("{case_prefix}, a network this account deleted");
-                assert_denied_in_the_permission_class(&case, &answer, NETWORK_GONE_MESSAGE, id);
+                assert_refused(
+                    &case,
+                    &answer,
+                    FORBIDDEN_STATUS,
+                    "ForbiddenError",
+                    NETWORK_GONE_MESSAGE,
+                    id,
+                );
             } else {
                 assert_eq!(
                     answer.status, 200,

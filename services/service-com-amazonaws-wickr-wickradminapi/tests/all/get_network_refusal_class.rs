@@ -5,15 +5,15 @@
 //!
 //! The rule under test: a read of one network resolves the `networkId` against the
 //! caller's own account before it reads anything, so WHAT it answers follows from what the
-//! store can say about that id. An id it cannot PLACE as a network of this account, an id
-//! this account owned and DELETED, and a label outside `NetworkId` altogether are all the
-//! permission class — the modelled `ForbiddenError` (`@httpError(403)`, from
-//! `smithy_query(query="operation",operation="GetNetwork")`): the request is
-//! authenticated, and what it is denied is being shown the label, or the resource behind
-//! it. None of them is the authentication class (`UnauthorizedError`, `@httpError(401)`),
-//! which states that the credentials are missing or expired. Every refusal states the
-//! fixed sentence for its outcome and discloses neither the id nor whether a network holds
-//! it.
+//! store can say about that id. An id it cannot PLACE as a network of this account resolves
+//! to no network these credentials reach and is the authentication class — the modelled
+//! `UnauthorizedError` (`@httpError(401)`, from
+//! `smithy_query(query="operation",operation="GetNetwork")`). An id this account owned and
+//! DELETED, and a label outside `NetworkId` altogether, are the permission class — the
+//! modelled `ForbiddenError` (`@httpError(403)`): the label either still places as a
+//! network of this account, or is one this API will not place at all. Every refusal states
+//! the fixed sentence for its outcome and discloses neither the id nor whether a network
+//! holds it.
 //!
 //! The rows span what the store can answer about an id: one it never minted (over the
 //! `NetworkId` digit space, both published bounds included), one it minted and deleted, and a
@@ -33,10 +33,14 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class, which every refusal of an authenticated read of one network travels in: a label
-/// this API rejects, a resource these credentials may not be shown, and an id this store
-/// cannot place.
+/// class, which a label this API rejects outright and a network of this account that is
+/// gone travel in.
 const FORBIDDEN_STATUS: u16 = 403;
+
+/// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
+/// authentication class, which an id this store cannot place as a network of this account
+/// travels in.
+const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
 /// resolves an error shape from, and the parsed body.
@@ -135,7 +139,7 @@ async fn create_network(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn each_authenticated_network_read_refusal_travels_in_the_permission_class() {
+async fn each_network_read_refusal_travels_in_the_class_its_resolution_decides() {
     let router = emulator();
     // A network this store minted and then deleted, so the id can still be placed; and one it
     // keeps, as the control that a resolvable id is reported rather than refused.
@@ -160,36 +164,36 @@ async fn each_authenticated_network_read_refusal_travels_in_the_permission_class
             "the low bound of the id space",
             "00000000".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "the high bound of the id space",
             "99999999".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "one digit repeated",
             "77777777".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "just below the minted range",
             "09999999".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "the middle of the id space",
             "45678901".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "owned and deleted",

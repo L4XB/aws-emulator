@@ -257,11 +257,16 @@ const SECONDS_PER_DAY: i64 = 86_400;
 /// The region an ARN carries when the request is unsigned and so names none.
 const DEFAULT_REGION: &str = "us-east-1";
 
-/// The fixed text this API denies a `networkId` the caller cannot be shown to
-/// own with.
+/// The fixed text this API refuses a `networkId` the caller cannot be served a
+/// network of this account for.
 ///
 /// It carries no variable part: the refusal names neither the member nor the
-/// value, so it says nothing about whether a network with that id exists.
+/// value, so it says nothing about whether a network with that id exists. One
+/// sentence, two classes: a label this API will not place at all is refused in the
+/// permission class at the boundary in front of the read
+/// ([`crate::service::network_ownership`]), while a well-formed id that places as
+/// no network of this account is refused in the authentication class by the read
+/// itself ([`crate::ops::get_network`]).
 pub const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// The fixed text this API answers for a request naming a network it cannot

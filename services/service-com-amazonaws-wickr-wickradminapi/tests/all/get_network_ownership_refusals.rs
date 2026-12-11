@@ -16,14 +16,15 @@
 //! * a network this account owned and deleted — `ForbiddenError` (403) with the
 //!   service's "gone" sentence, which is the terminal answer a client polling for the
 //!   end of an initiated deletion waits for;
-//! * a well-formed label this store cannot PLACE as a network of this account —
-//!   `ForbiddenError` (403) with this API's denial sentence, disclosing nothing about
-//!   whether such a network exists.
+//! * a well-formed label this store cannot PLACE as a network of this account — the
+//!   AUTHENTICATION class, `UnauthorizedError` (`@httpError(401)`), with this API's
+//!   denial sentence, disclosing nothing about whether such a network exists.
 //!
-//! All three are the PERMISSION class: the request carries valid credentials, so what it
-//! is denied is being SHOWN a label, or the resource behind it, that those credentials may
-//! not see. None of them is the authentication class (`UnauthorizedError`,
-//! `@httpError(401)`), which states that the credentials are missing or expired.
+//! The first two are the PERMISSION class: the label either is one this API will not
+//! place at all, or still places as a network of this account whose resource is gone. The
+//! third resolves to no network these credentials reach, which is the authentication
+//! class — so which class a refusal travels in follows from how far the label resolves,
+//! and the three outcomes stay apart in status, shape and sentence.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response
@@ -200,13 +201,13 @@ async fn a_network_id_outside_the_modelled_shape_is_denied() {
 }
 
 #[tokio::test]
-async fn a_well_formed_network_id_that_names_no_network_is_denied() {
+async fn a_well_formed_network_id_that_names_no_network_is_refused_as_unauthorized() {
     let router = emulator();
     // Well formed per `NetworkId` and never minted by this store: the low end of the
     // 8-digit space, the high end, one just below the first id a store mints, and one
-    // in the middle. A network this store DID mint is readable, so the denial is not
-    // simply "every id is denied". An id the store cannot PLACE is one these credentials
-    // may not be shown, so it is denied in the PERMISSION class.
+    // in the middle. A network this store DID mint is readable, so the refusal is not
+    // simply "every id is refused". An id the store cannot PLACE resolves to no network
+    // these credentials reach, so it is refused in the AUTHENTICATION class.
     let owned = create_network(&router, "owned-net").await;
     let cases: &[(&str, &str)] = &[
         ("the low end of the id space", "00000001"),
@@ -224,8 +225,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_denied() {
         assert_denied(
             case,
             &answer,
-            403,
-            "ForbiddenError",
+            401,
+            "UnauthorizedError",
             ACCESS_DENIED_MESSAGE,
             network_id,
         );
@@ -332,8 +333,8 @@ async fn the_three_refusal_outcomes_are_told_apart() {
         (
             "well formed and unplaceable",
             "87654321".to_string(),
-            403,
-            "ForbiddenError",
+            401,
+            "UnauthorizedError",
             ACCESS_DENIED_MESSAGE,
         ),
     ];

@@ -11,25 +11,28 @@
 //!
 //! This API resolves ownership of the `networkId` path label before it validates the
 //! label or reports anything about the network behind it, so a request it cannot serve
-//! from a network of this account is refused in the authorization class with a fixed
-//! sentence that names neither the member nor the id — never as a validation failure or
-//! as a statement that the resource was not found:
+//! from a network of this account is refused with a fixed sentence that names neither the
+//! member nor the id — never as a validation failure or as a statement that the resource
+//! was not found. WHICH class it is refused in follows from how far the label resolves:
 //!
 //! * an id that is not a `NetworkId` at all (`@length` 8, `@pattern ^[0-9]{8}$`) is
 //!   denied before the model's own constraints are reached, which is why the boundary
 //!   check is taken in front of this operation
 //!   (`crate::service::network_ownership`) rather than here, as `ForbiddenError` (403);
-//! * an id this account owned and deleted is `ForbiddenError` (403);
-//! * an id this store cannot PLACE as a network of this account at all is
-//!   `ForbiddenError` (403) too, which discloses nothing about whether such a network
-//!   exists.
+//! * an id this account owned and deleted — the label still resolves to a network of
+//!   this account, and the resource behind it is gone — is `ForbiddenError` (403), the
+//!   PERMISSION class, with the store's "gone" sentence;
+//! * an id this store cannot PLACE as a network of this account at all resolves to no
+//!   network of these credentials, so it is answered in the AUTHENTICATION class,
+//!   `UnauthorizedError` (401), with the denial sentence — which discloses nothing about
+//!   whether such a network exists.
 //!
-//! All three are the PERMISSION class: the request itself is authenticated, and what it
-//! is denied is being SHOWN a label, or the resource behind it, that these credentials
-//! may not see. An id that resolves to no network of this account is therefore never
-//! answered in the authentication class (`UnauthorizedError`, 401), which states that the
-//! credentials themselves are missing or expired; each outcome states the fixed sentence
-//! the state module holds for it.
+//! The last of the three is RECORDED behaviour: the model declares the status each shape
+//! carries (`ForbiddenError` 403, `UnauthorizedError` 401) but not which refusal a given
+//! case takes, and the wire answers a well-formed id that names no network of the account
+//! in the authentication class while a label this API will not place at all, and a
+//! network of this account that is gone, stay in the permission class. Each outcome
+//! states the fixed sentence the state module holds for it.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken".
@@ -221,14 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             crate::state::NetworkAccess::Unplaceable => {
-                // An id this store cannot place as a network of this account is refused
-                // in the PERMISSION class, like a label this API rejects outright and
-                // like an id it CAN place but may not show: the request carries valid
-                // credentials, so what it is denied is being shown a resource outside
-                // what they may see — never a statement that the credentials are missing
-                // or expired. The sentence names neither the member nor the id, so the
-                // denial says nothing about whether a network holds it.
-                return Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
+                // An id this store cannot place as a network of this account resolves to
+                // no network these credentials reach at all, and is answered in the
+                // AUTHENTICATION class — unlike a label this API refuses outright and
+                // unlike an id that does place to a network of this account whose
+                // resource is gone, which are both the permission class. The sentence
+                // names neither the member nor the id, so the denial says nothing about
+                // whether a network holds it.
+                return Err(GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
                     message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
                 })
                 .into())

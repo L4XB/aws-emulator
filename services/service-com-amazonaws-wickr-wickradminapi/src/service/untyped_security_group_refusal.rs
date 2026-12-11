@@ -18,8 +18,9 @@
 //! reason: the group the request named is not there ([`crate::ops::get_security_group`]).
 //!
 //! It reaches that one operation alone: every other refusal of this API keeps the shape its
-//! renderer named it with — a network read denies a `networkId` it cannot place with a typed
-//! `ForbiddenError`, at the status that shape declares.
+//! renderer named it with — a network read refuses a `networkId` it cannot place with a typed
+//! `UnauthorizedError`, at the status that shape declares, which is this same status told
+//! apart by the shape this read names nowhere.
 
 /// The status the refusal of an unresolvable security-group read carries: the one the model
 /// declares for `UnauthorizedError` (`@httpError(401)`), which is the only reason a security

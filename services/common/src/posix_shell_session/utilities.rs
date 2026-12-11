@@ -120,6 +120,8 @@ impl ShellSession {
     /// `tee` writes what it READS into each file it names and passes it on
     /// ([`Self::run_tee`]).
     /// `test`, and its `[` spelling, answers a question about the tree or about two values.
+    /// `basename` and `dirname` write one COMPONENT of a path
+    /// ([`Self::run_pathname_command`]).
     /// `sh -c` performs a program in THIS session, which is how a machine's init system
     /// runs one line of a script, `sh FILE` performs the script the tree holds at that path
     /// in the same way, `.` performs the commands of a file the tree holds in it
@@ -140,10 +142,36 @@ impl ShellSession {
             "printf" => self.run_printf(arguments, redirections),
             TEE_COMMAND => self.run_tee(arguments, redirections),
             "test" | "[" => self.run_test(name, arguments),
+            name if crate::posix_shell_pathnames::PATHNAME_COMMANDS.contains(&name) => {
+                self.run_pathname_command(name, arguments, redirections)
+            }
             "sh" | "bash" => self.run_nested_program(arguments, redirections),
             "." | "source" => self.run_dot(arguments, redirections),
             "sleep" => self.run_sleep(arguments, redirections),
             _ => self.config.statuses.could_not_run,
+        }
+    }
+
+    /// Perform one of the utilities that write a COMPONENT of a path
+    /// ([`crate::posix_shell_pathnames::PATHNAME_COMMANDS`]): the line it writes is the shared
+    /// reading of that utility, and what the session adds is where that line goes.
+    ///
+    /// An invocation naming no path at all is the utility's own usage failure, which is the
+    /// status it answers with and no line written; nothing of the tree is read for either
+    /// utility, because both answer out of the operand's own text.
+    pub(super) fn run_pathname_command(
+        &mut self,
+        name: &str,
+        arguments: &[String],
+        redirections: &Redirections,
+    ) -> i32 {
+        let Some(written) = crate::posix_shell_pathnames::written(name, arguments) else {
+            return self.config.statuses.failure;
+        };
+        if self.write_stdout(&format!("{written}\n"), redirections) {
+            self.config.statuses.success
+        } else {
+            self.config.statuses.failure
         }
     }
 

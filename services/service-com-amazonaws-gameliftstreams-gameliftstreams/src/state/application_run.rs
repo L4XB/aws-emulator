@@ -361,11 +361,11 @@ struct RuntimePrograms {
 
 /// The program that writes the DIRECTORY part of a path: "dirname — return directory portion
 /// of pathname".
-const PATH_DIRECTORY_PROGRAM: &str = "dirname";
+const PATH_DIRECTORY_PROGRAM: &str = ::service_common::posix_shell_pathnames::DIRECTORY_NAME_COMMAND;
 
 /// The program that writes the NAME part of a path: "basename — return non-directory portion
 /// of a pathname".
-const PATH_NAME_PROGRAM: &str = "basename";
+const PATH_NAME_PROGRAM: &str = ::service_common::posix_shell_pathnames::BASE_NAME_COMMAND;
 
 impl ::service_common::posix_shell_session::EnvironmentPrograms for RuntimePrograms {
     fn run(
@@ -403,46 +403,18 @@ impl ::service_common::posix_shell_session::EnvironmentPrograms for RuntimeProgr
     }
 }
 
-/// The DIRECTORY part of `path`, as `dirname` writes it: the path "with the final component
-/// and its trailing separators removed", a path holding no separator at all answered with the
-/// working directory (`.`), and a path of separators alone with the root.
+/// The DIRECTORY part of `path`, as `dirname` writes it — the one reading of that utility this
+/// workspace keeps
+/// ([`::service_common::posix_shell_pathnames::directory_name`]), so this environment's program
+/// and the session's own catalog cannot answer one path two ways.
 fn path_directory(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        // Separators alone name the root; nothing at all is the working directory.
-        return match path.is_empty() {
-            true => ".".to_string(),
-            false => "/".to_string(),
-        };
-    }
-    let Some(cut) = trimmed.rfind('/') else {
-        return ".".to_string();
-    };
-    let directory = trimmed[..cut].trim_end_matches('/');
-    match directory.is_empty() {
-        true => "/".to_string(),
-        false => directory.to_string(),
-    }
+    ::service_common::posix_shell_pathnames::directory_name(path)
 }
 
-/// The NAME part of `path`, as `basename` writes it: the final component with its trailing
-/// separators removed, less `suffix` where the operand named one and the name is not that
-/// suffix itself.
+/// The NAME part of `path`, as `basename` writes it, read the same one way
+/// ([`::service_common::posix_shell_pathnames::base_name`]).
 fn path_name(path: &str, suffix: Option<&str>) -> String {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return match path.is_empty() {
-            true => String::new(),
-            false => "/".to_string(),
-        };
-    }
-    let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
-    match suffix {
-        Some(suffix) if !suffix.is_empty() && name != suffix => {
-            name.strip_suffix(suffix).unwrap_or(name).to_string()
-        }
-        _ => name.to_string(),
-    }
+    ::service_common::posix_shell_pathnames::base_name(path, suffix)
 }
 
 #[cfg(test)]

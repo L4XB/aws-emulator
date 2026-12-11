@@ -221,9 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The instant the job's container program began, for a job whose program ran.
             processing_start_time: job.processing_start_time.map(crate::state::timestamp),
             // "Metadata from the processing container when the processing job exits": the
-            // message a container leaves in its own output directory, which nothing the job
-            // ran wrote here.
-            exit_message: None,
+            // container's own exit metadata, reported once its work has ended
+            // (`crate::state::ProcessingJob::exit_message`).
+            exit_message: job.exit_message(),
             // These three report the resource that OWNS a processing job SageMaker
             // created on a caller's behalf (a monitoring schedule, an AutoML job, a
             // training job). `CreateProcessingJob` is the only producer of a job here, so

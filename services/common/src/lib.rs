@@ -868,6 +868,11 @@ pub mod posix_shell_volume;
 /// system a machine of this emulator mounts — so two data planes cannot read the same
 /// invocation two ways or exit differently for it.
 pub mod posix_shell_mounts;
+/// The PATHNAMES a caller-supplied shell program names: the two utilities that write one
+/// component of a path (`basename`, `dirname`) and the reading of a word that names the files of
+/// a tree with a PATTERN — so a program that puts what it found in one directory under another
+/// names the same paths whichever session performs it.
+pub mod posix_shell_pathnames;
 pub mod lex;
 pub mod management_events;
 /// The ONE spelling of the cipher suite a handshake of this process settled on, for every

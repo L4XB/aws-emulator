@@ -3851,6 +3851,7 @@ fn the_operands_of_a_program_expand_to_one_field_each() {
             &["[]"],
         ),
     ];
+
     for (case, given, line, expected) in rows {
         let configured = SessionConfig {
             output: Some(OutputLimits {
@@ -3873,4 +3874,245 @@ fn the_operands_of_a_program_expand_to_one_field_each() {
             "case {case:?}: expected the words {expected:?}, got {written:?}"
         );
     }
+}
+
+/// The tree every pathname case below is matched against: two files of one directory, a third
+/// under a directory beside it, and a HIDDEN file a plain pattern does not reach.
+fn pathname_tree() -> ShellSession {
+    let mut held = ShellSession::new(
+        BTreeMap::new(),
+        SessionConfig {
+            output: Some(OutputLimits {
+                lines: 16,
+                line_bytes: 512,
+            }),
+            ..SessionConfig::default()
+        },
+    )
+    .with_file_utilities();
+    held.put_file("/data/input/a.txt", "alpha\n");
+    held.put_file("/data/input/b.txt", "beta\n");
+    held.put_file("/data/input/notes.md", "notes\n");
+    held.put_file("/data/input/.hidden", "hidden\n");
+    held.put_file("/data/other/c.txt", "gamma\n");
+    held
+}
+
+/// RULE: a word carrying an unquoted pattern character is replaced with the pathnames of the
+/// tree it matches, sorted, and is left as the word it is where it matches none — which is what
+/// makes a loop over a directory's files iterate over the files.
+///
+/// The rows differ along what the rule generalises over: which pattern character the word
+/// carries, where in the path it stands, how many pathnames it matches, whether it matches at
+/// all, whether it is quoted, and whether a name beginning with a period is one it reaches.
+#[test]
+fn a_pattern_word_becomes_the_pathnames_of_the_tree_it_matches() {
+    // (case, the line, what it writes)
+    let rows: [(&str, &str, &str); 10] = [
+        (
+            "every file of a directory, in sorted order",
+            "echo /data/input/*",
+            "/data/input/a.txt /data/input/b.txt /data/input/notes.md",
+        ),
+        (
+            "a suffix the pattern names, which selects two of the three",
+            "echo /data/input/*.txt",
+            "/data/input/a.txt /data/input/b.txt",
+        ),
+        (
+            "one character, which selects the single-character names",
+            "echo /data/input/?.txt",
+            "/data/input/a.txt /data/input/b.txt",
+        ),
+        (
+            "a pattern standing in the DIRECTORY component",
+            "echo /data/*/c.txt",
+            "/data/other/c.txt",
+        ),
+        (
+            "a pattern in both components",
+            "echo /data/*/*.txt",
+            "/data/input/a.txt /data/input/b.txt /data/other/c.txt",
+        ),
+        (
+            // "If the pattern does not match any existing filenames … the word shall be left
+            // unchanged."
+            "a pattern the tree matches nothing for",
+            "echo /data/input/*.csv",
+            "/data/input/*.csv",
+        ),
+        (
+            "a pattern whose directory is not there at all",
+            "echo /absent/*",
+            "/absent/*",
+        ),
+        (
+            "a QUOTED pattern, which is the literal word it spells",
+            "echo \"/data/input/*\"",
+            "/data/input/*",
+        ),
+        (
+            // "The implementation shall not match a filename whose first character is a period
+            // unless the pattern's first character is a period as well."
+            "a pattern that begins with a period, which reaches the hidden name",
+            "echo /data/input/.*",
+            "/data/input/.hidden",
+        ),
+        (
+            "a pattern matching one file, which is one field",
+            "cat /data/other/*",
+            "gamma",
+        ),
+    ];
+    for (case, line, expected) in rows {
+        let mut held = pathname_tree();
+        let status = held.run(line);
+        assert_eq!(
+            status, 0,
+            "case {case:?}: expected the command to succeed, got {status} and {:?}",
+            held.errors()
+        );
+        assert_eq!(
+            held.output(),
+            [expected.to_string()],
+            "case {case:?}: expected {expected:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
+/// RULE: the session performs the two utilities that write one COMPONENT of a path, so a
+/// program that puts the file it found in one directory under another names its destination
+/// itself.
+///
+/// The rows differ along which utility is named, the form of the path it is given and whether
+/// the invocation names a path at all.
+#[test]
+fn the_session_writes_the_component_of_a_path_each_utility_names() {
+    let statuses = Statuses::default();
+    // (case, the line, the status it answers, the lines it wrote)
+    let rows: [(&str, &str, i32, &[&str]); 6] = [
+        ("the name part of a path", "basename /data/input/a.txt", statuses.success, &["a.txt"]),
+        (
+            "the name part without the suffix the operand names",
+            "basename /data/input/a.txt .txt",
+            statuses.success,
+            &["a"],
+        ),
+        ("the directory part of a path", "dirname /data/input/a.txt", statuses.success, &["/data/input"]),
+        (
+            "the directory part of a bare name",
+            "dirname a.txt",
+            statuses.success,
+            &["."],
+        ),
+        // The usage failure of an invocation naming no path: the utility ran and answered it.
+        ("an invocation with no operand", "basename", statuses.failure, &[]),
+        (
+            "the pair a program copying a found file writes",
+            "mkdir -p /data/out && cp /data/input/a.txt \"/data/out/$(basename /data/input/a.txt)\" && cat /data/out/a.txt",
+            statuses.success,
+            &["alpha"],
+        ),
+    ];
+    for (case, line, expected_status, expected_output) in rows {
+        let mut held = pathname_tree();
+        let status = held.run(line);
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected status {expected_status}, got {status} and {:?}",
+            held.errors()
+        );
+        assert_eq!(
+            held.output(),
+            expected_output,
+            "case {case:?}: expected {expected_output:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
+/// RULE: a path's `.` components name the directory they stand in, so a file utility given one
+/// reaches the same entry as the path written without it — which is what makes
+/// `cp -r DIR/. TARGET/` carry the ENTRIES of `DIR` into `TARGET`.
+///
+/// The rows differ along where the `.` component stands and which utility is given it.
+#[test]
+fn a_dot_component_names_the_directory_it_stands_in() {
+    /// What one line leaves in the tree: the paths it holds, each with what it holds.
+    type Held = &'static [(&'static str, &'static str)];
+    // (case, the line, the paths the tree then holds, and what each holds)
+    let rows: [(&str, &str, Held); 4] = [
+        (
+            "the contents of a directory copied into another",
+            "mkdir -p /data/out && cp -r /data/input/. /data/out/",
+            &[("/data/out/a.txt", "alpha\n"), ("/data/out/b.txt", "beta\n")],
+        ),
+        (
+            "the directory ITSELF copied, which keeps its own name",
+            "mkdir -p /data/out && cp -r /data/input /data/out/",
+            &[("/data/out/input/a.txt", "alpha\n")],
+        ),
+        (
+            "a `.` component inside the source path",
+            "cp /data/./input/a.txt /data/copied.txt",
+            &[("/data/copied.txt", "alpha\n")],
+        ),
+        (
+            "a `.` component inside the destination path",
+            "cp /data/input/a.txt /data/./moved.txt",
+            &[("/data/moved.txt", "alpha\n")],
+        ),
+    ];
+    for (case, line, expected) in rows {
+        let mut held = pathname_tree();
+        let status = held.run(line);
+        assert_eq!(
+            status, 0,
+            "case {case:?}: expected the copy to succeed, got {status} and {:?}",
+            held.errors()
+        );
+        for (path, contents) in expected {
+            let read = held
+                .tree_files()
+                .into_iter()
+                .find(|(held, _)| held == path)
+                .map(|(_, held)| held.to_string());
+            assert_eq!(
+                read.as_deref(),
+                Some(*contents),
+                "case {case:?}: expected {path} to hold {contents:?}, got {read:?}"
+            );
+        }
+    }
+}
+
+/// RULE, the other side of the one above: a `..` component is not resolved here, so a source
+/// written with one names a path the tree holds nothing at — the copy fails in the utility's own
+/// wording and writes nothing, rather than landing somewhere this reading chose for it.
+#[test]
+fn a_dot_dot_component_names_a_path_the_tree_holds_nothing_at() {
+    let mut held = pathname_tree();
+    let status = held.run("mkdir -p /data/out && cp -r /data/input/.. /data/out/");
+    assert_ne!(
+        status, 0,
+        "case a `..` source: expected the copy to fail, got {status} and {:?}",
+        held.output()
+    );
+    let reported = held.errors().join("\n");
+    assert!(
+        reported.contains("cp:") && reported.contains(".."),
+        "case a `..` source: expected cp's own diagnostic naming the path it was given, got \
+         {reported:?}"
+    );
+    let written: Vec<String> = held
+        .tree_files()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("/data/out"))
+        .map(|(path, _)| path.to_string())
+        .collect();
+    assert!(
+        written.is_empty(),
+        "case a `..` source: expected nothing copied under the target, got {written:?}"
+    );
 }

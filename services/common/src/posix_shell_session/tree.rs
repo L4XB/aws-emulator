@@ -330,4 +330,114 @@ impl ShellSession {
         names.sort();
         names
     }
+
+    /// The PATHNAMES of the tree this session works over that `pattern` matches, sorted — the
+    /// fields a word carrying a shell pattern expands to.
+    ///
+    /// "The word shall be replaced with … the pathnames that match the pattern", and an empty
+    /// answer is a pattern that matched none, which leaves the word as the program wrote it
+    /// ("if the pattern does not match any existing filenames … the word shall be left
+    /// unchanged"). `None` is a pattern this session does not match at all — one whose walk would
+    /// go past [`MOST_MATCHED_PATHNAMES`] or [`MOST_PATHNAME_MATCH_STEPS`] — which is a word with
+    /// no expansion, so the command carrying it does not run.
+    ///
+    /// The walk is directory by directory, as the expansion is specified: each component of the
+    /// pattern is matched against the NAMES the tree holds under what the components before it
+    /// reached ([`crate::posix_shell_pathnames::component_matches`]), and a component that is no
+    /// pattern is descended into only where the tree holds it — so every pathname answered is
+    /// one the tree really holds. A component the walk reached nothing for ends it, because
+    /// nothing below a directory the tree does not hold can match. Nothing of the host is listed:
+    /// the names come from the tree this session was handed, and a relative pattern is resolved
+    /// against the directory the session is in exactly as any other path a program names is
+    /// ([`Self::at`]).
+    ///
+    /// A component the comparison does not READ — one carrying a bracket expression, which that
+    /// comparison answers `None` for — matches no name here. The word carrying it is then left
+    /// exactly as the program wrote it, which is the answer the expansion gives any pattern that
+    /// matches nothing: the command still runs, and the utility it belongs to reports the path
+    /// the program itself named rather than one this walk chose for it.
+    pub(super) fn tree_pathname_matches(&self, pattern: &str) -> Option<Vec<String>> {
+        let (absolute, components) = crate::posix_shell_pathnames::pattern_components(pattern);
+        // Where the walk starts: the ROOT for an absolute pattern, and the directory the
+        // session resolves a relative path against for every other one.
+        let mut reached: Vec<String> = vec![if absolute { "/".to_string() } else { String::new() }];
+        // What this one pattern may spend on comparing names, charged per name examined: how
+        // many components a word carries and how many names each step reaches are both the
+        // caller's to choose, so the walk is bounded by their PRODUCT and not by either alone.
+        let mut steps = MOST_PATHNAME_MATCH_STEPS;
+        for component in components {
+            if reached.is_empty() {
+                break;
+            }
+            let mut next: Vec<String> = Vec::new();
+            for held in &reached {
+                if crate::posix_shell_pathnames::is_pattern(component) {
+                    for name in self.tree_entry_names(held) {
+                        steps = steps.checked_sub(1)?;
+                        // `Some(true)` is a name this component matches; `Some(false)` and the
+                        // `None` of a component the comparison does not read are both names it
+                        // does not reach (see this method's own documentation).
+                        if crate::posix_shell_pathnames::component_matches(component, &name)
+                            == Some(true)
+                        {
+                            next.push(entry_under(held, &name));
+                        }
+                    }
+                    continue;
+                }
+                // A component that spells a name is descended into when the tree holds it, so a
+                // pattern whose directories are not there matches nothing rather than naming a
+                // path that does not exist.
+                steps = steps.checked_sub(1)?;
+                let path = entry_under(held, component);
+                if self.tree_holds(&path) {
+                    next.push(path);
+                }
+            }
+            if next.len() > MOST_MATCHED_PATHNAMES {
+                return None;
+            }
+            reached = next;
+        }
+        let mut matched: Vec<String> = reached
+            .into_iter()
+            .filter(|path| !path.is_empty() && self.tree_holds(path))
+            .collect();
+        matched.sort();
+        matched.dedup();
+        Some(matched)
+    }
+}
+
+/// How many pathnames ONE pattern of a program may expand to, which is also how many entries one
+/// step of that walk may reach.
+///
+/// THIS NUMBER IS THE EMULATOR'S: the pattern is a caller's own word, so what matching it can
+/// cost is bounded here. Far above the files any tree a session of this workspace works over
+/// holds for one directory ([`Bounds::files`] is 256 for a session's own tree) and far below
+/// what listing them costs this process; a pattern past it is one the session does not match,
+/// which is a word with no expansion rather than a command performed over a clipped set of
+/// pathnames.
+const MOST_MATCHED_PATHNAMES: usize = 1_024;
+
+/// How many NAMES one pattern's walk may examine in total, charged per comparison.
+///
+/// The emulator's number too, and the one that bounds the walk's whole cost: a word carries as
+/// many components as the caller wrote and each step reaches as many names as the tree holds, so
+/// what one expansion can spend is the product of the two. A pattern that runs past it is one
+/// this session does not match. Wide enough for every directory of the largest tree a session
+/// here works over, matched at every depth such a tree has.
+const MOST_PATHNAME_MATCH_STEPS: usize = 100_000;
+
+/// The path of the entry `name` directly under `held`, with the one separator between them: the
+/// name itself where `held` is the directory a relative path is resolved against (which a
+/// session's own tree spells as no prefix at all), and `held/name` otherwise.
+fn entry_under(held: &str, name: &str) -> String {
+    if held.is_empty() {
+        return name.to_string();
+    }
+    if held.ends_with('/') {
+        return format!("{held}{name}");
+    }
+    format!("{held}/{name}")
 }

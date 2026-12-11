@@ -1869,7 +1869,33 @@ impl ShellSession {
     /// The one expansion that comes to SEVERAL fields of its own is the program's own operands
     /// ([`ExpandedWord`]): `"$@"` is one field per operand whatever each carries, which is how
     /// a command line hands a program exactly the operands its caller was given.
+    ///
+    /// The fields are then matched against the PATHNAMES of the tree, which is the last
+    /// expansion a word is subject to: a word carrying an unquoted pattern character
+    /// ([`crate::posix_shell_pathnames::expands_to_pathnames`]) becomes the pathnames it matches
+    /// ([`Self::tree_pathname_matches`]), and stays the one field it is where it matches none —
+    /// which is what makes `for f in DIR/*` iterate over the files of a directory. A session
+    /// given no tree at all matches nothing, because it holds no pathname to match.
     fn expanded_fields(&mut self, text: &str) -> Option<Vec<String>> {
+        let fields = self.split_fields(text)?;
+        if !crate::posix_shell_pathnames::expands_to_pathnames(text) {
+            return Some(fields);
+        }
+        let mut matched: Vec<String> = Vec::new();
+        for field in fields {
+            match self.tree_pathname_matches(&field)? {
+                // "If the pattern does not match any existing filenames … the word shall be
+                // left unchanged."
+                found if found.is_empty() => matched.push(field),
+                found => matched.extend(found),
+            }
+        }
+        Some(matched)
+    }
+
+    /// [`Self::expanded_fields`] before its pathnames are matched: what the word expands to,
+    /// split into the fields a shell splits the result of an expansion into.
+    fn split_fields(&mut self, text: &str) -> Option<Vec<String>> {
         let expanded = self.expanded_word(text)?;
         if !splits_into_fields(text) {
             return Some(expanded.fields());

@@ -1261,6 +1261,21 @@ impl ProcessingJob {
         )
     }
 
+    /// The metadata the job's CONTAINER left when it exited
+    /// (`DescribeProcessingJob$ExitMessage`, "metadata from the processing container when the
+    /// processing job exits"), and `None` where there is none to report.
+    ///
+    /// It is the container's own ([`crate::state::ContainerOutcome::exit_message`]) and it is
+    /// reported for a job whose work has ENDED: the exit is part of the outcome the clock
+    /// reveals with the terminal status, so a job still running reports no exit metadata
+    /// either — exactly as it reports no failure reason yet.
+    pub fn exit_message(&self) -> Option<String> {
+        if !self.is_terminal() {
+            return None;
+        }
+        self.run.as_ref()?.exit_message()
+    }
+
     /// Whether a stop the caller already asked for is still in flight, i.e. the job sits
     /// in the transient `Stopping` status.
     pub fn is_stopping(&self) -> bool {

@@ -200,6 +200,25 @@ impl ContainerOutcome {
         }
     }
 
+    /// The METADATA the CONTAINER left when it exited, which is what a job reporting one
+    /// reports: `ProcessingJob`'s `ExitMessage` is "metadata from the processing container when
+    /// the processing job exits" (`DescribeProcessingJob$ExitMessage`).
+    ///
+    /// It is the container's own text and nothing of this emulator's: the tail of what the
+    /// program wrote on standard error, which is the same text the `AlgorithmError` reason
+    /// quotes for a program that exited non-zero ([`algorithm_error`]). `None` where there is
+    /// no such metadata to report — a program that wrote nothing on that stream, and a program
+    /// nothing performed, which left no container behind to report metadata from.
+    #[must_use]
+    pub fn exit_message(&self) -> Option<String> {
+        match self {
+            Self::Performed { error_tail, .. } => {
+                (!error_tail.is_empty()).then(|| error_tail.clone())
+            }
+            Self::NotPerformed { .. } => None,
+        }
+    }
+
     /// The contents of the file the program left at `path`, when it left one there.
     #[must_use]
     pub fn file(&self, path: &str) -> Option<&str> {

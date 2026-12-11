@@ -574,7 +574,10 @@ pub trait ProgramFiles {
 /// tree is run — `.` (with its bash `source` spelling) performs the commands of a file the
 /// tree holds in this same session, which is how a program reads a file of assignments the
 /// environment published to it, `mktemp` makes an entry of the tree under a name nothing else
-/// holds and writes that name ([`posix_shell_files::TEMPORARY_COMMAND`]), and `sleep` states
+/// holds and writes that name ([`posix_shell_files::TEMPORARY_COMMAND`]), `basename` and
+/// `dirname` write one COMPONENT of a path of that tree
+/// ([`crate::posix_shell_pathnames::PATHNAME_COMMANDS`]) — which is how a program puts the file
+/// it found in one directory under another — and `sleep` states
 /// the TIME the program took
 /// ([`ShellSession::slept`]). A session given neither tree provides none of them: a
 /// directory, a removal, a nested program and a file to read commands from are what an
@@ -603,6 +606,8 @@ pub const VOLUME_COMMANDS: &[&str] = &[
     "source",
     "sleep",
     posix_shell_files::TEMPORARY_COMMAND,
+    crate::posix_shell_pathnames::BASE_NAME_COMMAND,
+    crate::posix_shell_pathnames::DIRECTORY_NAME_COMMAND,
 ];
 
 /// The command of [`VOLUME_COMMANDS`] that FLUSHES what was written to the tree, performed by

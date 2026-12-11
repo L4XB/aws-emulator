@@ -839,6 +839,11 @@ fn missing_operand(utility: &str, arguments: &[String]) -> FileCommandOutcome {
 ///
 /// `None` for an operand that ends in no name at all — the root, or a run of separators — which
 /// is an operand form neither utility is given here.
+///
+/// It is this invocation's own reading rather than the utility `basename`
+/// ([`crate::posix_shell_pathnames::base_name`], which a PROGRAM invokes): what belongs under
+/// the target is the name the SOURCE's own components end in, so a `.` component contributes
+/// none and a path that ends in no name at all has nothing to put there.
 fn base_name(path: &str) -> Option<String> {
     let named = path
         .split('/')
@@ -846,12 +851,35 @@ fn base_name(path: &str) -> Option<String> {
     Some(named.to_string())
 }
 
+/// Whether `path` names the DIRECTORY it ends in rather than an entry of that directory: a path
+/// whose last component is `.` (or `..`), which names the directory it stands in.
+///
+/// That is the spelling a program writes for "the CONTENTS of this directory"
+/// (`cp -r dir/. target/`): the name such a source puts under a target directory is that
+/// directory itself, and `target/.` IS `target` — so the entries of the source land directly in
+/// the target rather than under a directory named after a component that names no entry.
+///
+/// `..` is read the same way for the DESTINATION's sake and no further: nothing here resolves
+/// a path upwards ([`comparable_path`] drops only the `.` components, which name the directory
+/// they already stand in), so such a source is a path the files are asked about as written and
+/// report in the utility's own wording when they hold nothing at it.
+fn names_the_directory_itself(path: &str) -> bool {
+    matches!(
+        path.split('/').rfind(|part| !part.is_empty()),
+        Some("." | "..")
+    )
+}
+
 /// Where ONE source of an invocation lands: the target itself for the single-file form, and
 /// the source's own name under the target for the form whose target is a DIRECTORY.
 ///
+/// A source that names the directory it ends in ([`names_the_directory_itself`]) lands in the
+/// target itself whichever form it is: there is no name to put under the target, so what the
+/// copy carries is the source's own entries.
+///
 /// `None` where the source ends in no name to put under that directory ([`base_name`]).
 fn destination_of(source: &str, target: &str, into_directory: bool) -> Option<String> {
-    if into_directory {
+    if into_directory && !names_the_directory_itself(source) {
         return Some(entry_path(target, &base_name(source)?));
     }
     Some(target.to_string())
@@ -872,7 +900,7 @@ fn copy(arguments: &[String], files: &mut dyn ShellFiles) -> Option<FileCommandO
         return Some(missing_operand(COPY_COMMAND, arguments));
     };
     let mut outcome = FileCommandOutcome::succeeding();
-    let into_directory = files.is_directory(&target) || target.ends_with('/');
+    let into_directory = files.is_directory(&comparable_path(&target)) || target.ends_with('/');
     if sources.len() > 1 && !into_directory {
         outcome.failed_with(&format!(
             "{COPY_COMMAND}: target '{target}' is not a directory\n"
@@ -916,11 +944,14 @@ fn rename(arguments: &[String], files: &mut dyn ShellFiles) -> Option<FileComman
     let Some((sources, target)) = sources_and_target(arguments) else {
         return Some(missing_operand(MOVE_COMMAND, arguments));
     };
-    if sources.iter().any(|source| files.is_directory(source)) {
+    if sources
+        .iter()
+        .any(|source| files.is_directory(&comparable_path(source)))
+    {
         return None;
     }
     let mut outcome = FileCommandOutcome::succeeding();
-    let into_directory = files.is_directory(&target) || target.ends_with('/');
+    let into_directory = files.is_directory(&comparable_path(&target)) || target.ends_with('/');
     if sources.len() > 1 && !into_directory {
         outcome.failed_with(&format!(
             "{MOVE_COMMAND}: target '{target}' is not a directory\n"
@@ -929,15 +960,18 @@ fn rename(arguments: &[String], files: &mut dyn ShellFiles) -> Option<FileComman
     }
     let planned = planned_destinations(&sources, &target, into_directory)?;
     for (source, destination) in &planned {
+        // The two paths as the FILES are asked about them, with the `.` components that name
+        // the directory they stand in resolved ([`comparable_path`]).
+        let (from, to) = (comparable_path(source), comparable_path(destination));
         // What the source holds, read before anything is written: the one thing this move must
         // leave behind, whatever the two paths turn out to name.
-        let held = files.read(source).ok();
+        let held = files.read(&from).ok();
         if !copy_one(MOVE_COMMAND, source, destination, false, files, &mut outcome) {
             // The destination does not hold what the source held, so the source stays: a move
             // removes nothing it did not manage to write.
             continue;
         }
-        if let Err(refusal) = files.remove_file(source) {
+        if let Err(refusal) = files.remove_file(&from) {
             outcome.failed_with(&format!(
                 "{MOVE_COMMAND}: cannot remove '{source}': {}\n",
                 refusal.message()
@@ -948,8 +982,8 @@ fn rename(arguments: &[String], files: &mut dyn ShellFiles) -> Option<FileComman
         // resolves, so two spellings of one path can reach here — that removal took the
         // destination with it. What the move was given is written back, because a move never
         // loses it.
-        if let Some(held) = held.filter(|_| !files.exists(destination)) {
-            if let Err(refusal) = files.write(destination, &held, false) {
+        if let Some(held) = held.filter(|_| !files.exists(&to)) {
+            if let Err(refusal) = files.write(&to, &held, false) {
                 outcome.failed_with(&format!(
                     "{MOVE_COMMAND}: cannot create regular file '{destination}': {}\n",
                     refusal.message()
@@ -971,6 +1005,13 @@ fn rename(arguments: &[String], files: &mut dyn ShellFiles) -> Option<FileComman
 /// paths COMPARABLY spelled ([`comparable_path`]), because the same entry can be written several
 /// ways; a spelling only the holder can resolve to the same place is caught by the walk's own
 /// budget instead ([`MAX_COPIED_ENTRIES`]).
+///
+/// That same spelling is what the FILES are asked about, so a path written with the `.`
+/// components that name the directory they stand in reaches the entry it names: `dir/.` is the
+/// directory `dir`, and copying it with the tree carries the entries of that directory. The two
+/// guards above quote the operands as the program WROTE them; a diagnostic about reading or
+/// writing one names the path with those components resolved, which is the path the files were
+/// actually asked about.
 fn copy_one(
     utility: &str,
     source: &str,
@@ -994,20 +1035,20 @@ fn copy_one(
         ));
         return false;
     }
-    if files.is_directory(source) && under_source {
+    if files.is_directory(&from) && under_source {
         outcome.failed_with(&copied_into_itself(utility, source, destination));
         return false;
     }
-    if files.is_directory(source) {
+    if files.is_directory(&from) {
         if !recursive {
             outcome.failed_with(&format!(
                 "{utility}: -r not specified; omitting directory '{source}'\n"
             ));
             return false;
         }
-        return copy_tree(utility, source, destination, files, outcome);
+        return copy_tree(utility, &from, &to, files, outcome);
     }
-    copy_file(utility, source, destination, files, outcome)
+    copy_file(utility, &from, &to, files, outcome)
 }
 
 /// One path as the two guards above COMPARE it: without the trailing slashes a directory may be

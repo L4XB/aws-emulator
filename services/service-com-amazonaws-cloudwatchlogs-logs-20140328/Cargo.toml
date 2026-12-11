@@ -67,6 +67,11 @@ service-com-amazonaws-observabilityadmin-observabilityadmin = { workspace = true
 # the shared engine, which needs the owning service's state TYPE and its ingest path
 # (`state::dataset_integration_forwarding`).
 service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend = { workspace = true }
+# Which Regions this account has turned on is the Account API's state (`EnableRegion` /
+# `DisableRegion`), so the Region admission ahead of every operation reads the opt-in status
+# from that service's store on the shared engine (`state::region_opt_in`), which needs the
+# owning service's state TYPE.
+service-com-amazonaws-account-account = { workspace = true }
 # `arn`: the one reading of a caller-supplied resource ARN, used to resolve which service
 # and Region a subscription filter's `destinationArn` names.
 service-common = { path = "../common" }
@@ -200,6 +205,11 @@ base64 = "0.22"
 # present a credential that RESOLVES beside one that does not. Already a dependency of `src/`;
 # an integration test reaches it only through this list.
 emulator-server = { workspace = true }
+# The Region opt-in that admits a request is the ACCOUNT API's own state, so the suite about
+# that admission mounts the Account API beside this service on the same engine and enables and
+# disables a Region through its OWN operations. Already a dependency of `src/`; an integration
+# test reaches it only through this list.
+service-com-amazonaws-account-account = { workspace = true }
 # `chrono`: a signed request states the instant it was signed at, which that same suite has to
 # write as the stamp a signing client writes. Already a dependency of `src/`; an integration
 # test reaches it only through this list.

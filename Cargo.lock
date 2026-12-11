@@ -13714,6 +13714,7 @@ dependencies = [
  "prost",
  "regex",
  "serde_json",
+ "service-com-amazonaws-account-account",
  "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend",

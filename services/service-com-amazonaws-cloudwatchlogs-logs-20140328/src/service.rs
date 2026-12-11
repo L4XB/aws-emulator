@@ -237,6 +237,16 @@
 //! [`crate::state::REQUEST_ID_PLACEHOLDER`] and the report above writes the id it reports in
 //! its place ([`stated_request_id`]).
 //!
+//! # Which Region a request may be addressed to
+//!
+//! CloudWatch Logs is reached through a REGIONAL endpoint, and an account reaches a Region only
+//! once that Region is turned on for it. A request addressed to a Region the account has NOT
+//! turned on is refused ahead of every dispatch by
+//! [`region_admission::RegionAdmitted`] — never served, and in particular never answered out of
+//! this account's store, which would report one Region's log groups at every Region's endpoint.
+//! Which Regions are on for the account is the Account API's own state, read through
+//! [`crate::state::region_opt_in`].
+//!
 //! # The usage this service publishes about itself
 //!
 //! An account's API usage is published in the reserved `AWS/Usage` namespace, per service and
@@ -318,6 +328,10 @@ pub mod management_events;
 /// The layer that counts every call this service answers into the usage telemetry it
 /// publishes about its own API ([`crate::state::api_usage`]).
 pub mod api_usage;
+
+/// The layer that decides whether the regional endpoint a request reached serves this account
+/// at all, ahead of every modelled operation ([`crate::state::region_opt_in`]).
+pub mod region_admission;
 
 /// The members an integration response carries on the wire beside the ones its modelled
 /// output shape declares, each derived from the modelled members of the same response.
@@ -1906,16 +1920,21 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     >,
     /// The dispatch `override_operation` hands back, which carries the served
     /// operation's refusal code into [`Service::override_refusal`] — under the layer that
-    /// names the request its response answers, over the layer that counts the call into this
+    /// names the request its response answers, over the layer that admits the request by the
+    /// Region its endpoint was reached at ([`region_admission::RegionAdmitted`]), over the
+    /// layer that counts the call into this
     /// service's own usage telemetry ([`api_usage::Metered`]), over the layer that adds the
     /// members an integration response carries on the wire beyond its modelled output shape
     /// ([`integration_wire_members::WithWireMembers`]), and over the audited table whose
     /// every row is served behind the IAM decision. Held on the service because that
     /// seam returns a borrow of `self`.
     refusal_scope: stated_request_id::StatedRequestIdOperation<
-        api_usage::Metered<
+        region_admission::RegionAdmitted<
             Eng,
-            integration_wire_members::WithWireMembers<OperationScopedRefusal>,
+            api_usage::Metered<
+                Eng,
+                integration_wire_members::WithWireMembers<OperationScopedRefusal>,
+            >,
         >,
     >,
     /// One of this service's two event-stream operations, `StartLiveTail`. It is NOT in the
@@ -1936,14 +1955,17 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     ///
     /// Unmetered, unlike every dispatch above: such a request names no modelled operation, so
     /// there is no API this account's usage of it would be counted against
-    /// ([`crate::state::api_usage`]).
-    http_ingestion: http_ingestion::HttpIngestion<Eng>,
+    /// ([`crate::state::api_usage`]). Admitted by the Region its endpoint was reached at even
+    /// so, like every other request this service answers
+    /// ([`region_admission::RegionAdmitted`]).
+    http_ingestion: region_admission::RegionAdmitted<Eng, http_ingestion::HttpIngestion<Eng>>,
     /// The SAME endpoints for a request that presents a SIGV4 SIGNATURE instead of a bearer
     /// credential, held apart because that is the one thing the router cannot read off the
     /// endpoint: a dispatch declares which schemes sign it, so the dispatch that takes an API
     /// key opts out of signing and this one does not, and the request itself chooses between
     /// them ([`http_ingestion::presents_sigv4`]).
-    http_ingestion_signed: http_ingestion::HttpIngestion<Eng>,
+    http_ingestion_signed:
+        region_admission::RegionAdmitted<Eng, http_ingestion::HttpIngestion<Eng>>,
     /// The ANNOUNCED INTEGRATION ENDPOINTS, which no routing table of the model names either:
     /// a request to the address a read of an integration reports for one of its OpenSearch
     /// Service resources.
@@ -1959,17 +1981,25 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     ///
     /// Unmetered, for the same reason as the ingestion above: such a request names no modelled
     /// operation, so there is no API this account's usage of it would be counted against.
-    integration_endpoints: integration_endpoints::IntegrationEndpoints<Eng>,
+    integration_endpoints: region_admission::RegionAdmitted<
+        Eng,
+        integration_endpoints::IntegrationEndpoints<Eng>,
+    >,
 }
 
 /// One dispatch this service hands the router for an operation the audited table cannot
 /// serve: whatever serves the request, behind the IAM decision taken in front of every
 /// operation ([`identity_authorization::IamAuthorized`]), counted into the usage telemetry
-/// this service publishes about its own API ([`api_usage::Metered`]) and under the layer that
-/// names the request its response answers ([`stated_request_id::StatedRequestIdOperation`]) —
-/// so none of the three can be forgotten for one route and taken for another.
+/// this service publishes about its own API ([`api_usage::Metered`]), admitted by the Region
+/// the endpoint it reached was addressed to ([`region_admission::RegionAdmitted`]) and under
+/// the layer that names the request its response answers
+/// ([`stated_request_id::StatedRequestIdOperation`]) —
+/// so none of the four can be forgotten for one route and taken for another.
 type Dispatch<Eng> = stated_request_id::StatedRequestIdOperation<
-    api_usage::Metered<Eng, identity_authorization::IamAuthorized<Eng>>,
+    region_admission::RegionAdmitted<
+        Eng,
+        api_usage::Metered<Eng, identity_authorization::IamAuthorized<Eng>>,
+    >,
 >;
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -1983,15 +2013,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // each one carries the IAM decision itself; neither is a management event
         // ([`management_events::NOT_A_MANAGEMENT_EVENT`]), which is what `None` states.
         let authorized = |name: &'static str, served: Box<dyn ErasedOperation>| {
-            stated_request_id::StatedRequestIdOperation::new(api_usage::Metered::new(
-                Arc::clone(&engine),
-                identity_authorization::IamAuthorized::new(
-                    name,
+            stated_request_id::StatedRequestIdOperation::new(
+                region_admission::RegionAdmitted::new(
                     Arc::clone(&engine),
-                    None,
-                    served,
+                    api_usage::Metered::new(
+                        Arc::clone(&engine),
+                        identity_authorization::IamAuthorized::new(
+                            name,
+                            Arc::clone(&engine),
+                            None,
+                            served,
+                        ),
+                    ),
                 ),
-            ))
+            )
         };
         // The table every request this service routes is served from: the generated
         // operations, each behind the IAM decision and inside the audit recorder, so no
@@ -2024,9 +2059,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 stated_request_id::report,
             ),
             refusal_scope: stated_request_id::StatedRequestIdOperation::new(
-                api_usage::Metered::new(
+                region_admission::RegionAdmitted::new(
                     Arc::clone(&engine),
-                    integration_wire_members::WithWireMembers::new(OperationScopedRefusal),
+                    api_usage::Metered::new(
+                        Arc::clone(&engine),
+                        integration_wire_members::WithWireMembers::new(OperationScopedRefusal),
+                    ),
                 ),
             ),
             start_live_tail: authorized(
@@ -2041,17 +2079,24 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     crate::ops::get_log_object::GetLogObject::new(Arc::clone(&engine)),
                 )),
             ),
-            http_ingestion: http_ingestion::HttpIngestion::new(
+            http_ingestion: region_admission::RegionAdmitted::new(
                 Arc::clone(&engine),
-                http_ingestion::Credential::BearerApiKey,
+                http_ingestion::HttpIngestion::new(
+                    Arc::clone(&engine),
+                    http_ingestion::Credential::BearerApiKey,
+                ),
             ),
-            http_ingestion_signed: http_ingestion::HttpIngestion::new(
+            http_ingestion_signed: region_admission::RegionAdmitted::new(
                 Arc::clone(&engine),
-                http_ingestion::Credential::SigV4,
+                http_ingestion::HttpIngestion::new(
+                    Arc::clone(&engine),
+                    http_ingestion::Credential::SigV4,
+                ),
             ),
-            integration_endpoints: integration_endpoints::IntegrationEndpoints::new(Arc::clone(
-                &engine,
-            )),
+            integration_endpoints: region_admission::RegionAdmitted::new(
+                Arc::clone(&engine),
+                integration_endpoints::IntegrationEndpoints::new(Arc::clone(&engine)),
+            ),
         }
     }
 }

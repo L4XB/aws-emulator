@@ -391,6 +391,11 @@ pub mod open_telemetry;
 /// pointers `GetLogObject` resolves them by.
 pub mod large_log_objects;
 
+/// Whether the regional endpoint a request reached serves this account at all: the Region
+/// OPT-IN status the Account API holds, which `crate::service::region_admission` holds every
+/// request a client makes to.
+pub mod region_opt_in;
+
 /// Per-service state for com-amazonaws-cloudwatchlogs-logs-20140328. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCloudwatchlogsLogs20140328State {

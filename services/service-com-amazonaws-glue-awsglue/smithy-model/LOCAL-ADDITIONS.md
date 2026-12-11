@@ -73,9 +73,10 @@ here is a stub, because the value is written by its own generated type.
   carries it. The recorded catalog carries exactly these four and no other flag, so nothing
   else is declared here.
 - **Where they are filled**: `crate::state::reported_capabilities` for the three the catalog
-  publishes for every type, from the three lists and from what this service can do with such a
-  connection, and `crate::state::registered_connector_capabilities` for the fourth, which only
-  a read of a registered type goes through — see their own documentation.
+  publishes for every type, from the values the catalog records for THAT type (its own row in
+  `crate::state::CONNECTION_TYPE_CATALOG`, or the registration of a custom connector), and
+  `crate::state::registered_connector_capabilities` for the fourth, which only a read of a
+  registered type goes through — see their own documentation.
 
 ## The publication of a connection type on a read of ONE type
 
@@ -87,10 +88,10 @@ here is a stub, because the value is written by its own generated type.
   an account registered additionally answers the authentication the connector declared,
   which is the declaration the credential descriptors are composed from.
 - **Where they are filled**: the catalog's display-name table
-  (`crate::state::connection_type_display_name`) for the name,
-  `crate::state::ConnectionFamily::vendor` for the vendor id, the family's own category tokens
-  for the categories, `crate::state::connection_type_logo_url` for the logo, and the stored
-  registration for the declaration.
+  (`crate::state::connection_type_display_name`) for the name, the type's own catalog row
+  (`crate::state::ConnectionTypeEntry`) for the vendor id and the category tokens,
+  `crate::state::connection_type_logo_url` for the logo, and the stored registration for the
+  declaration.
 
 ## Where the service's documentation describes a connection type
 
@@ -102,8 +103,8 @@ here is a stub, because the value is written by its own generated type.
   configured with; for a connector the source's own vendor publishes and documents it answers
   none. The snapshot binds no such member.
 - **Where it is filled**: `crate::state::connection_type_documentation_url`, from the type's own
-  name, for the types `crate::state::ConnectionFamily::vendor_published` reports the service's
-  own vendor id for.
+  name (or the page the catalog records for it), for the types whose catalog row publishes the
+  connector under this service's own vendor id.
 
 ## The catalog, database and resource identity the catalog answers with
 

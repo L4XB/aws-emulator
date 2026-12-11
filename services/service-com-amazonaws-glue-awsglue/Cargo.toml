@@ -151,6 +151,12 @@ emulator-core-build-support = { workspace = true }
 # The one integration-test target of this crate is rooted at `tests/all/main.rs`, which
 # declares every `tests/all/<name>.rs` beside it as a suite of that binary.
 automod = { workspace = true }
+# Compiles the validation patterns the connection-type catalog PUBLISHES, so a suite matches
+# values against the published form itself rather than against a copy of it. Those patterns
+# carry negative lookaheads (no credentials in a URL's authority, no carriage return or line
+# feed anywhere in it), which the `regex` crate does not support
+# (`tests/all/connection_type_published_descriptors.rs`).
+fancy-regex = "0.19"
 # Reads back the Apache Parquet objects a Spark job run's write left behind — its footer,
 # its row groups and its column statistics — so the output suite judges those objects with
 # a Parquet reader rather than with assumptions about their bytes

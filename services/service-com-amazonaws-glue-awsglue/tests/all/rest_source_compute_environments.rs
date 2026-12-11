@@ -2,17 +2,16 @@
 
 //! Which COMPUTE ENVIRONMENTS a connection type is reported usable from.
 //!
-//! RULE under test: a data source read through its VENDOR'S OWN REST API is reached by the
-//! Spark connector Glue ships for it, so the Spark runtime is the only compute environment
-//! such a type supports — wherever the service states a type's environments, which is
+//! RULE under test: the compute environments a connection type is usable from are the ones
+//! the catalog publishes for THAT type, wherever the service states them — which is
 //! `DescribeConnectionType`'s `Capabilities$SupportedComputeEnvironments` and the one
 //! configuration per environment it answers in `ComputeEnvironmentConfigurations`, and the
-//! same `Capabilities` document inside a `ListConnectionTypes` brief. It holds for a
+//! same `Capabilities` document inside a `ListConnectionTypes` brief. A data source read
+//! through its VENDOR'S OWN REST API is reached by the Spark connector Glue ships for it, so
+//! the Spark runtime is the only environment such a type is published for; it holds for a
 //! connector the service ships for a SaaS source and for a REST integration this account
 //! registered alike — a registration declares no compute environment, so a read of it may
-//! report no environment beyond the one its integration is run in. A type reached any other
-//! way is unaffected: a JDBC engine is still usable from the Python shell, and one queryable
-//! through a federated catalog from Athena.
+//! report no environment beyond the one its integration is run in.
 //!
 //! The members this suite reads are the modelled ones
 //! (`smithy_query(query="shape",shape="Capabilities,ComputeEnvironmentConfiguration")`:
@@ -146,7 +145,8 @@ struct Row {
 }
 
 /// One row per way of reaching a data source, with three REST-reached types — none of them
-/// the one the issue cited — beside the types reached otherwise.
+/// the one the issue cited — beside the types reached otherwise, including the one the catalog
+/// publishes for a federated catalog as well as for Spark.
 const ROWS: &[Row] = &[
     // REST-reached sources, differing in the credentials their vendors take: OAuth2 alone,
     // basic or OAuth2, and a vendor API token.
@@ -163,14 +163,16 @@ const ROWS: &[Row] = &[
         environments: SPARK_ONLY,
     },
     // Reached otherwise: a JDBC URL, a relational engine, a document store, a record stream,
-    // a VPC path and a view validation.
+    // a VPC path and a view validation — each published with the environments its own catalog
+    // row records, which for the engine a view's Athena dialect is validated against is that
+    // one environment alone.
     Row {
         connection_type: "JDBC",
-        environments: &["SPARK", "PYTHON"],
+        environments: SPARK_ONLY,
     },
     Row {
         connection_type: "ORACLE",
-        environments: &["SPARK", "PYTHON", "ATHENA"],
+        environments: SPARK_ONLY,
     },
     Row {
         connection_type: "MONGODB",
@@ -182,7 +184,11 @@ const ROWS: &[Row] = &[
     },
     Row {
         connection_type: "NETWORK",
-        environments: &["SPARK", "PYTHON"],
+        environments: SPARK_ONLY,
+    },
+    Row {
+        connection_type: "BIGQUERY",
+        environments: &["SPARK", "ATHENA"],
     },
     Row {
         connection_type: "VIEW_VALIDATION_ATHENA",
@@ -190,9 +196,9 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// A read of a connection type reports the environments the way it reaches its source is
-/// usable from — the Spark runtime alone for a source read through its own REST API — and one
-/// configuration per reported environment and no other.
+/// A read of a connection type reports the environments the catalog publishes for that type —
+/// the Spark runtime alone for a source read through its own REST API — and one configuration
+/// per reported environment and no other.
 #[tokio::test]
 async fn a_read_reports_the_environments_the_type_is_usable_from() {
     let router = emulator();

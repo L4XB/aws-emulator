@@ -31,7 +31,10 @@
 
 use std::collections::BTreeSet;
 
-use regex::Regex;
+// The published patterns carry the negative lookaheads a URL form needs (no credentials in the
+// authority, no CR/LF written out or percent-encoded), which the `regex` crate does not
+// support — so they are compiled by an engine that does.
+use fancy_regex::Regex;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -730,8 +733,15 @@ async fn a_validated_propertys_pattern_admits_the_values_written_in_that_form() 
         });
         for row in rows {
             let value = row.value;
+            let admitted = pattern.is_match(value).unwrap_or_else(|error| {
+                panic!(
+                    "case {case}/{}: the published pattern {:?} must be matchable against \
+                     {value:?} ({error})",
+                    row.case, patterns[0]
+                )
+            });
             assert_eq!(
-                pattern.is_match(value),
+                admitted,
                 row.admitted,
                 "case {case}/{}: the published pattern {:?} must {} {value:?}",
                 row.case,

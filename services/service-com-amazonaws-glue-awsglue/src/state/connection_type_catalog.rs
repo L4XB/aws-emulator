@@ -10,11 +10,12 @@
 //! all, and a read of it is refused rather than answered.
 //!
 //! What a type is configured with is the CATALOG ENTRY recorded for that type
-//! ([`ConnectionTypeEntry`], in [`entries`]): the entry carries the type's own data — the
-//! data source it reaches and the authentication types a connection of it may be created
-//! with — so two types reached the same way still answer differently where the service
-//! publishes different things about them, and a name with no entry is no connection type at
-//! all.
+//! ([`ConnectionTypeEntry`], in [`entries`]): the entry carries the type's own PUBLISHED data
+//! — the vendor id its connector is published under, the categories it is filed in, the
+//! authentication types a connection of it may be created with, the data operations and
+//! compute environments it supports and the capability flags published beside them — so two
+//! types reached the same way still answer differently where the service publishes different
+//! things about them, and a name with no entry is no connection type at all.
 //!
 //! The DESCRIPTORS of an entry's properties follow the connectivity FAMILY the entry names
 //! ([`ConnectionFamily`]), because the model's own key spaces state those per way of
@@ -22,8 +23,10 @@
 //! `ConnectionPropertyKey` (the key of the `ConnectionProperties` map `CreateConnection`
 //! takes), its physical requirements by the members of `PhysicalConnectionRequirements`,
 //! and its authentication by the members of `AuthenticationConfigurationInput` and the
-//! structures beneath it. The per-compute-environment configuration is derived from the
-//! same family, one entry per environment that family supports.
+//! structures beneath it. What a brief PUBLISHES about a type follows the entry alone: the
+//! family decides no vendor id, category, description or capability, because the catalog
+//! publishes each of those per type. The per-compute-environment configuration is one entry
+//! per environment the TYPE is published as supporting.
 //!
 //! None of this is per-account state: these are the connectors the service itself ships, so
 //! every caller is served the same description of them. A CUSTOM connection type is the
@@ -98,20 +101,32 @@ const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
 /// catalog declares for a value that has to be written in one form.
 pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
 
+/// The three capability FLAGS a connection type is published with, beside the three
+/// supported-* lists of its [`Capabilities`] document.
+///
+/// They are published PER TYPE, like the lists: the catalog states of each connector whether a
+/// federated catalog can query it, whether its traffic may be routed through a proxy of the
+/// caller's and whether the service authorizes it itself — so a connector the service SHIPS
+/// carries the flags its own catalog row records ([`ConnectionTypeEntry`]), and a connector an
+/// account REGISTERED the ones its registration states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapabilityFlags {
+    /// Whether a federated catalog can query a connection of the type.
+    pub catalog_federation: bool,
+    /// Whether the type's traffic may be routed through a proxy of the caller's.
+    pub custom_http_proxy: bool,
+    /// Whether the service authorizes a connection of the type itself.
+    pub service_managed_authorization: bool,
+}
+
 /// The capabilities of a connection type as the catalog REPORTS them: the three supported-*
-/// lists, the three capability flags that follow from them and from what this service can do
-/// with a connection of the type, and the shape tag ([`CAPABILITIES_TYPE_TAG`]).
+/// lists, the three capability flags published beside them, and the shape tag
+/// ([`CAPABILITIES_TYPE_TAG`]).
 ///
-/// The one place the lists are turned into a reported document, so
+/// The one place the lists and the flags are turned into a reported document, so
 /// `DescribeConnectionType` and `ListConnectionTypes` cannot report the same capabilities
-/// differently.
-///
-/// * catalog federation is what an ATHENA compute environment IS — a source queried through
-///   a federated catalog — so a type usable from that environment supports it;
-/// * a custom HTTP proxy is a route this service holds no configuration of anywhere, so
-///   nothing is reported as supporting one;
-/// * authorization is managed by the service where the connection carries no credentials of
-///   its own, i.e. where it is reached with the caller's own IAM identity.
+/// differently. Nothing here is computed FROM the lists: every value is the one its caller
+/// holds for that type, because the catalog publishes each of them per type.
 ///
 /// These THREE are the flags the catalog publishes for a connector the service SHIPS, and no
 /// other is filled in here: the document is reference data a client branches on, so a flag the
@@ -123,20 +138,15 @@ pub fn reported_capabilities(
     supported_authentication_types: Vec<String>,
     supported_data_operations: Vec<String>,
     supported_compute_environments: Vec<String>,
+    flags: CapabilityFlags,
 ) -> Capabilities {
-    let federated = supported_compute_environments
-        .iter()
-        .any(|environment| environment == COMPUTE_ENVIRONMENT_ATHENA);
-    let service_managed = supported_authentication_types
-        .iter()
-        .any(|kind| kind == AUTHENTICATION_TYPE_IAM);
     Capabilities {
         supported_authentication_types,
         supported_data_operations,
         supported_compute_environments,
-        supports_catalog_federation: Some(federated),
-        supports_custom_http_proxy: Some(false),
-        supports_service_managed_authorization: Some(service_managed),
+        supports_catalog_federation: Some(flags.catalog_federation),
+        supports_custom_http_proxy: Some(flags.custom_http_proxy),
+        supports_service_managed_authorization: Some(flags.service_managed_authorization),
         supports_resource_retrieval: None,
         __type: Some(CAPABILITIES_TYPE_TAG.to_string()),
     }
@@ -342,115 +352,81 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
 
 impl ConnectionTypeEntry {
     /// The capabilities of a connection of this type, as `DescribeConnectionType` and
-    /// `ListConnectionTypes` both report them: the credentials this type takes come from its
-    /// own entry, and what a job may do with it and which runtimes can use it from the way it
-    /// reaches its source.
+    /// `ListConnectionTypes` both report them: every list and every flag is the value this
+    /// type's own catalog row records, because the catalog publishes what a connector supports
+    /// per connector and not per way of reaching a source.
     pub fn capabilities(&self) -> Capabilities {
         reported_capabilities(
-            self.authentication_types
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect(),
-            self.family.supported_data_operations(),
-            self.family.supported_compute_environments(),
+            published_values(self.authentication_types),
+            published_values(self.data_operations),
+            published_values(self.compute_environments),
+            self.capability_flags(),
         )
+    }
+
+    /// The capability flags this type is published with, as its own catalog row records them.
+    pub fn capability_flags(&self) -> CapabilityFlags {
+        CapabilityFlags {
+            catalog_federation: self.supports_catalog_federation,
+            custom_http_proxy: self.supports_custom_http_proxy,
+            service_managed_authorization: self.supports_service_managed_authorization,
+        }
     }
 
     /// What the service states about this type wherever it states it: its name, what a
     /// connection of it connects to, and what it supports — the summary a LISTING reports
     /// and a read of this one type is composed from.
     ///
-    /// The DISPLAY NAME is the product as the catalog publishes it, which it records per type
-    /// ([`connection_type_display_name`]). The VENDOR is the vendor id of the connector rather
-    /// than prose naming an organisation, and which id that is follows from who publishes the
-    /// connector ([`ConnectionFamily::vendor`]). The DOCUMENTATION ADDRESS is published for a
-    /// type the service maintains the connector of, which is a type its own documentation
-    /// describes the configuration of ([`connection_type_documentation_url`]).
+    /// Every member is the catalog's own record of THIS type: the DISPLAY NAME is the product
+    /// as the catalog publishes it ([`connection_type_display_name`]), the VENDOR is the id the
+    /// connector is published under and the CATEGORIES the tokens the type is filed in, both
+    /// off its own row, and the DOCUMENTATION ADDRESS is the one the catalog publishes for a
+    /// type this service maintains the connector of ([`connection_type_documentation_url`]).
     pub fn summary(&self) -> ConnectionTypeSummary {
         ConnectionTypeSummary {
             connection_type: self.connection_type.to_string(),
             description: Some(self.published_description()),
             capabilities: self.capabilities(),
             display_name: Some(connection_type_display_name(self.connection_type).to_string()),
-            vendor: Some(self.family.vendor(self.connection_type)),
-            categories: self.family.categories(),
-            documentation_url: (!self.family.vendor_published())
-                .then(|| connection_type_documentation_url(self.connection_type)),
+            vendor: Some(self.vendor.to_string()),
+            categories: published_values(self.categories),
+            documentation_url: connection_type_documentation_url(
+                self.connection_type,
+                self.vendor == CONNECTOR_VENDOR_SELF,
+            ),
         }
     }
 
     /// What the catalog publishes about the product a connection of this type reaches.
     ///
-    /// A type the service MAINTAINS the connector of is described by the catalog's own entry
-    /// line over the name it is displayed under ([`catalog_entry_description`]), which is what
-    /// the catalog states about such a type. A connector the source's own VENDOR publishes is
-    /// described by that vendor's published account of the product, which the catalog records
-    /// per type ([`connection_type_description`]) and, for a type whose text it does not hold,
-    /// falls back to what the catalog does state about it — the product its entry names,
-    /// reached the way its family reaches a source.
+    /// The vendor's own published account of the product where the catalog records one for the
+    /// type ([`connection_type_description`]), and otherwise the catalog's own entry line over
+    /// the name the type is displayed under ([`catalog_entry_description`]) — the two forms the
+    /// recorded catalog publishes, both keyed by the type and neither composed from the way its
+    /// source is reached.
     fn published_description(&self) -> String {
         if let Some(published) = connection_type_description(self.connection_type) {
             return published.to_string();
-        }
-        if self.family.vendor_published() {
-            return self.family.describe(self.source);
         }
         catalog_entry_description(connection_type_display_name(self.connection_type))
     }
 }
 
-impl ConnectionFamily {
-    /// What a connection of this family connects to, naming the data source the catalog
-    /// entry records: the family states the shape of the source and the entry states which
-    /// source it is.
-    pub fn describe(self, source: &str) -> String {
-        match self {
-            Self::GenericJdbc => format!(
-                "A connection to a data store reached over {source}, configured with the \
-                 {source} connection URL of that store."
-            ),
-            Self::Relational => format!(
-                "A connection to {source}, a database reached over JDBC by host, port and \
-                 database name."
-            ),
-            Self::DocumentStore => {
-                format!("A connection to {source}, a document store reached by its connection URL.")
-            }
-            Self::Stream => format!(
-                "A connection to {source}, a record stream reached by its bootstrap servers."
-            ),
-            Self::FileTransfer => format!(
-                "A connection to {source}, a file transfer endpoint reached by host and port."
-            ),
-            Self::AwsService => format!(
-                "A connection to {source}, reached with the identity the caller's credentials \
-                 speak for."
-            ),
-            Self::Network => format!(
-                "A connection to {source}, carrying no data source of its own: what it \
-                 configures is the subnet and the security groups a job reaches them through."
-            ),
-            Self::Connector => format!(
-                "A connection to a data store served by {source}, which brings the driver the \
-                 store is read and written through."
-            ),
-            Self::RestSource => {
-                format!("A connection to the {source} data source, read through its own REST API.")
-            }
-            Self::ViewValidationRedshift => format!(
-                "A connection used to validate the {source} dialect of a catalog view's SQL \
-                 against the cluster or workgroup that runs it."
-            ),
-            Self::ViewValidationAthena => format!(
-                "A connection used to validate the {source} dialect of a catalog view's SQL \
-                 against the workgroup that runs it."
-            ),
-        }
-    }
+/// The published values of one catalog row's list member, as a reported document carries them.
+fn published_values(values: &[&'static str]) -> Vec<String> {
+    values.iter().map(|value| (*value).to_string()).collect()
+}
 
+impl ConnectionFamily {
     /// The data operations a job may run against a source of this family. A REST source is
     /// read; a store Glue has a driver for is read and written; a VPC path carries no data
     /// of its own, so neither.
+    ///
+    /// This is what the WAY of reaching a source allows, which is what the option descriptors
+    /// of such a connection are scoped by and what a connector an account REGISTERED supports,
+    /// its registration declaring no operation of its own. What the catalog PUBLISHES for a
+    /// connector the service ships is that type's own recorded value instead
+    /// ([`ConnectionTypeEntry::data_operations`]).
     pub fn supported_data_operations(self) -> Vec<String> {
         let operations: &[&str] = match self {
             Self::GenericJdbc
@@ -480,6 +456,11 @@ impl ConnectionFamily {
     /// environment a type is not usable from is an environment a caller would configure a
     /// job it cannot run in, so the set reported is the one the type supports and nothing
     /// wider.
+    ///
+    /// This is what the WAY of reaching a source allows, which is what a connector an account
+    /// REGISTERED is usable from, its registration declaring no environment of its own. What
+    /// the catalog PUBLISHES for a connector the service ships is that type's own recorded
+    /// value instead ([`ConnectionTypeEntry::compute_environments`]).
     pub fn supported_compute_environments(self) -> Vec<String> {
         let environments: &[&str] = match self {
             Self::Relational | Self::AwsService | Self::Connector => &[
@@ -805,57 +786,6 @@ impl ConnectionFamily {
             describe("SecurityGroupIdList"),
             describe("AvailabilityZone"),
         ])
-    }
-
-    /// The categories a connection type of this family belongs to, which "help users filter
-    /// and find appropriate connection types based on their use cases"
-    /// (`ConnectionTypeBrief$Categories`): what a source of this family IS, which is the one
-    /// thing every type reached that way has in common.
-    ///
-    /// A category is a TOKEN of the catalog's own filtering vocabulary — the form a client
-    /// filters and groups the listing by, not a label it renders — so each is one word of
-    /// upper-case text ([`CATEGORY_SAAS`] and the constants beside it).
-    pub fn categories(self) -> Vec<String> {
-        let category = match self {
-            Self::GenericJdbc | Self::Relational | Self::DocumentStore => CATEGORY_DATABASE,
-            Self::Stream => CATEGORY_STREAM,
-            Self::FileTransfer => CATEGORY_FILE_TRANSFER,
-            Self::AwsService => CATEGORY_AWS,
-            Self::Network => CATEGORY_NETWORK,
-            Self::Connector => CATEGORY_CONNECTOR,
-            Self::RestSource => CATEGORY_SAAS,
-            Self::ViewValidationRedshift | Self::ViewValidationAthena => {
-                CATEGORY_VIEW_VALIDATION
-            }
-        };
-        vec![category.to_string()]
-    }
-
-    /// Whether a connector of this family is published by the VENDOR of the source it reaches,
-    /// as against being one this service maintains itself.
-    ///
-    /// A source read through the vendor's OWN API is reached by a connector that vendor
-    /// publishes and documents: the catalog publishes it under that vendor's id and names no
-    /// section of this service's own documentation for it. Every other way of reaching a source
-    /// is a connector this service ships, maintains and documents, whatever product sits at the
-    /// other end — so the catalog publishes those under this service's own vendor id
-    /// ([`CONNECTOR_VENDOR_SELF`]).
-    pub fn vendor_published(self) -> bool {
-        matches!(self, Self::RestSource)
-    }
-
-    /// The vendor id the catalog publishes for a connector of this family reaching
-    /// `connection_type`'s source ("the name of the vendor or provider that created or
-    /// maintains this connection type", `ConnectionTypeBrief$Vendor`): the connection type's own
-    /// token where that vendor publishes the connector, because that token is the id the
-    /// connector is published under, and this service's own id where it maintains the connector
-    /// itself ([`vendor_published`](Self::vendor_published)).
-    pub fn vendor(self, connection_type: &str) -> String {
-        if self.vendor_published() {
-            connection_type.to_string()
-        } else {
-            CONNECTOR_VENDOR_SELF.to_string()
-        }
     }
 }
 
@@ -1288,14 +1218,43 @@ const BASE_URL_DESCRIPTION: &str = "baseUrl to be used for connecting to the RES
 /// states the form of an ARN-valued property ([`ARN_VALIDATION_DESCRIPTION`]).
 const BASE_URL_VALIDATION_DESCRIPTION: &str = "Entry must be in valid url format";
 
-/// The pattern the base URL is matched against: the address of an endpoint reached over HTTPS
-/// — which is what a REST source's API is reached over — whose authority carries no embedded
-/// credentials, whose port, where it states one, is one of the ports an HTTPS endpoint is
-/// served on, and whose host and path may carry the `{placeholder}` a connector's own template
-/// fills in. No part of the address may carry white space, which a line break is, so a value
-/// cannot smuggle a second request line into the address.
-const BASE_URL_PATTERN: &str =
-    r"^https:\/\/[\w\d\-\.\{\}]+(:(443|8443|9443))?(\/[^\s@]*)?$";
+/// The pattern the base URL is matched against, as the catalog publishes it: the address of an
+/// endpoint reached over HTTPS — which is what a REST source's API is reached over — whose
+/// authority carries no embedded credentials, whose host is written as labels with an optional
+/// top-level domain, whose port, where it states one, is one of the ports an HTTPS endpoint is
+/// served on, and whose host, path, query and fragment may carry the `{placeholder}` a
+/// connector's own template fills in. No part of the address may carry a carriage return or a
+/// line feed, written out or percent-encoded, so a value cannot smuggle a second request line
+/// into the address.
+///
+/// RECORDED catalog text — fixed per property, with no request- or state-derived part: this is
+/// the published form a caller compiles to validate a connection's base URL before creating
+/// one, so it is the service's own expression and not an expression of equivalent intent.
+/// Source: the recorded `DescribeConnectionType` answer for a REST-reached type, whose
+/// `ConnectionProperties.URL` validation publishes this pattern. Written in parts for reading;
+/// the published value is their concatenation.
+const BASE_URL_PATTERN: &str = concat!(
+    // Reached over HTTPS and nothing else.
+    r"^https:\/\/",
+    // No credentials embedded in the authority, which is what an `@` before the path, the
+    // query or the fragment would be.
+    r"(?![^\n\r?#]*@)",
+    // No carriage return or line feed anywhere in the address, written out or
+    // percent-encoded.
+    r"(?!.*(?:\r|\n|%0[dD]|%0[aA]))",
+    // The host, written as labels: each either a DNS label or a template placeholder.
+    r"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?|\{[A-Za-z_][A-Za-z0-9_]*\})\.)*",
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?|\{[A-Za-z_][A-Za-z0-9_]*\})",
+    // Its top-level domain, where it states one: a domain, an internationalised one, or a
+    // placeholder.
+    r"(?:\.(?:[A-Za-z]{2,63}|[Xx][Nn]--[A-Za-z0-9-]{2,59}|\{[A-Za-z_][A-Za-z0-9_]*\}))?",
+    // The port, where it states one: one of the ports an HTTPS endpoint is served on.
+    r"(?::(?:443|8443|9443))?",
+    // The path, the query and the fragment, each over its own character set.
+    r"(?:\/[A-Za-z0-9._~!$&'()*+,;=:@%\-\/{}]*)?",
+    r"(?:\?[A-Za-z0-9._~!$&'()*+,;=:@%\/?\-{}]*)?",
+    r"(?:#[A-Za-z0-9._~!$&'()*+,;=:@%\/?\-{}]*)?$",
+);
 
 /// The base URL descriptor of a REST-reached type, carrying the published key, prose and
 /// value form over `declared` — the declaration a registration stated, which says whether the

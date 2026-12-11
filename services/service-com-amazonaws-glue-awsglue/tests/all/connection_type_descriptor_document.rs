@@ -61,7 +61,9 @@ struct Row {
     connection_type: &'static str,
     /// The display name the catalog publishes for it.
     display_name: &'static str,
-    /// The one category token the way it is reached puts it in.
+    /// The vendor id the catalog publishes its connector under.
+    vendor: &'static str,
+    /// The one category token the catalog files it under.
     category: &'static str,
     /// The logo asset the catalog publishes for it: the type's own where it has one, the
     /// shared default asset where it has none.
@@ -93,23 +95,8 @@ const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
 /// The asset every type the catalog publishes no logo of its own for resolves to.
 const DEFAULT_LOGO_ASSET: &str = "DEFAULTLOGO.svg";
 
-/// The category token of a source read through its own vendor's API, which is what says the
-/// connector reaching it is one that vendor publishes.
-const CATEGORY_SAAS: &str = "SAAS";
-
 /// The vendor id the catalog publishes for a connector the SERVICE maintains.
 const CONNECTOR_VENDOR_SELF: &str = "AWS";
-
-/// The vendor id the catalog publishes for the type of `row`: the connection type's own token
-/// where the connector is published by the vendor of the source it reaches (a SaaS source), and
-/// the service's own id where the service maintains the connector itself.
-fn published_vendor(row: &Row) -> &'static str {
-    if row.category == CATEGORY_SAAS {
-        row.connection_type
-    } else {
-        CONNECTOR_VENDOR_SELF
-    }
-}
 
 /// One row per kind of connection type the service ships: the families it is reached by and
 /// the credentials it takes, spanning the types the recorded call asked about and types it
@@ -119,6 +106,7 @@ const ROWS: &[Row] = &[
         case: "a SaaS source read over the vendor's REST API",
         connection_type: "ADOBEANALYTICS",
         display_name: "Adobe Analytics",
+        vendor: "ADOBEANALYTICS",
         category: "SAAS",
         logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
@@ -126,12 +114,14 @@ const ROWS: &[Row] = &[
         stores_credentials: true,
     },
     Row {
-        case: "a SaaS source the catalog publishes a logo of its own for",
+        case: "a source read over the vendor's API that the catalog publishes as a database of \
+               its own, with a logo of its own",
         connection_type: "BIGQUERY",
         display_name: "Google BigQuery",
-        category: "SAAS",
+        vendor: CONNECTOR_VENDOR_SELF,
+        category: "DATABASE",
         logo_asset: "BIGQUERY.svg",
-        catalog_federation: false,
+        catalog_federation: true,
         service_managed_authorization: false,
         stores_credentials: true,
     },
@@ -139,6 +129,7 @@ const ROWS: &[Row] = &[
         case: "a SaaS source reached with a vendor token",
         connection_type: "DATADOG",
         display_name: "Datadog",
+        vendor: "DATADOG",
         category: "SAAS",
         logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
@@ -149,9 +140,10 @@ const ROWS: &[Row] = &[
         case: "a relational engine reached over JDBC",
         connection_type: "MYSQL",
         display_name: "MySQL",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "DATABASE",
         logo_asset: DEFAULT_LOGO_ASSET,
-        catalog_federation: true,
+        catalog_federation: false,
         service_managed_authorization: false,
         stores_credentials: true,
     },
@@ -159,9 +151,10 @@ const ROWS: &[Row] = &[
         case: "an Amazon Web Services service whose entities this emulator serves",
         connection_type: "DYNAMODB",
         display_name: "Amazon DynamoDB",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "AWS",
         logo_asset: DEFAULT_LOGO_ASSET,
-        catalog_federation: true,
+        catalog_federation: false,
         service_managed_authorization: true,
         stores_credentials: false,
     },
@@ -169,6 +162,7 @@ const ROWS: &[Row] = &[
         case: "a record stream reached by its bootstrap servers",
         connection_type: "KAFKA",
         display_name: "Apache Kafka",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "STREAM",
         logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
@@ -179,6 +173,7 @@ const ROWS: &[Row] = &[
         case: "a VPC path that reaches no data source and takes no credentials",
         connection_type: "NETWORK",
         display_name: "Network",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "NETWORK",
         logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
@@ -189,6 +184,7 @@ const ROWS: &[Row] = &[
         case: "the engine a view's Athena dialect is validated against",
         connection_type: "VIEW_VALIDATION_ATHENA",
         display_name: "Amazon Athena",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "VIEW_VALIDATION",
         logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: true,
@@ -414,11 +410,10 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
 }
 
 /// The capability document carries exactly the flags the catalog publishes for a connector the
-/// service ships, each following from what the service records about the type: catalog
-/// federation from the compute environments it is usable from, service-managed authorization
-/// from the credentials it takes, and a custom HTTP proxy from nothing, which is why no type
-/// supports one. No other flag is reported, because the catalog publishes no other — the
-/// resource-retrieval flag belongs to a connector an account registered.
+/// service ships, each the value recorded for THAT type: no flag is computed from the lists
+/// beside it or from the way the type reaches its source, and no other flag is reported,
+/// because the catalog publishes no other — the resource-retrieval flag belongs to a connector
+/// an account registered.
 #[tokio::test]
 async fn the_capability_flags_follow_the_types_own_capabilities() {
     let router = emulator();
@@ -463,20 +458,12 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
             "case {case}: the capabilities must carry exactly the published flags, got \
              {capabilities}"
         );
-        assert_eq!(
-            capabilities
-                .get("SupportsCatalogFederation")
-                .and_then(Value::as_bool),
-            Some(string_list(capabilities, "SupportedComputeEnvironments").contains(&"ATHENA".to_string())),
-            "case {case}: catalog federation is what the Athena environment is, got \
-             {capabilities}"
-        );
     }
 }
 
 /// Both reads of a connection type report the same publication: the display name the catalog
-/// records for it, the vendor id of its connector, the categories the way it is reached puts
-/// it in, and the address of the logo ASSET published for it — the type's own asset where the
+/// records for it, the vendor id of its connector, the categories the catalog files it under,
+/// and the address of the logo ASSET published for it — the type's own asset where the
 /// catalog holds one, the shared default asset where it does not — on this emulator's own
 /// endpoint.
 #[tokio::test]
@@ -497,10 +484,9 @@ async fn a_connection_types_publication_is_reported_by_both_reads() {
         );
         assert_eq!(
             read.get("Vendor").and_then(Value::as_str),
-            Some(published_vendor(row)),
-            "case {case}: the read must publish the vendor id of the connector, which is the \
-             type's own token where its vendor publishes the connector and the service's own id \
-             where the service maintains it, got {read}"
+            Some(row.vendor),
+            "case {case}: the read must publish the vendor id the catalog records for the \
+             connector of this type, got {read}"
         );
         assert_eq!(
             string_list(&read, "Categories"),

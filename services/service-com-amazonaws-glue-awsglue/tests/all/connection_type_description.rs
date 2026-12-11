@@ -372,9 +372,9 @@ struct FamilyRow {
     required_properties: &'static [&'static str],
     /// The authentication types it takes, in the order they are reported.
     authentication_types: &'static [&'static str],
-    /// What a job may do with it.
+    /// What a job may do with it, as its own catalog row publishes it.
     data_operations: &'static [&'static str],
-    /// The compute environments that can use it.
+    /// The compute environments that can use it, as its own catalog row publishes them.
     compute_environments: &'static [&'static str],
     /// Whether a create of it MUST state where in a VPC it sits, because it is nothing but
     /// that placement.
@@ -388,7 +388,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["HOST", "PORT"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK", "PYTHON", "ATHENA"],
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
@@ -396,7 +396,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["HOST", "PORT"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK", "PYTHON", "ATHENA"],
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
@@ -404,7 +404,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["JDBC_CONNECTION_URL"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK", "PYTHON"],
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
@@ -436,7 +436,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &[],
         authentication_types: &["IAM"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK", "PYTHON", "ATHENA"],
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
@@ -444,7 +444,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &[],
         authentication_types: &[],
         data_operations: &[],
-        compute_environments: &["SPARK", "PYTHON"],
+        compute_environments: &["SPARK"],
         placement_required: true,
     },
     FamilyRow {
@@ -452,7 +452,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["CONNECTOR_URL", "CONNECTOR_TYPE", "CONNECTOR_CLASS_NAME"],
         authentication_types: &["BASIC", "CUSTOM", "IAM"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK", "PYTHON", "ATHENA"],
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
@@ -460,8 +460,8 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["ENDPOINT"],
         authentication_types: &["OAUTH2"],
         data_operations: &["READ"],
-        // A source read through its vendor's own REST API is reached by the Spark connector
-        // Glue ships for it, and from no other runtime.
+        // The catalog publishes the Spark connector Glue ships for this source, and no other
+        // runtime.
         compute_environments: &["SPARK"],
         placement_required: false,
     },
@@ -492,9 +492,9 @@ const FAMILY_ROWS: &[FamilyRow] = &[
 ];
 
 /// What each WAY of reaching a data source is configured with, one row per family: the
-/// properties a create of that type must carry, the credentials it takes, what a job may do
-/// with it, which compute environments can use it, and whether its physical placement is
-/// required.
+/// properties a create of that type must carry and whether its physical placement is required,
+/// beside the credentials, data operations and compute environments that type's own catalog row
+/// publishes.
 ///
 /// The rows name types the issue did not cite (`POSTGRESQL`, `HUBSPOT`, `SFTP`,
 /// `VIEW_VALIDATION_ATHENA`, …) beside one per remaining family, and two rows of the same

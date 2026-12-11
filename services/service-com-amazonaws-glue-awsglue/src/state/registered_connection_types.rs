@@ -119,6 +119,20 @@ impl RegisteredConnectionTypeEntry {
                     .clone(),
                 family.supported_data_operations(),
                 family.supported_compute_environments(),
+                // A registration declares no capability flag of its own: a custom connector is
+                // reached by the REST integration it declared, which no federated catalog
+                // queries and which this service holds no proxy configuration for, and the
+                // service authorizes the connection itself exactly where the declaration takes
+                // the caller's own identity rather than credentials held on the connection.
+                CapabilityFlags {
+                    catalog_federation: false,
+                    custom_http_proxy: false,
+                    service_managed_authorization: self
+                        .connector_authentication_configuration
+                        .authentication_types
+                        .iter()
+                        .any(|kind| kind == AUTHENTICATION_TYPE_IAM),
+                },
             ),
             // The name the registration gave the type is the only name it has, so it is
             // also how the type is displayed; a registration states no VENDOR, and the

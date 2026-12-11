@@ -18,12 +18,13 @@
 //! under its own name, and the catalog holds a display-name row for every type it serves,
 //! which this crate's tests keep true.
 //!
-//! The VENDOR of a type is not recorded here either: `ConnectionTypeBrief$Vendor` is the
-//! vendor id of the connector rather than prose naming the organisation, and that id follows
-//! from WHO publishes the connector — this service for the connectors it maintains itself, the
-//! source's own vendor for a connector reached through that vendor's API
-//! ([`ConnectionFamily::vendor`](super::ConnectionFamily::vendor)) — so nothing about it is
-//! per-type data.
+//! The VENDOR of a type and the CATEGORIES it is filed under are recorded with the type's own
+//! catalog row instead ([`ConnectionTypeEntry`](super::ConnectionTypeEntry)), beside the
+//! capabilities published for it: `ConnectionTypeBrief$Vendor` is the vendor id of the
+//! connector rather than prose naming the organisation, and which id that is — this service's
+//! own for a connector it maintains, the one the connector is published under where its own
+//! vendor publishes it — is published per type, as is the category token a client filters the
+//! listing by.
 
 /// The human-readable name `connection_type` is displayed under: the row recorded for it, and
 /// otherwise the type's own name. The type named is one of the catalog's own
@@ -46,9 +47,8 @@ pub fn connection_type_display_name(connection_type: &'static str) -> &'static s
 /// serves. It therefore cannot be derived from the way a source is reached — two SaaS sources
 /// read over REST are described by their own vendors in their own words — and is recorded
 /// here, one row per type the published text is held for ([`CONNECTION_TYPE_DESCRIPTIONS`]).
-/// A type with no row of its own is described from what the catalog does state about it: the
-/// product its entry names and the way its family reaches it
-/// ([`ConnectionFamily::describe`](super::ConnectionFamily::describe)).
+/// A type with no row of its own is described by the catalog's own entry line over the name it
+/// is displayed under ([`catalog_entry_description`]).
 #[must_use]
 pub fn connection_type_description(connection_type: &str) -> Option<&'static str> {
     CONNECTION_TYPE_DESCRIPTIONS
@@ -61,16 +61,15 @@ pub fn connection_type_description(connection_type: &str) -> Option<&'static str
 /// ships rather than one the source's vendor publishes.
 ///
 /// RECORDED catalog data: the listing publishes this id as `ConnectionTypeBrief$Vendor` for a
-/// type whose connector the service maintains, and the connection type's own token for a type
-/// whose connector its vendor publishes — see
-/// [`ConnectionFamily::vendor`](super::ConnectionFamily::vendor), which is where the two are
-/// told apart.
+/// type whose connector the service maintains, and the id the connector is published under for
+/// a type whose own vendor publishes it — which of the two a type carries is recorded on that
+/// type's own catalog row ([`ConnectionTypeEntry::vendor`](super::ConnectionTypeEntry::vendor)).
 pub const CONNECTOR_VENDOR_SELF: &str = "AWS";
 
 /// The catalog's OWN entry for a connection type, naming the product it is displayed as: the
-/// one-line entry the catalog publishes as `Description` for a type whose connector the service
-/// maintains, where the description is the catalog's own statement of what the type is rather
-/// than a vendor's account of a product.
+/// one-line entry the catalog publishes as `Description` for a type it holds no text of its own
+/// for, where the description is the catalog's own statement of what the type is rather than a
+/// vendor's account of a product.
 ///
 /// RECORDED catalog data — fixed text per type, its one variable part the display name recorded
 /// for that type ([`connection_type_display_name`]). Source: the
@@ -82,24 +81,55 @@ pub fn catalog_entry_description(display_name: &str) -> String {
 }
 
 /// Where the service's own documentation describes what a connection of `connection_type` is
-/// configured with: the section of the connection-properties page recorded for that type, which
-/// is the type's own name in lower case.
+/// configured with, or `None` for a type the catalog publishes no address of its own
+/// documentation for.
 ///
 /// RECORDED catalog data: the listing publishes this address for a type whose connector the
-/// service maintains and therefore documents, and publishes none for a connector the source's
-/// own vendor publishes and documents ([`ConnectionFamily::vendor`](super::ConnectionFamily::vendor)).
-/// It is fixed per type with no request- or state-derived part, so it is composed from the
-/// recorded page and anchor and not from the address this emulator is served on.
+/// service maintains and therefore documents — which is what `self_published` says, read off
+/// the vendor id of that type's own catalog row — and publishes none for a connector the
+/// source's own vendor publishes and documents. It is fixed per type with no request- or
+/// state-derived part, so it is composed from the recorded page and anchor and not from the
+/// address this emulator is served on: the PAGE a type's documentation lives on where the
+/// catalog records one of its own for it ([`CONNECTION_TYPE_DOCUMENTATION_PAGES`]), and
+/// otherwise the section of the connection-properties page named for the type, which is the
+/// type's own name in lower case.
 #[must_use]
-pub fn connection_type_documentation_url(connection_type: &str) -> String {
-    format!(
+pub fn connection_type_documentation_url(
+    connection_type: &str,
+    self_published: bool,
+) -> Option<String> {
+    if !self_published {
+        return None;
+    }
+    if let Some(page) = CONNECTION_TYPE_DOCUMENTATION_PAGES
+        .iter()
+        .find_map(|(declared, page)| (*declared == connection_type).then_some(*page))
+    {
+        return Some(page.to_string());
+    }
+    Some(format!(
         "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
         connection_type.to_ascii_lowercase()
-    )
+    ))
 }
 
 /// The page [`connection_type_documentation_url`] names a section of.
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
+
+/// The connection types whose documentation the catalog publishes a PAGE of its own for,
+/// rather than a section of the connection-properties page.
+///
+/// RECORDED catalog data, keyed by the type: a type's documentation address is published per
+/// type, so a type the catalog documents on a page of its own carries that page here. Source:
+/// the recorded `ListConnectionTypes` page, whose brief for `BIGQUERY` names the page that
+/// describes connecting to that source.
+///
+/// INCOMPLETE for the same reason [`CONNECTION_TYPE_DESCRIPTIONS`] is: a type the corpus does
+/// not disclose a page for is published under the section of the connection-properties page
+/// named for it, and a row belongs here once a listing shows that type published under a page
+/// of its own.
+pub const CONNECTION_TYPE_DOCUMENTATION_PAGES: &[(&str, &str)] =
+    &[("BIGQUERY", "/glue/latest/dg/connecting-to-data-bigquery.html")];
 
 /// The published description of each connection type the catalog holds one for: the type,
 /// then the vendor's own account of the product, as the service publishes it.
@@ -109,17 +139,15 @@ const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.
 /// `glue-catalog-list-connection-types` listing, whose entries carry the published
 /// `Description` of each type.
 ///
-/// A row is needed only for a type whose connector its own VENDOR publishes, because a type
-/// the service maintains the connector of is described by the catalog's own entry line instead
+/// A row is needed only for a type the catalog describes in text of its own, because a type it
+/// holds no such text for is described by the catalog's own entry line instead
 /// ([`catalog_entry_description`]).
 ///
-/// INCOMPLETE, deliberately: the published text is recorded for the two types above and for
-/// no other, because the corpus discloses no other vendor's prose. Such a type with no row
-/// keeps the description composed from its entry and its family
-/// ([`ConnectionFamily::describe`](super::ConnectionFamily::describe)), which is what the
-/// catalog states about it here and NOT the vendor's own sentence — so a row should be added
-/// for every type whose published text becomes available, rather than a sentence being
-/// written for it.
+/// INCOMPLETE, deliberately: the published text is recorded for the types below and for no
+/// other, because the corpus discloses no further published prose. Such a type with no row is
+/// described by the catalog's own entry line over the name it is displayed under, which is the
+/// other form the recorded catalog publishes — so a row should be added for every type whose
+/// published text becomes available, rather than a sentence being written for it.
 pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "ADOBEANALYTICS",
@@ -131,6 +159,9 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
         "Asana is a work management platform used by individuals and teams to track tasks and \
          deliverables in one place.",
     ),
+    // Recorded: the catalog describes this type in a sentence of its own rather than under its
+    // entry line, even though the connector is one this service maintains.
+    ("BIGQUERY", "Connect to Google BigQuery."),
 ];
 
 /// Whether the catalog publishes a logo asset OF ITS OWN for `connection_type`, as against

@@ -5,13 +5,13 @@
 //!
 //! The rule under test: a connection type's publication is the catalog's own data about that
 //! type, in the form the catalog publishes it — `Vendor` is the vendor id of the connector,
-//! which is the connection type's own token where the vendor of the source publishes that
-//! connector and the service's own id where the service maintains it, and each entry of
+//! which is the service's own id where the service maintains it and the id the connector is
+//! published under where its own vendor publishes it, and each entry of
 //! `Categories` ("categories help users filter and find appropriate connection types based on
 //! their use cases", `ConnectionTypeBrief$Categories`) is one TOKEN of the catalog's filtering
-//! vocabulary rather than a rendered label, so it is one word of upper-case text. A listing of
-//! the types and a read of ONE type publish the same values, because both are composed from
-//! that one catalog record.
+//! vocabulary rather than a rendered label, so it is one word of upper-case text. Both are
+//! keyed by the type, not by the way it reaches its source. A listing of the types and a read
+//! of ONE type publish the same values, because both are composed from that one catalog record.
 //!
 //! The suites are tables whose rows differ along what the rule generalises over: the family a
 //! type is reached by (a SaaS source read over the vendor's REST API, a relational engine
@@ -32,98 +32,107 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
 
-/// One row of the vocabulary table: a connection type and the category token the way it is
-/// reached puts it in.
+/// One row of the vocabulary table: a connection type, the vendor id its connector is
+/// published under and the category token the catalog files it in.
 struct Row {
     /// What the row is about, named in every assertion it makes.
     case: &'static str,
     /// The type read.
     connection_type: &'static str,
+    /// The vendor id both reads must publish for it.
+    vendor: &'static str,
     /// The one category token both reads must publish for it.
     category: &'static str,
 }
 
-/// The category token of a source read through its own vendor's API, which is what says the
-/// connector reaching it is one that vendor publishes.
+/// The category token of a source read through its own vendor's API.
 const CATEGORY_SAAS: &str = "SAAS";
 
 /// The vendor id the catalog publishes for a connector the SERVICE maintains, as against one
 /// the vendor of the source publishes.
 const CONNECTOR_VENDOR_SELF: &str = "AWS";
 
-/// The vendor id the catalog publishes for `connection_type`, which `categories` is what
-/// decides: a source read through its own vendor's API is reached by a connector that vendor
-/// publishes, so the id is the type's own token; every other source is reached by a connector
-/// the service maintains, published under the service's own id.
-fn published_vendor(connection_type: &str, categories: &[String]) -> String {
-    if categories.iter().any(|category| category == CATEGORY_SAAS) {
-        connection_type.to_string()
-    } else {
-        CONNECTOR_VENDOR_SELF.to_string()
-    }
-}
-
-/// One row per family the catalog reaches a source by, each a type of that family: the two
-/// the recorded listing was filed about (a SaaS source) and one of every other kind.
+/// One row per family the catalog reaches a source by, each a type of that family: the kinds
+/// the recorded listing was filed about (a SaaS source, and the source it publishes as a
+/// database of its own under the service's vendor id) and one of every other kind.
 const ROWS: &[Row] = &[
     Row {
         case: "a SaaS source read over the vendor's REST API",
         connection_type: "SAPODATA",
-        category: "SAAS",
+        vendor: "SAPODATA",
+        category: CATEGORY_SAAS,
     },
     Row {
         case: "another SaaS source, reached with a vendor token",
         connection_type: "DATADOG",
-        category: "SAAS",
+        vendor: "DATADOG",
+        category: CATEGORY_SAAS,
+    },
+    Row {
+        case: "a source read over its vendor's own API that the catalog publishes as a database \
+               under the service's own vendor id",
+        connection_type: "BIGQUERY",
+        vendor: CONNECTOR_VENDOR_SELF,
+        category: "DATABASE",
     },
     Row {
         case: "a relational engine reached over JDBC by host, port and database",
         connection_type: "POSTGRESQL",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "DATABASE",
     },
     Row {
         case: "a store reached by a JDBC connection URL the caller writes out",
         connection_type: "JDBC",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "DATABASE",
     },
     Row {
         case: "a document store reached by its connection URL",
         connection_type: "MONGODB",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "DATABASE",
     },
     Row {
         case: "a record stream reached by its bootstrap servers",
         connection_type: "KAFKA",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "STREAM",
     },
     Row {
         case: "a file transfer endpoint reached by host and port",
         connection_type: "SFTP",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "FILE_TRANSFER",
     },
     Row {
         case: "an Amazon Web Services service reached with the caller's own identity",
         connection_type: "TIMESTREAM",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "AWS",
     },
     Row {
         case: "a VPC path that carries no data source of its own",
         connection_type: "NETWORK",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "NETWORK",
     },
     Row {
         case: "a connector the customer subscribes to, which brings its own driver",
         connection_type: "MARKETPLACE",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "CUSTOM",
     },
     Row {
         case: "the engine a view's Amazon Redshift dialect is validated against",
         connection_type: "VIEW_VALIDATION_REDSHIFT",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "VIEW_VALIDATION",
     },
     Row {
         case: "the engine a view's Athena dialect is validated against",
         connection_type: "VIEW_VALIDATION_ATHENA",
+        vendor: CONNECTOR_VENDOR_SELF,
         category: "VIEW_VALIDATION",
     },
 ];
@@ -187,9 +196,8 @@ fn is_category_token(category: &str) -> bool {
             .all(|character| character.is_ascii_uppercase() || character == '_')
 }
 
-/// Each row's type is published under the category token of the family it is reached by, and
-/// under the vendor id of its connector, by the listing and by the read of that one type
-/// alike.
+/// Each row's type is published under the category token the catalog files it in, and under
+/// the vendor id of its connector, by the listing and by the read of that one type alike.
 #[tokio::test]
 async fn a_types_vendor_and_categories_are_published_in_the_catalogs_own_vocabulary() {
     let router = emulator();
@@ -208,28 +216,24 @@ async fn a_types_vendor_and_categories_are_published_in_the_catalogs_own_vocabul
             });
         for (surface, body) in [("the listing", brief), ("the read", &read)] {
             assert_eq!(
-                body.get("Vendor").and_then(Value::as_str).map(str::to_string),
-                Some(published_vendor(
-                    row.connection_type,
-                    &[row.category.to_string()]
-                )),
-                "case {case}: {surface} publishes the vendor id of the connector, which is the \
-                 type's own token where its vendor publishes the connector and the service's \
-                 own id where the service maintains it, got {body}"
+                body.get("Vendor").and_then(Value::as_str),
+                Some(row.vendor),
+                "case {case}: {surface} publishes the vendor id the catalog records for this \
+                 type's connector, got {body}"
             );
             assert_eq!(
                 string_list(body, "Categories"),
                 vec![row.category.to_string()],
-                "case {case}: {surface} publishes the category token of the family the type is \
-                 reached by, got {body}"
+                "case {case}: {surface} publishes the category token the catalog files the type \
+                 in, got {body}"
             );
         }
     }
 }
 
-/// And the vocabulary holds for EVERY type the service serves: each brief publishes the vendor
-/// id its categories say the connector is published under and at least one category, every
-/// category is a token, and a read of that type publishes the same two values.
+/// And the vocabulary holds for EVERY type the service serves: each brief publishes a vendor
+/// id — the service's own or the one the connector is published under — and at least one
+/// category, every category is a token, and a read of that type publishes the same two values.
 #[tokio::test]
 async fn every_listed_type_publishes_token_categories_and_its_connectors_vendor_id() {
     let router = emulator();
@@ -242,10 +246,14 @@ async fn every_listed_type_publishes_token_categories_and_its_connectors_vendor_
         let connection_type = brief["ConnectionType"].as_str().unwrap_or_default();
         let case = connection_type;
         let categories = string_list(brief, "Categories");
-        assert_eq!(
-            brief.get("Vendor").and_then(Value::as_str).map(str::to_string),
-            Some(published_vendor(connection_type, &categories)),
-            "case {case}: a brief publishes the vendor id of its connector, got {brief}"
+        let vendor = brief
+            .get("Vendor")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            vendor == CONNECTOR_VENDOR_SELF || vendor == connection_type,
+            "case {case}: a brief publishes the vendor id of its connector, which is the \
+             service's own id or the id the connector is published under, got {brief}"
         );
         assert!(
             !categories.is_empty(),

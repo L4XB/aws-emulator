@@ -17047,6 +17047,7 @@ dependencies = [
  "bytes",
  "chrono",
  "csv",
+ "fancy-regex 0.19.2",
  "globset",
  "hex",
  "http",

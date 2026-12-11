@@ -7,15 +7,21 @@
 //! still differ in what the service publishes about them, and a name with no row is no
 //! connection type at all.
 //!
-//! A row carries the type's own data: the data source it reaches (as the catalog names the
-//! product, which is what the type's description says it connects to), the authentication
-//! types a connection of it may be created with (the values of the modelled
-//! `AuthenticationType` enum, which is the key space of
-//! `AuthenticationConfigurationInput$AuthenticationType`), and the connectivity
-//! [`ConnectionFamily`] the type is reached by — the family is what decides the property,
-//! option and physical-placement descriptors, because the model's own key spaces
-//! (`ConnectionPropertyKey`, the members of `PhysicalConnectionRequirements`) state those
-//! per way of reaching a source rather than per product.
+//! A row carries the type's own PUBLISHED data: the vendor id the connector is published
+//! under, the categories a client filters the listing by, the authentication types a
+//! connection of it may be created with (the values of the modelled `AuthenticationType`
+//! enum, which is the key space of `AuthenticationConfigurationInput$AuthenticationType`),
+//! the data operations a job may run against its source, the compute environments it can be
+//! used from, and the three capability flags published beside those lists. None of it is
+//! computed from the type's name or from the connectivity family it is filed under: the
+//! catalog publishes these per TYPE, so two connectors reached the same way are published
+//! with whatever each of them supports.
+//!
+//! What the row does state about the WAY a connection of the type reaches its source is the
+//! connectivity [`ConnectionFamily`] — and that decides the property, option and
+//! physical-placement descriptors alone, because the model's own key spaces
+//! (`ConnectionPropertyKey`, the members of `PhysicalConnectionRequirements`) state those per
+//! way of reaching a source rather than per product.
 //!
 //! The rows are the values of the modelled `ConnectionType` enum
 //! ([`crate::ops::types::CONNECTION_TYPE_VALUES`]), which is the key space of
@@ -26,6 +32,17 @@
 //! one reached with an account's user name and password or API key pair with `BASIC`, one
 //! reached with a vendor API token with `CUSTOM`, and an Amazon Web Services service with
 //! the caller's own `IAM` identity.
+//!
+//! RECORDED catalog data. Source: the recorded `ListConnectionTypes` page, whose brief for a
+//! type carries that type's published vendor id, categories and capabilities — the rows for
+//! `ADOBEANALYTICS`, `ASANA`, `AZURECOSMOS`, `AZURESQL` and `BIGQUERY` are the ones that page
+//! discloses, and `BIGQUERY` is why none of this can follow the family: it is read through the
+//! vendor's own API and is published as a DATABASE, under this service's own vendor id, usable
+//! from a federated catalog. A type whose brief the recorded page does not disclose carries
+//! the capability set every disclosed brief shows for a connector of its kind — the Spark
+//! runtime, no federated query and no proxy of the caller's — because a flag or an environment
+//! published without the catalog being recorded as publishing it claims a capability the
+//! connector may not have, which is what a client gates its connector choice on.
 
 use super::*;
 
@@ -57,6 +74,43 @@ const BASIC_OR_IAM: &[&str] = &[AUTHENTICATION_TYPE_BASIC, AUTHENTICATION_TYPE_I
 /// A path into a VPC, which reaches no data source of its own and so takes no credentials.
 const NO_CREDENTIALS: &[&str] = &[];
 
+/// The data operations published for a source a job both reads and writes.
+const READ_AND_WRITE: &[&str] = &[DATA_OPERATION_READ, DATA_OPERATION_WRITE];
+/// The data operations published for a source a job only reads.
+const READ_ONLY: &[&str] = &[DATA_OPERATION_READ];
+/// The data operations published for an entry that reaches no data source at all.
+const NO_DATA_OPERATION: &[&str] = &[];
+
+/// The compute environments published for a connector run by the Glue Spark runtime, which is
+/// every environment the recorded briefs publish for a connector of their kind.
+const SPARK: &[&str] = &[COMPUTE_ENVIRONMENT_SPARK];
+/// The compute environments published for a connector that is run by the Spark runtime and is
+/// also queryable through a federated catalog.
+const SPARK_AND_ATHENA: &[&str] = &[COMPUTE_ENVIRONMENT_SPARK, COMPUTE_ENVIRONMENT_ATHENA];
+/// The compute environments published for the engine a view's Athena dialect is validated
+/// against, which is that one environment.
+const ATHENA: &[&str] = &[COMPUTE_ENVIRONMENT_ATHENA];
+/// The compute environments published for a type no Glue compute environment uses: an Amazon
+/// Redshift view validation is run by Redshift itself.
+const NO_COMPUTE_ENVIRONMENT: &[&str] = &[];
+
+/// The categories published for a store a job reads and writes through a driver.
+const DATABASE: &[&str] = &[CATEGORY_DATABASE];
+/// The categories published for an application read through its vendor's own API.
+const SAAS: &[&str] = &[CATEGORY_SAAS];
+/// The categories published for a record stream.
+const STREAM: &[&str] = &[CATEGORY_STREAM];
+/// The categories published for an endpoint files are transferred from and to.
+const FILE_TRANSFER: &[&str] = &[CATEGORY_FILE_TRANSFER];
+/// The categories published for a service of this cloud.
+const AWS_SERVICE: &[&str] = &[CATEGORY_AWS];
+/// The categories published for a path into a VPC.
+const NETWORK_PATH: &[&str] = &[CATEGORY_NETWORK];
+/// The categories published for a connector the customer supplies or subscribes to.
+const SUBSCRIBED_CONNECTOR: &[&str] = &[CATEGORY_CONNECTOR];
+/// The categories published for an engine a catalog view's SQL is validated against.
+const VIEW_VALIDATION: &[&str] = &[CATEGORY_VIEW_VALIDATION];
+
 /// One row of the service's connection-type catalog: everything the service publishes about
 /// ONE connection type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,14 +118,53 @@ pub struct ConnectionTypeEntry {
     /// The type this row is the catalog entry of — a value of the modelled `ConnectionType`
     /// enum.
     pub connection_type: &'static str,
-    /// The data source a connection of this type reaches, as the catalog names the product.
-    pub source: &'static str,
-    /// How a connection of this type reaches that source, which decides its properties,
-    /// options and physical placement.
+    /// How a connection of this type reaches its source, which decides its properties,
+    /// options and physical placement — and nothing the catalog publishes about the type.
     pub family: ConnectionFamily,
+    /// The vendor id the catalog publishes the connector of this type under ("the name of the
+    /// vendor or provider that created or maintains this connection type",
+    /// `ConnectionTypeBrief$Vendor`): this service's own id
+    /// ([`CONNECTOR_VENDOR_SELF`](super::CONNECTOR_VENDOR_SELF)) where it maintains the
+    /// connector, and the id the connector is published under where its own vendor does.
+    pub vendor: &'static str,
+    /// The categories the catalog files this type under, which "help users filter and find
+    /// appropriate connection types based on their use cases"
+    /// (`ConnectionTypeBrief$Categories`), each a TOKEN of the catalog's own filtering
+    /// vocabulary rather than a label a console renders.
+    pub categories: &'static [&'static str],
     /// The authentication types a connection of this type may be created with, in the order
     /// the modelled `AuthenticationType` enum declares them.
     pub authentication_types: &'static [&'static str],
+    /// The data operations a job may run against this type's source, as the values of the
+    /// modelled `DataOperation` enum.
+    pub data_operations: &'static [&'static str],
+    /// The compute environments a connection of this type can be used from, as the values of
+    /// the modelled `ComputeEnvironment` enum.
+    pub compute_environments: &'static [&'static str],
+    /// Whether the catalog publishes this type as one a federated catalog can query.
+    pub supports_catalog_federation: bool,
+    /// Whether the catalog publishes this type as one whose traffic may be routed through a
+    /// proxy of the caller's.
+    pub supports_custom_http_proxy: bool,
+    /// Whether the catalog publishes this type as one the service authorizes itself, which is
+    /// what a connection carrying no credentials of its own is reached under.
+    pub supports_service_managed_authorization: bool,
+}
+
+impl ConnectionTypeEntry {
+    /// The same row, published as a type a FEDERATED CATALOG can query.
+    const fn federated(mut self) -> Self {
+        self.supports_catalog_federation = true;
+        self
+    }
+
+    /// The same row, published as a type the SERVICE ITSELF authorizes: a connection of it
+    /// carries no credentials of its own, so the identity the caller's credentials speak for
+    /// is what reaches the source.
+    const fn service_managed(mut self) -> Self {
+        self.supports_service_managed_authorization = true;
+        self
+    }
 }
 
 /// The catalog entry of `connection_type`, or `None` when the service serves no such
@@ -85,301 +178,515 @@ pub fn connection_type_entry(connection_type: &str) -> Option<&'static Connectio
 /// One row per connection type the service serves, in the order the modelled
 /// `ConnectionType` enum declares them.
 pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
-    entry("JDBC", "JDBC", ConnectionFamily::GenericJdbc, BASIC_ONLY),
-    entry("SFTP", "SFTP", ConnectionFamily::FileTransfer, BASIC_ONLY),
+    entry(
+        "JDBC",
+        ConnectionFamily::GenericJdbc,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
+    ),
+    entry(
+        "SFTP",
+        ConnectionFamily::FileTransfer,
+        CONNECTOR_VENDOR_SELF,
+        FILE_TRANSFER,
+        BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
+    ),
     entry(
         "MONGODB",
-        "MongoDB",
         ConnectionFamily::DocumentStore,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "KAFKA",
-        "Apache Kafka",
         ConnectionFamily::Stream,
+        CONNECTOR_VENDOR_SELF,
+        STREAM,
         DRIVER_SUPPLIED,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "NETWORK",
-        "the resources of a VPC",
         ConnectionFamily::Network,
+        CONNECTOR_VENDOR_SELF,
+        NETWORK_PATH,
         NO_CREDENTIALS,
+        NO_DATA_OPERATION,
+        SPARK,
     ),
     entry(
         "MARKETPLACE",
-        "a connector from Amazon Web Services Marketplace",
         ConnectionFamily::Connector,
+        CONNECTOR_VENDOR_SELF,
+        SUBSCRIBED_CONNECTOR,
         DRIVER_SUPPLIED,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "CUSTOM",
-        "a connector the caller supplied",
         ConnectionFamily::Connector,
+        CONNECTOR_VENDOR_SELF,
+        SUBSCRIBED_CONNECTOR,
         DRIVER_SUPPLIED,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "SALESFORCE",
-        "Salesforce",
         ConnectionFamily::RestSource,
+        "SALESFORCE",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "VIEW_VALIDATION_REDSHIFT",
-        "Amazon Redshift",
         ConnectionFamily::ViewValidationRedshift,
+        CONNECTOR_VENDOR_SELF,
+        VIEW_VALIDATION,
         BASIC_OR_IAM,
-    ),
+        READ_ONLY,
+        NO_COMPUTE_ENVIRONMENT,
+    )
+    .service_managed(),
     entry(
         "VIEW_VALIDATION_ATHENA",
-        "Amazon Athena",
         ConnectionFamily::ViewValidationAthena,
+        CONNECTOR_VENDOR_SELF,
+        VIEW_VALIDATION,
         IAM_ONLY,
-    ),
+        READ_ONLY,
+        ATHENA,
+    )
+    .federated()
+    .service_managed(),
     entry(
         "GOOGLEADS",
-        "Google Ads",
         ConnectionFamily::RestSource,
+        "GOOGLEADS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "GOOGLESHEETS",
-        "Google Sheets",
         ConnectionFamily::RestSource,
+        "GOOGLESHEETS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "GOOGLEANALYTICS4",
-        "Google Analytics 4",
         ConnectionFamily::RestSource,
+        "GOOGLEANALYTICS4",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SERVICENOW",
-        "ServiceNow",
         ConnectionFamily::RestSource,
+        "SERVICENOW",
+        SAAS,
         BASIC_OR_OAUTH2,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MARKETO",
-        "Adobe Marketo Engage",
         ConnectionFamily::RestSource,
+        "MARKETO",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SAPODATA",
-        "SAP OData",
         ConnectionFamily::RestSource,
+        "SAPODATA",
+        SAAS,
         BASIC_OR_OAUTH2,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "ZENDESK",
-        "Zendesk",
         ConnectionFamily::RestSource,
+        "ZENDESK",
+        SAAS,
         BASIC_OR_OAUTH2,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "JIRACLOUD",
-        "Jira Cloud",
         ConnectionFamily::RestSource,
+        "JIRACLOUD",
+        SAAS,
         BASIC_OR_OAUTH2,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "NETSUITEERP",
-        "NetSuite ERP",
         ConnectionFamily::RestSource,
+        "NETSUITEERP",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "HUBSPOT",
-        "HubSpot",
         ConnectionFamily::RestSource,
+        "HUBSPOT",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "FACEBOOKADS",
-        "Facebook Ads",
         ConnectionFamily::RestSource,
+        "FACEBOOKADS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "INSTAGRAMADS",
-        "Instagram Ads",
         ConnectionFamily::RestSource,
+        "INSTAGRAMADS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "ZOHOCRM",
-        "Zoho CRM",
         ConnectionFamily::RestSource,
+        "ZOHOCRM",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SALESFORCEPARDOT",
-        "Salesforce Pardot",
         ConnectionFamily::RestSource,
+        "SALESFORCEPARDOT",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SALESFORCEMARKETINGCLOUD",
-        "Salesforce Marketing Cloud",
         ConnectionFamily::RestSource,
+        "SALESFORCEMARKETINGCLOUD",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "ADOBEANALYTICS",
-        "Adobe Analytics",
         ConnectionFamily::RestSource,
+        "ADOBEANALYTICS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("SLACK", "Slack", ConnectionFamily::RestSource, OAUTH2_ONLY),
+    entry(
+        "SLACK",
+        ConnectionFamily::RestSource,
+        "SLACK",
+        SAAS,
+        OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "LINKEDIN",
-        "LinkedIn",
         ConnectionFamily::RestSource,
+        "LINKEDIN",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MIXPANEL",
-        "Mixpanel",
         ConnectionFamily::RestSource,
+        "MIXPANEL",
+        SAAS,
         BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "ASANA",
-        "Asana",
         ConnectionFamily::RestSource,
+        "ASANA",
+        SAAS,
         OAUTH2_OR_API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("STRIPE", "Stripe", ConnectionFamily::RestSource, BASIC_ONLY),
+    entry(
+        "STRIPE",
+        ConnectionFamily::RestSource,
+        "STRIPE",
+        SAAS,
+        BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "SMARTSHEET",
-        "Smartsheet",
         ConnectionFamily::RestSource,
+        "SMARTSHEET",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("DATADOG", "Datadog", ConnectionFamily::RestSource, API_TOKEN),
+    entry(
+        "DATADOG",
+        ConnectionFamily::RestSource,
+        "DATADOG",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "WOOCOMMERCE",
-        "WooCommerce",
         ConnectionFamily::RestSource,
+        "WOOCOMMERCE",
+        SAAS,
         BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "INTERCOM",
-        "Intercom",
         ConnectionFamily::RestSource,
+        "INTERCOM",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SNAPCHATADS",
-        "Snapchat Ads",
         ConnectionFamily::RestSource,
+        "SNAPCHATADS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "PAYPAL",
-        "PayPal",
         ConnectionFamily::RestSource,
+        "PAYPAL",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "QUICKBOOKS",
-        "QuickBooks",
         ConnectionFamily::RestSource,
+        "QUICKBOOKS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "FACEBOOKPAGEINSIGHTS",
-        "Facebook Page Insights",
         ConnectionFamily::RestSource,
+        "FACEBOOKPAGEINSIGHTS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "FRESHDESK",
-        "Freshdesk",
         ConnectionFamily::RestSource,
+        "FRESHDESK",
+        SAAS,
         BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("TWILIO", "Twilio", ConnectionFamily::RestSource, BASIC_ONLY),
+    entry(
+        "TWILIO",
+        ConnectionFamily::RestSource,
+        "TWILIO",
+        SAAS,
+        BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "DOCUSIGNMONITOR",
-        "Docusign Monitor",
         ConnectionFamily::RestSource,
+        "DOCUSIGNMONITOR",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "FRESHSALES",
-        "Freshsales",
         ConnectionFamily::RestSource,
+        "FRESHSALES",
+        SAAS,
         API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("ZOOM", "Zoom", ConnectionFamily::RestSource, OAUTH2_ONLY),
+    entry(
+        "ZOOM",
+        ConnectionFamily::RestSource,
+        "ZOOM",
+        SAAS,
+        OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "GOOGLESEARCHCONSOLE",
-        "Google Search Console",
         ConnectionFamily::RestSource,
+        "GOOGLESEARCHCONSOLE",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SALESFORCECOMMERCECLOUD",
-        "Salesforce Commerce Cloud",
         ConnectionFamily::RestSource,
+        "SALESFORCECOMMERCECLOUD",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SAPCONCUR",
-        "SAP Concur",
         ConnectionFamily::RestSource,
+        "SAPCONCUR",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "DYNATRACE",
-        "Dynatrace",
         ConnectionFamily::RestSource,
+        "DYNATRACE",
+        SAAS,
         API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MICROSOFTDYNAMIC365FINANCEANDOPS",
-        "Microsoft Dynamics 365 Finance and Operations",
         ConnectionFamily::RestSource,
+        "MICROSOFTDYNAMIC365FINANCEANDOPS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MICROSOFTTEAMS",
-        "Microsoft Teams",
         ConnectionFamily::RestSource,
+        "MICROSOFTTEAMS",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "BLACKBAUDRAISEREDGENXT",
-        "Blackbaud Raiser's Edge NXT",
         ConnectionFamily::RestSource,
+        "BLACKBAUDRAISEREDGENXT",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MAILCHIMP",
-        "Mailchimp",
         ConnectionFamily::RestSource,
+        "MAILCHIMP",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "GITLAB",
-        "GitLab",
         ConnectionFamily::RestSource,
+        "GITLAB",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("PENDO", "Pendo", ConnectionFamily::RestSource, API_TOKEN),
+    entry(
+        "PENDO",
+        ConnectionFamily::RestSource,
+        "PENDO",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "PRODUCTBOARD",
-        "Productboard",
         ConnectionFamily::RestSource,
+        "PRODUCTBOARD",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "CIRCLECI",
-        "CircleCI",
         ConnectionFamily::RestSource,
+        "CIRCLECI",
+        SAAS,
         API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         // The modelled `ConnectionType` enum declares this spelling BESIDE `PIPEDRIVE`, so the
@@ -387,208 +694,366 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         // connection may be created with, and a type a create admits is a type this read
         // describes.
         "PIPEDIVE",
-        "Pipedrive",
         ConnectionFamily::RestSource,
+        "PIPEDIVE",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "SENDGRID",
-        "Twilio SendGrid",
         ConnectionFamily::RestSource,
+        "SENDGRID",
+        SAAS,
         API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
+        // Recorded: a document store whose connector the service maintains, published under
+        // this service's own vendor id and reached with the store's own API token.
         "AZURECOSMOS",
-        "Azure Cosmos DB",
         ConnectionFamily::DocumentStore,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         API_TOKEN,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
+        // Recorded: the Spark runtime alone, and no federated query — which is why no relational
+        // engine is published as supporting one unless the catalog is recorded as publishing it.
         "AZURESQL",
-        "Azure SQL",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
+        // Recorded: read through the vendor's own API, yet published as a DATABASE under this
+        // service's own vendor id, reached with a vendor API token, written as well as read, and
+        // queryable through a federated catalog. The row that shows no member of a brief follows
+        // from the way its source is reached.
         "BIGQUERY",
-        "Google BigQuery",
         ConnectionFamily::RestSource,
-        OAUTH2_ONLY,
-    ),
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        API_TOKEN,
+        READ_AND_WRITE,
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "BLACKBAUD",
-        "Blackbaud",
         ConnectionFamily::RestSource,
+        "BLACKBAUD",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "CLOUDERAHIVE",
-        "Cloudera Hive",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "CLOUDERAIMPALA",
-        "Cloudera Impala",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "CLOUDWATCH",
-        "Amazon CloudWatch Logs",
         ConnectionFamily::AwsService,
+        CONNECTOR_VENDOR_SELF,
+        AWS_SERVICE,
         IAM_ONLY,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "CLOUDWATCHMETRICS",
-        "Amazon CloudWatch metrics",
         ConnectionFamily::AwsService,
+        CONNECTOR_VENDOR_SELF,
+        AWS_SERVICE,
         IAM_ONLY,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "CMDB",
-        "ServiceNow CMDB",
         ConnectionFamily::RestSource,
+        "CMDB",
+        SAAS,
         BASIC_OR_OAUTH2,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "DATALAKEGEN2",
-        "Azure Data Lake Storage Gen2",
         ConnectionFamily::RestSource,
+        "DATALAKEGEN2",
+        SAAS,
         API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("DB2", "IBM Db2", ConnectionFamily::Relational, BASIC_ONLY),
+    entry(
+        "DB2",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
+    ),
     entry(
         "DB2AS400",
-        "IBM Db2 for i",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "DOCUMENTDB",
-        "Amazon DocumentDB",
         ConnectionFamily::DocumentStore,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
-    entry("DOMO", "Domo", ConnectionFamily::RestSource, OAUTH2_ONLY),
+    entry(
+        "DOMO",
+        ConnectionFamily::RestSource,
+        "DOMO",
+        SAAS,
+        OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "DYNAMODB",
-        "Amazon DynamoDB",
         ConnectionFamily::AwsService,
+        CONNECTOR_VENDOR_SELF,
+        AWS_SERVICE,
         IAM_ONLY,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "GOOGLECLOUDSTORAGE",
-        "Google Cloud Storage",
         ConnectionFamily::RestSource,
+        "GOOGLECLOUDSTORAGE",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "HBASE",
-        "Apache HBase",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "KUSTOMER",
-        "Kustomer",
         ConnectionFamily::RestSource,
+        "KUSTOMER",
+        SAAS,
         API_TOKEN,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MICROSOFTDYNAMICS365CRM",
-        "Microsoft Dynamics 365 CRM",
         ConnectionFamily::RestSource,
+        "MICROSOFTDYNAMICS365CRM",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "MONDAY",
-        "monday.com",
         ConnectionFamily::RestSource,
+        "MONDAY",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
-    entry("MYSQL", "MySQL", ConnectionFamily::Relational, BASIC_ONLY),
-    entry("OKTA", "Okta", ConnectionFamily::RestSource, API_TOKEN),
+    entry(
+        "MYSQL",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
+    ),
+    entry(
+        "OKTA",
+        ConnectionFamily::RestSource,
+        "OKTA",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
     entry(
         "OPENSEARCH",
-        "OpenSearch",
         ConnectionFamily::RestSource,
+        "OPENSEARCH",
+        SAAS,
         BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "ORACLE",
-        "Oracle Database",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "PIPEDRIVE",
-        "Pipedrive",
         ConnectionFamily::RestSource,
+        "PIPEDRIVE",
+        SAAS,
         OAUTH2_ONLY,
+        READ_ONLY,
+        SPARK,
     ),
     entry(
         "POSTGRESQL",
-        "PostgreSQL",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "SAPHANA",
-        "SAP HANA",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "SQLSERVER",
-        "Microsoft SQL Server",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "SYNAPSE",
-        "Azure Synapse Analytics",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "TERADATA",
-        "Teradata",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "TERADATANOS",
-        "Teradata Native Object Store",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
     entry(
         "TIMESTREAM",
-        "Amazon Timestream",
         ConnectionFamily::AwsService,
+        CONNECTOR_VENDOR_SELF,
+        AWS_SERVICE,
         IAM_ONLY,
-    ),
+        READ_AND_WRITE,
+        SPARK,
+    )
+    .service_managed(),
     entry(
         "TPCDS",
-        "the TPC-DS benchmark data set",
         ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
         BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
     ),
-    entry("VERTICA", "Vertica", ConnectionFamily::Relational, BASIC_ONLY),
+    entry(
+        "VERTICA",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_ONLY,
+        READ_AND_WRITE,
+        SPARK,
+    ),
 ];
 
-/// One catalog row, written out so the table above reads as data.
+/// One catalog row, written out so the table above reads as data: the published values of the
+/// type, with the three capability flags published as `false` until the row says otherwise
+/// ([`ConnectionTypeEntry::federated`], [`ConnectionTypeEntry::service_managed`]) — no recorded
+/// brief publishes a proxy of the caller's for any type, so no row raises that one.
 const fn entry(
     connection_type: &'static str,
-    source: &'static str,
     family: ConnectionFamily,
+    vendor: &'static str,
+    categories: &'static [&'static str],
     authentication_types: &'static [&'static str],
+    data_operations: &'static [&'static str],
+    compute_environments: &'static [&'static str],
 ) -> ConnectionTypeEntry {
     ConnectionTypeEntry {
         connection_type,
-        source,
         family,
+        vendor,
+        categories,
         authentication_types,
+        data_operations,
+        compute_environments,
+        supports_catalog_federation: false,
+        supports_custom_http_proxy: false,
+        supports_service_managed_authorization: false,
     }
 }

@@ -181,7 +181,7 @@ fn published_parameters(engine: &engine::InMemoryEngine) -> Vec<(String, String)
     engine
         .state::<Ec2State>()
         .lock()
-        .public_ssm_parameter_image_ids(engine::emulator_account_id())
+        .public_ssm_parameter_image_ids_in_region(engine::emulator_account_id(), REGION)
         .into_iter()
         .collect()
 }

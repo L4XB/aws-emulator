@@ -28,13 +28,13 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # PNG codec for the lossless raster assets (sprite sheets, DEM tiles).
-png = "0.17"
+png = "0.18"
 # JPEG codec for the photographic raster assets: the model documents
 # GetStaticMap's blob as a jpeg, and satellite tiles are served as one too.
 jpeg-encoder = "0.6"
 # Protobuf codec for the two protobuf formats this service serves: Mapbox
 # Vector Tiles (GetTile) and SDF glyph ranges (GetGlyphs).
-prost = "0.13"
+prost = "0.14"
 # ... and the workspace's ONE Mapbox Vector Tile encoder, which `GetTile`'s
 # vector tilesets are built with, rather than a copy of that wire format here.
 vector-tile = { path = "../vector-tile" }

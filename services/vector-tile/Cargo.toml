@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 # The protobuf codec itself: this crate carries the Mapbox Vector Tile schema and
 # the two parts of that format which are not protobuf, and `prost` encodes them.
-prost = "0.13"
+prost = "0.14"
 
 [lints]
 workspace = true

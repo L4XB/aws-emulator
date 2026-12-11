@@ -513,7 +513,7 @@ async fn every_styles_tile_is_labelled_as_the_binary_asset_it_is() {
             // The label is the operation's; the BODY is still the format the
             // map's own style publishes.
             if raster_basemap(style) {
-                let decoder = png::Decoder::new(served.body.as_slice());
+                let decoder = png::Decoder::new(std::io::Cursor::new(served.body.as_slice()));
                 assert!(
                     decoder.read_info().is_ok(),
                     "case {case:?}: a raster basemap's tile must still be a PNG"

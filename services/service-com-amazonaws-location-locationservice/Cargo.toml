@@ -34,7 +34,7 @@ tracing = { workspace = true }
 cavalier_contours = "0.9"
 # PNG codec for the map sprite sheet a sprite read serves as `image/png`, and for
 # the raster map tiles a raster basemap's tile read serves.
-png = "0.17"
+png = "0.18"
 # Offline reverse country geocoding, with the boundary data embedded: tells the route
 # network which positions lie in a mapped territory, so a position in international
 # waters is one no route can be calculated from or to.

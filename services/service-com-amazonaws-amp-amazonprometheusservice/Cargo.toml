@@ -41,7 +41,7 @@ yaml-rust2 = { version = "0.10", default-features = false }
 # nor evaluates anything. `prost`'s derive is a proc macro, so it generates the message
 # code at build time; `snap` has no build step.
 snap = "1"
-prost = "0.13"
+prost = "0.14"
 # Parses the PromQL expression an instant query carries, so the data plane evaluates
 # the caller's own query from its syntax tree instead of reading its text. A PARSER, not
 # an engine: it answers a syntax tree and evaluates nothing, so no caller-supplied text
@@ -82,7 +82,7 @@ hex = { workspace = true }
 # Builds a remote-write body the way a sender does — the protobuf `WriteRequest` of the
 # tests' own series, compressed with snappy's block format — so the data-plane suite
 # exercises the wire format rather than an internal shortcut.
-prost = "0.13"
+prost = "0.14"
 snap = "1"
 
 [lints]

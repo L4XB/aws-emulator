@@ -159,7 +159,7 @@ async fn every_published_style_serves_its_own_tiles_in_its_own_format() {
 
             // The body really is the format its media type claims.
             if raster_basemap(style) {
-                let decoder = png::Decoder::new(served.body.as_slice());
+                let decoder = png::Decoder::new(std::io::Cursor::new(served.body.as_slice()));
                 let reader = decoder.read_info().unwrap_or_else(|error| {
                     panic!("case {case:?}: a raster tile must be a PNG, got {error}")
                 });

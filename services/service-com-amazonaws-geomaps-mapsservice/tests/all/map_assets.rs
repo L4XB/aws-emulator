@@ -190,11 +190,14 @@ pub(crate) fn expand_tile_template(template: &str, z: u32, x: u32, y: u32) -> St
 
 /// Decode a PNG into `(width, height, rgba)`.
 fn decode_png(case: &str, bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-    let decoder = png::Decoder::new(bytes);
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     let mut reader = decoder
         .read_info()
         .unwrap_or_else(|error| panic!("case {case:?}: body must be a PNG, got {error}"));
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let buffer_size = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("case {case:?}: the image must state a buffer size"));
+    let mut buffer = vec![0; buffer_size];
     let info = reader
         .next_frame(&mut buffer)
         .unwrap_or_else(|error| panic!("case {case:?}: PNG frame must decode, got {error}"));

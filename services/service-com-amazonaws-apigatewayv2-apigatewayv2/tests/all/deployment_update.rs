@@ -23,7 +23,8 @@
 //! The STATUS every accepted patch here answers with is [`DEPLOYMENT_PATCHED`], the one
 //! `crate::state::wire_status` owns for a PATCH that rewrites an api or one of its children;
 //! which operations answer it is `mutating_success_status.rs`'s subject, and this suite reads
-//! it on every row of its own table.
+//! it on every row of its own table — including on the SECOND, identical patch of a row,
+//! because the status belongs to the write rather than to the change it made.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -241,6 +242,23 @@ async fn update_deployment_describes_the_deployment_the_api_already_holds() {
         assert_eq!(
             fetched, patched,
             "case {:?}: expected GetDeployment to report the patched record, got {fetched}",
+            row.case
+        );
+
+        // [`DEPLOYMENT_PATCHED`] is the status of the WRITE rather than a property of the
+        // first one: the same patch sent again is accepted the same way and leaves the same
+        // record, since what it asks for is already what the deployment holds.
+        let (status, repatched) = call(&emulator, "PATCH", &uri, Some(row.patch.clone())).await;
+        assert_eq!(
+            status, DEPLOYMENT_PATCHED,
+            "case {:?}: expected {DEPLOYMENT_PATCHED} from the same patch sent again, got \
+             {status} {repatched}",
+            row.case
+        );
+        assert_eq!(
+            repatched, fetched,
+            "case {:?}: expected the same patch sent again to leave the record it found, got \
+             {repatched}",
             row.case
         );
     }

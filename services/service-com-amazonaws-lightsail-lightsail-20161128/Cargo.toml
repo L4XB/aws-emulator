@@ -36,8 +36,11 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # too. `ed25519` carries the Edwards25519 implementation the temporary access
 # CERTIFICATE is signed and verified with. The 0.7 line is the one whose Ed25519
 # support builds on `curve25519-dalek` 5 — the release line without the AVX-512
-# scalar-multiplication defect the 1.x–5.0 range carries.
-ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+# scalar-multiplication defect the 1.x–5.0 range carries. Pinned EXACTLY at that
+# release candidate: this crate's state code is written against its API
+# (`Mpint::from_positive_bytes`, `Mpint::as_positive_bytes`), which the 0.7.0
+# release removed, so a resolution free to move the edge forward stops compiling.
+ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # The RSA key pair `CreateKeyPair` mints; already in this workspace's lock file,
 # where another service generates its RSA key pairs with it.
 aws-lc-rs = "1"
@@ -88,7 +91,8 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 # The granted temporary key material is read back with the SAME OpenSSH key crate
 # the service writes it with, so a test asserts a real key rather than a shape.
-ssh-key = { version = "0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
+# Pinned exactly as the dependency above is, for the same reason.
+ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["alloc", "ed25519"] }
 # A created key pair's two halves are re-read, and the DER its published
 # fingerprint is the digest of is rebuilt from the public half the call reported,
 # so the fingerprint rule is checked rather than re-stated.

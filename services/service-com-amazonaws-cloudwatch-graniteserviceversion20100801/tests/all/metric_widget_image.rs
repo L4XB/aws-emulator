@@ -136,10 +136,13 @@ fn decoded(case: &str, image: &[u8]) -> (u32, u32, Vec<u8>) {
         "case {case:?}: expected the PNG signature, got {:?}",
         image.get(..PNG_MAGIC.len())
     );
-    let mut reader = png::Decoder::new(image)
+    let mut reader = png::Decoder::new(std::io::Cursor::new(image))
         .read_info()
         .unwrap_or_else(|error| panic!("case {case:?}: the image must decode as a PNG, got {error}"));
-    let mut pixels = vec![0u8; reader.output_buffer_size()];
+    let buffer_size = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("case {case:?}: the image must state a buffer size"));
+    let mut pixels = vec![0u8; buffer_size];
     let info = reader
         .next_frame(&mut pixels)
         .unwrap_or_else(|error| panic!("case {case:?}: the image must carry a frame, got {error}"));

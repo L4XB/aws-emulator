@@ -28,6 +28,12 @@
 //! positive controls are asserted beside them: the Lambda proxy integration the member admits
 //! 2.0 for takes it, every type takes 1.0, and a refused patch leaves the stored integration
 //! exactly as it was.
+//!
+//! The unknown-value half of the rule carries one more invariant, which the second test
+//! below pins across every `IntegrationType` the service has and values of several forms: the
+//! sentence an unknown value earns is INDEPENDENT of the type that was asked to carry it, so
+//! the same value is refused with the same words whatever integration asked for it, and a
+//! refused create stores nothing.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -242,6 +248,121 @@ async fn the_refusal_names_the_type_for_a_known_version_and_the_value_for_an_unk
             "case {:?}: expected the refused patch to leave the stored integration, got {read}",
             row.case
         );
+    }
+}
+
+/// One integration an unknown `PayloadFormatVersion` can be asked for on: the protocol of the
+/// api that may carry the type, the type itself, and the members such a record needs besides
+/// its payload format.
+///
+/// The five types are `IntegrationType`'s own values
+/// (`smithy_query(query="shape",shape="IntegrationType")`), each under a protocol that admits
+/// it: the three the member's documentation marks "Supported only for WebSocket APIs" under a
+/// WebSocket api, the two proxy types under an HTTP one.
+struct Carrier {
+    integration_type: &'static str,
+    protocol_type: &'static str,
+    extra: fn() -> Value,
+}
+
+fn carriers() -> Vec<Carrier> {
+    vec![
+        Carrier {
+            integration_type: "AWS_PROXY",
+            protocol_type: "HTTP",
+            extra: || {
+                json!({ "integrationUri":
+                            "arn:aws:lambda:eu-west-1:000000000000:function:handler" })
+            },
+        },
+        Carrier {
+            integration_type: "HTTP_PROXY",
+            protocol_type: "HTTP",
+            extra: || {
+                json!({ "integrationUri": "https://example.com/backend",
+                        "integrationMethod": "GET" })
+            },
+        },
+        Carrier {
+            integration_type: "AWS",
+            protocol_type: "WEBSOCKET",
+            extra: || {
+                json!({ "integrationUri":
+                            "arn:aws:lambda:eu-west-1:000000000000:function:ws",
+                        "integrationMethod": "POST" })
+            },
+        },
+        Carrier {
+            integration_type: "HTTP",
+            protocol_type: "WEBSOCKET",
+            extra: || {
+                json!({ "integrationUri": "https://example.com/socket-backend",
+                        "integrationMethod": "POST" })
+            },
+        },
+        Carrier {
+            integration_type: "MOCK",
+            protocol_type: "WEBSOCKET",
+            extra: || json!({}),
+        },
+    ]
+}
+
+/// Values naming no version the service knows: none of them is one of the two
+/// `Integration$PayloadFormatVersion` documents ("Supported values for Lambda proxy
+/// integrations are 1.0 and 2.0", read through
+/// `smithy_query(query="doc",shape="Integration",member="PayloadFormatVersion")`), and they
+/// differ in FORM — a known version with its minor dropped (the recorded request's value), a
+/// known version with a third component added, one carrying a prefix, a higher major, a lower
+/// minor, and a value that is no number at all.
+const UNKNOWN_VERSIONS: &[&str] = &["2", "1", "1.0.0", "v2.0", "10.0", "0.9", "latest"];
+
+#[tokio::test]
+async fn the_unknown_value_refusal_is_one_sentence_whatever_type_asked_for_it() {
+    // RULE: a `PayloadFormatVersion` naming no version the service knows is refused as the
+    // unknown VALUE it is, so the sentence is fixed text and that value copied as the request
+    // wrote it — the same sentence for every `IntegrationType`, which it does not name.
+    let emulator = emulator();
+    for version in UNKNOWN_VERSIONS {
+        let expected = format!("Unsupported PayloadFormatVersion: {version}");
+        for (index, carrier) in carriers().iter().enumerate() {
+            let case = format!(
+                "a {} integration of a {} api asking for {version:?}",
+                carrier.integration_type, carrier.protocol_type
+            );
+            let api_id = create_api(
+                &emulator,
+                &case,
+                &format!("pfv-unknown-{index}-{}", version.len()),
+                carrier.protocol_type,
+            )
+            .await;
+            let integrations = format!("/v2/apis/{api_id}/integrations");
+
+            let mut request = (carrier.extra)();
+            request["integrationType"] = json!(carrier.integration_type);
+            request["payloadFormatVersion"] = json!(version);
+            let answer = call(&emulator, "POST", &integrations, Some(request)).await;
+            assert_refused(&case, &expected, &answer);
+
+            // The sentence does not name the type that refused the value: the value names no
+            // version of any type, so there is no type-specific version list to report.
+            let message = as_str(&answer.1, "message");
+            assert!(
+                !message.contains(carrier.integration_type),
+                "case {case:?}: expected the sentence not to name the integration type, got \
+                 {message:?}"
+            );
+
+            // And the refused create stored nothing: the api holds no integration at all.
+            let (status, listed) = call(&emulator, "GET", &integrations, None).await;
+            assert_eq!(
+                (status, listed.get("items")),
+                (200, Some(&json!([]))),
+                "case {case:?}: expected the refused create to have stored no integration, got \
+                 {status} {listed}"
+            );
+        }
     }
 }
 

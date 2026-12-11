@@ -146,11 +146,14 @@ async fn sheet(
         served.status,
         String::from_utf8_lossy(&served.body)
     );
-    let decoder = png::Decoder::new(served.body.as_slice());
+    let decoder = png::Decoder::new(std::io::Cursor::new(served.body.as_slice()));
     let mut reader = decoder
         .read_info()
         .unwrap_or_else(|error| panic!("case {case:?}: the sheet must be a PNG, got {error}"));
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let buffer_size = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("case {case:?}: the sheet must state a buffer size"));
+    let mut buffer = vec![0; buffer_size];
     let info = reader
         .next_frame(&mut buffer)
         .unwrap_or_else(|error| panic!("case {case:?}: the PNG frame must decode, got {error}"));

@@ -212,17 +212,6 @@ async fn given_tick_extension(
         .unwrap_or_else(|| panic!("case {case:?}: CreateExtension answered no Id"))
 }
 
-/// One `AT_DEPLOYMENT_TICK` event the observation queue delivered, with the position the
-/// last read taken BEFORE it could have been dispatched reported.
-struct ObservedTick {
-    /// The event as the action's target received it.
-    event: Value,
-    /// The lower bound of where the rollout stood when the tick was dispatched, and `None`
-    /// when that read found a deployment that was no longer rolling out — the position of a
-    /// deployment a rollback has withdrawn from its targets bounds nothing.
-    at_least: Option<f64>,
-}
-
 /// Read the deployment until it reaches a state it can no longer leave, and answer the
 /// document it was last reported with together with every `AT_DEPLOYMENT_TICK` event the
 /// ticks of this deployment delivered to the observation queue.
@@ -230,21 +219,27 @@ struct ObservedTick {
 /// The wait is on the CONDITION: the loop looks again until the state is terminal or
 /// [`SETTLED_BY`] has passed, so nothing here depends on how fast the host runs. Reading
 /// the deployment is also what runs the ticks the clock has made due, so the events a read
-/// produced are drained right after it.
+/// produced are drained right after it, and the drain carries on past the terminal read
+/// until the queue has gone quiet — a tick dispatched while the rollout still stood becomes
+/// observable only once the call delivering it has returned, which may be after that read.
 ///
 /// Each tick's reported position is checked against the rollout the deployment's own reads
-/// report, BRACKETED rather than compared with one of them: a tick is dispatched at an
-/// instant of the service's own — AppConfig paces them, and the actions bound at the point
-/// are invoked one after another — so the position it reports is the position the rollout
-/// stood at somewhere between the read before it and the read after it. A rollout only ever
-/// grows while it stands, which makes those two reads its bounds; demanding that it equal
-/// one single read's position would instead be asking whether a growth interval elapsed
-/// between two independently timed observations, which is a statement about how fast the
-/// host runs rather than about the rule.
+/// report, from ABOVE only: a tick's event is built when the action's target is invoked, and
+/// it becomes observable on the queue only once the call that delivered it there has
+/// returned — nothing bounds the span between those two instants, so a dispatch the host
+/// descheduled in between is read off the queue after reads taken well after the position it
+/// stated. A rollout only ever grows while it stands, so the first read taken AFTER a
+/// delivery is a bound on the position that delivery reported; the read before it bounds
+/// nothing, and treating it as a bound would be asking whether a growth interval elapsed
+/// between a dispatch and a delivery — a statement about how fast the host runs rather than
+/// about the rule.
 ///
 /// That the position is EXACTLY the one due at the instant the tick was dispatched is
 /// checked where it can be, against a clock a test owns: `state::extension_actions`'
-/// `a_dispatched_point_states_the_position_the_clock_has_already_made_due`.
+/// `a_dispatched_point_states_the_position_the_clock_has_already_made_due`. What the ticks
+/// of a whole rollout report is pinned by this function's caller, which asks them for every
+/// share the rollout grew through — a position a tick reported stale is a share no tick of
+/// that rollout ever reports.
 async fn settled(
     router: &MultiServiceRouter,
     case: &str,
@@ -256,12 +251,16 @@ async fn settled(
     let deadline = Instant::now() + SETTLED_BY;
     let mut ticks: Vec<Value> = Vec::new();
     // The ticks drained since the previous read, each waiting for the read that bounds it
-    // from above: every one of them was dispatched before this drain, so the next read of
+    // from above: every one of them was delivered before this drain, so the next read of
     // the deployment is the first one taken after it.
-    let mut observed: Vec<ObservedTick> = Vec::new();
-    // The position the previous read reported, which no tick drained after it can be
-    // behind. A deployment nothing has rolled out yet stands at none of its targets.
-    let mut previously_reported: Option<f64> = Some(0.0);
+    let mut delivered: Vec<Value> = Vec::new();
+    // How many drains in a row have found the queue EMPTY since the deployment went
+    // terminal. The last tick of a rollout is dispatched while it still stands and becomes
+    // observable only once the call that delivers it has returned, which can be after the
+    // read that found the terminal state — so the drain carries on until the queue has gone
+    // quiet rather than stopping at that read, which would leave the last ticks to how fast
+    // the host ran the delivery.
+    let mut quiet_drains = 0_usize;
     loop {
         let read = get_deployment(router, application, environment, number).await;
         assert_eq!(
@@ -275,22 +274,23 @@ async fn settled(
         let state = body["State"].as_str().unwrap_or_default().to_string();
         let reported = body["PercentageComplete"].as_f64().unwrap_or_default();
         let rolling_out = IN_FLIGHT_STATES.contains(&state.as_str());
-        for tick in observed.drain(..) {
-            let position = tick.event["PercentageComplete"].as_f64().unwrap_or_default();
-            // Only while the rollout stands at both ends of the bracket: a tick that asked
-            // for the abort is answered by withdrawing the configuration from every
-            // target, so the position a read reports afterwards is the one the ROLLBACK
-            // left, not one the rollout passed through.
-            if let (true, Some(at_least)) = (rolling_out, tick.at_least) {
+        for event in delivered.drain(..) {
+            let position = event["PercentageComplete"].as_f64().unwrap_or_default();
+            // Only while the rollout still stands: a tick that asked for the abort is
+            // answered by withdrawing the configuration from every target, so the position
+            // a read reports afterwards is the one the ROLLBACK left, not one the rollout
+            // passed through.
+            if rolling_out {
                 assert!(
-                    position >= at_least && position <= reported,
+                    position <= reported,
                     "case {case:?}: a tick reports the position the deployment stood at \
-                     when it was dispatched, got {position} where the reads around it \
-                     reported {at_least} and {reported}"
+                     when it was dispatched, which no later read of the rollout is behind, \
+                     got {position} where the read after it reported {reported}"
                 );
             }
-            ticks.push(tick.event);
+            ticks.push(event);
         }
+        let mut drained = 0_usize;
         for event in drain(router, queue_url).await {
             if event["Type"] != json!("AtDeploymentTick") {
                 continue;
@@ -300,21 +300,26 @@ async fn settled(
                 "case {case:?}: a tick must report the rollout position it is asking \
                  about, got {event}"
             );
-            observed.push(ObservedTick {
-                event,
-                at_least: previously_reported,
-            });
+            delivered.push(event);
+            drained += 1;
         }
-        previously_reported = rolling_out.then_some(reported);
-        if TERMINAL_STATES.contains(&state.as_str()) {
-            ticks.extend(observed.into_iter().map(|tick| tick.event));
-            return (body, ticks);
+        let settled = TERMINAL_STATES.contains(&state.as_str());
+        if settled {
+            // The condition the drain waits on: two drains in a row that answered no tick,
+            // so a delivery still in flight at the terminal read is answered to this call
+            // rather than to nobody. Bounded by the same deadline as the wait itself.
+            quiet_drains = if drained == 0 { quiet_drains + 1 } else { 0 };
+            if quiet_drains >= 2 || Instant::now() >= deadline {
+                ticks.extend(delivered);
+                return (body, ticks);
+            }
+        } else {
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the deployment never reached a terminal state, it is still \
+                 {state:?}"
+            );
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: the deployment never reached a terminal state, it is still \
-             {state:?}"
-        );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
@@ -428,271 +433,317 @@ const ROWS: &[Row] = &[
 ];
 
 /// The whole chain a tick's directive drives, asserted per row through the front door.
-#[tokio::test]
+///
+/// The rows are driven CONCURRENTLY, each on resources of its own: a rollout window is a
+/// span of the SERVICE's clock rather than work this suite does, so driving the rows one
+/// after another would spend the sum of their windows waiting for it. Every row waits on a
+/// condition and never on a span of its own ([`settled`]), so a row driven beside the others
+/// asserts exactly what it asserts alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_at_deployment_tick_directive_steers_the_deployment_it_is_invoked_for() {
     let (router, engine) = emulator();
+    let router = Arc::new(router);
     // One instant strategy to put the PREVIOUS version in service, and one paced strategy
     // for the deployment under tick: an action point fires for a deployment that is in
     // FLIGHT, and a strategy that paces no stage leaves none in flight.
     let instant = given_strategy(&router, "tick-instant", 0, 0).await;
     let paced = given_growing_strategy(&router, "tick-paced", 1, 0, GROWTH_FACTOR).await;
 
+    let mut driving = Vec::new();
     for (index, row) in ROWS.iter().enumerate() {
-        let case = row.case;
-        let suffix = index + 1;
-        let application = create_application(&router, &format!("tick-app-{suffix}")).await;
-        let environment =
-            create_environment(&router, &application, &format!("tick-env-{suffix}")).await;
-        let profile = create_profile(&router, &application, &format!("tick-profile-{suffix}")).await;
-        let first = format!(r#"{{"release":"first","row":{suffix}}}"#);
-        let second = format!(r#"{{"release":"second","row":{suffix}}}"#);
-        for content in [&first, &second] {
-            let written = create_version(
-                &router,
-                &application,
-                &profile,
-                "application/json",
-                content.as_bytes(),
-            )
-            .await;
-            assert_eq!(
-                written.status,
-                201,
-                "case {case:?}: CreateHostedConfigurationVersion answered {} / {}",
-                written.status,
-                String::from_utf8_lossy(&written.body)
-            );
+        let router = Arc::clone(&router);
+        let engine = Arc::clone(&engine);
+        let instant = instant.clone();
+        let paced = paced.clone();
+        driving.push(tokio::spawn(async move {
+            steer_a_rollout(&router, &engine, &instant, &paced, index + 1, row).await;
+        }));
+    }
+    for (row, driven) in ROWS.iter().zip(driving) {
+        // A row's own assertion is what failed, so its message is what this suite reports:
+        // the panic it carries is raised here rather than reported as a join failure.
+        if let Err(failure) = driven.await {
+            match failure.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(error) => panic!(
+                    "case {:?}: the row's own task did not run to the end ({error})",
+                    row.case
+                ),
+            }
         }
+    }
+}
 
-        // Version 1 in service first, with no extension associated yet: it is the
-        // configuration a rolled-back deployment of version 2 has to leave behind.
-        let seeding = start_deployment(
-            &router,
+/// Drive ONE row: put its previous version in service, bind the steering extension and the
+/// observation extension to its environment, start the paced rollout its tick steers, and
+/// assert everything that row's directive makes of it.
+///
+/// Every resource it touches is named for `suffix`, so the rows of [`ROWS`] share nothing
+/// but the two deployment strategies and the emulator they run on.
+async fn steer_a_rollout(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    instant: &str,
+    paced: &str,
+    suffix: usize,
+    row: &Row,
+) {
+    let case = row.case;
+    let application = create_application(router, &format!("tick-app-{suffix}")).await;
+    let environment = create_environment(router, &application, &format!("tick-env-{suffix}")).await;
+    let profile = create_profile(router, &application, &format!("tick-profile-{suffix}")).await;
+    let first = format!(r#"{{"release":"first","row":{suffix}}}"#);
+    let second = format!(r#"{{"release":"second","row":{suffix}}}"#);
+    for content in [&first, &second] {
+        let written = create_version(
+            router,
             &application,
-            &environment,
-            &json!({
-                "DeploymentStrategyId": instant,
-                "ConfigurationProfileId": profile,
-                "ConfigurationVersion": "1",
-            }),
+            &profile,
+            "application/json",
+            content.as_bytes(),
         )
         .await;
         assert_eq!(
-            seeding.json()["State"],
-            json!("COMPLETE"),
-            "case {case:?}: the instant deployment of version 1 must be complete, got {}",
-            seeding.json()
-        );
-        let (seeded, seeded_version) =
-            served(&router, case, &application, &environment, &profile).await;
-        assert_eq!(
-            String::from_utf8_lossy(&seeded),
-            first,
-            "case {case:?}: version 1 must be the configuration in service before the \
-             rollout, got {seeded_version:?}"
-        );
-
-        // The steering extension, and beside it an observation extension on a queue: a
-        // queue cannot answer, so it reports the event without steering anything.
-        let function = given_function(
-            &router,
-            &engine,
-            case,
-            &format!("tick-steer-{suffix}"),
-            &steering_source(row.answer),
-        )
-        .await;
-        let (queue_url, queue_arn) = given_queue(&router, &format!("tick-observations-{suffix}")).await;
-        let steering =
-            given_tick_extension(&router, case, &format!("tick-steer-ext-{suffix}"), &function)
-                .await;
-        let watching = given_tick_extension(
-            &router,
-            case,
-            &format!("tick-watch-ext-{suffix}"),
-            &queue_arn,
-        )
-        .await;
-        let environment_arn = arn(&format!("application/{application}/environment/{environment}"));
-        for extension in [&steering, &watching] {
-            associate(&router, case, extension, &environment_arn, &Value::Null).await;
-        }
-
-        let started = start_deployment(
-            &router,
-            &application,
-            &environment,
-            &json!({
-                "DeploymentStrategyId": paced,
-                "ConfigurationProfileId": profile,
-                "ConfigurationVersion": "2",
-            }),
-        )
-        .await;
-        assert_eq!(
-            started.status,
+            written.status,
             201,
-            "case {case:?}: StartDeployment answered {} / {}",
-            started.status,
-            String::from_utf8_lossy(&started.body)
-        );
-        assert_eq!(
-            started.json()["State"],
-            json!("DEPLOYING"),
-            "case {case:?}: a paced deployment is still rolling out when StartDeployment \
-             answers, got {}",
-            started.json()
-        );
-
-        let (document, ticks) =
-            settled(&router, case, &application, &environment, 2, &queue_url).await;
-        let state = document["State"].as_str().unwrap_or_default().to_string();
-        assert_eq!(
-            state, row.expected_state,
-            "case {case:?}: expected the rollout to end {}, got {state:?} with event log {:?}",
-            row.expected_state,
-            event_types(&document)
-        );
-
-        // The action point FIRED: the observation target was handed the tick events of this
-        // deployment, each naming the deployment, the environment under rollout and the
-        // rollout position the tick is asking about — which `settled` already bracketed
-        // between the positions the reads around each tick reported.
-        let tick = ticks.first().unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the AT_DEPLOYMENT_TICK action point must be invoked while \
-                 the deployment is in flight, got no tick event"
-            )
-        });
-        assert_eq!(
-            tick["DeploymentNumber"],
-            json!(2),
-            "case {case:?}: a tick names the deployment it paces, got {tick}"
-        );
-        assert_eq!(
-            tick["Environment"]["Id"],
-            json!(environment),
-            "case {case:?}: a tick names the environment under deployment, got {tick}"
-        );
-        // Every position is one of the shares this strategy's growth factor reaches, and a
-        // rollout only ever grows, so the positions consecutive ticks of one deployment
-        // report never go backwards.
-        let mut reached = 0.0_f64;
-        for tick in &ticks {
-            let position = tick["PercentageComplete"].as_f64().unwrap_or_default();
-            assert!(
-                GROWTH_SHARES.contains(&position) && position >= reached,
-                "case {case:?}: expected a rollout position among {GROWTH_SHARES:?} that \
-                 does not go back from {reached}, got {position}"
-            );
-            reached = position;
-        }
-        // A rollout nothing aborted is ticked right through its growth steps, so its ticks
-        // report a position that GREW: a tick reporting the share it started at for a
-        // deployment that reached every target is reporting a stale position.
-        if row.expected_state != "ROLLED_BACK" {
-            assert!(
-                reached > 0.0,
-                "case {case:?}: the ticks of a rollout that reached every target must \
-                 report the shares it grew through, the last reported {reached}"
-            );
-        }
-
-        let types = event_types(&document);
-        if row.expected_state == "ROLLED_BACK" {
-            for owed in ["ROLLBACK_STARTED", "ROLLBACK_COMPLETED"] {
-                assert!(
-                    types.iter().any(|event| event == owed),
-                    "case {case:?}: an aborted rollout logs {owed}, got {types:?}"
-                );
-            }
-            assert!(
-                !types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
-                "case {case:?}: an aborted rollout never completed, got {types:?}"
-            );
-            let rollback = newest_event(&document, "ROLLBACK_STARTED").unwrap_or_else(|| {
-                panic!("case {case:?}: the rollback's own entry must be on the event log")
-            });
-            assert_eq!(
-                rollback["TriggeredBy"],
-                json!("EXTENSION"),
-                "case {case:?}: the rollback was directed by the extension, so the entry \
-                 attributes it to the extension, got {rollback}"
-            );
-            let description = rollback["Description"].as_str().unwrap_or_default();
-            match row.expected_description {
-                Some(expected) => assert_eq!(
-                    description, expected,
-                    "case {case:?}: the rollback entry carries the description the extension \
-                     answered, got {description:?}"
-                ),
-                // The target named no reason, so AppConfig's own description stands —
-                // whatever it says, the entry is not left without one.
-                None => assert!(
-                    !description.is_empty(),
-                    "case {case:?}: the rollback entry must describe the rollback, got \
-                     {description:?}"
-                ),
-            }
-        } else {
-            assert!(
-                types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
-                "case {case:?}: a rollout nothing aborted completes, got {types:?}"
-            );
-            assert!(
-                !types.iter().any(|event| event == "ROLLBACK_STARTED"),
-                "case {case:?}: only a ROLL_BACK directive aborts a rollout, got {types:?}"
-            );
-        }
-
-        // The data plane follows the deployment: an aborted rollout puts the previous
-        // version's exact bytes back in service, and one that completed serves the new
-        // ones.
-        let (in_service, version) = served(&router, case, &application, &environment, &profile).await;
-        let (expected_bytes, expected_version) = if row.expected_state == "ROLLED_BACK" {
-            (&first, "1")
-        } else {
-            (&second, "2")
-        };
-        assert_eq!(
-            String::from_utf8_lossy(&in_service),
-            **expected_bytes,
-            "case {case:?}: expected the bytes of version {expected_version} in service, the \
-             served version was {version:?}"
-        );
-        assert_eq!(
-            version.as_deref(),
-            Some(expected_version),
-            "case {case:?}: expected version {expected_version} in service, got {version:?}"
-        );
-
-        // A deployment the service has finished with is no longer stoppable, whichever
-        // terminal state it reached.
-        let stopped = stop_deployment(&router, &application, &environment, 2).await;
-        assert_eq!(
-            stopped.status,
-            400,
-            "case {case:?}: a terminal deployment cannot be stopped, got {} / {}",
-            stopped.status,
-            String::from_utf8_lossy(&stopped.body)
-        );
-        assert_eq!(
-            stopped.error_code().split('#').next_back(),
-            Some("BadRequestException"),
-            "case {case:?}: expected BadRequestException, got {}",
-            stopped.error_code()
-        );
-        let message = stopped.string("Message").unwrap_or_default();
-        let expected = format!(
-            "Deployment 2 for App {application} and Environment {environment} cannot be \
-             stopped, it has a status of {}.",
-            row.expected_member_name
-        );
-        assert_eq!(
-            message, expected,
-            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
+            "case {case:?}: CreateHostedConfigurationVersion answered {} / {}",
+            written.status,
+            String::from_utf8_lossy(&written.body)
         );
     }
+
+    // Version 1 in service first, with no extension associated yet: it is the
+    // configuration a rolled-back deployment of version 2 has to leave behind.
+    let seeding = start_deployment(
+        router,
+        &application,
+        &environment,
+        &json!({
+            "DeploymentStrategyId": instant,
+            "ConfigurationProfileId": profile,
+            "ConfigurationVersion": "1",
+        }),
+    )
+    .await;
+    assert_eq!(
+        seeding.json()["State"],
+        json!("COMPLETE"),
+        "case {case:?}: the instant deployment of version 1 must be complete, got {}",
+        seeding.json()
+    );
+    let (seeded, seeded_version) = served(router, case, &application, &environment, &profile).await;
+    assert_eq!(
+        String::from_utf8_lossy(&seeded),
+        first,
+        "case {case:?}: version 1 must be the configuration in service before the \
+         rollout, got {seeded_version:?}"
+    );
+
+    // The steering extension, and beside it an observation extension on a queue: a
+    // queue cannot answer, so it reports the event without steering anything.
+    let function = given_function(
+        router,
+        engine,
+        case,
+        &format!("tick-steer-{suffix}"),
+        &steering_source(row.answer),
+    )
+    .await;
+    let (queue_url, queue_arn) =
+        given_queue(router, &format!("tick-observations-{suffix}")).await;
+    let steering =
+        given_tick_extension(router, case, &format!("tick-steer-ext-{suffix}"), &function).await;
+    let watching =
+        given_tick_extension(router, case, &format!("tick-watch-ext-{suffix}"), &queue_arn).await;
+    let environment_arn = arn(&format!("application/{application}/environment/{environment}"));
+    for extension in [&steering, &watching] {
+        associate(router, case, extension, &environment_arn, &Value::Null).await;
+    }
+
+    let started = start_deployment(
+        router,
+        &application,
+        &environment,
+        &json!({
+            "DeploymentStrategyId": paced,
+            "ConfigurationProfileId": profile,
+            "ConfigurationVersion": "2",
+        }),
+    )
+    .await;
+    assert_eq!(
+        started.status,
+        201,
+        "case {case:?}: StartDeployment answered {} / {}",
+        started.status,
+        String::from_utf8_lossy(&started.body)
+    );
+    assert_eq!(
+        started.json()["State"],
+        json!("DEPLOYING"),
+        "case {case:?}: a paced deployment is still rolling out when StartDeployment \
+         answers, got {}",
+        started.json()
+    );
+
+    let (document, ticks) =
+        settled(router, case, &application, &environment, 2, &queue_url).await;
+    let state = document["State"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        state, row.expected_state,
+        "case {case:?}: expected the rollout to end {}, got {state:?} with event log {:?}",
+        row.expected_state,
+        event_types(&document)
+    );
+
+    // The action point FIRED: the observation target was handed the tick events of this
+    // deployment, each naming the deployment, the environment under rollout and the
+    // rollout position the tick is asking about — which `settled` already held to the
+    // position the read after each tick reported.
+    let tick = ticks.first().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the AT_DEPLOYMENT_TICK action point must be invoked while \
+             the deployment is in flight, got no tick event"
+        )
+    });
+    assert_eq!(
+        tick["DeploymentNumber"],
+        json!(2),
+        "case {case:?}: a tick names the deployment it paces, got {tick}"
+    );
+    assert_eq!(
+        tick["Environment"]["Id"],
+        json!(environment),
+        "case {case:?}: a tick names the environment under deployment, got {tick}"
+    );
+    // Every position is one of the shares this strategy's growth factor reaches, and a
+    // rollout only ever grows, so the positions consecutive ticks of one deployment
+    // report never go backwards.
+    let mut reached = 0.0_f64;
+    let mut walked: Vec<f64> = Vec::new();
+    for tick in &ticks {
+        let position = tick["PercentageComplete"].as_f64().unwrap_or_default();
+        assert!(
+            GROWTH_SHARES.contains(&position) && position >= reached,
+            "case {case:?}: expected a rollout position among {GROWTH_SHARES:?} that \
+             does not go back from {reached}, got {position}"
+        );
+        reached = position;
+        if walked.last() != Some(&position) {
+            walked.push(position);
+        }
+    }
+    // A rollout nothing aborted is ticked right through its growth steps — the interval
+    // AppConfig paces the action point by divides every one of those steps many times over
+    // — so the positions its ticks report walk the WHOLE grid: the share it started from
+    // through to every target. A tick reporting a share the rollout has already moved past
+    // is reporting a stale position, and that leaves the share it was really standing at
+    // reported by no tick of the rollout at all.
+    if row.expected_state != "ROLLED_BACK" {
+        for share in GROWTH_SHARES {
+            assert!(
+                walked.contains(share),
+                "case {case:?}: the ticks of a rollout that reached every target report \
+                 every share it grew through, got the walk {walked:?} with no tick \
+                 reporting {share}"
+            );
+        }
+    }
+
+    let types = event_types(&document);
+    if row.expected_state == "ROLLED_BACK" {
+        for owed in ["ROLLBACK_STARTED", "ROLLBACK_COMPLETED"] {
+            assert!(
+                types.iter().any(|event| event == owed),
+                "case {case:?}: an aborted rollout logs {owed}, got {types:?}"
+            );
+        }
+        assert!(
+            !types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
+            "case {case:?}: an aborted rollout never completed, got {types:?}"
+        );
+        let rollback = newest_event(&document, "ROLLBACK_STARTED").unwrap_or_else(|| {
+            panic!("case {case:?}: the rollback's own entry must be on the event log")
+        });
+        assert_eq!(
+            rollback["TriggeredBy"],
+            json!("EXTENSION"),
+            "case {case:?}: the rollback was directed by the extension, so the entry \
+             attributes it to the extension, got {rollback}"
+        );
+        let description = rollback["Description"].as_str().unwrap_or_default();
+        match row.expected_description {
+            Some(expected) => assert_eq!(
+                description, expected,
+                "case {case:?}: the rollback entry carries the description the extension \
+                 answered, got {description:?}"
+            ),
+            // The target named no reason, so AppConfig's own description stands —
+            // whatever it says, the entry is not left without one.
+            None => assert!(
+                !description.is_empty(),
+                "case {case:?}: the rollback entry must describe the rollback, got \
+                 {description:?}"
+            ),
+        }
+    } else {
+        assert!(
+            types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
+            "case {case:?}: a rollout nothing aborted completes, got {types:?}"
+        );
+        assert!(
+            !types.iter().any(|event| event == "ROLLBACK_STARTED"),
+            "case {case:?}: only a ROLL_BACK directive aborts a rollout, got {types:?}"
+        );
+    }
+
+    // The data plane follows the deployment: an aborted rollout puts the previous
+    // version's exact bytes back in service, and one that completed serves the new
+    // ones.
+    let (in_service, version) = served(router, case, &application, &environment, &profile).await;
+    let (expected_bytes, expected_version) = if row.expected_state == "ROLLED_BACK" {
+        (&first, "1")
+    } else {
+        (&second, "2")
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&in_service),
+        **expected_bytes,
+        "case {case:?}: expected the bytes of version {expected_version} in service, the \
+         served version was {version:?}"
+    );
+    assert_eq!(
+        version.as_deref(),
+        Some(expected_version),
+        "case {case:?}: expected version {expected_version} in service, got {version:?}"
+    );
+
+    // A deployment the service has finished with is no longer stoppable, whichever
+    // terminal state it reached.
+    let stopped = stop_deployment(router, &application, &environment, 2).await;
+    assert_eq!(
+        stopped.status,
+        400,
+        "case {case:?}: a terminal deployment cannot be stopped, got {} / {}",
+        stopped.status,
+        String::from_utf8_lossy(&stopped.body)
+    );
+    assert_eq!(
+        stopped.error_code().split('#').next_back(),
+        Some("BadRequestException"),
+        "case {case:?}: expected BadRequestException, got {}",
+        stopped.error_code()
+    );
+    let message = stopped.string("Message").unwrap_or_default();
+    let expected = format!(
+        "Deployment 2 for App {application} and Environment {environment} cannot be \
+         stopped, it has a status of {}.",
+        row.expected_member_name
+    );
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected the refusal {expected:?}, got {message:?}"
+    );
 }
 
 /// The `DeploymentState` values of a deployment whose rollback has begun: the one the
@@ -907,227 +958,253 @@ const SERVED_ROWS: &[ServedRow] = &[
 /// available to no target, and from the instant the rollback starts every session of the
 /// environment is served the exact bytes of the version that was in force before it; a
 /// rollout nothing aborted completes and its own version is what is served.
-#[tokio::test]
+///
+/// The rows are driven CONCURRENTLY, each on resources of its own, for the reason the suite
+/// above gives: the windows they are paced over are spans of the SERVICE's clock, and every
+/// row waits on a condition rather than on a span of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_aborted_rollout_serves_the_previous_version_to_every_session() {
     let (router, engine) = emulator_with_data_plane();
+    let router = Arc::new(router);
     // An instant strategy to put the PREVIOUS version in service: a strategy that paces no
     // stage leaves nothing in flight, so that deployment is complete when it answers.
     let instant = given_strategy(&router, "revert-instant", 0, 0).await;
 
+    let mut driving = Vec::new();
     for (index, row) in SERVED_ROWS.iter().enumerate() {
-        let case = row.case;
-        let suffix = index + 1;
-        let application = create_application(&router, &format!("revert-app-{suffix}")).await;
-        let environment =
-            create_environment(&router, &application, &format!("revert-env-{suffix}")).await;
-        let profile =
-            create_profile(&router, &application, &format!("revert-profile-{suffix}")).await;
-        let previous = format!(r#"{{"release":"previous","row":{suffix}}}"#);
-        let next = format!(r#"{{"release":"next","row":{suffix}}}"#);
-        for content in [&previous, &next] {
-            let written = create_version(
-                &router,
-                &application,
-                &profile,
-                "application/json",
-                content.as_bytes(),
-            )
-            .await;
-            assert_eq!(
-                written.status,
-                201,
-                "case {case:?}: CreateHostedConfigurationVersion answered {} / {}",
-                written.status,
-                String::from_utf8_lossy(&written.body)
-            );
+        let router = Arc::clone(&router);
+        let engine = Arc::clone(&engine);
+        let instant = instant.clone();
+        driving.push(tokio::spawn(async move {
+            revert_a_rollout(&router, &engine, &instant, index + 1, row).await;
+        }));
+    }
+    for (row, driven) in SERVED_ROWS.iter().zip(driving) {
+        // The row's own assertion is what failed, so its message is what this suite reports.
+        if let Err(failure) = driven.await {
+            match failure.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(error) => panic!(
+                    "case {:?}: the row's own task did not run to the end ({error})",
+                    row.case
+                ),
+            }
         }
-        let triple = (application.as_str(), environment.as_str(), profile.as_str());
+    }
+}
 
-        // Version 1 in force, with no extension associated yet: it is the configuration a
-        // rolled-back deployment of version 2 has to leave behind.
-        let seeding = start_deployment(
-            &router,
+/// Drive ONE row of [`SERVED_ROWS`]: put its previous version in force, bind the steering
+/// extension to its environment, start the rollout its tick steers, and assert what every
+/// session of that environment is served while and after the directive takes effect.
+async fn revert_a_rollout(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    instant: &str,
+    suffix: usize,
+    row: &ServedRow,
+) {
+    let case = row.case;
+    let application = create_application(router, &format!("revert-app-{suffix}")).await;
+    let environment =
+        create_environment(router, &application, &format!("revert-env-{suffix}")).await;
+    let profile = create_profile(router, &application, &format!("revert-profile-{suffix}")).await;
+    let previous = format!(r#"{{"release":"previous","row":{suffix}}}"#);
+    let next = format!(r#"{{"release":"next","row":{suffix}}}"#);
+    for content in [&previous, &next] {
+        let written = create_version(
+            router,
             &application,
-            &environment,
-            &json!({
-                "DeploymentStrategyId": instant,
-                "ConfigurationProfileId": profile,
-                "ConfigurationVersion": "1",
-            }),
+            &profile,
+            "application/json",
+            content.as_bytes(),
         )
         .await;
         assert_eq!(
-            seeding.json()["State"],
-            json!("COMPLETE"),
-            "case {case:?}: the instant deployment of version 1 must be complete, got {}",
-            seeding.json()
-        );
-        assert_served_to_a_session(
-            &router,
-            case,
-            "before the rollout",
-            triple,
-            previous.as_bytes(),
-        )
-        .await;
-
-        // The steering extension, bound to the environment under rollout.
-        let function = given_function(
-            &router,
-            &engine,
-            case,
-            &format!("revert-steer-{suffix}"),
-            &steering_source(row.answer),
-        )
-        .await;
-        let extension = given_tick_extension(
-            &router,
-            case,
-            &format!("revert-steer-ext-{suffix}"),
-            &function,
-        )
-        .await;
-        let environment_arn = arn(&format!("application/{application}/environment/{environment}"));
-        associate(&router, case, &extension, &environment_arn, &Value::Null).await;
-
-        let strategy = given_paced_strategy(&router, &format!("revert-paced-{suffix}"), row).await;
-        let started = start_deployment(
-            &router,
-            &application,
-            &environment,
-            &json!({
-                "DeploymentStrategyId": strategy,
-                "ConfigurationProfileId": profile,
-                "ConfigurationVersion": "2",
-            }),
-        )
-        .await;
-        assert_eq!(
-            started.status,
+            written.status,
             201,
-            "case {case:?}: StartDeployment answered {} / {}",
-            started.status,
-            String::from_utf8_lossy(&started.body)
+            "case {case:?}: CreateHostedConfigurationVersion answered {} / {}",
+            written.status,
+            String::from_utf8_lossy(&written.body)
         );
+    }
+    let triple = (application.as_str(), environment.as_str(), profile.as_str());
+
+    // Version 1 in force, with no extension associated yet: it is the configuration a
+    // rolled-back deployment of version 2 has to leave behind.
+    let seeding = start_deployment(
+        router,
+        &application,
+        &environment,
+        &json!({
+            "DeploymentStrategyId": instant,
+            "ConfigurationProfileId": profile,
+            "ConfigurationVersion": "1",
+        }),
+    )
+    .await;
+    assert_eq!(
+        seeding.json()["State"],
+        json!("COMPLETE"),
+        "case {case:?}: the instant deployment of version 1 must be complete, got {}",
+        seeding.json()
+    );
+    assert_served_to_a_session(
+        router,
+        case,
+        "before the rollout",
+        triple,
+        previous.as_bytes(),
+    )
+    .await;
+
+    // The steering extension, bound to the environment under rollout.
+    let function = given_function(
+        router,
+        engine,
+        case,
+        &format!("revert-steer-{suffix}"),
+        &steering_source(row.answer),
+    )
+    .await;
+    let extension =
+        given_tick_extension(router, case, &format!("revert-steer-ext-{suffix}"), &function).await;
+    let environment_arn = arn(&format!("application/{application}/environment/{environment}"));
+    associate(router, case, &extension, &environment_arn, &Value::Null).await;
+
+    let strategy = given_paced_strategy(router, &format!("revert-paced-{suffix}"), row).await;
+    let started = start_deployment(
+        router,
+        &application,
+        &environment,
+        &json!({
+            "DeploymentStrategyId": strategy,
+            "ConfigurationProfileId": profile,
+            "ConfigurationVersion": "2",
+        }),
+    )
+    .await;
+    assert_eq!(
+        started.status,
+        201,
+        "case {case:?}: StartDeployment answered {} / {}",
+        started.status,
+        String::from_utf8_lossy(&started.body)
+    );
+    assert_eq!(
+        started.json()["State"],
+        json!("DEPLOYING"),
+        "case {case:?}: a paced deployment is still rolling out when StartDeployment \
+         answers, got {}",
+        started.json()
+    );
+
+    // Read the deployment until it reaches a state it can no longer leave. The wait is
+    // on the CONDITION, with a deadline generous enough that nothing here depends on
+    // how fast the host runs; reading the deployment is also what runs the ticks the
+    // clock has made due, the way a client watching its own rollout does.
+    let deadline = Instant::now() + REVERTED_BY;
+    let document = loop {
+        let read = get_deployment(router, &application, &environment, 2).await;
         assert_eq!(
-            started.json()["State"],
-            json!("DEPLOYING"),
-            "case {case:?}: a paced deployment is still rolling out when StartDeployment \
-             answers, got {}",
-            started.json()
+            read.status,
+            200,
+            "case {case:?}: GetDeployment answered {} / {}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
         );
-
-        // Read the deployment until it reaches a state it can no longer leave. The wait is
-        // on the CONDITION, with a deadline generous enough that nothing here depends on
-        // how fast the host runs; reading the deployment is also what runs the ticks the
-        // clock has made due, the way a client watching its own rollout does.
-        let deadline = Instant::now() + REVERTED_BY;
-        let document = loop {
-            let read = get_deployment(&router, &application, &environment, 2).await;
-            assert_eq!(
-                read.status,
-                200,
-                "case {case:?}: GetDeployment answered {} / {}",
-                read.status,
-                String::from_utf8_lossy(&read.body)
-            );
-            let body = read.json();
-            let state = body["State"].as_str().unwrap_or_default().to_string();
-            // The withdrawal reaches the data plane from the instant the rollback STARTS,
-            // not only once it has finished: a deployment being rolled back is returning to
-            // the configuration that preceded it, so no session is served the version under
-            // rollout while it is in either of those states.
-            if WITHDRAWN_STATES.contains(&state.as_str()) {
-                assert_served_to_a_session(
-                    &router,
-                    case,
-                    &format!("a session opened while the deployment reported {state:?}"),
-                    triple,
-                    previous.as_bytes(),
-                )
-                .await;
-            }
-            if TERMINAL_STATES.contains(&state.as_str()) {
-                break body;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "case {case:?}: the deployment never reached a terminal state, it is still \
-                 {state:?}"
-            );
-            tokio::time::sleep(POLL_INTERVAL).await;
-        };
-
-        let state = document["State"].as_str().unwrap_or_default().to_string();
-        assert_eq!(
-            state, row.expected_state,
-            "case {case:?}: expected the rollout to end {}, got {state:?} with event log {:?}",
-            row.expected_state,
-            event_types(&document)
-        );
-
-        let types = event_types(&document);
-        let in_service: &str = if row.expected_state == "ROLLED_BACK" {
-            // An aborted rollout is available to NO target, its rollback is on its event
-            // log at both ends, and it never completed.
-            let percentage = document["PercentageComplete"].as_f64();
-            assert_eq!(
-                percentage,
-                Some(0.0),
-                "case {case:?}: an aborted rollout is available to no target, got \
-                 {percentage:?}"
-            );
-            for owed in ["ROLLBACK_STARTED", "ROLLBACK_COMPLETED"] {
-                assert!(
-                    types.iter().any(|event| event == owed),
-                    "case {case:?}: an aborted rollout logs {owed}, got {types:?}"
-                );
-            }
-            assert!(
-                !types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
-                "case {case:?}: an aborted rollout never completed, got {types:?}"
-            );
-            &previous
-        } else {
-            assert!(
-                types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
-                "case {case:?}: a rollout nothing aborted completes, got {types:?}"
-            );
-            assert!(
-                !types.iter().any(|event| event == "ROLLBACK_STARTED"),
-                "case {case:?}: only a ROLL_BACK directive aborts a rollout, got {types:?}"
-            );
-            &next
-        };
-
-        // Nothing is left for a reader to finish: a second read of a settled deployment
-        // reports the same state and the same share of targets, so the rollout it had
-        // reached is not advancing any more.
-        let again = get_deployment(&router, &application, &environment, 2).await.json();
-        assert_eq!(
-            (
-                again["State"].as_str().unwrap_or_default(),
-                again["PercentageComplete"].as_f64()
-            ),
-            (
-                state.as_str(),
-                document["PercentageComplete"].as_f64()
-            ),
-            "case {case:?}: a settled deployment keeps the state and the share it settled \
-             at, got {again}"
-        );
-
-        // And the data plane follows it, for every session of the environment rather than
-        // for the one position a single session happens to hold.
-        for sample in 0..SESSION_SAMPLE {
+        let body = read.json();
+        let state = body["State"].as_str().unwrap_or_default().to_string();
+        // The withdrawal reaches the data plane from the instant the rollback STARTS,
+        // not only once it has finished: a deployment being rolled back is returning to
+        // the configuration that preceded it, so no session is served the version under
+        // rollout while it is in either of those states.
+        if WITHDRAWN_STATES.contains(&state.as_str()) {
             assert_served_to_a_session(
-                &router,
+                router,
                 case,
-                &format!("session {sample} of the settled environment"),
+                &format!("a session opened while the deployment reported {state:?}"),
                 triple,
-                in_service.as_bytes(),
+                previous.as_bytes(),
             )
             .await;
         }
+        if TERMINAL_STATES.contains(&state.as_str()) {
+            break body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the deployment never reached a terminal state, it is still \
+             {state:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+
+    let state = document["State"].as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        state, row.expected_state,
+        "case {case:?}: expected the rollout to end {}, got {state:?} with event log {:?}",
+        row.expected_state,
+        event_types(&document)
+    );
+
+    let types = event_types(&document);
+    let in_service: &str = if row.expected_state == "ROLLED_BACK" {
+        // An aborted rollout is available to NO target, its rollback is on its event
+        // log at both ends, and it never completed.
+        let percentage = document["PercentageComplete"].as_f64();
+        assert_eq!(
+            percentage,
+            Some(0.0),
+            "case {case:?}: an aborted rollout is available to no target, got \
+             {percentage:?}"
+        );
+        for owed in ["ROLLBACK_STARTED", "ROLLBACK_COMPLETED"] {
+            assert!(
+                types.iter().any(|event| event == owed),
+                "case {case:?}: an aborted rollout logs {owed}, got {types:?}"
+            );
+        }
+        assert!(
+            !types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
+            "case {case:?}: an aborted rollout never completed, got {types:?}"
+        );
+        &previous
+    } else {
+        assert!(
+            types.iter().any(|event| event == "DEPLOYMENT_COMPLETED"),
+            "case {case:?}: a rollout nothing aborted completes, got {types:?}"
+        );
+        assert!(
+            !types.iter().any(|event| event == "ROLLBACK_STARTED"),
+            "case {case:?}: only a ROLL_BACK directive aborts a rollout, got {types:?}"
+        );
+        &next
+    };
+
+    // Nothing is left for a reader to finish: a second read of a settled deployment
+    // reports the same state and the same share of targets, so the rollout it had
+    // reached is not advancing any more.
+    let again = get_deployment(router, &application, &environment, 2).await.json();
+    assert_eq!(
+        (
+            again["State"].as_str().unwrap_or_default(),
+            again["PercentageComplete"].as_f64()
+        ),
+        (state.as_str(), document["PercentageComplete"].as_f64()),
+        "case {case:?}: a settled deployment keeps the state and the share it settled \
+         at, got {again}"
+    );
+
+    // And the data plane follows it, for every session of the environment rather than
+    // for the one position a single session happens to hold.
+    for sample in 0..SESSION_SAMPLE {
+        assert_served_to_a_session(
+            router,
+            case,
+            &format!("session {sample} of the settled environment"),
+            triple,
+            in_service.as_bytes(),
+        )
+        .await;
     }
 }

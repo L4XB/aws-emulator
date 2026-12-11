@@ -39,6 +39,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Percent-encodes the ARN a suite addresses through an `@httpLabel` path segment, the way
+# an SDK sends one.
+percent-encoding = "2.3"
 # The role-resolution suite mounts IAM beside this service on one engine and creates the
 # roles it resolves through IAM's own wire, so the records read are the ones `CreateRole`
 # wrote.

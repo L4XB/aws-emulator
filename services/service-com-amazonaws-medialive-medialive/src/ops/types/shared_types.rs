@@ -177,6 +177,16 @@ pub struct MotionGraphicsActivateScheduleActionSettings {
     pub password_param: Option<String>,
     pub url: Option<String>,
     pub username: Option<String>,
+    pub overlays: Option<Vec<MotionGraphicsOverlayActivateSettings>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#MotionGraphicsOverlayActivateSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct MotionGraphicsOverlayActivateSettings {
+    pub name: String,
+    pub password_param: Option<String>,
+    pub url: String,
+    pub username: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MotionGraphicsDeactivateScheduleActionSettings")]
@@ -898,6 +908,7 @@ pub struct DisabledLockingSettings {
 pub struct MotionGraphicsConfiguration {
     pub motion_graphics_insertion: Option<String>,
     pub motion_graphics_settings: MotionGraphicsSettings,
+    pub motion_graphics_overlays: Option<Vec<MotionGraphicsOverlay>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MotionGraphicsSettings")]
@@ -909,6 +920,13 @@ pub struct MotionGraphicsSettings {
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#HtmlMotionGraphicsSettings")]
 #[derive(Debug, Clone, Default)]
 pub struct HtmlMotionGraphicsSettings {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#MotionGraphicsOverlay")]
+#[derive(Debug, Clone, Default)]
+pub struct MotionGraphicsOverlay {
+    pub name: String,
+    pub video_description_names: Vec<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#NielsenConfiguration")]
@@ -2874,13 +2892,9 @@ pub struct SdiSourceMapping {
     pub sdi_source: Option<String>,
 }
 
-// `SdiSource` is NOT declared here. AWS reports one member the model snapshot does not
-// declare (`Tags`), and the derive admits only members the model it is given declares, so
-// the type is declared once in `sdi_source_types`, against the small overlay model beside
-// the snapshot (`smithy-model/LOCAL-ADDITIONS.md`). `types/mod.rs` re-exports that module
-// alongside this one, so every module rendered against the snapshot resolves the shape
-// exactly as it resolves a shape declared here. A model refresh renders the overlay's
-// member list back into this file; that duplicate is removed again, leaving this comment.
+// `com.amazonaws.medialive#SdiSource` is declared once, in
+// `sdi_source_types.rs`, against the overlay model that adds the member AWS
+// reports but the snapshot does not declare. See `smithy-model/LOCAL-ADDITIONS.md`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MediaResource")]
 #[derive(Debug, Clone, Default)]

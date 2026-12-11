@@ -46,6 +46,14 @@ wire (the tag set a create reports, tracking the tag writers and agreeing with
 eight the overlay declares. If the snapshot is ever refreshed with `Tags`, the
 local declaration should give way to the modelled shape.
 
+`tests/all/overlay_model_follows_the_snapshot.rs` pins the overlay against the
+snapshot the other way round: every shape the overlay copies restates the
+snapshot's shape type, member targets and wire names, enum value set and
+collection targets, the overlay carries the whole closure codegen reads, and the
+type it renders is the one every operation reports a source through. A refresh
+that moves any of those fails there rather than leaving the crate serving a wire
+the model no longer describes.
+
 ## Keeping the two models in step
 
 Two things follow from the overlay being a second model file:

@@ -348,13 +348,14 @@ async fn untag_resource_refuses_a_key_outside_the_published_bound() {
                 assert_eq!(
                     reply.message(),
                     format!(
-                        "1 validation error detected: Value '[{key}]' at 'removedTagKeys' \
-                         failed to satisfy constraint: Member must satisfy constraint: \
-                         [Member must have length less than or equal to {MAX_TAG_KEY_LEN}, \
-                         Member must have length greater than or equal to {MIN_TAG_KEY_LEN}]"
+                        "{{\"message\": \"1 validation error detected: Value \\'[{key}]\\' \
+                         at \\'removedTagKeys\\' failed to satisfy constraint: Member must \
+                         satisfy constraint: [Member must have length less than or equal to \
+                         {MAX_TAG_KEY_LEN}, Member must have length greater than or equal to \
+                         {MIN_TAG_KEY_LEN}]\"}}"
                     ),
                     "case {case:?}: expected the member-and-bound report the tagging layer \
-                     words, got {reply:?}"
+                     words, in the document that layer passes a report on in, got {reply:?}"
                 );
             }
         }

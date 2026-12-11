@@ -231,6 +231,7 @@ fn term_cases() -> Vec<TermCase> {
                 "currencyCode",
                 "maxTotalChargeAmount",
                 "configuration",
+                "paymentRequestApprovalStrategies",
             ],
             absent: &[],
         },

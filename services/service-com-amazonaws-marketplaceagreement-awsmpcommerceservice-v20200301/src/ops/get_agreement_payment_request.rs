@@ -72,6 +72,10 @@
 //!   charge amount.
 //! * `description` (PaymentRequestDescription, len 1..2000) — The detailed description of the
 //!   payment request, if provided.
+//! * `invoiceDescription` (InvoiceDescription, len 1..255) — The description included on the
+//!   invoice for the payment request.
+//! * `invoiceId` (InvoiceId, len 0..1024) — The unique identifier of the invoice generated for
+//!   the payment request.
 //! * `name` (PaymentRequestName, len 5..64, pattern ^.+$) — The descriptive name of the
 //!   payment request.
 //! * `paymentRequestId` (PaymentRequestId, len 1..64, pattern ^pr-[a-zA-Z0-9]+$) — The unique

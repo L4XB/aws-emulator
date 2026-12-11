@@ -39,6 +39,7 @@ pub struct BuyerAgreementApprovalPlan {
     pub plan_reference: String,
     pub name: Option<String>,
     pub levels: Vec<BuyerAgreementApprovalPlanLevel>,
+    pub policy_source: Option<BuyerAgreementApprovalPolicySource>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#BuyerAgreementApprovalPlanLevel")]
@@ -81,5 +82,19 @@ pub struct ProcurementToolApprover {
 #[derive(Debug, Clone, Default)]
 pub struct AwsOrganizationAdminApprover {
     pub organization_id: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#BuyerAgreementApprovalPolicySource")]
+#[derive(Debug, Clone, Default)]
+pub struct BuyerAgreementApprovalPolicySource {
+    pub approval_policy_id: String,
+    pub approval_policy_revision: Option<i64>,
+    pub matched_rules: Vec<BuyerAgreementApprovalPolicyRule>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#BuyerAgreementApprovalPolicyRule")]
+#[derive(Debug, Clone, Default)]
+pub struct BuyerAgreementApprovalPolicyRule {
+    pub name: String,
 }
 

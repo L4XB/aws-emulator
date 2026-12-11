@@ -107,6 +107,7 @@ use crate::ops::types::{
     TaxConfiguration, ThrottlingException, UsageBasedPricingTerm, ValidationException,
     ValidationExceptionField, ValidityTerm, VariablePaymentTerm, AGREEMENT_STATUS_VALUES,
     END_TIME_BEHAVIOR_REASON_CODE_VALUES, END_TIME_BEHAVIOR_TYPE_VALUES,
+    PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES,
 };
 mod failures;
 mod filters;
@@ -1106,7 +1107,7 @@ const BILLING_PERIOD_YEARS: ::std::ops::RangeInclusive<i32> = 2023..=2050;
 /// One invoice of an agreement, as this emulator persists it.
 ///
 /// An invoice BILLS one charge of an agreement, and the charges this service can
-/// invoice are the ones whose invoice date it knows: `ExpectedCharge$time` is
+/// invoice are the ones whose invoice date it knows. `ExpectedCharge$time` is
 /// "the date and time when the charge is due to be invoiced… available only when
 /// the charge date is known", and the charges with a known date are the ones
 /// [`charge_timing`] times [`TIMING_ON_ACCEPTANCE`] — "charged immediately when
@@ -1115,6 +1116,11 @@ const BILLING_PERIOD_YEARS: ::std::ops::RangeInclusive<i32> = 2023..=2050;
 /// schedule is due on a date this service does not model, and a charge the
 /// published rates do not price carries no amount to bill, so neither is
 /// invoiced at all.
+///
+/// The OTHER charge whose date is known is the one an approved payment request
+/// creates: approving one is when "the charge will be processed", so that
+/// approval bills it, and the invoice it bills it on is the one the request
+/// reports as its own ([`PaymentRequest::invoice_id`]).
 ///
 /// `BatchCreateBillingAdjustmentRequest` adjusts one of these, and
 /// `ListAgreementInvoiceLineItems` reports them grouped by invoice.
@@ -1461,16 +1467,44 @@ pub const PAYMENT_REQUEST_STATUS_VALIDATION_FAILED: &str = "VALIDATION_FAILED";
 /// strategy is set to `AUTO_APPROVE_ON_EXPIRATION`."
 pub const PAYMENT_REQUEST_APPROVAL_ON_EXPIRATION: &str = "AUTO_APPROVE_ON_EXPIRATION";
 
+/// The `PaymentRequestApprovalStrategy` value that leaves the approval of a
+/// payment request to the CLOCK as soon as the request is created, rather than
+/// to the buyer's own decision or to an expiration they configured.
+///
+/// It is one of the three strategies `VariablePaymentTerm$paymentRequestApprovalStrategies`
+/// documents a proposer can allow an acceptor to select, beside
+/// [`PAYMENT_REQUEST_APPROVAL_ON_EXPIRATION`] and the one that waits for the
+/// buyer — so a term configured with it owes its requests their approval from
+/// the send, measured by [`PAYMENT_REQUEST_CREATION_APPROVAL`].
+pub const PAYMENT_REQUEST_APPROVAL_ON_CREATION: &str = "AUTO_APPROVE_ON_CREATION";
+
+/// How long after the send the automatic approval of a payment request sent
+/// under a term configured [`PAYMENT_REQUEST_APPROVAL_ON_CREATION`] is owed.
+///
+/// AWS publishes no span for it — the configuration names no duration for this
+/// strategy, the way it names `expirationDuration` for the other one — so this
+/// span is the emulator's OWN: non-zero, so a send still reports the
+/// `PENDING_APPROVAL` "the payment request is created in" and a caller reading
+/// straight after it still sees that status, and a few seconds long, so a caller
+/// can wait it out.
+pub const PAYMENT_REQUEST_CREATION_APPROVAL: Duration = Duration::from_secs(3);
+
 /// The instant the automatic approval of a payment request sent under `term` at
 /// `sent_at` is owed at, or `None` when that term owes none.
 ///
-/// The acceptor's configuration of the term is what decides: only a term
-/// configured [`PAYMENT_REQUEST_APPROVAL_ON_EXPIRATION`] has its requests
-/// approved on expiration, and the expiration is that configuration's
-/// `expirationDuration` after the send — the acceptor's OWN value, read as the
-/// span its ISO 8601 duration names (`service_common::iso8601_span`, the one
-/// reading of such a member this project makes) rather than as a span this
-/// service chose. Under the other strategy, and for a term carrying no
+/// The acceptor's configuration of the term is what decides, and each strategy
+/// `VariablePaymentTerm$paymentRequestApprovalStrategies` publishes dates the
+/// approval differently: a term configured
+/// [`PAYMENT_REQUEST_APPROVAL_ON_CREATION`] owes it from the send itself
+/// ([`PAYMENT_REQUEST_CREATION_APPROVAL`]), and one configured
+/// [`PAYMENT_REQUEST_APPROVAL_ON_EXPIRATION`] owes it at that configuration's
+/// own `expirationDuration` after the send — "the duration after which a payment
+/// request is automatically approved if no further action is taken. This only
+/// applies when the payment request approval strategy is set to
+/// `AUTO_APPROVE_ON_EXPIRATION`" — the acceptor's OWN value, read as the span
+/// its ISO 8601 duration names (`service_common::iso8601_span`, the one reading
+/// of such a member this project makes) rather than as a span this service
+/// chose. Under the strategy that waits for the buyer, and for a term carrying no
 /// configuration at all, nothing but the buyer's decision moves the request.
 ///
 /// `None` as well for a value naming no span that can be placed after the send:
@@ -1482,11 +1516,16 @@ pub fn payment_request_auto_approval(
     sent_at: SystemTime,
 ) -> Option<SystemTime> {
     let configuration = term.configuration.as_ref()?;
-    if configuration.payment_request_approval_strategy != PAYMENT_REQUEST_APPROVAL_ON_EXPIRATION {
-        return None;
+    match configuration.payment_request_approval_strategy.as_str() {
+        PAYMENT_REQUEST_APPROVAL_ON_CREATION => {
+            sent_at.checked_add(PAYMENT_REQUEST_CREATION_APPROVAL)
+        }
+        PAYMENT_REQUEST_APPROVAL_ON_EXPIRATION => {
+            let expiration = configuration.expiration_duration.as_deref()?;
+            sent_at.checked_add(::service_common::iso8601_span::iso8601_span(expiration)?)
+        }
+        _ => None,
     }
-    let expiration = configuration.expiration_duration.as_deref()?;
-    sent_at.checked_add(::service_common::iso8601_span::iso8601_span(expiration)?)
 }
 
 /// Every value a `partyType` admits. `PartyType` is modelled a plain string
@@ -1694,6 +1733,16 @@ pub struct OfferDocument {
     /// measured against ([`term_ceiling_units`]), so it is published here
     /// rather than being left for a handler to invent per request.
     pub max_total_charge_amount: u64,
+    /// `VariablePaymentTerm$paymentRequestApprovalStrategies`, "the payment
+    /// request approval strategies that the proposer allows acceptors to select
+    /// when accepting the term" (`@length(max: 3)`).
+    ///
+    /// The offer this emulator publishes allows every strategy the model admits
+    /// — the value list of `PaymentRequestApprovalStrategy` — and each of them
+    /// is honoured when an acceptor selects it
+    /// ([`payment_request_auto_approval`]), so the list is read from the model's
+    /// own values rather than written out a second time here.
+    pub payment_request_approval_strategies: &'static [&'static str],
     /// `DocumentItem$type` of the one legal document the offer proposes. A
     /// standard contract "is managed by AWS Marketplace", so the document
     /// carries a `version` and no `url`.
@@ -1732,6 +1781,7 @@ pub const OFFER_DOCUMENT: OfferDocument = OfferDocument {
     max_renewals: 3,
     grant_max_quantity: 10,
     max_total_charge_amount: 1_000_000_000,
+    payment_request_approval_strategies: PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES,
     eula_type: "StandardEula",
     eula_version: "1.0",
     installments: 4,
@@ -2296,6 +2346,18 @@ pub fn accepted_term(requested: &RequestedTerm, context: &AcceptedTermContext<'_
                 }
                 _ => None,
             },
+            // "The payment request approval strategies that the proposer allows
+            // acceptors to select when accepting the term": the proposer's own
+            // publication, read from the offer document beside the ceiling it
+            // publishes, rather than from the one strategy the acceptor went on
+            // to select (which is what `configuration` above reports).
+            payment_request_approval_strategies: Some(
+                OFFER_DOCUMENT
+                    .payment_request_approval_strategies
+                    .iter()
+                    .map(|strategy| (*strategy).to_string())
+                    .collect(),
+            ),
         }),
         "NetPaymentTerm" => AcceptedTerm::netPaymentTerm(NetPaymentTerm {
             r#type,
@@ -3409,6 +3471,11 @@ pub struct PaymentRequest {
     pub term_id: String,
     pub name: String,
     pub description: Option<String>,
+    /// "The description included on the invoice for the payment request": the
+    /// optional `invoiceDescription` the send carried, held as the send supplied
+    /// it and absent for a send that supplied none. `InvoiceDescription` is
+    /// `@sensitive`, like `description` beside it.
+    pub invoice_description: Option<String>,
     pub charge_amount: String,
     /// "The currency code for the charge amount": the currency of the accepted
     /// term, which is `VariablePaymentTerm$currencyCode` — read from that term
@@ -3432,6 +3499,13 @@ pub struct PaymentRequest {
     /// [`PaymentRequest::created_charge_id`], which is what decides whether a
     /// stored charge is reportable.
     pub charge_id: Option<String>,
+    /// "The unique identifier of the invoice generated for the payment request"
+    /// — the invoice the approval of this request billed its charge on
+    /// ([`ComAmazonawsMarketplaceagreementAwsmpcommerceserviceV20200301State::approve_payment_request`]),
+    /// so a request no approval has moved carries none, and the id names an
+    /// [`Invoice`] this store really holds rather than a number nothing issued.
+    /// Read through [`PaymentRequest::generated_invoice_id`].
+    pub invoice_id: Option<String>,
     /// The account that submitted the request, which is its proposer: "Allows
     /// sellers (proposers) to submit a payment request to buyers (acceptors)".
     pub proposer_account_id: String,
@@ -3465,6 +3539,7 @@ impl PaymentRequest {
             && self.name == input.name
             && self.charge_amount == input.charge_amount
             && self.description == input.description
+            && self.invoice_description == input.invoice_description
     }
 
     /// Whether a decision on this payment request is still open — the one
@@ -3523,21 +3598,24 @@ impl PaymentRequest {
     }
 
     /// Approve this payment request at `now`, the charge its approval created
-    /// being `charge_id`: the one transition to
-    /// [`PAYMENT_REQUEST_STATUS_APPROVED`], so the status, the charge and the
-    /// `updated_at` that go with them have exactly one writer.
+    /// being `charge_id` and the invoice that charge was billed on being
+    /// `invoice_id`: the one transition to [`PAYMENT_REQUEST_STATUS_APPROVED`],
+    /// so the status, the charge, the invoice and the `updated_at` that go with
+    /// them have exactly one writer.
     ///
     /// "Once accepted, the payment request transitions to APPROVED status and
     /// the charge will be processed", and `chargeId` is "the unique identifier
     /// of the charge created after the payment request is approved" — so the
-    /// charge is recorded here and nowhere else. `updatedAt` is "the date and
+    /// charge is recorded here and nowhere else, together with the invoice that
+    /// charge was billed on ([`Self::invoice_id`]). `updatedAt` is "the date and
     /// time when the payment request was accepted", so it becomes this instant
     /// while `created_at` keeps the one the send recorded. Callers check
     /// [`PaymentRequest::is_pending_approval`] first and refuse anything else
     /// as a conflict.
-    pub fn approve(&mut self, now: SystemTime, charge_id: String) {
+    pub fn approve(&mut self, now: SystemTime, charge_id: String, invoice_id: Option<String>) {
         self.status = PAYMENT_REQUEST_STATUS_APPROVED.to_string();
         self.charge_id = Some(charge_id);
+        self.invoice_id = invoice_id;
         self.updated_at = now;
     }
 
@@ -3549,6 +3627,17 @@ impl PaymentRequest {
     /// — reads it through here.
     pub fn created_charge_id(&self) -> Option<&str> {
         self.charge_id
+            .as_deref()
+            .filter(|_| self.status == PAYMENT_REQUEST_STATUS_APPROVED)
+    }
+
+    /// The invoice generated for this request, if its approval billed one.
+    ///
+    /// Decided the way [`Self::created_charge_id`] decides the charge: the
+    /// invoice exists because the approval billed the charge it created, so a
+    /// request in any other status reports none.
+    pub fn generated_invoice_id(&self) -> Option<&str> {
+        self.invoice_id
             .as_deref()
             .filter(|_| self.status == PAYMENT_REQUEST_STATUS_APPROVED)
     }
@@ -3590,6 +3679,8 @@ impl PaymentRequest {
             charge_id: self.created_charge_id().map(str::to_string),
             charge_amount: Some(self.charge_amount.clone()),
             currency_code: self.currency_code.clone(),
+            // Only an approved request has been billed; see `invoice_id`.
+            invoice_id: self.generated_invoice_id().map(str::to_string),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
         }
@@ -3618,10 +3709,15 @@ impl PaymentRequest {
             status_message: self.status_message.clone(),
             name: Some(self.name.clone()),
             description: self.description.clone(),
+            // "The description included on the invoice for the payment request":
+            // what the send supplied, absent for a send that supplied none.
+            invoice_description: self.invoice_description.clone(),
             // Only an approved request has a charge; see `charge_id`.
             charge_id: self.created_charge_id().map(str::to_string),
             charge_amount: Some(self.charge_amount.clone()),
             currency_code: self.currency_code.clone(),
+            // Only an approved request has been billed; see `invoice_id`.
+            invoice_id: self.generated_invoice_id().map(str::to_string),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
         }

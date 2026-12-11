@@ -30,7 +30,8 @@ use crate::ops::types::{
     AwsOrganizationApproverOutcome, BuyerAgreementApproval, BuyerAgreementApprovalCriteria,
     BuyerAgreementApprovalGroup, BuyerAgreementApprovalLevel, BuyerAgreementApprovalPlan,
     BuyerAgreementApprovalPlanGroup, BuyerAgreementApprovalPlanInput,
-    BuyerAgreementApprovalPlanLevel, CallerIdentity, EmailApprover, EmailApproverOutcome,
+    BuyerAgreementApprovalPlanLevel, BuyerAgreementApprovalPolicyRule,
+    BuyerAgreementApprovalPolicySource, CallerIdentity, EmailApprover, EmailApproverOutcome,
     ProcurementToolApprover, ProcurementToolApproverOutcome,
 };
 
@@ -174,6 +175,17 @@ pub struct PublishedApprovalPlan {
     pub mandatory: bool,
     /// "The approval levels of the plan, in the order they are evaluated."
     pub levels: &'static [PublishedApprovalLevel],
+    /// The rules of the published policy that require this plan — what
+    /// `BuyerAgreementApprovalPolicySource$matchedRules` reports: "the approval
+    /// rules in the approval policy that matched the agreement request and
+    /// require this approval plan".
+    ///
+    /// "One approval plan can come from several matched rules. Rules that use the
+    /// same approval chain share one approval plan", so a plan publishes the
+    /// rules routed to ITS chain (`BuyerAgreementApprovalPolicyRules` admits one
+    /// to ten), and each is named the way a buyer names a rule
+    /// (`BuyerAgreementApprovalPolicyRule$name`).
+    pub matched_rules: &'static [&'static str],
 }
 
 /// The approval policy the buyer's organization publishes: every plan a request
@@ -196,6 +208,7 @@ pub const APPROVAL_POLICY: &[PublishedApprovalPlan] = &[
         name: "Organization administrator approval",
         applies_from_units: 0,
         mandatory: false,
+        matched_rules: &["All purchases"],
         levels: &[PublishedApprovalLevel {
             name: "Organization administrator",
             required_approval_count: 1,
@@ -207,6 +220,10 @@ pub const APPROVAL_POLICY: &[PublishedApprovalPlan] = &[
         name: "High value purchase approval",
         applies_from_units: MANDATORY_APPROVAL_FROM_UNITS,
         mandatory: true,
+        // Two rules of the published policy route to this plan's approval chain,
+        // which is what makes it one plan rather than two: "rules that use the
+        // same approval chain share one approval plan".
+        matched_rules: &["High value purchases", "Purchases needing finance review"],
         levels: &[
             PublishedApprovalLevel {
                 name: "Organization administrator",
@@ -242,6 +259,26 @@ pub const APPROVAL_POLICY: &[PublishedApprovalPlan] = &[
 /// whole currency units of [`CURRENCY_CODE`] so the policy reads as a buyer writes
 /// one.
 pub const MANDATORY_APPROVAL_FROM_UNITS: u128 = 50_000 * AMOUNT_UNITS_PER_CURRENCY_UNIT;
+
+/// The identifier of the policy [`APPROVAL_POLICY`] is, as
+/// `BuyerAgreementApprovalPolicySource$approvalPolicyId` reports it: "the
+/// identifier of the approval policy, a `ProcurementPolicy` entity in the AWS
+/// Marketplace Catalog API", spelled the way `BuyerAgreementApprovalPolicyId`
+/// spells one (`@length(1, 64)`, `^[\w\-]+$`).
+///
+/// SOURCE: the emulator's OWN value, part of [`APPROVAL_POLICY`] — the policy is
+/// a Catalog API entity that a buyer writes outside this service, so there is
+/// nothing here to read its id from. One id, because this emulator publishes one
+/// policy: every plan it reports comes from that policy.
+pub const APPROVAL_POLICY_ID: &str = "procpolicy-emulatorbuyer1";
+
+/// The revision of that policy "that was evaluated for the agreement request"
+/// (`BuyerAgreementApprovalPolicyRevision` is `@range(min: 1)`).
+///
+/// SOURCE: the emulator's OWN value, for the reason [`APPROVAL_POLICY_ID`] gives.
+/// The published policy is never rewritten while the emulator runs, so every
+/// request is evaluated against its first revision.
+pub const APPROVAL_POLICY_REVISION: i64 = 1;
 
 /// The value a quote commits, as the policy measures a request: the agreement
 /// value of its charge summary, and zero where that is not a value this service
@@ -291,11 +328,35 @@ pub fn approval_requirement(value_units: u128) -> &'static str {
     }
 }
 
+/// The policy source of one published plan: "the approval policy that requires
+/// this approval plan, and the approval rules in it that matched the agreement
+/// request".
+///
+/// Every plan of this emulator comes from the ONE policy it publishes
+/// ([`APPROVAL_POLICY_ID`] at [`APPROVAL_POLICY_REVISION`]), and the rules that
+/// matched are the rules of that policy which require this plan
+/// ([`PublishedApprovalPlan::matched_rules`]) — so the source is read from the
+/// published policy rather than restated per report.
+fn plan_policy_source(plan: &PublishedApprovalPlan) -> BuyerAgreementApprovalPolicySource {
+    BuyerAgreementApprovalPolicySource {
+        approval_policy_id: APPROVAL_POLICY_ID.to_string(),
+        approval_policy_revision: Some(APPROVAL_POLICY_REVISION),
+        matched_rules: plan
+            .matched_rules
+            .iter()
+            .map(|name| BuyerAgreementApprovalPolicyRule {
+                name: (*name).to_string(),
+            })
+            .collect(),
+    }
+}
+
 /// One published plan as `GetAgreementRequestApprovalPlans` reports it.
 pub fn plan_report(plan: &PublishedApprovalPlan) -> AgreementApprovalPlan {
     AgreementApprovalPlan::buyerAgreementApprovalPlan(BuyerAgreementApprovalPlan {
         plan_reference: plan.reference.to_string(),
         name: Some(plan.name.to_string()),
+        policy_source: Some(plan_policy_source(plan)),
         levels: plan
             .levels
             .iter()

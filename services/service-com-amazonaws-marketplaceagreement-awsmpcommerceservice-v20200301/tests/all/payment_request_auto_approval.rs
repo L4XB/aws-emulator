@@ -735,3 +735,160 @@ async fn the_automatic_approval_is_owed_whether_or_not_anybody_reads_the_request
         read.body
     );
 }
+
+/// Every `PaymentRequestApprovalStrategy` the published offer allows an acceptor
+/// to select, which the accepted term reports in
+/// `paymentRequestApprovalStrategies` — "the payment request approval strategies
+/// that the proposer allows acceptors to select when accepting the term.
+/// Supported values are `AUTO_APPROVE_ON_EXPIRATION`, `WAIT_FOR_APPROVAL`, and
+/// `AUTO_APPROVE_ON_CREATION`" (`smithy_query(query="shape",
+/// shape="VariablePaymentTerm")`), which is also the value list of
+/// `PaymentRequestApprovalStrategy`. Sorted, so the assertion is about the set
+/// the term publishes rather than about one order.
+const PUBLISHED_STRATEGIES: &[&str] = &[
+    AUTO_APPROVE_ON_CREATION,
+    AUTO_APPROVE_ON_EXPIRATION,
+    WAIT_FOR_APPROVAL,
+];
+
+/// See [`AUTO_APPROVE_ON_EXPIRATION`]: the third strategy, which approves a
+/// request from its creation rather than on an expiration or on the buyer's
+/// decision.
+const AUTO_APPROVE_ON_CREATION: &str = "AUTO_APPROVE_ON_CREATION";
+
+/// The strategies the accepted term `term_id` of `agreement_id` publishes,
+/// sorted.
+async fn published_strategies(
+    router: &MultiServiceRouter,
+    agreement_id: &str,
+    term_id: &str,
+) -> Vec<String> {
+    let accepted = variable_payment_term_of(router, agreement_id, term_id).await;
+    let mut strategies: Vec<String> = accepted["paymentRequestApprovalStrategies"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|strategy| strategy.as_str().unwrap_or_default().to_string())
+        .collect();
+    strategies.sort();
+    strategies
+}
+
+/// One row of the strategy table: the configuration the acceptor accepted the
+/// term with, and the status the request carries a few seconds after the send.
+struct StrategyRow {
+    case: &'static str,
+    /// `paymentRequestApprovalStrategy` as the acceptor selected it, and the
+    /// `expirationDuration` they configured it with, where the row names one.
+    strategy: &'static str,
+    expiration: Option<&'static str>,
+    status: &'static str,
+}
+
+/// Which strategy the acceptor selected decides WHEN the clock owes the approval:
+/// a term configured to approve on creation owes it from the send itself, so a
+/// request sent under one is approved — with the charge and the invoice an
+/// approval creates — without the buyer deciding and without any expiration
+/// elapsing, while a term that waits for the buyer, and one whose configured
+/// expiration is still ahead, leave the request `PENDING_APPROVAL`.
+///
+/// Every accepted term also publishes the strategies its proposer allows, which
+/// is what an acceptor chooses from; the rows select a different one of them each
+/// time.
+#[tokio::test]
+async fn the_selected_strategy_decides_when_the_clock_owes_the_approval() {
+    let rows = [
+        StrategyRow {
+            case: "approval on creation, configured with no expiration",
+            strategy: AUTO_APPROVE_ON_CREATION,
+            expiration: None,
+            status: APPROVED,
+        },
+        StrategyRow {
+            case: "approval on creation, configured with an expiration it does not use",
+            strategy: AUTO_APPROVE_ON_CREATION,
+            expiration: Some("P10D"),
+            status: APPROVED,
+        },
+        StrategyRow {
+            case: "approval on an expiration that is still ahead",
+            strategy: AUTO_APPROVE_ON_EXPIRATION,
+            expiration: Some("P10D"),
+            status: PENDING_APPROVAL,
+        },
+        StrategyRow {
+            case: "waiting for the buyer",
+            strategy: WAIT_FOR_APPROVAL,
+            expiration: None,
+            status: PENDING_APPROVAL,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let (case, status) = (row.case, row.status);
+        // One emulator per row, so the reports below carry this row's agreement
+        // only.
+        let (router, engine) = emulator_over_engine();
+        let agreement_id = agreement_over(
+            &router,
+            &format!("ap-prstrategy{index}"),
+            vec![configured_term(Some((row.strategy, row.expiration)))],
+        )
+        .await;
+
+        // The term publishes every strategy the proposer allows, whichever one
+        // the acceptor went on to select.
+        assert_eq!(
+            published_strategies(&router, &agreement_id, TERM_ID).await,
+            PUBLISHED_STRATEGIES
+                .iter()
+                .map(|strategy| (*strategy).to_string())
+                .collect::<Vec<String>>(),
+            "case {case:?}: the accepted term must publish the strategies the proposer allows"
+        );
+
+        let (payment_request_id, _) = send_request(&router, &agreement_id, case, "125.50").await;
+        // Four seconds after the send: past the span the strategy that approves
+        // on creation owes its approval in, and far short of the ten days the
+        // configured expiration names.
+        sent_ago(&engine, &payment_request_id, Duration::from_secs(4));
+
+        let read = get(&router, &agreement_id, &payment_request_id).await;
+        assert_eq!(
+            read.str_at("/status"),
+            status,
+            "case {case:?}: expected status {status:?}, got {:?}",
+            read.body
+        );
+        if status == APPROVED {
+            // "The unique identifier of the charge created after the payment
+            // request is approved", and the invoice that charge was billed on.
+            let charge = charge_id_of(&read.body).unwrap_or_default();
+            assert!(
+                is_charge_id(&charge),
+                "case {case:?}: the approval the clock owed created a charge, got {:?}",
+                read.body
+            );
+            assert!(
+                !read.str_at("/invoiceId").is_empty(),
+                "case {case:?}: the approval the clock owed billed an invoice, got {:?}",
+                read.body
+            );
+        } else {
+            assert!(
+                read.body["chargeId"].is_null() && read.body["invoiceId"].is_null(),
+                "case {case:?}: an unapproved request has neither charge nor invoice, got {:?}",
+                read.body
+            );
+        }
+
+        // Reading again reports the same record: the read is not what moved it.
+        let again = get(&router, &agreement_id, &payment_request_id).await;
+        assert_eq!(
+            again.body, read.body,
+            "case {case:?}: a second read must report the same request, got {:?}",
+            again.body
+        );
+    }
+}

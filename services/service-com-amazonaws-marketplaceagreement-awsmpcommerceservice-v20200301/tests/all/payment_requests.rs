@@ -1404,3 +1404,281 @@ async fn a_payment_request_is_found_only_under_the_agreement_it_was_sent_for() {
         again.body
     );
 }
+
+/// `GroupBy`'s one value, which `ListAgreementInvoiceLineItems` requires.
+const GROUP_BY_INVOICE_ID: &str = "INVOICE_ID";
+
+/// The invoice line item group `ListAgreementInvoiceLineItems` reports for
+/// `invoice_id` under `agreement_id`, or `None` when that agreement has no such
+/// invoice.
+async fn invoice_group(
+    router: &MultiServiceRouter,
+    agreement_id: &str,
+    invoice_id: &str,
+) -> Option<Value> {
+    let answer = call(
+        router,
+        "ListAgreementInvoiceLineItems",
+        json!({
+            "agreementId": agreement_id,
+            "groupBy": GROUP_BY_INVOICE_ID,
+            "invoiceId": invoice_id,
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "listing the invoices of {agreement_id} must succeed, got {} with {:?}",
+        answer.status, answer.body
+    );
+    answer.body["agreementInvoiceLineItemGroupSummaries"]
+        .as_array()
+        .and_then(|groups| groups.first().cloned())
+}
+
+/// Accept one payment request as the buyer.
+async fn accept_payment_request(
+    router: &MultiServiceRouter,
+    agreement_id: &str,
+    payment_request_id: &str,
+) -> Answer {
+    call(
+        router,
+        "AcceptAgreementPaymentRequest",
+        json!({"agreementId": agreement_id, "paymentRequestId": payment_request_id}),
+    )
+    .await
+}
+
+/// One row of the invoice-member table: the `invoiceDescription` the send
+/// carried, and the amount it asked to charge.
+struct InvoiceRow {
+    case: &'static str,
+    /// `InvoiceDescription` is `@length(1, 255)`; `None` is a send that named no
+    /// description at all.
+    invoice_description: Option<String>,
+    /// The amount sent, and the amount the invoice bills it as — every money
+    /// member of this service spells an amount with at least two minor digits,
+    /// so a whole amount is billed as one.
+    charge_amount: &'static str,
+    billed_amount: &'static str,
+}
+
+/// The two invoice members of a payment request are read from the record and
+/// from what its approval billed: `invoiceDescription` is "the description
+/// included on the invoice for the payment request", as the send supplied it,
+/// and `invoiceId` is "the unique identifier of the invoice generated for the
+/// payment request" — which exists only once the request has been approved, that
+/// being when "the charge will be processed", and names an invoice of the same
+/// agreement that the invoice line item listing reports.
+///
+/// The rows span the description (absent, the shortest and the longest the model
+/// admits, one carrying punctuation) and the amount the invoice bills (whole, two
+/// decimals, the eight `PositiveAmountUpto8Decimals` admits at most).
+#[tokio::test]
+async fn a_payment_request_reports_its_invoice_description_and_the_invoice_its_approval_billed() {
+    let rows = [
+        InvoiceRow {
+            case: "a send that named no invoice description",
+            invoice_description: None,
+            charge_amount: "1",
+            billed_amount: "1.00",
+        },
+        InvoiceRow {
+            case: "the shortest invoice description the model admits",
+            invoice_description: Some("M".to_string()),
+            charge_amount: "100.50",
+            billed_amount: "100.50",
+        },
+        InvoiceRow {
+            case: "an invoice description carrying punctuation",
+            invoice_description: Some("Milestone 1 — delivery & sign-off".to_string()),
+            charge_amount: "0.00000001",
+            billed_amount: "0.00000001",
+        },
+        InvoiceRow {
+            case: "the longest invoice description the model admits",
+            invoice_description: Some("D".repeat(255)),
+            charge_amount: "4200.",
+            billed_amount: "4200.00",
+        },
+    ];
+
+    let router = emulator();
+    let agreement = agreement_with_variable_term(&router, "ap-invoicemembers", "vpt-invoice").await;
+
+    for row in &rows {
+        let case = row.case;
+        let mut body = json!({
+            "agreementId": &agreement,
+            "termId": "vpt-invoice",
+            "name": "Milestone payment",
+            "chargeAmount": row.charge_amount,
+        });
+        if let Some(description) = &row.invoice_description {
+            body["invoiceDescription"] = json!(description);
+        }
+        let answer = send(&router, body).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: sending must succeed, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let id = answer.str_at("/paymentRequestId");
+
+        // The send reports the description it stored, and nothing else: an
+        // unapproved request has been billed nothing.
+        assert_eq!(
+            answer.body["invoiceDescription"].as_str(),
+            row.invoice_description.as_deref(),
+            "case {case:?}: the send must report the invoice description it stored, got {:?}",
+            answer.body
+        );
+
+        let pending = get(&router, &agreement, &id).await;
+        assert_eq!(
+            pending.status, 200,
+            "case {case:?}: reading {id} must succeed, got {} with {:?}",
+            pending.status, pending.body
+        );
+        assert_eq!(
+            pending.body["invoiceDescription"].as_str(),
+            row.invoice_description.as_deref(),
+            "case {case:?}: the detail must report the stored invoice description, got {:?}",
+            pending.body
+        );
+        assert_eq!(
+            (
+                pending.str_at("/status").as_str(),
+                pending.at_is_absent("/invoiceId"),
+            ),
+            (PENDING_APPROVAL, true),
+            "case {case:?}: nothing has been invoiced for an unapproved request, got {:?}",
+            pending.body
+        );
+        let listed = list(&router, json!({"partyType": "Proposer", "agreementId": &agreement}))
+            .await;
+        assert!(
+            listed_summary(&listed, &id)["invoiceId"].is_null(),
+            "case {case:?}: the summary of an unapproved request reports no invoice, got {:?}",
+            listed.body
+        );
+
+        // Approving it is what bills its charge, so the invoice the request then
+        // reports is an invoice of the agreement, billing what was charged.
+        let accepted = accept_payment_request(&router, &agreement, &id).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: accepting {id} must succeed, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+
+        let approved = get(&router, &agreement, &id).await;
+        let invoice_id = approved.str_at("/invoiceId");
+        assert!(
+            !invoice_id.is_empty() && invoice_id.len() <= 1024,
+            "case {case:?}: an approved request reports the invoice it was billed on, got {:?}",
+            approved.body
+        );
+        assert_eq!(
+            approved.body["invoiceDescription"].as_str(),
+            row.invoice_description.as_deref(),
+            "case {case:?}: approving must not change the invoice description, got {:?}",
+            approved.body
+        );
+        let group = invoice_group(&router, &agreement, &invoice_id)
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: {invoice_id} must be an invoice of {agreement}, reported by \
+                     the line item listing"
+                )
+            });
+        assert_eq!(
+            (
+                group["invoiceId"].as_str(),
+                group["pricingCurrencyAmount"]["amount"].as_str(),
+                group["pricingCurrencyAmount"]["currencyCode"].as_str(),
+            ),
+            (
+                Some(invoice_id.as_str()),
+                Some(row.billed_amount),
+                Some(CURRENCY),
+            ),
+            "case {case:?}: the invoice must bill what the request charged, got {group:?}"
+        );
+
+        // The detail and the summary are projections of one record, and reading
+        // either again reports the same invoice.
+        let listed = list(&router, json!({"partyType": "Proposer", "agreementId": &agreement}))
+            .await;
+        assert_eq!(
+            listed_summary(&listed, &id)["invoiceId"].as_str(),
+            Some(invoice_id.as_str()),
+            "case {case:?}: the summary must report the same invoice as the detail, got {:?}",
+            listed.body
+        );
+        let again = get(&router, &agreement, &id).await;
+        assert_eq!(
+            again.body, approved.body,
+            "case {case:?}: a second read must report the same request, got {:?}",
+            again.body
+        );
+    }
+}
+
+/// A `clientToken` replayed with a different `invoiceDescription` is a reused
+/// token for different details, which the send refuses as a conflict rather than
+/// reporting the request stored under it — the rule every member of the send
+/// shares.
+#[tokio::test]
+async fn a_replayed_token_with_another_invoice_description_is_a_conflict() {
+    let router = emulator();
+    let agreement = agreement_with_variable_term(&router, "ap-invoicetoken", "vpt-token").await;
+    let body = |invoice_description: Option<&str>| {
+        let mut body = json!({
+            "agreementId": &agreement,
+            "termId": "vpt-token",
+            "name": "Milestone payment",
+            "chargeAmount": "10.00",
+            "clientToken": "tok-invoice-description",
+        });
+        if let Some(description) = invoice_description {
+            body["invoiceDescription"] = json!(description);
+        }
+        body
+    };
+
+    let first = send(&router, body(Some("On the invoice"))).await;
+    assert_eq!(
+        first.status, 200,
+        "sending must succeed, got {} with {:?}",
+        first.status, first.body
+    );
+    let stored = first.str_at("/paymentRequestId");
+
+    // (case, the description the replay carried)
+    for (case, replayed) in [
+        ("another description", Some("On a different invoice")),
+        ("no description at all", None),
+    ] {
+        let answer = send(&router, body(replayed)).await;
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (409, "ConflictException"),
+            "case {case:?}: a token reused for different details is a conflict, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // The same token with the same details still reports the one stored request.
+    let replay = send(&router, body(Some("On the invoice"))).await;
+    assert_eq!(
+        (replay.status, replay.str_at("/paymentRequestId")),
+        (200, stored),
+        "replaying the token with the same details reports the stored request, got {} with {:?}",
+        replay.status,
+        replay.body
+    );
+}

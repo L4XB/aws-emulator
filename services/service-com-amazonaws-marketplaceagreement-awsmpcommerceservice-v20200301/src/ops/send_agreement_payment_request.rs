@@ -66,6 +66,8 @@
 //!   request.
 //! * `description` (PaymentRequestDescription, len 1..2000) — An optional detailed
 //!   description of the payment request (1-2000 characters).
+//! * `invoiceDescription` (InvoiceDescription, len 1..255) — An optional description to
+//!   include on the invoice generated for the payment request.
 //! * `name` (PaymentRequestName, len 5..64, pattern ^.+$) **required** — A descriptive name
 //!   for the payment request (5-64 characters).
 //! * `termId` (TermId, len 1..256, pattern ^[A-Za-z0-9+=;,.@\-_]+$) **required** — The unique
@@ -83,6 +85,8 @@
 //!   charge amount (e.g., USD).
 //! * `description` (PaymentRequestDescription, len 1..2000) — The detailed description of the
 //!   payment request, if provided.
+//! * `invoiceDescription` (InvoiceDescription, len 1..255) — The description included on the
+//!   invoice for the payment request.
 //! * `name` (PaymentRequestName, len 5..64, pattern ^.+$) — The descriptive name of the
 //!   payment request.
 //! * `paymentRequestId` (PaymentRequestId, len 1..64, pattern ^pr-[a-zA-Z0-9]+$) — The unique
@@ -309,6 +313,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             term_id: input.term_id,
             name: input.name,
             description: input.description,
+            // "An optional description to include on the invoice generated for
+            // the payment request": held as the send supplied it, and reported
+            // by every reader of the request.
+            invoice_description: input.invoice_description,
             charge_amount: input.charge_amount,
             // "positive decimal value in the currency of the accepted term".
             currency_code,
@@ -320,6 +328,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status_message: None,
             // The charge is created when the request is approved.
             charge_id: None,
+            // And so is the invoice that charge is billed on, so nothing has
+            // been invoiced for this request yet.
+            invoice_id: None,
             // "The duration after which a payment request is automatically
             // approved if no further action is taken. This only applies when
             // the payment request approval strategy is set to
@@ -355,6 +366,7 @@ fn sent(request: &crate::state::PaymentRequest) -> SendAgreementPaymentRequestOu
         status: Some(request.status.clone()),
         name: Some(request.name.clone()),
         description: request.description.clone(),
+        invoice_description: request.invoice_description.clone(),
         charge_amount: Some(request.charge_amount.clone()),
         currency_code: request.currency_code.clone(),
         created_at: Some(::aws_smithy_types::DateTime::from(request.created_at)),

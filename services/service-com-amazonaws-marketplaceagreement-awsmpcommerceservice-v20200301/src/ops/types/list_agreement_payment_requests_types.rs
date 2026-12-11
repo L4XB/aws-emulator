@@ -40,6 +40,7 @@ pub struct PaymentRequestSummary {
     pub charge_id: Option<String>,
     pub charge_amount: Option<String>,
     pub currency_code: Option<String>,
+    pub invoice_id: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }

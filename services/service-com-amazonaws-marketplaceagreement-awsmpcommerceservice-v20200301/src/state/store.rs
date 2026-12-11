@@ -153,25 +153,50 @@ impl ComAmazonawsMarketplaceagreementAwsmpcommerceserviceV20200301State {
 
         let mut issued = Vec::with_capacity(billed.len());
         for (charge_id, amount) in billed {
-            let id = self.mint_invoice_id();
-            self.invoices.insert(
-                id.clone(),
-                Invoice {
-                    id: id.clone(),
-                    agreement_id: agreement_id.to_string(),
-                    charge_id,
-                    // Nothing has been adjusted yet, so the whole of what the
-                    // invoice bills is open to adjustment.
-                    open_amount: amount.clone(),
-                    amount,
-                    currency_code: currency_code.clone(),
-                    invoice_type: INVOICE_TYPE_INVOICE.to_string(),
-                    issued_at: now,
-                },
-            );
-            issued.push(id);
+            issued.push(self.issue_charge_invoice(
+                agreement_id,
+                charge_id,
+                amount,
+                &currency_code,
+                now,
+            ));
         }
         issued
+    }
+
+    /// Issue one invoice of `agreement_id`, billing the charge `charge_id` for
+    /// `amount` in `currency_code` at `now`, and answer its id.
+    ///
+    /// The one place an [`Invoice`] is created, so every invoice this service
+    /// holds — the ones an acceptance bills ([`Self::issue_acceptance_invoices`])
+    /// and the one an approved payment request bills
+    /// ([`Self::approve_payment_request`]) — is the same record, open to the
+    /// same adjustments and reported by the same listing.
+    fn issue_charge_invoice(
+        &mut self,
+        agreement_id: &str,
+        charge_id: String,
+        amount: String,
+        currency_code: &str,
+        now: SystemTime,
+    ) -> String {
+        let id = self.mint_invoice_id();
+        self.invoices.insert(
+            id.clone(),
+            Invoice {
+                id: id.clone(),
+                agreement_id: agreement_id.to_string(),
+                charge_id,
+                // Nothing has been adjusted yet, so the whole of what the
+                // invoice bills is open to adjustment.
+                open_amount: amount.clone(),
+                amount,
+                currency_code: currency_code.to_string(),
+                invoice_type: INVOICE_TYPE_INVOICE.to_string(),
+                issued_at: now,
+            },
+        );
+        id
     }
 
     /// The invoice of `agreement_id` that `invoice_id` names, or `None` when
@@ -400,10 +425,17 @@ impl ComAmazonawsMarketplaceagreementAwsmpcommerceserviceV20200301State {
     /// identifier of the charge created after the payment request is approved",
     /// so the charge is minted here from the store's single id counter
     /// ([`Self::mint_charge_id`]) and is from then on a charge of the agreement
-    /// the request was sent under ([`Self::charges_of`]). The buyer's optional
-    /// purchase order reference — what they "can provide to associate the
-    /// payment request with their internal purchase order system" — is recorded
-    /// as that charge's own association
+    /// the request was sent under ([`Self::charges_of`]). It is also what BILLS
+    /// that charge — "once accepted … the charge will be processed" — so the
+    /// approval issues the one invoice the request then reports as "the invoice
+    /// generated for the payment request" ([`Self::issue_charge_invoice`]),
+    /// which is an invoice of that same agreement and is adjustable and
+    /// reportable like any other. A request whose term named no currency has no
+    /// currency to bill in, so no invoice is issued for it and it reports none.
+    ///
+    /// The buyer's optional purchase order reference — what they "can provide to
+    /// associate the payment request with their internal purchase order system"
+    /// — is recorded as that charge's own association
     /// ([`Agreement::associate_purchase_order`]), which is the one place this
     /// service holds a charge's purchase order, so `ListAgreementCharges`
     /// reports it and `UpdatePurchaseOrders` replaces it later rather than
@@ -417,12 +449,32 @@ impl ComAmazonawsMarketplaceagreementAwsmpcommerceserviceV20200301State {
         purchase_order_reference: Option<String>,
         now: SystemTime,
     ) -> Option<PaymentRequest> {
-        if !self.payment_requests.contains_key(payment_request_id) {
-            return None;
-        }
+        let (agreement_id, charge_amount, currency_code) = self
+            .payment_requests
+            .get(payment_request_id)
+            .map(|request| {
+                (
+                    request.agreement_id.clone(),
+                    // What the invoice bills is the request's own charge amount,
+                    // spelled the way every money member of this service spells
+                    // one ([`amount_of_units`]) rather than in whatever form the
+                    // send happened to write it in.
+                    amount_of_units(request.charge_units()),
+                    request.currency_code.clone(),
+                )
+            })?;
         let charge_id = self.mint_charge_id();
+        let invoice_id = currency_code.map(|currency_code| {
+            self.issue_charge_invoice(
+                &agreement_id,
+                charge_id.clone(),
+                charge_amount,
+                &currency_code,
+                now,
+            )
+        });
         let request = self.payment_requests.get_mut(payment_request_id)?;
-        request.approve(now, charge_id.clone());
+        request.approve(now, charge_id.clone(), invoice_id);
         let approved = request.clone();
         let Some(reference) = purchase_order_reference else {
             return Some(approved);

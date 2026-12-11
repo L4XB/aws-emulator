@@ -447,6 +447,7 @@ pub struct VariablePaymentTerm {
     pub currency_code: Option<String>,
     pub max_total_charge_amount: Option<String>,
     pub configuration: Option<VariablePaymentTermConfiguration>,
+    pub payment_request_approval_strategies: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#NetPaymentTerm")]
@@ -561,7 +562,7 @@ pub const OFFER_VISIBILITY_SCOPE_VALUES: &[&str] = &["PRIVATE", "PUBLIC"];
 
 
 /// The values `PaymentRequestApprovalStrategy` accepts on the wire.
-pub const PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES: &[&str] = &["AUTO_APPROVE_ON_EXPIRATION", "WAIT_FOR_APPROVAL"];
+pub const PAYMENT_REQUEST_APPROVAL_STRATEGY_VALUES: &[&str] = &["AUTO_APPROVE_ON_CREATION", "AUTO_APPROVE_ON_EXPIRATION", "WAIT_FOR_APPROVAL"];
 
 
 /// The values `PaymentRequestStatus` accepts on the wire.

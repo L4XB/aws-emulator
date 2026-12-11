@@ -27,9 +27,11 @@ pub struct GetAgreementPaymentRequestOutput {
     pub status_message: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
+    pub invoice_description: Option<String>,
     pub charge_id: Option<String>,
     pub charge_amount: Option<String>,
     pub currency_code: Option<String>,
+    pub invoice_id: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }

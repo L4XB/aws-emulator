@@ -2308,3 +2308,162 @@ async fn an_agreement_request_is_accepted_only_when_its_organization_allows_it()
         );
     }
 }
+
+/// `BuyerAgreementApprovalPolicyId`'s `^[\w\-]+$` and `@length(1, 64)`, checked
+/// here rather than through the crate's own code so a wrong value cannot make
+/// this test pass.
+fn is_approval_policy_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+/// Every approval plan `GetAgreementRequestApprovalPlans` reports for
+/// `request_id`, as the `buyerAgreementApprovalPlan` payload of each item.
+async fn reported_plans(router: &MultiServiceRouter, request_id: &str) -> Vec<Value> {
+    let plans = call(
+        router,
+        "GetAgreementRequestApprovalPlans",
+        json!({"agreementRequestId": request_id}),
+    )
+    .await;
+    assert_eq!(
+        plans.status, 200,
+        "reading the approval plans of {request_id} must succeed, got {} with {:?}",
+        plans.status, plans.body
+    );
+    plans.body["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item["buyerAgreementApprovalPlan"].clone())
+        .collect()
+}
+
+/// Every approval plan reported for a quote names where it came from: the
+/// approval policy that requires it, the revision of that policy evaluated for
+/// the quote, and the rules in it that matched — `BuyerAgreementApprovalPolicySource`
+/// is "the approval policy, and the approval rules in it that matched the
+/// agreement request, that require an approval plan", and `matchedRules` is
+/// `@required` with `@length(min: 1, max: 10)`
+/// (`smithy_query(query="shape", shape="BuyerAgreementApprovalPolicySource")`).
+///
+/// The rows differ along how many plans the policy applies to the quote, which is
+/// what the quote commits: a small purchase, one past the policy's threshold, and
+/// one far past it. The plans of one organization all come from its one policy at
+/// one revision, while the rules that matched belong to the plan they require.
+#[tokio::test]
+async fn every_approval_plan_names_the_policy_and_the_rules_that_require_it() {
+    let router = emulator();
+
+    // `(case, the terms quoted, how many plans the policy applies to the quote)`.
+    let rows: Vec<(&str, Vec<Value>, usize)> = vec![
+        (
+            "a small prepaid purchase, which one plan applies to",
+            vec![upfront_term("term.src.small@1", "P12M", &[("Users", 5)])],
+            1,
+        ),
+        (
+            "a purchase just past the policy's mandatory threshold",
+            vec![upfront_term("term.src.mid@1", "P12M", &[("Admins", 93)])],
+            2,
+        ),
+        (
+            "a purchase far past that threshold",
+            vec![upfront_term("term.src.large@1", "P36M", &[("Admins", 25_000)])],
+            2,
+        ),
+    ];
+
+    for (index, (case, terms, applying)) in rows.into_iter().enumerate() {
+        let created = create(&router, new_request(&format!("ap-source{index}"), terms)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: creating the quote must succeed, got {} with {:?}",
+            created.status, created.body
+        );
+        let request_id = created.str_at("/agreementRequestId");
+        let plans = reported_plans(&router, &request_id).await;
+        assert_eq!(
+            plans.len(),
+            applying,
+            "case {case:?}: expected {applying} applying plans, got {plans:?}"
+        );
+
+        let mut sources: BTreeSet<(String, i64)> = BTreeSet::new();
+        let mut rules_per_plan: Vec<BTreeSet<String>> = Vec::new();
+        for plan in &plans {
+            let reference = plan["planReference"].as_str().unwrap_or_default();
+            let source = &plan["policySource"];
+            let policy_id = source["approvalPolicyId"].as_str().unwrap_or_default();
+            assert!(
+                is_approval_policy_id(policy_id),
+                "case {case:?}: plan {reference:?} must name the policy requiring it, got \
+                 {source:?}"
+            );
+            let revision = source["approvalPolicyRevision"].as_i64().unwrap_or_default();
+            assert!(
+                revision >= 1,
+                "case {case:?}: plan {reference:?} must name the policy revision evaluated \
+                 (@range(min: 1)), got {source:?}"
+            );
+            sources.insert((policy_id.to_string(), revision));
+
+            let matched = source["matchedRules"].as_array().cloned().unwrap_or_default();
+            assert!(
+                !matched.is_empty() && matched.len() <= 10,
+                "case {case:?}: plan {reference:?} must name one to ten matched rules, got \
+                 {source:?}"
+            );
+            let names: BTreeSet<String> = matched
+                .iter()
+                .map(|rule| {
+                    let name = rule["name"].as_str().unwrap_or_default();
+                    assert!(
+                        !name.is_empty() && name.len() <= 255,
+                        "case {case:?}: every matched rule is named (@length(1, 255)), got \
+                         {rule:?}"
+                    );
+                    name.to_string()
+                })
+                .collect();
+            assert_eq!(
+                names.len(),
+                matched.len(),
+                "case {case:?}: plan {reference:?} must not name one rule twice, got {source:?}"
+            );
+            rules_per_plan.push(names);
+        }
+
+        // The buyer's organization has ONE approval policy, so every plan
+        // reported for a quote comes from it at the revision that was evaluated.
+        assert_eq!(
+            sources.len(),
+            1,
+            "case {case:?}: every plan comes from the one policy of the organization, got \
+             {sources:?}"
+        );
+        // A rule requires the plan whose approval chain it routes to, so no rule
+        // matched for two different plans of the same quote.
+        for (first, later) in rules_per_plan.iter().enumerate() {
+            for earlier in &rules_per_plan[..first] {
+                assert!(
+                    earlier.is_disjoint(later),
+                    "case {case:?}: a matched rule requires one plan, got {earlier:?} and \
+                     {later:?}"
+                );
+            }
+        }
+
+        // Reading the plans again reports the same sources: the report computes
+        // them from the published policy and writes nothing.
+        let again = reported_plans(&router, &request_id).await;
+        assert_eq!(
+            again, plans,
+            "case {case:?}: a second read must report the same plans, got {again:?}"
+        );
+    }
+}

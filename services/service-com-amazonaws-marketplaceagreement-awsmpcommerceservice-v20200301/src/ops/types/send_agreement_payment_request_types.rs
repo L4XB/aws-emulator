@@ -20,6 +20,7 @@ pub struct SendAgreementPaymentRequestInput {
     pub name: String,
     pub charge_amount: String,
     pub description: Option<String>,
+    pub invoice_description: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplaceagreement#SendAgreementPaymentRequestOutput")]
@@ -30,6 +31,7 @@ pub struct SendAgreementPaymentRequestOutput {
     pub status: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
+    pub invoice_description: Option<String>,
     pub charge_amount: Option<String>,
     pub currency_code: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,

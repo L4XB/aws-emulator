@@ -173,19 +173,21 @@ pub fn daemon_revision_arn(
     )
 }
 
-/// The id token one daemon deployment or daemon revision is numbered with: the counter that
-/// makes every one of them distinct, spelled as the UUID such an id is spelled in
-/// ([`is_daemon_sequence_id`]).
+/// The id token one daemon REVISION is numbered with: the counter that makes every one of
+/// them distinct, spelled as the UUID such an id is spelled in ([`is_daemon_sequence_id`]).
 ///
 /// The counter leads the spelling ([`uuid_from_sequence`] carries it in the first group), so
 /// sorting two of these ARNs still orders what they name oldest first — which is what the
 /// listings break a tie on ([`DaemonDeploymentRecord::order_key`]).
+///
+/// A daemon DEPLOYMENT is not numbered this way: a deployment's id is the opaque fixed-width
+/// token Amazon ECS mints every deployment id as ([`deployment_arn_id`]).
 pub(super) fn daemon_sequence_id(sequence: u64) -> String {
     uuid_from_sequence(sequence)
 }
 
-/// Whether `token` is an id a daemon's deployments and revisions are numbered by: the UUID
-/// Amazon ECS spells such an id in ([`is_uuid`]).
+/// Whether `token` is an id a daemon's revisions are numbered by: the UUID Amazon ECS spells
+/// such an id in ([`is_uuid`]).
 ///
 /// The id is MINTED by the service, so a client cannot be asked to reproduce this store's
 /// counter — but it can be asked for an id of the FORM the service hands out, which is what
@@ -195,6 +197,23 @@ pub(super) fn daemon_sequence_id(sequence: u64) -> String {
 /// account, and the read is refused about the parameter that carried it.
 pub(super) fn is_daemon_sequence_id(token: &str) -> bool {
     is_uuid(token)
+}
+
+/// Whether `token` is an id of the form the `resource_type` resource below a daemon is
+/// MINTED with: a daemon DEPLOYMENT carries the opaque fixed-width token Amazon ECS mints
+/// every deployment id of this service as ([`is_deployment_arn_id`]), and every other
+/// resource below a daemon the UUID this service numbers it by
+/// ([`is_daemon_sequence_id`]).
+///
+/// Asked of the id alone, because it is the question of whether the VALUE could identify
+/// such a resource at all — which resource of that form this store holds is a lookup, asked
+/// afterwards.
+fn is_daemon_scoped_id(resource_type: &str, token: &str) -> bool {
+    if resource_type == DAEMON_DEPLOYMENT_RESOURCE_TYPE {
+        is_deployment_arn_id(token)
+    } else {
+        is_daemon_sequence_id(token)
+    }
 }
 
 /// The segments of the RESOURCE PATH `arn` carries when it is an ARN of a `resource_type`
@@ -219,8 +238,8 @@ fn daemon_scoped_arn_path<'a>(arn: &'a str, resource_type: &str) -> Option<Vec<&
 
 /// Whether `arn` is SHAPED like the ARN of a `resource_type` resource BELOW a daemon —
 /// `<type>/<cluster>/<daemon>/<id>` ([`daemon_scoped_arn_path`]), with names a cluster and a
-/// daemon may carry ([`is_valid_name`]) and an id of the form such an id is spelled in
-/// ([`is_daemon_sequence_id`]) in the last segment.
+/// daemon may carry ([`is_valid_name`]) and an id of the form that resource's own id is
+/// minted with ([`is_daemon_scoped_id`]) in the last segment.
 ///
 /// What is asked is which RESOURCE the value identifies, so it is asked of the ARN's shape:
 /// the resource type, the cluster and the daemon the resource sits under, and the id of the
@@ -235,7 +254,7 @@ fn is_daemon_scoped_arn(arn: &str, resource_type: &str) -> bool {
             [cluster_name, daemon_name, id]
                 if is_valid_name(cluster_name)
                     && is_valid_name(daemon_name)
-                    && is_daemon_sequence_id(id)
+                    && is_daemon_scoped_id(resource_type, id)
         )
     })
 }
@@ -956,6 +975,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.daemon_deployments
             .insert(deployment_arn.clone(), deployment);
         if let Some(daemon) = self.daemons.get_mut(daemon_arn) {
+            // "The Amazon Resource Name (ARN) of the initial daemon deployment": the FIRST
+            // rollout of a daemon is the one its creation started, and it stays the daemon's
+            // initial deployment however many rollouts follow it — so it is recorded once
+            // and never overwritten, while `deployment_arn` moves on to the newest.
+            if daemon.initial_deployment_arn.is_empty() {
+                daemon.initial_deployment_arn = deployment_arn.clone();
+            }
             daemon.deployment_arn = deployment_arn.clone();
             daemon.current_revision_arn = Some(revision_arn.clone());
             daemon.updated_at = at;

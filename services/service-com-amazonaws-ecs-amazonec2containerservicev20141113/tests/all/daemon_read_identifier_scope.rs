@@ -29,7 +29,8 @@ use crate::daemon_scheduling::{
     create_daemon, create_managed_provider, register_daemon_definition, IMAGE,
 };
 use crate::ecs_wire::{
-    create_cluster, list, ok, poll_until, refusal, service, string, ACCOUNT, SIGNED_REGION,
+    create_cluster, deployment_id, list, ok, poll_until, refusal, service, string, ACCOUNT,
+    SIGNED_REGION,
 };
 
 /// The error code every refusal below that is about a PARAMETER carries.
@@ -54,12 +55,24 @@ const ANOTHER_REGION: &str = "eu-central-1";
 /// it names another account's resource.
 const ANOTHER_ACCOUNT: &str = "210987654321";
 
-/// An id of the form a daemon's deployments and revisions are numbered by — the UUID (five
-/// hyphen-separated groups of 8, 4, 4, 4 and 12 hexadecimal digits) this service's own
-/// `daemon-deployment`/`daemon-revision` ARNs carry — with `value` spelled into it, so two rows
-/// of a table below differ along the id while both are of that form.
-fn minted_id(value: u64) -> String {
+/// An id of the form a daemon's REVISIONS are numbered by — the UUID (five hyphen-separated
+/// groups of 8, 4, 4, 4 and 12 hexadecimal digits) this service's own `daemon-revision` ARNs
+/// carry — with `value` spelled into it, so two rows of a table below differ along the id while
+/// both are of that form. A daemon DEPLOYMENT's id is of another form, which the shared harness
+/// builds ([`deployment_id`]).
+fn minted_revision_id(value: u64) -> String {
     format!("{value:08x}-0000-0000-0000-{value:012x}")
+}
+
+/// An id of the form the `resource_type` resource below a daemon is minted with: a daemon
+/// deployment's and a daemon revision's ids are spelled in different forms, so every row that
+/// builds an identifier builds one of the form the read it is given to mints.
+fn minted_id(resource_type: &str, value: u64) -> String {
+    if resource_type == "daemon-deployment" {
+        deployment_id(value)
+    } else {
+        minted_revision_id(value)
+    }
 }
 
 /// A daemon-scoped ARN as this service writes one, with every field a row may vary stated:
@@ -220,7 +233,7 @@ async fn a_daemon_read_refuses_an_entry_that_could_name_no_resource_of_this_endp
                     resource_type,
                     &held.cluster,
                     DAEMON,
-                    &minted_id(1)
+                    &minted_id(resource_type, 1)
                 )]),
             ),
             (
@@ -231,7 +244,7 @@ async fn a_daemon_read_refuses_an_entry_that_could_name_no_resource_of_this_endp
                     resource_type,
                     &held.cluster,
                     DAEMON,
-                    &minted_id(1)
+                    &minted_id(resource_type, 1)
                 )]),
             ),
             (
@@ -242,7 +255,7 @@ async fn a_daemon_read_refuses_an_entry_that_could_name_no_resource_of_this_endp
                     resource_type,
                     "scope-nowhere",
                     "nosuchdaemon",
-                    &minted_id(7)
+                    &minted_id(resource_type, 7)
                 )]),
             ),
             (
@@ -267,7 +280,7 @@ async fn a_daemon_read_refuses_an_entry_that_could_name_no_resource_of_this_endp
                         resource_type,
                         "scope-nowhere",
                         "nosuchdaemon",
-                        &minted_id(7)
+                        &minted_id(resource_type, 7)
                     )
                 ]),
             ),
@@ -317,7 +330,7 @@ async fn a_daemon_read_reports_an_entry_naming_a_cluster_or_daemon_it_holds_as_a
                     resource_type,
                     &held.cluster,
                     DAEMON,
-                    &minted_id(999),
+                    &minted_id(resource_type, 999),
                 ),
             ),
             (
@@ -332,7 +345,7 @@ async fn a_daemon_read_reports_an_entry_naming_a_cluster_or_daemon_it_holds_as_a
                     resource_type,
                     &held.cluster,
                     "nosuchdaemon",
-                    &minted_id(1),
+                    &minted_id(resource_type, 1),
                 ),
             ),
             (
@@ -343,7 +356,7 @@ async fn a_daemon_read_reports_an_entry_naming_a_cluster_or_daemon_it_holds_as_a
                     resource_type,
                     EMPTY_CLUSTER,
                     DAEMON,
-                    &minted_id(1),
+                    &minted_id(resource_type, 1),
                 ),
             ),
         ];
@@ -452,7 +465,7 @@ async fn a_daemon_read_reports_an_entry_under_a_daemon_whose_delete_was_carried_
             resource_type,
             "scope-nowhere",
             DAEMON,
-            &minted_id(5),
+            &minted_id(resource_type, 5),
         );
         let case = format!("{operation} given an entry under {CASE}");
         let body = ok(

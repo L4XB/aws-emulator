@@ -1172,7 +1172,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// `CreateDaemon$deploymentArn` doc: "the initial daemon deployment. This deployment
     /// places daemon tasks on each container instance of the specified capacity
     /// providers". The counter is what makes every deployment of every daemon distinct,
-    /// and it is fixed-width, so sorting two of these ARNs orders them oldest first.
+    /// and the id it is rendered as is the opaque fixed-width token every deployment id of
+    /// this service carries ([`deployment_arn_id`]), so sorting two of these ARNs orders
+    /// them oldest first.
     pub fn next_daemon_deployment_arn(
         &mut self,
         region: &str,
@@ -1184,13 +1186,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             region,
             cluster_name,
             daemon_name,
-            &daemon_sequence_id(self.next_daemon_deployment_seq),
+            &deployment_arn_id(self.next_daemon_deployment_seq),
         )
     }
 
     /// Mint the ARN of the SERVICE DEPLOYMENT that records one rollout. The counter is
     /// what makes every deployment of every service distinct, and the id it is rendered as
-    /// is fixed-width ([`service_deployment_id`]), so sorting two of these ARNs orders the
+    /// is fixed-width ([`deployment_arn_id`]), so sorting two of these ARNs orders the
     /// deployments they name oldest first.
     pub fn next_service_deployment_arn(
         &mut self,
@@ -1203,7 +1205,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             region,
             cluster_name,
             service_name,
-            &service_deployment_id(self.next_service_deployment_seq),
+            &deployment_arn_id(self.next_service_deployment_seq),
         )
     }
 

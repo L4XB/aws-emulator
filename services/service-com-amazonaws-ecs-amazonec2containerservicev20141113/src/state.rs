@@ -4090,9 +4090,15 @@ pub struct DaemonRecord {
     /// with the stored daemon instead of a second one.
     pub client_token: Option<String>,
     /// `CreateDaemonResponse$deploymentArn`: "The Amazon Resource Name (ARN) of the
-    /// initial daemon deployment", minted with the daemon — and the MOST RECENT one from
-    /// then on, which is what `DaemonDetail$deploymentArn` reports ("the most recent daemon
-    /// deployment").
+    /// initial daemon deployment" — the rollout the daemon's CREATION started, which is a
+    /// property of the daemon fixed at that instant: every answer to a create of this
+    /// daemon reports it, however many rollouts have followed
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::start_daemon_deployment`],
+    /// which fills it in with the first rollout and leaves it alone afterwards).
+    pub initial_deployment_arn: String,
+    /// The MOST RECENT daemon deployment of this daemon, which is what
+    /// `DaemonDetail$deploymentArn` reports ("the most recent daemon deployment") — the
+    /// initial one until a rollout replaces it.
     pub deployment_arn: String,
     /// The daemon REVISION the daemon is deploying now: the snapshot the latest rollout
     /// captured ([`DaemonRevisionRecord`]). `None` only for a daemon no rollout has been

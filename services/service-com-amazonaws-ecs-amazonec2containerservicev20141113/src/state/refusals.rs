@@ -2088,35 +2088,37 @@ pub fn service_revision_arn(
 /// [`service_deployment_arn`] and the one [`is_service_deployment_arn`] reads back.
 pub const SERVICE_DEPLOYMENT_RESOURCE_TYPE: &str = "service-deployment";
 
-/// The width of the deployment-id token that ends a service-deployment ARN: the fixed-width
-/// id the store mints it with ([`service_deployment_id`]), so sorting two of these ARNs
-/// orders the deployments they name oldest first.
+/// The width of the id token a DEPLOYMENT ARN of this service ends in — a service
+/// deployment's ([`service_deployment_arn`]) and a daemon deployment's
+/// ([`daemon_deployment_arn`]) alike: the fixed-width id the store mints it with
+/// ([`deployment_arn_id`]), so sorting two ARNs of one resource orders the deployments they
+/// name oldest first.
 ///
-/// Amazon ECS generates these ids as base62 tokens of this width, which is the shape a
-/// `serviceDeploymentArn` a client reads back carries.
-pub const SERVICE_DEPLOYMENT_ID_WIDTH: usize = 21;
+/// Amazon ECS generates these ids as opaque mixed-case alphanumeric tokens of this width,
+/// which is the shape a deployment ARN a client reads back carries.
+pub const DEPLOYMENT_ARN_ID_WIDTH: usize = 21;
 
-/// The digits a generated service-deployment id is spelled in, in ascending byte order, so
+/// The digits a generated deployment id is spelled in, in ascending byte order, so
 /// a fixed-width rendering of a rising counter rises lexicographically too.
 const BASE62_DIGITS: &[u8; 62] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /// The value the id counter is rendered ABOVE, so every id fills
-/// [`SERVICE_DEPLOYMENT_ID_WIDTH`] base62 digits with a mix of digits and letters instead of
+/// [`DEPLOYMENT_ARN_ID_WIDTH`] base62 digits with a mix of digits and letters instead of
 /// a run of leading zeros — the shape of the ids Amazon ECS generates. EMULATOR-CHOSEN, and
 /// fixed, so the rendering stays monotonic in the counter.
-const SERVICE_DEPLOYMENT_ID_ORIGIN: u128 = 10_000_000_000_000_000_000_000_000_000_000_000_000;
+const DEPLOYMENT_ARN_ID_ORIGIN: u128 = 10_000_000_000_000_000_000_000_000_000_000_000_000;
 
-/// The id of the `sequence`-th service deployment this store mints: `sequence` rendered as
-/// a fixed-width base62 token ([`SERVICE_DEPLOYMENT_ID_WIDTH`]).
+/// The id of the `sequence`-th deployment this store mints: `sequence` rendered as
+/// a fixed-width base62 token ([`DEPLOYMENT_ARN_ID_WIDTH`]).
 ///
-/// Amazon ECS generates the id, so what a client can rely on is its SHAPE
-/// ([`is_service_deployment_id`]); the counter under it is what makes every deployment of
-/// every service distinct, and the fixed width keeps the rendering ordered — the later
-/// deployment's id always sorts after the earlier one's.
-pub fn service_deployment_id(sequence: u64) -> String {
-    let mut value = SERVICE_DEPLOYMENT_ID_ORIGIN.wrapping_add(u128::from(sequence));
-    let mut digits = [b'0'; SERVICE_DEPLOYMENT_ID_WIDTH];
+/// Amazon ECS generates the id of a deployment, so what a client can rely on is its SHAPE
+/// ([`is_deployment_arn_id`]); the counter under it is what makes every deployment distinct,
+/// and the fixed width keeps the rendering ordered — the later deployment's id always sorts
+/// after the earlier one's.
+pub fn deployment_arn_id(sequence: u64) -> String {
+    let mut value = DEPLOYMENT_ARN_ID_ORIGIN.wrapping_add(u128::from(sequence));
+    let mut digits = [b'0'; DEPLOYMENT_ARN_ID_WIDTH];
     for slot in digits.iter_mut().rev() {
         *slot = BASE62_DIGITS[(value % 62) as usize];
         value /= 62;
@@ -2141,17 +2143,17 @@ pub fn service_deployment_arn(
     )
 }
 
-/// Whether `token` is a deployment-id token of a service-deployment ARN: a base62 token of
-/// the width the generated ids carry ([`SERVICE_DEPLOYMENT_ID_WIDTH`]).
-pub fn is_service_deployment_id(token: &str) -> bool {
-    token.len() == SERVICE_DEPLOYMENT_ID_WIDTH
+/// Whether `token` is the id token a DEPLOYMENT ARN of this service ends in: a base62 token
+/// of the width the generated ids carry ([`DEPLOYMENT_ARN_ID_WIDTH`]).
+pub fn is_deployment_arn_id(token: &str) -> bool {
+    token.len() == DEPLOYMENT_ARN_ID_WIDTH
         && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 /// Whether `arn` is SHAPED like a service-deployment ARN —
 /// `arn:<partition>:ecs:<region>:<account>:service-deployment/<cluster>/<service>/<id>`,
 /// with names a cluster and a service may carry ([`is_valid_name`]) and a deployment-id
-/// token ([`is_service_deployment_id`]).
+/// token ([`is_deployment_arn_id`]).
 ///
 /// This is a SYNTAX question, not a lookup: the partition, Region and account are part of a
 /// deployment's identity, not of its shape, so an ARN of another Region names a deployment
@@ -2181,7 +2183,7 @@ pub fn is_service_deployment_arn(arn: &str) -> bool {
         [cluster_name, service_name, deployment_id]
             if is_valid_name(cluster_name)
                 && is_valid_name(service_name)
-                && is_service_deployment_id(deployment_id)
+                && is_deployment_arn_id(deployment_id)
     )
 }
 

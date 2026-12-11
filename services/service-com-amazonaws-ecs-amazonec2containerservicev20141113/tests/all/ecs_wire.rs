@@ -581,6 +581,29 @@ pub(crate) fn is_sha256_digest(digest: &str) -> bool {
     })
 }
 
+/// How many characters the id token a DEPLOYMENT ARN of this service ends in carries — a
+/// service deployment's and a daemon deployment's alike, as the ids Amazon ECS mints for a
+/// deployment carry it.
+pub(crate) const DEPLOYMENT_ID_WIDTH: usize = 21;
+
+/// An id of the form a deployment id this service mints is spelled in — an opaque token of
+/// [`DEPLOYMENT_ID_WIDTH`] characters over the mixed-case alphanumerics — with `ordinal`
+/// spelled into it, so two rows of a suite's table differ along the id while both are of that
+/// form.
+///
+/// The ONE builder of that form for this binary's suites, beside [`is_deployment_id`]: a suite
+/// that needs an identifier of the form the service hands out shares these rather than keeping
+/// a copy of the width and the alphabet that could come to disagree with them.
+pub(crate) fn deployment_id(ordinal: u64) -> String {
+    format!("Kd{ordinal:019}")
+}
+
+/// Whether `id` is of that form, read off the value a response carried, so a case asserts the
+/// FORM rather than the id one run happened to mint.
+pub(crate) fn is_deployment_id(id: &str) -> bool {
+    id.len() == DEPLOYMENT_ID_WIDTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 /// An EC2 instance identity document, as the agent reads it from
 /// `http://169.254.169.254/latest/dynamic/instance-identity/document/`. It carries the
 /// `accountId` and the `instanceId` a registration must supply.

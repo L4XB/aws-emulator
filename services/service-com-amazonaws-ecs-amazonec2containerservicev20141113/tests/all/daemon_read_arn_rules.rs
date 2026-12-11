@@ -37,7 +37,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::capacity_providers::managed_instances;
-use crate::ecs_wire::{create_cluster, list, ok, refusal, service, string, ACCOUNT, SIGNED_REGION};
+use crate::ecs_wire::{
+    create_cluster, deployment_id, is_deployment_id, list, ok, refusal, service, string, ACCOUNT,
+    DEPLOYMENT_ID_WIDTH, SIGNED_REGION,
+};
 
 /// The image the daemon task definitions here run; irrelevant to every rule, so one value.
 const IMAGE: &str = "public.ecr.aws/aws-observability/aws-otel-collector:latest";
@@ -53,13 +56,39 @@ const DEPLOYMENT_ARNS_INVALID: &str = "Request parameter(s) are invalid.";
 /// revision of this account.
 const REVISION_ARN_INVALID: &str = "The Daemon Revision ARN is invalid.";
 
-/// An id of the form a daemon's deployments and revisions are numbered by — the UUID (five
-/// hyphen-separated groups of 8, 4, 4, 4 and 12 hexadecimal digits) this service's own
-/// `daemon-deployment`/`daemon-revision` ARNs carry — with `value` spelled into it, so two
-/// rows of a table below differ along the id while both are of that form.
-fn sequence_id(value: u64) -> String {
+/// An id of the form a daemon's REVISIONS are numbered by — the UUID (five hyphen-separated
+/// groups of 8, 4, 4, 4 and 12 hexadecimal digits) this service's own `daemon-revision` ARNs
+/// carry — with `value` spelled into it, so two rows of a table below differ along the id while
+/// both are of that form. A daemon DEPLOYMENT's id is of another form, which the shared harness
+/// builds ([`deployment_id`]).
+fn revision_id(value: u64) -> String {
     format!("{value:08x}-0000-0000-0000-{value:012x}")
 }
+
+/// An id of the form the `resource_type` resource below a daemon is minted with: a deployment's
+/// id and a revision's are spelled in different forms, so every row that builds an identifier
+/// builds one of the form the read it is given to mints.
+fn minted_id(resource_type: &str, value: u64) -> String {
+    if resource_type == DEPLOYMENT_RESOURCE_TYPE {
+        deployment_id(value)
+    } else {
+        revision_id(value)
+    }
+}
+
+/// Whether `id` is of the form the `resource_type` resource below a daemon is minted with — read
+/// off the value a response carried, so a row asserts the FORM rather than the id one run
+/// happened to mint.
+fn is_minted_id(resource_type: &str, id: &str) -> bool {
+    if resource_type == DEPLOYMENT_RESOURCE_TYPE {
+        is_deployment_id(id)
+    } else {
+        is_uuid(id)
+    }
+}
+
+/// The ARN resource type a daemon DEPLOYMENT is named under, as the rows below spell it.
+const DEPLOYMENT_RESOURCE_TYPE: &str = "daemon-deployment";
 
 /// The ARN of a daemon of `cluster`.
 fn daemon_arn(cluster: &str, name: &str) -> String {
@@ -301,28 +330,28 @@ async fn a_daemon_read_refuses_an_arn_that_could_identify_no_resource_of_any_acc
                 "an ARN of another service",
                 json!([format!(
                     "arn:aws:eks:{SIGNED_REGION}:{ACCOUNT}:{resource_type}/{CLUSTER}/agents/{}",
-                    sequence_id(1)
+                    minted_id(resource_type, 1)
                 )]),
             ),
             (
                 "an ARN with no partition",
                 json!([format!(
                     "arn::ecs:{SIGNED_REGION}:{ACCOUNT}:{resource_type}/{CLUSTER}/agents/{}",
-                    sequence_id(1)
+                    minted_id(resource_type, 1)
                 )]),
             ),
             (
                 "an ARN with no Region",
                 json!([format!(
                     "arn:aws:ecs::{ACCOUNT}:{resource_type}/{CLUSTER}/agents/{}",
-                    sequence_id(1)
+                    minted_id(resource_type, 1)
                 )]),
             ),
             (
                 "an ARN with no account",
                 json!([format!(
                     "arn:aws:ecs:{SIGNED_REGION}::{resource_type}/{CLUSTER}/agents/{}",
-                    sequence_id(1)
+                    minted_id(resource_type, 1)
                 )]),
             ),
             (
@@ -333,14 +362,14 @@ async fn a_daemon_read_refuses_an_arn_that_could_identify_no_resource_of_any_acc
                 "a resource path that carries no daemon segment",
                 json!([format!(
                     "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:{resource_type}/{CLUSTER}/{}",
-                    sequence_id(1)
+                    minted_id(resource_type, 1)
                 )]),
             ),
             (
                 "a resource path with a segment too many",
                 json!([format!(
                     "{}/extra",
-                    below_daemon(resource_type, CLUSTER, "agents", &sequence_id(1))
+                    below_daemon(resource_type, CLUSTER, "agents", &minted_id(resource_type, 1))
                 )]),
             ),
             (
@@ -349,13 +378,13 @@ async fn a_daemon_read_refuses_an_arn_that_could_identify_no_resource_of_any_acc
                     resource_type,
                     CLUSTER,
                     "agents!",
-                    &sequence_id(1)
+                    &minted_id(resource_type, 1)
                 )]),
             ),
             (
                 "an unusable entry beside a usable one",
                 json!([
-                    below_daemon(resource_type, CLUSTER, "agents", &sequence_id(1)),
+                    below_daemon(resource_type, CLUSTER, "agents", &minted_id(resource_type, 1)),
                     "not-an-arn",
                 ]),
             ),
@@ -420,12 +449,13 @@ async fn a_daemon_read_reports_an_arn_that_could_name_a_resource_and_names_none_
     // The entries the daemon's own resources ARE, beside one of the same form that this
     // account holds nothing under: the read answers about the first and reports the second
     // as a failure of its own entry, rather than losing the whole answer.
-    let rows: [(&str, &str, &str, &str, &str); 2] = [
+    let rows: [(&str, &str, &str, &str, &str, &str); 2] = [
         (
             "DescribeDaemonDeployments",
             "daemonDeploymentArns",
             "daemonDeployments",
             "daemonDeploymentArn",
+            DEPLOYMENT_RESOURCE_TYPE,
             &deployment,
         ),
         (
@@ -433,15 +463,16 @@ async fn a_daemon_read_reports_an_arn_that_could_name_a_resource_and_names_none_
             "daemonRevisionArns",
             "daemonRevisions",
             "daemonRevisionArn",
+            "daemon-revision",
             &revision,
         ),
     ];
-    for (operation, member, reported, reported_arn, held) in rows {
+    for (operation, member, reported, reported_arn, resource_type, held) in rows {
         let unheld = {
             let (head, _) = held
                 .rsplit_once('/')
                 .unwrap_or_else(|| panic!("case {operation}: a daemon-scoped ARN, got {held:?}"));
-            format!("{head}/{}", sequence_id(999))
+            format!("{head}/{}", minted_id(resource_type, 999))
         };
         let case = format!("{operation} over one held and one unheld ARN");
         let body = ok(
@@ -617,6 +648,138 @@ async fn minted_daemon_arns(
     (deployment, revision)
 }
 
+/// Ids OF THE FORM the `resource_type` resource below a daemon is minted with that this store
+/// holds nothing under: each is a usable identifier, so the read answers it on the `failures`
+/// channel rather than refusing the request.
+///
+/// The rows differ along WHICH id of that form it is: for a deployment a counter this store
+/// never reached, an all-digit token, an all-letter one and a mixed-case one (every token of
+/// that width over the alphanumerics is of that form); for a revision a counter it never
+/// reached, the nil uuid, a uuid of mixed hex digits and the same uuid spelled in upper case
+/// (both cases are that form).
+fn unheld_ids(resource_type: &str) -> Vec<(&'static str, String)> {
+    let mut rows: Vec<(&'static str, String)> = vec![(
+        "an id of the form under a counter this store never reached",
+        minted_id(resource_type, 987_654),
+    )];
+    if resource_type == DEPLOYMENT_RESOURCE_TYPE {
+        rows.extend([
+            ("an all-digit token of that width", "0".repeat(21)),
+            (
+                "an all-letter token of that width",
+                "abcdefghijklmnopqrstu".to_string(),
+            ),
+            (
+                "a mixed-case token of that width",
+                "A1b2C3d4E5f6G7h8I9j0K".to_string(),
+            ),
+        ]);
+    } else {
+        rows.extend([
+            (
+                "the nil uuid",
+                "00000000-0000-0000-0000-000000000000".to_string(),
+            ),
+            (
+                "a uuid of mixed hex digits",
+                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c88".to_string(),
+            ),
+            (
+                "that uuid spelled in upper case",
+                "7F3C1A2B-9D84-4E55-B0C6-2A1F5E6D7C88".to_string(),
+            ),
+        ]);
+    }
+    rows
+}
+
+/// Values in the id's place that are OUTSIDE the form the `resource_type` resource below a
+/// daemon is minted with, so each could name no resource of any account.
+///
+/// The rows differ along HOW the value departs from that form: a bare counter, a word, a word
+/// with a counter after it, a minted id with a suffix, a long token, and the form the OTHER
+/// resource below a daemon is minted in — each read is asked for an id of the form ITS OWN
+/// resource carries, so the other form identifies nothing it holds. A deployment id is an
+/// opaque token of one width over the alphanumerics, so the rows below it vary the width by one
+/// either way and put a character outside that alphabet inside it; a revision id is a uuid, so
+/// its rows vary each group's width, the number of groups, the hyphens and the digit alphabet.
+fn unusable_ids(resource_type: &str) -> Vec<(&'static str, String)> {
+    let other_form = if resource_type == DEPLOYMENT_RESOURCE_TYPE {
+        revision_id(1)
+    } else {
+        deployment_id(1)
+    };
+    let mut rows: Vec<(&'static str, String)> = vec![
+        ("a bare counter", "1".to_string()),
+        ("a word", "latest".to_string()),
+        (
+            "a word with a counter after it",
+            "rollout-0000000017".to_string(),
+        ),
+        (
+            "a minted id with a suffix",
+            format!("{}-gone", minted_id(resource_type, 1)),
+        ),
+        ("a long token", "z".repeat(64)),
+        (
+            "an id of the form the other resource below a daemon carries",
+            other_form,
+        ),
+    ];
+    if resource_type == DEPLOYMENT_RESOURCE_TYPE {
+        rows.extend([
+            (
+                "a token one character short of that width",
+                "a".repeat(DEPLOYMENT_ID_WIDTH - 1),
+            ),
+            (
+                "a token one character too long",
+                "a".repeat(DEPLOYMENT_ID_WIDTH + 1),
+            ),
+            (
+                "a token of that width with a hyphen in it",
+                format!("{}-{}", "a".repeat(10), "b".repeat(10)),
+            ),
+            (
+                "a token of that width with an underscore in it",
+                format!("{}_{}", "a".repeat(10), "b".repeat(10)),
+            ),
+        ]);
+    } else {
+        rows.extend([
+            (
+                "a group one digit short",
+                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c8".to_string(),
+            ),
+            (
+                "a group one digit too long",
+                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c889".to_string(),
+            ),
+            (
+                "a leading group one digit short",
+                "7f3c1a2-9d84-4e55-b0c6-2a1f5e6d7c88".to_string(),
+            ),
+            (
+                "one group too few",
+                "7f3c1a2b-9d84-4e55-2a1f5e6d7c88".to_string(),
+            ),
+            (
+                "one group too many",
+                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c88-0000".to_string(),
+            ),
+            (
+                "the hex digits with their hyphens taken out",
+                "7f3c1a2b9d844e55b0c62a1f5e6d7c88".to_string(),
+            ),
+            (
+                "a digit outside hexadecimal",
+                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7cg8".to_string(),
+            ),
+        ]);
+    }
+    rows
+}
+
 #[tokio::test]
 async fn a_daemon_read_reads_an_unheld_id_of_the_form_it_mints_and_refuses_a_value_outside_it() {
     let router = service();
@@ -642,38 +805,19 @@ async fn a_daemon_read_reads_an_unheld_id_of_the_form_it_mints_and_refuses_a_val
         } else {
             ("daemonRevisions", "daemonRevisionArn")
         };
-        // The id this service minted is one of the form it hands out, so the rows below read
-        // against a store whose own ids are of that form too.
+        // The id this service minted is one of the form it hands out for this resource, so
+        // the rows below read against a store whose own ids are of that form too.
         assert!(
             held.rsplit_once('/')
-                .is_some_and(|(_, id)| is_uuid(id)),
+                .is_some_and(|(_, id)| is_minted_id(resource_type, id)),
             "case {CASE:?}: expected the minted ARN to end in an id of the form the service \
              spells such an id in, got {held:?}"
         );
 
         // One half of the rule: an id OF THAT FORM this store holds nothing under is the
-        // entry's own `MISSING` failure at HTTP 200. The rows differ along which id of the
-        // form it is — a counter this store never reached, the nil uuid, a uuid of mixed hex
-        // digits, and the same uuid spelled in upper case (both cases are that form).
-        let unheld_ids: [(&str, String); 4] = [
-            (
-                "an id of the form under a counter this store never reached",
-                sequence_id(987_654),
-            ),
-            (
-                "the nil uuid",
-                "00000000-0000-0000-0000-000000000000".to_string(),
-            ),
-            (
-                "a uuid of mixed hex digits",
-                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c88".to_string(),
-            ),
-            (
-                "that uuid spelled in upper case",
-                "7F3C1A2B-9D84-4E55-B0C6-2A1F5E6D7C88".to_string(),
-            ),
-        ];
-        for (row, id) in unheld_ids {
+        // entry's own `MISSING` failure at HTTP 200 ([`unheld_ids`] for what the rows differ
+        // along).
+        for (row, id) in unheld_ids(resource_type) {
             let unheld = below_daemon(resource_type, CLUSTER, "agents", &id);
             let case = format!("{operation} given {row}");
             // Paired with the ARN that DOES resolve, so the answer carries both channels:
@@ -709,51 +853,10 @@ async fn a_daemon_read_reads_an_unheld_id_of_the_form_it_mints_and_refuses_a_val
 
         // The other half: a value in the id's place that is OUTSIDE that form could name no
         // resource of any account, so the whole read is refused about the parameter that
-        // carried it. The rows differ along HOW the value departs from the form — a bare
-        // counter, a word, a word with a counter after it, a minted id with a suffix, each
-        // group width one digit short and one too long, one group too few and one too many,
-        // the hex digits with their hyphens taken out, a digit outside hexadecimal, and a
-        // long token — and each is paired with the entry that DOES resolve, so what is
-        // refused is the request rather than that entry's own report.
-        let unusable_ids: [(&str, String); 12] = [
-            ("a bare counter", "1".to_string()),
-            ("a word", "latest".to_string()),
-            ("a word with a counter after it", "rollout-0000000017".to_string()),
-            (
-                "a minted id with a suffix",
-                format!("{}-gone", sequence_id(1)),
-            ),
-            (
-                "a group one digit short",
-                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c8".to_string(),
-            ),
-            (
-                "a group one digit too long",
-                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c889".to_string(),
-            ),
-            (
-                "a leading group one digit short",
-                "7f3c1a2-9d84-4e55-b0c6-2a1f5e6d7c88".to_string(),
-            ),
-            (
-                "one group too few",
-                "7f3c1a2b-9d84-4e55-2a1f5e6d7c88".to_string(),
-            ),
-            (
-                "one group too many",
-                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7c88-0000".to_string(),
-            ),
-            (
-                "the hex digits with their hyphens taken out",
-                "7f3c1a2b9d844e55b0c62a1f5e6d7c88".to_string(),
-            ),
-            (
-                "a digit outside hexadecimal",
-                "7f3c1a2b-9d84-4e55-b0c6-2a1f5e6d7cg8".to_string(),
-            ),
-            ("a long token", "z".repeat(64)),
-        ];
-        for (row, id) in unusable_ids {
+        // carried it ([`unusable_ids`] for what the rows differ along). Each is paired with the
+        // entry that DOES resolve, so what is refused is the request rather than that entry's
+        // own report.
+        for (row, id) in unusable_ids(resource_type) {
             let unusable = below_daemon(resource_type, CLUSTER, "agents", &id);
             let case = format!("{operation} given {row} as the id");
             let (code, message) = refusal(
@@ -773,7 +876,7 @@ async fn a_daemon_read_reads_an_unheld_id_of_the_form_it_mints_and_refuses_a_val
     }
 }
 
-/// Whether `value` is spelled as the UUID this service's daemon-scoped ids are spelled in:
+/// Whether `value` is spelled as the UUID this service's daemon-REVISION ids are spelled in:
 /// five hyphen-separated groups of 8, 4, 4, 4 and 12 hexadecimal digits, in either case.
 /// Read here off the value a response carried, so a row asserts the FORM rather than the id
 /// one run happened to mint.
@@ -834,20 +937,35 @@ async fn a_daemon_read_reports_an_entry_whose_daemon_this_account_does_not_hold_
                     resource_type,
                     CLUSTER,
                     "agents",
-                    "00000000-0000-0000-0000-000000000000",
+                    &minted_id(resource_type, 0),
                 ),
             ),
             (
                 "a daemon this cluster does not hold",
-                below_daemon(resource_type, CLUSTER, "nosuchdaemon", &sequence_id(1)),
+                below_daemon(
+                    resource_type,
+                    CLUSTER,
+                    "nosuchdaemon",
+                    &minted_id(resource_type, 1),
+                ),
             ),
             (
                 "a daemon name the held daemon's name is a prefix of",
-                below_daemon(resource_type, CLUSTER, "agents-2", &sequence_id(1)),
+                below_daemon(
+                    resource_type,
+                    CLUSTER,
+                    "agents-2",
+                    &minted_id(resource_type, 1),
+                ),
             ),
             (
                 "a cluster of this account that holds no daemon",
-                below_daemon(resource_type, EMPTY_CLUSTER, "agents", &sequence_id(1)),
+                below_daemon(
+                    resource_type,
+                    EMPTY_CLUSTER,
+                    "agents",
+                    &minted_id(resource_type, 1),
+                ),
             ),
         ];
         for (row, entry) in rows {
@@ -977,18 +1095,18 @@ async fn a_daemon_read_reports_an_entry_under_a_cluster_it_never_held_as_a_failu
             resource_type,
             &CLUSTER.to_uppercase(),
             "agents",
-            &sequence_id(1),
+            &minted_id(resource_type, 1),
         );
         let never_created = below_daemon(
             resource_type,
             "daemon-nowhere",
             "agents",
-            &sequence_id(1),
+            &minted_id(resource_type, 1),
         );
         // An entry under the cluster this account DOES hold whose id nothing was minted for:
         // the same channel answers it, which is what makes the cluster segment no different
         // from the rest of the identifier.
-        let unheld_id = below_daemon(resource_type, CLUSTER, "agents", &sequence_id(999));
+        let unheld_id = below_daemon(resource_type, CLUSTER, "agents", &minted_id(resource_type, 999));
         let rows: [BatchRow; 6] = [
             (
                 "a cluster this account never created",
@@ -1108,12 +1226,12 @@ async fn a_daemon_read_answers_every_entry_it_resolves_beside_the_ones_it_does_n
             resource_type,
             CLUSTER,
             "agents",
-            "00000000-0000-0000-0000-000000000000",
+            &minted_id(resource_type, 0),
         );
         let second_unknown_id =
-            below_daemon(resource_type, CLUSTER, "agents", &sequence_id(17));
+            below_daemon(resource_type, CLUSTER, "agents", &minted_id(resource_type, 17));
         let third_unknown_id =
-            below_daemon(resource_type, CLUSTER, "agents", &sequence_id(4_711));
+            below_daemon(resource_type, CLUSTER, "agents", &minted_id(resource_type, 4_711));
 
         // The rows differ along how many unresolved entries the batch carries, where they sit
         // relative to the entry that resolves, which id each of them resolves nothing for,

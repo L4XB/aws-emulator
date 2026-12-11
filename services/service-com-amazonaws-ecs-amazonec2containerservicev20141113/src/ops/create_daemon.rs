@@ -400,13 +400,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(existing) = guard.daemons.get(&arn) {
             // "An identifier that you provide to ensure the idempotency of the request":
             // the same token on the same daemon is the SAME create, so the stored record
-            // is reported back unchanged and no second deployment is minted.
+            // is reported back unchanged and no second deployment is minted. The deployment
+            // it answers with is the daemon's INITIAL one — "the ARN of the initial daemon
+            // deployment" is what this member is, so a repeat of the create reports the
+            // rollout that create started and not whichever rollout is newest.
             if input.client_token.is_some() && existing.client_token == input.client_token {
                 return Ok(CreateDaemonOutput {
                     daemon_arn: Some(existing.arn.clone()),
                     status: Some(existing.status.clone()),
                     created_at: Some(existing.created_at),
-                    deployment_arn: Some(existing.deployment_arn.clone()),
+                    deployment_arn: Some(existing.initial_deployment_arn.clone()),
                 });
             }
             return Err(CreateDaemonErrorModeled::InvalidParameterException(
@@ -457,8 +460,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or(crate::state::DAEMON_CRITICAL_DEFAULT),
             tags: input.tags.clone().unwrap_or_default(),
             client_token: input.client_token.clone(),
-            // Both are filled in by the rollout this create starts, which is what mints
-            // them ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::start_daemon_deployment`]).
+            // All three are filled in by the rollout this create starts, which is what
+            // mints them ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::start_daemon_deployment`]).
+            initial_deployment_arn: String::new(),
             deployment_arn: String::new(),
             current_revision_arn: None,
             // Nothing has asked for this daemon to be deleted.

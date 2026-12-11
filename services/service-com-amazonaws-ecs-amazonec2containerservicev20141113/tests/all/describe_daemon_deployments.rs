@@ -32,8 +32,8 @@ use crate::daemon_scheduling::{
     create_managed_provider, list_deployments_page, register_daemon_definition, IMAGE,
 };
 use crate::ecs_wire::{
-    count, create_cluster, list, ok, poll_until, register_instance, service, string, ACCOUNT,
-    SIGNED_REGION,
+    count, create_cluster, deployment_id, list, ok, poll_until, register_instance, service, string,
+    ACCOUNT, SIGNED_REGION,
 };
 
 /// `Failure$reason` for an entry that is shaped like a daemon-deployment ARN and resolves to
@@ -109,17 +109,17 @@ fn reported(entries: &[Value], member: &str, case: &str) -> Vec<String> {
 }
 
 /// A daemon-deployment ARN of the form this service MINTS — `daemon-deployment/<cluster>/
-/// <daemon>/<id>`, with `id` the UUID (five hyphen-separated groups of 8, 4, 4, 4 and 12
-/// hexadecimal digits) its own daemon-scoped ARNs carry — that this store holds nothing under.
-/// Such an entry names a rollout of this account, so it is reported on the `failures` channel
-/// rather than refused with the request.
+/// <daemon>/<id>`, with `id` of the form the shared harness builds a deployment id in
+/// ([`deployment_id`]) — that this store holds nothing under. Such an entry names a rollout of
+/// this account, so it is reported on the `failures` channel rather than refused with the
+/// request.
 ///
 /// `ordinal` only tells two of them apart; a caller picks one far beyond the rollouts the case
 /// creates, and the guard below checks that what it built resolves to none of them.
 fn unheld_deployment_arn(cluster: &str, daemon: &str, ordinal: u64) -> String {
     format!(
-        "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:daemon-deployment/{cluster}/{daemon}/\
-         {ordinal:08x}-0000-0000-0000-{ordinal:012x}"
+        "arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:daemon-deployment/{cluster}/{daemon}/{}",
+        deployment_id(ordinal)
     )
 }
 

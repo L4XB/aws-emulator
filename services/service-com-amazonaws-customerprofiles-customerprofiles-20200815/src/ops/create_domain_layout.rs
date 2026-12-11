@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDomainLayout
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDomainLayout`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates one layout of a domain: it persists the layout the request carries, the labels
+//! beside it, the `IsDefault` flag AS SENT and the tags, and answers from the record it
+//! stored, so a later `GetDomainLayout` reports the same layout at the same revision.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDomainLayout::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! `LayoutDefinitionName` is the layout's identity within the domain (it is the
+//! operation's `@httpLabel`), so this is a CREATE and not a replace: the name is looked up
+//! and inserted under ONE hold of the store lock, so of any number of concurrent creates
+//! of one name exactly one is admitted and every other is refused `BadRequestException`
+//! (400) without touching what the winner stored.
+//!
+//! `IsDefault` is a property of the layout the request names and of no other
+//! (`crate::state::domain_layouts`), so a create never rewrites what another layout of the
+//! same domain reports for it.
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +183,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDomainLayout` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDomainLayoutErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDomainLayout"))
+        // A tag key is the one half of a tag map the boundary's constraint walk does not
+        // validate, so the model's own bounds on it are applied here.
+        if let Some(message) = crate::state::first_tag_key_violation("Tags", input.tags.as_ref()) {
+            return Err(bad_request(message));
+        }
+
+        // A domain is a regional resource, so it is reached only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| {
+                not_found(crate::state::domain_layout_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+
+        // The name identifies the layout within the domain, so a name the domain already
+        // holds is a conflict and never an overwrite — an existing layout is edited
+        // through `UpdateDomainLayout`. The lookup and the insert below happen under this
+        // one hold of the store lock, which is what makes the check-and-insert atomic: a
+        // concurrent create of the same name either finds nothing and wins, or finds the
+        // winner's record and is refused here.
+        if domain
+            .domain_layouts
+            .contains_key(&input.layout_definition_name)
+        {
+            return Err(bad_request(crate::state::domain_layout_exists(
+                &input.layout_definition_name,
+            )));
+        }
+        if domain.domain_layouts.len() >= crate::state::MAX_DOMAIN_LAYOUTS_PER_DOMAIN {
+            return Err(bad_request(format!(
+                "The maximum number of layouts for domain {} has been reached: {}",
+                input.domain_name,
+                crate::state::MAX_DOMAIN_LAYOUTS_PER_DOMAIN
+            )));
+        }
+
+        let stored = crate::state::StoredDomainLayout {
+            name: input.layout_definition_name,
+            description: input.description,
+            display_name: input.display_name,
+            // Kept exactly as sent, for THIS layout: the flag the request carried, which
+            // is `false` for a request that states none (the member's modelled default).
+            is_default: input.is_default,
+            layout_type: input.layout_type,
+            layout: input.layout,
+            version: crate::state::LAYOUT_VERSION.to_string(),
+            tags: input.tags,
+            created_at: now,
+            // A layout no edit has landed on was last changed when it was created.
+            last_updated_at: now,
+        };
+
+        // The response is the record that was just stored, so it is the same layout the
+        // reader serves: the version its create minted and the tag map it was created
+        // with, present and empty for a layout created with no tags
+        // ([`crate::state::StoredDomainLayout::reported_tags`]). `LastUpdatedAt` is the
+        // instant it was created: a layout no edit has landed on was last changed when it
+        // was created.
+        let output = CreateDomainLayoutOutput {
+            layout_definition_name: stored.name.clone(),
+            description: stored.description.clone(),
+            display_name: stored.display_name.clone(),
+            is_default: stored.is_default,
+            layout_type: stored.layout_type.clone(),
+            layout: stored.layout.clone(),
+            version: stored.version.clone(),
+            tags: stored.reported_tags(),
+            created_at: crate::state::to_date_time(stored.created_at),
+            last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
+        };
+
+        domain.domain_layouts.insert(stored.name.clone(), stored);
+        Ok(output)
     }
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on to learn that
+/// the layout it asked for cannot be created as asked.
+fn bad_request(message: String) -> CreateDomainLayoutError {
+    CreateDomainLayoutErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A domain the request names is not stored.
+fn not_found(message: String) -> CreateDomainLayoutError {
+    CreateDomainLayoutErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> CreateDomainLayoutError {
+    CreateDomainLayoutErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

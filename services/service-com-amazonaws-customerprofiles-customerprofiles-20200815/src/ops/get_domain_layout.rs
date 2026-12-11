@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDomainLayout
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDomainLayout`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDomainLayout::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one layout of a domain: the layout, the labels and the `IsDefault` flag the
+//! write that last touched it stored, the revision it has reached and the instants it was
+//! created and last edited at. It changes nothing — two reads of one layout answer alike,
+//! and a read answers what the write reported.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDomainLayout` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDomainLayoutErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDomainLayout"))
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| {
+                not_found(crate::state::domain_layout_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+        let stored = domain
+            .domain_layouts
+            .get(&input.layout_definition_name)
+            .ok_or_else(|| {
+                not_found(crate::state::domain_layout_not_found(
+                    &input.layout_definition_name,
+                ))
+            })?;
+
+        // Every member is the stored record's, so two reads of one layout answer alike and
+        // a read answers what the write reported. `Tags` is reported either way, empty for
+        // a layout that carries none
+        // ([`crate::state::StoredDomainLayout::reported_tags`]).
+        Ok(GetDomainLayoutOutput {
+            layout_definition_name: stored.name.clone(),
+            description: stored.description.clone(),
+            display_name: stored.display_name.clone(),
+            is_default: stored.is_default,
+            layout_type: stored.layout_type.clone(),
+            layout: stored.layout.clone(),
+            version: stored.version.clone(),
+            created_at: crate::state::to_date_time(stored.created_at),
+            last_updated_at: crate::state::to_date_time(stored.last_updated_at),
+            tags: stored.reported_tags(),
+        })
     }
+}
+
+/// A domain, or a layout in it, the request names is not stored.
+fn not_found(message: String) -> GetDomainLayoutError {
+    GetDomainLayoutErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> GetDomainLayoutError {
+    GetDomainLayoutErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

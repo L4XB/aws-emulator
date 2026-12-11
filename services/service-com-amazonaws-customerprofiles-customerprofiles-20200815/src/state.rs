@@ -124,6 +124,16 @@ pub use segment_definitions::{
     SEGMENT_TYPE_CLASSIC, SEGMENT_TYPE_ENHANCED,
 };
 
+/// The domain layouts a domain holds: the layout each one persisted, the version its
+/// create minted, and the sentences the operations addressing one word their refusals
+/// with.
+pub mod domain_layouts;
+
+pub use domain_layouts::{
+    domain_layout_does_not_exist, domain_layout_domain_not_found, domain_layout_exists,
+    domain_layout_not_found, StoredDomainLayout, LAYOUT_VERSION, MAX_DOMAIN_LAYOUTS_PER_DOMAIN,
+};
+
 pub use profile_history::{
     history_record_not_found, new_history_record_id, profile_content, profile_key_content,
     profile_not_found_in_domain, ProfileAction, StoredProfileHistoryRecord,
@@ -623,6 +633,11 @@ pub struct Domain {
     /// event-stream operation addresses one by. Ordered, so one page of a listing resumes
     /// where the previous page stopped.
     pub event_streams: BTreeMap<String, StoredEventStream>,
+    /// The domain's layouts, keyed by `LayoutDefinitionName` — the name is the layout's
+    /// identity within the domain (`@httpLabel` on every domain-layout operation), so the
+    /// (domain, name) pair identifies exactly one layout. A `BTreeMap`, so a listing walks
+    /// them in one stable order.
+    pub domain_layouts: BTreeMap<String, StoredDomainLayout>,
     /// The domain's segment membership event stream: the destination
     /// `AssociateStreamForSegments` associated with this domain, or `None` while the domain
     /// has none. One record, not a map: the association is a domain-level configuration
@@ -1124,6 +1139,7 @@ impl Domain {
             segment_definitions: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
+            domain_layouts: BTreeMap::new(),
             segment_stream: None,
             replica_definitions: BTreeMap::new(),
             recommender_schemas: BTreeMap::new(),

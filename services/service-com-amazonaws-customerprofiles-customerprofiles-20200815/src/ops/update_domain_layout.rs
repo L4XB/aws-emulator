@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDomainLayout
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDomainLayout`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Edits one layout of a domain: every member the request states replaces what the layout
+//! held, every member it omits leaves the stored value alone, and the edit advances the
+//! instant the layout reports as last edited. `Version` is the version the layout was
+//! CREATED at, so an edit leaves it alone. It answers from the record it left behind, so a
+//! following `GetDomainLayout` reports exactly that.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDomainLayout::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A layout the domain does not hold is refused `BadRequestException` (400): the operation
+//! EDITS a layout, so it never creates one — a layout is created by `CreateDomainLayout` —
+//! and the service reports a name that names no layout of the domain as an invalid request
+//! rather than as an absent resource. The DOMAIN the request addresses is a resource, so a
+//! domain that is not stored is `ResourceNotFoundException` (404).
+//!
+//! `IsDefault` carries a modelled default of `false`, so the member reaches a handler
+//! stated either way and is applied as sent, for THIS layout only
+//! (`crate::state::domain_layouts`).
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +183,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDomainLayout` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDomainLayoutErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDomainLayout"))
+        // A domain is a regional resource, so it is reached only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let domain_name = input.domain_name;
+        let domain = store
+            .domain_mut(&region, &domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_layout_domain_not_found(&domain_name)))?;
+        let stored = domain
+            .domain_layouts
+            .get_mut(&input.layout_definition_name)
+            .ok_or_else(|| {
+                bad_request(crate::state::domain_layout_does_not_exist(
+                    &input.layout_definition_name,
+                ))
+            })?;
+
+        // Each editable member the request states replaces what the layout held; one it
+        // omits is not an instruction to clear a member the reader reports as required, so
+        // the stored value stays. `IsDefault` is the one member with a modelled default, so
+        // it is always stated and always applied.
+        if let Some(description) = input.description {
+            stored.description = description;
+        }
+        if let Some(display_name) = input.display_name {
+            stored.display_name = display_name;
+        }
+        if let Some(layout_type) = input.layout_type {
+            stored.layout_type = layout_type;
+        }
+        if let Some(layout) = input.layout {
+            stored.layout = layout;
+        }
+        stored.is_default = input.is_default;
+        stored.edited(now);
+
+        // The answer is the record the edit left behind, so the reader serves the same
+        // layout. `Version` is the version the layout was created at and `Tags` are not
+        // editable here — the request carries neither — so both are reported as the create
+        // stored them, the tag map empty for a layout that carries none.
+        Ok(UpdateDomainLayoutOutput {
+            layout_definition_name: Some(stored.name.clone()),
+            description: Some(stored.description.clone()),
+            display_name: Some(stored.display_name.clone()),
+            is_default: stored.is_default,
+            layout_type: Some(stored.layout_type.clone()),
+            layout: Some(stored.layout.clone()),
+            version: Some(stored.version.clone()),
+            created_at: Some(crate::state::to_date_time(stored.created_at)),
+            last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
+            tags: stored.reported_tags(),
+        })
     }
+}
+
+/// The request is invalid — HTTP 400, which is how this surface reports a layout name that
+/// names no layout of the domain the request addressed.
+fn bad_request(message: String) -> UpdateDomainLayoutError {
+    UpdateDomainLayoutErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A domain the request names is not stored.
+fn not_found(message: String) -> UpdateDomainLayoutError {
+    UpdateDomainLayoutErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> UpdateDomainLayoutError {
+    UpdateDomainLayoutErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

@@ -20,8 +20,39 @@ pub struct CreateClusterInput {
     pub client_token: Option<String>,
     pub multi_region_properties: Option<MultiRegionProperties>,
     pub policy: Option<String>,
+    pub recovery_period_in_days: Option<i32>,
+    pub source: Option<ClusterSource>,
     pub metric_groups: Option<Vec<MetricGroupRequest>>,
     pub bypass_policy_lockout_safety_check: bool,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.dsql#ClusterSource")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ClusterSource {
+    pointInTime(PointInTimeSource),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#PointInTimeSource")]
+#[derive(Debug, Clone)]
+pub struct PointInTimeSource {
+    pub source_cluster_identifier: String,
+    pub target: PointInTimeTarget,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.dsql#PointInTimeTarget")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum PointInTimeTarget {
+    Timestamp(::aws_smithy_types::DateTime),
+    Timespec(Timespec),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#Timespec")]
+#[derive(Debug, Clone, Default)]
+pub struct Timespec {
+    pub seconds: i64,
+    pub nanoseconds: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#CreateClusterOutput")]
@@ -35,6 +66,8 @@ pub struct CreateClusterOutput {
     pub encryption_details: Option<EncryptionDetails>,
     pub deletion_protection_enabled: bool,
     pub endpoint: Option<String>,
+    pub recovery_details: Option<RecoveryDetails>,
+    pub source: Option<ClusterSourceDetails>,
     pub metric_groups: Option<Vec<MetricGroupResponse>>,
 }
 

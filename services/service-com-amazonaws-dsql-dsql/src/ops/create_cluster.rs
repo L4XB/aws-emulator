@@ -32,6 +32,22 @@
 //! twice (`state::duplicated_metric_group`, the check `UpdateCluster` applies to the
 //! same member).
 //!
+//! A request that names a `source` creates the cluster FROM another cluster's data
+//! at a point in time: the cluster it names — by id or by ARN, live or deleted with
+//! its recovery window still open — is resolved against the store, one this service
+//! holds none of is `ResourceNotFoundException` (404), and the cluster that IS held
+//! has its database COPIED by the engine's own backup, the new cluster's endpoint
+//! being served over that copy (`state::cluster_restore`), so it holds the source's
+//! tables and rows. The created cluster reports that source for the rest of its
+//! life (`state::reported_source`) and takes the source's `recoveryPeriodInDays`
+//! when the request names none of its own (`state::created_recovery_period`); while
+//! the clock still owes it the status its restore settles into, `GetCluster` reports
+//! how far through that restore it is. A point in time OUTSIDE the source cluster's
+//! recovery window is not a refusal: the cluster is created and the clock settles it
+//! into `FAILED`, carrying the reason code for exactly that case
+//! (`state::STATUS_REASON_SOURCE_TIME_OUT_OF_RANGE`), which is the one status a
+//! cluster reports a `statusReason` with.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -140,6 +156,7 @@
 //! ## Errors
 //!
 //! * `ConflictException` (HTTP 409) — The submitted action has conflicts.
+//! * `ResourceNotFoundException` (HTTP 404) — The resource could not be found.
 //! * `ServiceQuotaExceededException` (HTTP 402) — The service limit was exceeded.
 //! * `ValidationException` (HTTP 400) — The input failed to satisfy the constraints specified
 //!   by an Amazon Web Services service.
@@ -169,6 +186,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-dsql-dsql.json");
 #[derive(Debug)]
 pub enum CreateClusterErrorModeled {
     ConflictException(ConflictException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
     InternalServerException(InternalServerException),
@@ -258,7 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request's own members are read against the store while it is held; the
         // store is RELEASED again before the document's principals are resolved
         // below, which is a call out to this account's IAM.
-        let (identifier, arn) = {
+        let (identifier, arn, restore) = {
             let mut state = state.lock();
             state.settle(now);
 
@@ -320,6 +338,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
             }
 
+            // The cluster a `source` names is resolved against the store BEFORE
+            // anything is minted, because what it names decides what this call
+            // creates: "the source cluster must be in the same partition, Amazon
+            // Web Services Region, and account as the new cluster. You can specify a
+            // deleted cluster whose recovery window hasn't closed"
+            // (`PointInTimeSource$sourceClusterIdentifier`). A value that is neither
+            // a cluster id nor a cluster ARN of this endpoint's own scope names no
+            // cluster at all, which is a bad request; a value that DOES name one this
+            // service holds no record of is the modelled 404 this operation declares
+            // for exactly that case, and either way nothing is created.
+            let restore = match input.source.as_ref() {
+                None => None,
+                Some(source) => {
+                    let (named, at) = crate::state::requested_point_in_time(source);
+                    let Some(source_identifier) = source_cluster_identifier(named, &region) else {
+                        return Err(CreateClusterErrorModeled::ValidationException(
+                            crate::state::invalid_member_value(
+                                SOURCE_CLUSTER_IDENTIFIER_MEMBER,
+                                SOURCE_CLUSTER_IDENTIFIER_FORM,
+                                named,
+                            ),
+                        )
+                        .into());
+                    };
+                    let Some(source_cluster) = state.source_cluster(&source_identifier, now)
+                    else {
+                        return Err(CreateClusterErrorModeled::ResourceNotFoundException(
+                            crate::state::cluster_not_found(&region, &source_identifier),
+                        )
+                        .into());
+                    };
+                    // The point in the source's history the request asks for. The
+                    // union spells one instant (`state::target_instant`), so a value
+                    // naming none is a member this service cannot read rather than a
+                    // point outside a window.
+                    let Some(at) = at else {
+                        return Err(CreateClusterErrorModeled::ValidationException(
+                            crate::state::invalid_member_value(
+                                POINT_IN_TIME_TARGET_MEMBER,
+                                POINT_IN_TIME_TARGET_FORM,
+                                named,
+                            ),
+                        )
+                        .into());
+                    };
+                    Some(PlannedRestore {
+                        source_cluster_arn: source_cluster.arn.clone(),
+                        source_recovery_period_in_days: source_cluster.recovery_period_in_days,
+                        source_database: source_cluster.database.clone(),
+                        within_the_window: crate::state::is_within_the_recovery_window(
+                            source_cluster,
+                            at,
+                            now,
+                        ),
+                    })
+                }
+            };
+
             // A `policy` supplied here is persisted as the cluster's own policy record
             // and reported by `GetClusterPolicy` exactly as one `PutClusterPolicy`
             // attached, so the document is held to the same rule: it has to parse, and
@@ -339,7 +415,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
                 }
             }
-            (identifier, arn)
+            (identifier, arn, restore)
         };
 
         // The same rule the other entry point applies to a document it attaches: a
@@ -382,11 +458,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // without one rather than refusing a create every caller of such a host
         // would then see: the control plane answers the same either way, and
         // nothing reports a session it could not serve.
+        // The DATA a create from a source is served on, taken while no store guard
+        // is held: a COPY of the source cluster's database, made by the engine's own
+        // backup (`crate::state::cluster_restore`). The plane below is opened OVER
+        // that copy, so the endpoint the new cluster publishes serves the data it
+        // was made from rather than an empty database.
+        //
+        // The second half of the answer is the `ClusterStatusReasonCode` the restore
+        // failed with, or `None` when there was nothing to restore or the copy was
+        // made: a point in time outside the source's recovery window, and a copy the
+        // engine could not make, leave the cluster in `FAILED` with that reason
+        // rather than reporting data nothing holds. It runs before the ledger below
+        // for the same reason the plane does, and a call that ends up minting no
+        // cluster drops both unused.
+        let (restored, failure) = restored_database(restore.as_ref(), &identifier).await;
+
         let endpoint_host = crate::state::cluster_endpoint(ctx);
         let opened = match crate::state::cluster_data_plane::open_cluster_data_plane(
             &*self.engine,
             &identifier,
             &endpoint_host,
+            restored,
         )
         .await
         {
@@ -520,13 +612,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pending: None,
             identifier: identifier.clone(),
             vpc_endpoint_service_suffix,
+            // How far back this cluster can be recovered to: the period the
+            // request named, the SOURCE cluster's when it named a source and no
+            // period of its own, and none otherwise
+            // (`crate::state::created_recovery_period`).
+            recovery_period_in_days: crate::state::created_recovery_period(
+                input.recovery_period_in_days,
+                restore
+                    .as_ref()
+                    .map(|planned| planned.source_recovery_period_in_days),
+            ),
+            // The cluster this one's data was created FROM, which every read of it
+            // reports from here on (`crate::state::reported_source`).
+            source_cluster_arn: restore
+                .as_ref()
+                .map(|planned| planned.source_cluster_arn.clone()),
+            // Nobody has deleted this cluster, so no recovery window of its own is
+            // closing.
+            deletion_time: None,
+            // Why the clock will leave this cluster in `FAILED`, when the restore
+            // it was asked for could not be performed; `None` for every cluster
+            // that is coming up.
+            failure,
+            // The cluster's own database, the engine behind the endpoint this call
+            // published: held on the record as well as on the plane, so the DATA of
+            // this cluster outlives its listener for as long as its recovery window
+            // stays open and a later create can be made FROM it.
+            database: opened
+                .as_ref()
+                .map(|plane| ::std::sync::Arc::clone(plane.database())),
         };
         // The clock, not a later caller, owes this cluster the status its
         // configuration settles into: `ACTIVE` for a single-Region cluster, and
         // `PENDING_SETUP` for one created with a multi-Region configuration,
         // whose peering is not established on both sides yet — no peer cluster
-        // can already name a cluster whose ARN this call has just minted.
-        let settles_to = crate::state::settled_cluster_status(&cluster, &state.clusters);
+        // can already name a cluster whose ARN this call has just minted. A
+        // cluster whose restore could not be performed settles into `FAILED`
+        // instead, which is terminal: the clock owes it nothing after that.
+        let settles_to = match failure {
+            Some(_) => crate::state::STATUS_FAILED,
+            None => crate::state::settled_cluster_status(&cluster, &state.clusters),
+        };
         cluster.pending = Some(crate::state::PendingTransition {
             due_at: now + crate::state::SETTLE_AFTER,
             next_status: settles_to,
@@ -556,6 +682,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 metric_groups: crate::state::requested_metric_groups(
                     input.metric_groups.as_deref(),
                 ),
+                // The `recoveryDetails` this call answered is decided by the
+                // period it reported, which a later `UpdateCluster` can rewrite.
+                recovery_period_in_days: created
+                    .recovery_details
+                    .as_ref()
+                    .map(|details| details.recovery_period_in_days)
+                    .unwrap_or_default(),
             };
             state
                 .tokens(crate::state::TokenScope::CreateCluster)
@@ -593,7 +726,141 @@ fn create_fingerprint(input: &CreateClusterInput) -> String {
         input.bypass_policy_lockout_safety_check.to_string(),
         crate::state::fingerprint_metric_groups(input.metric_groups.as_deref()),
         crate::state::fingerprint_tags(input.tags.as_ref()),
+        crate::state::fingerprint_optional(
+            input.recovery_period_in_days.map(|days| days.to_string()),
+        ),
+        crate::state::fingerprint_source(input.source.as_ref()),
     ])
+}
+
+/// The member a create's source cluster arrives in, as the caller spells it on
+/// the wire (`smithy_query(query="operation", operation="CreateCluster")`:
+/// `source`, whose one member is `pointInTime`).
+const SOURCE_CLUSTER_IDENTIFIER_MEMBER: &str = "source.pointInTime.sourceClusterIdentifier";
+
+/// The form that member has to be in, as a refusal of a value that is not in it
+/// states it: `ClusterIdentifier` is "a cluster's ID or ARN"
+/// (`smithy_query(query="shape", shape="ClusterIdentifier")`), and an ARN names a
+/// cluster of this endpoint only in this endpoint's own Region, account and
+/// partition ([`crate::state::ArnResource::is_scoped_to`]).
+const SOURCE_CLUSTER_IDENTIFIER_FORM: &str =
+    "must be the ID or the ARN of a cluster of this Region and account";
+
+/// The member the point in time arrives in, as the caller spells it on the wire.
+const POINT_IN_TIME_TARGET_MEMBER: &str = "source.pointInTime.target";
+
+/// The form that member has to be in: `PointInTimeTarget` "specifies a point in a
+/// source cluster's history, either as a timestamp to millisecond precision or as
+/// a `Timespec` to nanosecond precision" (`smithy_query(query="shape",
+/// shape="PointInTimeTarget")`), so a value that names no instant at all names no
+/// point of the source.
+const POINT_IN_TIME_TARGET_FORM: &str = "must name a point in time";
+
+/// What a create from a point-in-time source resolved to: the cluster it is made
+/// FROM, the data to copy out of it, and whether the point in time asked for is
+/// one that cluster can be recovered to.
+///
+/// Read off the source cluster's record while the store is held, so the restore
+/// itself runs with no guard held and reads a decided plan rather than the store.
+struct PlannedRestore {
+    /// The ARN of the source cluster, which the created cluster reports as its
+    /// `source` for the rest of its life.
+    source_cluster_arn: String,
+    /// The source cluster's own recovery period, which the created cluster copies
+    /// when the request names none ([`crate::state::created_recovery_period`]).
+    source_recovery_period_in_days: i32,
+    /// The source cluster's database, or `None` when this emulator holds none for
+    /// it — a cluster whose data plane could not be opened.
+    source_database: Option<crate::state::cluster_restore::ClusterDatabase>,
+    /// Whether the point in time the request named is inside the source cluster's
+    /// recovery window ([`crate::state::is_within_the_recovery_window`]).
+    within_the_window: bool,
+}
+
+/// Take the COPY of the source cluster's database the create `planned` is served
+/// on, and the `ClusterStatusReasonCode` the restore failed with — `None` for a
+/// create that names no source, or whose copy was made.
+///
+/// A point in time outside the source cluster's recovery window is the one failure
+/// that is about the REQUEST: "the point in time is outside the source cluster's
+/// recovery window" is a status reason code of its own
+/// (`smithy_query(query="shape", shape="ClusterStatusReasonCode")`), so the create
+/// is served and the cluster it created is the one that fails. Everything else is
+/// internal: a source whose database this emulator does not hold, and a copy the
+/// engine refused.
+async fn restored_database(
+    planned: Option<&PlannedRestore>,
+    identifier: &str,
+) -> (
+    Option<crate::state::cluster_restore::ClusterDatabase>,
+    Option<&'static str>,
+) {
+    let Some(planned) = planned else {
+        return (None, None);
+    };
+    if !planned.within_the_window {
+        return (
+            None,
+            Some(crate::state::STATUS_REASON_SOURCE_TIME_OUT_OF_RANGE),
+        );
+    }
+    let Some(source_database) = planned.source_database.clone() else {
+        ::tracing::warn!(
+            cluster = %identifier,
+            source = %planned.source_cluster_arn,
+            "the cluster could not be restored: this emulator holds no database of its source \
+             to copy"
+        );
+        return (None, Some(crate::state::STATUS_REASON_INTERNAL_ERROR));
+    };
+    // BLOCKING: the engine's backup runs on the calling thread, so it runs on the
+    // blocking pool rather than on this runtime's worker.
+    let copied = ::tokio::task::spawn_blocking(move || {
+        crate::state::cluster_restore::copied_cluster_database(&source_database)
+    })
+    .await;
+    match copied {
+        Ok(Ok(database)) => (Some(database), None),
+        Ok(Err(why)) => {
+            ::tracing::warn!(
+                cluster = %identifier,
+                source = %planned.source_cluster_arn,
+                "the cluster could not be restored from its source: {why}"
+            );
+            (None, Some(crate::state::STATUS_REASON_INTERNAL_ERROR))
+        }
+        Err(why) => {
+            ::tracing::warn!(
+                cluster = %identifier,
+                source = %planned.source_cluster_arn,
+                "the restore of the cluster could not be run: {why}"
+            );
+            (None, Some(crate::state::STATUS_REASON_INTERNAL_ERROR))
+        }
+    }
+}
+
+/// The cluster identifier a `sourceClusterIdentifier` names, or `None` when the
+/// value names no cluster of this endpoint at all.
+///
+/// The member admits either form — "the source cluster ID" or "the source cluster
+/// ARN" (`smithy_query(query="doc", shape="PointInTimeSource",
+/// member="sourceClusterIdentifier")`) — so an ARN is read through the one reading
+/// of an ARN this service has ([`crate::state::parse_resource_arn`]) and has to
+/// name a CLUSTER in the scope this endpoint serves, because "the source cluster
+/// must be in the same partition, Amazon Web Services Region, and account as the
+/// new cluster". A bare id has to be one of the values an identifier is minted
+/// from, exactly as the cluster-addressed operations require of their own label
+/// ([`crate::state::validate_minted_cluster_identifier`]).
+fn source_cluster_identifier(named: &str, endpoint_region: &str) -> Option<String> {
+    if let Some(resource) = crate::state::parse_resource_arn(named) {
+        return (resource.resource_type == crate::state::RESOURCE_TYPE_CLUSTER
+            && resource.is_scoped_to(endpoint_region))
+        .then_some(resource.resource_id);
+    }
+    crate::state::validate_minted_cluster_identifier(SOURCE_CLUSTER_IDENTIFIER_MEMBER, named)
+        .ok()
+        .map(|()| named.to_string())
 }
 
 /// `CreateClusterOutput` for the call that MINTS the cluster, read off the
@@ -612,6 +879,17 @@ fn created_cluster_output(
         encryption_details: cluster.encryption_details.clone(),
         deletion_protection_enabled: cluster.deletion_protection_enabled,
         endpoint: Some(endpoint.to_string()),
+        // How far back the created cluster can be recovered to, read off the
+        // record it was just stored with: the window of a cluster created now
+        // reaches back to the instant it was created and closes nowhere
+        // (`crate::state::created_recovery_details`).
+        recovery_details: Some(crate::state::created_recovery_details(
+            cluster.creation_time,
+            cluster.recovery_period_in_days,
+        )),
+        // The cluster this one was created FROM, for a create that named a source
+        // (`crate::state::reported_source`).
+        source: crate::state::reported_source(cluster),
         // The advanced monitoring the created cluster collects, read off the record
         // it was just stored with — the empty list for a cluster collecting none
         // (`crate::state::reported_metric_groups`).
@@ -645,6 +923,17 @@ fn replayed_cluster_output(
         multi_region_properties: answered.multi_region_properties,
         encryption_details: answered.encryption_details,
         deletion_protection_enabled: answered.deletion_protection_enabled,
+        // The `recoveryDetails` the original call answered: the period comes off
+        // the record, because an `UpdateCluster` can have rewritten the cluster's
+        // since, and the window it opened is the one a cluster created at that
+        // instant had (`crate::state::created_recovery_details`).
+        recovery_details: Some(crate::state::created_recovery_details(
+            cluster.creation_time,
+            answered.recovery_period_in_days,
+        )),
+        // The cluster this one was created from, which no later call rewrites, so
+        // it is rendered from the stored record like the rest of its identity.
+        source: crate::state::reported_source(cluster),
         metric_groups: Some(crate::state::reported_metric_groups(
             &answered.metric_groups,
         )),

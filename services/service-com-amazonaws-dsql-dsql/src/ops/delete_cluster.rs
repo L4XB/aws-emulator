@@ -284,9 +284,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // unwound first as for one whose removal started straight away.
         let starting = !cluster.deletion_in_flight();
         if starting {
-            if let Some(conflict) = cluster.mutation_conflict("be deleted") {
+            if let Some(conflict) = cluster.delete_conflict() {
                 return Err(DeleteClusterErrorModeled::ConflictException(conflict).into());
             }
+
+            // WHEN the cluster was deleted, which is what `GetCluster` reports as
+            // its `deletionTime` once it is `DELETED` and the instant its recovery
+            // window is measured from: the window closes a recovery period after
+            // this call, and until then the deleted cluster is still readable and
+            // its data still restorable (`crate::state::recovery_window_open`).
+            cluster.deletion_time = Some(now);
 
             // A multi-Region cluster's deletion unwinds its peering first: it
             // reports `PENDING_DELETE` until the removal itself starts, which the

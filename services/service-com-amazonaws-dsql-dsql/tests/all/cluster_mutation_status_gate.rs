@@ -9,7 +9,9 @@
 //! was. The one exemption is the delete of a cluster whose deletion is already
 //! under way — either leg of that chain, the peering tear-down
 //! (`PENDING_DELETE`) or the removal (`DELETING`) — which answers with the delete
-//! already in flight.
+//! already in flight, and the delete of a cluster whose creation `FAILED`, a
+//! status the clock owes nothing further, so a cluster refused that one call could
+//! never leave the store at all.
 //!
 //! The first table is the whole class: every `ClusterStatus` the model declares
 //! crossed with every operation that writes a cluster record, each case on its own
@@ -29,7 +31,7 @@ use serde_json::json;
 use service_com_amazonaws_dsql_dsql::ops::types::CLUSTER_STATUS_VALUES;
 use service_com_amazonaws_dsql_dsql::state::{
     new_vpc_endpoint_service_suffix, Cluster, ClusterPolicy, ComAmazonawsDsqlDsqlState,
-    PendingTransition, STATUS_ACTIVE, STATUS_DELETED, STATUS_DELETING, STATUS_IDLE,
+    PendingTransition, STATUS_ACTIVE, STATUS_DELETED, STATUS_DELETING, STATUS_FAILED, STATUS_IDLE,
     STATUS_PENDING_DELETE, STATUS_UPDATING,
 };
 
@@ -145,6 +147,14 @@ fn stored_cluster(identifier: &str, status: &str) -> Cluster {
         // Seeded with its encryption configuration already in place, so the
         // clock owes it nothing on that member.
         encryption_pending: None,
+        // Seeded opted out of point-in-time recovery, created from no source and
+        // deleted by nobody: the gate this seed is about is the status gate, which
+        // none of those members takes part in.
+        recovery_period_in_days: 0,
+        source_cluster_arn: None,
+        deletion_time: None,
+        failure: None,
+        database: None,
     }
 }
 
@@ -184,7 +194,13 @@ async fn every_cluster_write_passes_the_same_status_gate() {
             let delete_already_in_flight = [STATUS_PENDING_DELETE, STATUS_DELETING]
                 .contains(status)
                 && mutation == Mutation::DeleteCluster;
-            if accepts_a_mutation(status) || delete_already_in_flight {
+            // The other: a cluster whose creation FAILED takes a delete. The
+            // status is terminal — the clock owes it nothing more — so a cluster
+            // refused this one call could never leave the store at all.
+            let delete_of_a_failed_cluster =
+                *status == STATUS_FAILED && mutation == Mutation::DeleteCluster;
+            if accepts_a_mutation(status) || delete_already_in_flight || delete_of_a_failed_cluster
+            {
                 assert_eq!(
                     answer.status, 200,
                     "case {case:?}: the write must be accepted, got {} {:?}",

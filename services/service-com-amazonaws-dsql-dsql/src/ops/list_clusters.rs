@@ -7,6 +7,11 @@
 //! emitted. The last page carries no `nextToken`. `@readonly`: the only write it
 //! performs is settling status changes the clock already owed at this instant.
 //!
+//! Which clusters the walk is over is decided by `include-deleted`, exactly as
+//! `GetCluster`'s is: the live clusters, plus the deleted ones whose recovery window
+//! has not closed for a call that asks for them
+//! (`state::ComAmazonawsDsqlDsqlState::listed_clusters`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -178,9 +183,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(ListClustersErrorModeled::ValidationException)?;
 
         let mut state = state.lock();
-        state.settle(std::time::SystemTime::now());
+        let now = std::time::SystemTime::now();
+        state.settle(now);
 
-        let page = bounds.page(&state.clusters, |cluster| ClusterSummary {
+        // The clusters this page is cut out of: the live ones, and the deleted ones
+        // still inside their recovery window when the call asks for them — "if
+        // `true`, the list includes deleted clusters whose recovery window hasn't
+        // closed. If you omit this parameter or specify `false`, deleted clusters
+        // aren't listed". Collected into one identifier-ordered map, because the
+        // cursor the walk issues resumes in that order whichever clusters it covers.
+        let listed = state.listed_clusters(input.include_deleted.unwrap_or(false), now);
+        let page = bounds.page_of(listed.into_iter(), |cluster| ClusterSummary {
             identifier: cluster.identifier.clone(),
             arn: cluster.arn.clone(),
         });

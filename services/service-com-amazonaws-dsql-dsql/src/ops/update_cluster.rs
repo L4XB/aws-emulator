@@ -438,6 +438,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(metric_groups) = input.metric_groups.as_deref() {
             cluster.metric_groups = crate::state::requested_metric_groups(Some(metric_groups));
         }
+        // How far back the cluster can be recovered to: "to opt the cluster out of
+        // point-in-time recovery, specify 0. If you omit this parameter, the
+        // recovery period doesn't change", so the absent member leaves the stored
+        // period alone exactly as every other absent member does. The window the
+        // new period opens is derived from it on every read
+        // (`crate::state::recovery_details`), so there is nothing else to write.
+        if let Some(recovery_period_in_days) = input.recovery_period_in_days {
+            cluster.recovery_period_in_days = recovery_period_in_days;
+        }
 
         // A peer list REPLACES the one the cluster carried, so every current peer it
         // omits is a peering this call removes — the member this operation documents
@@ -507,14 +516,15 @@ fn updated_cluster_output(cluster: &crate::state::Cluster) -> UpdateClusterOutpu
 ///
 /// Every member of `UpdateClusterInput` that changes the stored cluster is weighed:
 /// `multiRegionProperties` is the configuration itself, `deletionProtectionEnabled`,
-/// `kmsEncryptionKey` and `metricGroups` are mutations of their own, and `identifier`
-/// addresses the cluster while `clientToken` only names the request, so neither asks
-/// for a change.
+/// `kmsEncryptionKey`, `recoveryPeriodInDays` and `metricGroups` are mutations of
+/// their own, and `identifier` addresses the cluster while `clientToken` only names
+/// the request, so neither asks for a change.
 fn configures_multi_region_only(input: &UpdateClusterInput) -> bool {
     input.multi_region_properties.is_some()
         && input.deletion_protection_enabled.is_none()
         && input.kms_encryption_key.is_none()
         && input.metric_groups.is_none()
+        && input.recovery_period_in_days.is_none()
 }
 
 /// The parameters an `UpdateCluster` `clientToken` is bound to: the cluster it
@@ -530,5 +540,8 @@ fn update_fingerprint(input: &UpdateClusterInput) -> String {
         crate::state::fingerprint_optional(input.kms_encryption_key.as_deref()),
         crate::state::fingerprint_multi_region(input.multi_region_properties.as_ref()),
         crate::state::fingerprint_metric_groups(input.metric_groups.as_deref()),
+        crate::state::fingerprint_optional(
+            input.recovery_period_in_days.map(|days| days.to_string()),
+        ),
     ])
 }

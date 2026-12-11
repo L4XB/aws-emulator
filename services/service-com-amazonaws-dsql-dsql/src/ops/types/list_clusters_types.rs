@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-dsql-dsql.json");
 pub struct ListClustersInput {
     pub max_results: i32,
     pub next_token: Option<String>,
+    pub include_deleted: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#ListClustersOutput")]

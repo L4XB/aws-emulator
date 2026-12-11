@@ -9,6 +9,16 @@
 //! `@readonly`: the only write it performs is settling a status change the
 //! clock already owed at this instant.
 //!
+//! A DELETED cluster is a cluster this read reports only for a call that asks for
+//! one with `include-deleted` and only while it can still be recovered
+//! (`state::ComAmazonawsDsqlDsqlState::reported_cluster`); every other call is
+//! answered as it is for a cluster that was never there. What the report then adds
+//! is the cluster's own history: when it was deleted, how far back and until when
+//! it can be recovered (`state::recovery_details`), the cluster it was created FROM
+//! (`state::reported_source`), how far through its restore it is while the clock
+//! still owes it one (`state::creation_progress_percent`) and, for a cluster whose
+//! creation failed, why (`state::Cluster::status_reason`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -187,10 +197,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = crate::state::request_region(ctx);
+        let now = std::time::SystemTime::now();
         let mut state = state.lock();
-        state.settle(std::time::SystemTime::now());
+        state.settle(now);
 
-        let Some(cluster) = state.clusters.get(&input.identifier) else {
+        // `include-deleted` "specifies whether to return a deleted cluster that you
+        // can still recover", and omitting it or sending `false` leaves "a deleted
+        // cluster isn't found" — so what this read may report is decided by the
+        // request and by the cluster's own recovery window, through the one
+        // resolution both readers of a cluster share
+        // (`crate::state::ComAmazonawsDsqlDsqlState::reported_cluster`).
+        let include_deleted = input.include_deleted.unwrap_or(false);
+        let Some(cluster) = state.reported_cluster(&input.identifier, include_deleted, now) else {
             return Err(GetClusterErrorModeled::ResourceNotFoundException(
                 crate::state::cluster_not_found(&region, &input.identifier),
             )
@@ -203,6 +221,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: cluster.status.clone(),
             creation_time: ::aws_smithy_types::DateTime::from(cluster.creation_time),
             deletion_protection_enabled: cluster.deletion_protection_enabled,
+            // "The time when you deleted the cluster. Present only when the status
+            // is `DELETED`": the instant the delete that retired it was made, which
+            // is also where its recovery window is measured from.
+            deletion_time: cluster
+                .deletion_time
+                .filter(|_| cluster.status == crate::state::STATUS_DELETED)
+                .map(::aws_smithy_types::DateTime::from),
             multi_region_properties: cluster.multi_region_properties.clone(),
             // The resource's own tag set, which a read always REPORTS — the empty
             // map for a cluster holding no tags
@@ -213,8 +238,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // property of the process and not of the stored cluster, so it is
             // reported as it stands now (`crate::state::cluster_endpoint`) — the same
             // address the create published and every other read of this cluster
-            // reports.
-            endpoint: Some(crate::state::cluster_endpoint(ctx)),
+            // reports. A DELETED cluster has none: its listener closed with it, so
+            // no address answers for it and none is reported.
+            endpoint: (cluster.status != crate::state::STATUS_DELETED)
+                .then(|| crate::state::cluster_endpoint(ctx)),
+            // How far back this cluster can be recovered to, and — once it is
+            // deleted — until when (`crate::state::recovery_details`).
+            recovery_details: Some(crate::state::recovery_details(cluster, now)),
+            // The cluster this one was created FROM, for a cluster created from a
+            // point-in-time source (`crate::state::reported_source`).
+            source: crate::state::reported_source(cluster),
+            // How far through its restore a cluster created from a source is, while
+            // the clock still owes it one
+            // (`crate::state::creation_progress_percent`).
+            creation_progress_percent: crate::state::creation_progress_percent(cluster, now),
+            // Why a cluster whose creation could not be performed is in `FAILED`
+            // ([`crate::state::Cluster::status_reason`]).
+            status_reason: cluster.status_reason(),
             // The advanced monitoring this cluster collects, which a read always
             // REPORTS — the empty list for a cluster collecting none
             // ([`crate::state::reported_metric_groups`]).

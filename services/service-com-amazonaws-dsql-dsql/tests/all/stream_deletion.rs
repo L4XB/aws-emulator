@@ -440,6 +440,13 @@ fn seeded_cluster(region: &str, identifier: &str, status: &str, stream: Stream) 
         // Seeded with its encryption configuration already in place, so the
         // clock owes it nothing on that member.
         encryption_pending: None,
+        // Seeded opted out of point-in-time recovery, created from no source and
+        // deleted by nobody: this seed is about the stream it carries.
+        recovery_period_in_days: 0,
+        source_cluster_arn: None,
+        deletion_time: None,
+        failure: None,
+        database: None,
     }
 }
 

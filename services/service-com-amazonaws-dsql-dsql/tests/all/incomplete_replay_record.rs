@@ -27,9 +27,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use service_com_amazonaws_dsql_dsql::ops::types::{KinesisTargetDefinition, TargetDefinition};
 use service_com_amazonaws_dsql_dsql::state::{
-    fingerprint_metric_groups, fingerprint_multi_region, fingerprint_optional, fingerprint_tags,
-    fingerprint_target, request_fingerprint, ComAmazonawsDsqlDsqlState, RecordedCall,
-    RecordedClusterCreation, TokenScope, POLICY_VERSION_MEMBER,
+    fingerprint_metric_groups, fingerprint_multi_region, fingerprint_optional, fingerprint_source,
+    fingerprint_tags, fingerprint_target, request_fingerprint, ComAmazonawsDsqlDsqlState,
+    RecordedCall, RecordedClusterCreation, TokenScope, POLICY_VERSION_MEMBER,
     RECORDED_RESULT_UNAVAILABLE_MESSAGE, STATUS_ACTIVE, STATUS_CREATING, STATUS_MEMBER,
     STATUS_UPDATING, STREAM_STATUS_CREATING,
 };
@@ -239,7 +239,8 @@ fn fingerprint(which: Replay, target: &Target) -> String {
     match which {
         // `deletionProtectionEnabled`, `kmsEncryptionKey`,
         // `multiRegionProperties`, `policy`,
-        // `bypassPolicyLockoutSafetyCheck`, `metricGroups`, `tags`.
+        // `bypassPolicyLockoutSafetyCheck`, `metricGroups`, `tags`,
+        // `recoveryPeriodInDays`, `source`.
         Replay::CreateCluster => request_fingerprint(&[
             false.to_string(),
             fingerprint_optional(None::<&str>),
@@ -248,15 +249,18 @@ fn fingerprint(which: Replay, target: &Target) -> String {
             false.to_string(),
             fingerprint_metric_groups(None),
             fingerprint_tags(None),
+            fingerprint_optional(None::<&str>),
+            fingerprint_source(None),
         ]),
         // `identifier`, `deletionProtectionEnabled`, `kmsEncryptionKey`,
-        // `multiRegionProperties`, `metricGroups`.
+        // `multiRegionProperties`, `metricGroups`, `recoveryPeriodInDays`.
         Replay::UpdateCluster => request_fingerprint(&[
             target.cluster.clone(),
             true.to_string(),
             fingerprint_optional(None::<&str>),
             fingerprint_multi_region(None),
             fingerprint_metric_groups(None),
+            fingerprint_optional(None::<&str>),
         ]),
         // `clusterIdentifier`, `ordering`, `format`, `targetDefinition`, `tags`.
         Replay::CreateStream => request_fingerprint(&[
@@ -292,6 +296,7 @@ fn complete_record(which: Replay, target: &Target) -> RecordedCall {
             encryption_details: None,
             multi_region_properties: None,
             metric_groups: Default::default(),
+            recovery_period_in_days: 0,
         }
         .into_record(target.resource()),
         _ => RecordedCall::new(target.resource())

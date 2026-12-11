@@ -70,15 +70,18 @@
 //! here too, for the same reason.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ::service_common::sql_wire_planes::sql_engine::DatabaseEngine;
 
 use ::sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    ConflictException, EncryptionDetails, InternalServerException, MultiRegionProperties,
-    ResourceNotFoundException, ServiceQuotaExceededException, StatusReason, TargetDefinition,
-    ValidationException, ValidationExceptionField,
+    ClusterStatusReason, ConflictException, EncryptionDetails, InternalServerException,
+    MultiRegionProperties, ResourceNotFoundException, ServiceQuotaExceededException, StatusReason,
+    TargetDefinition, ValidationException, ValidationExceptionField,
 };
 
 /// Whether the customer managed key a cluster's `kmsEncryptionKey` names EXISTS —
@@ -110,6 +113,16 @@ pub use cluster_sql::ClusterSql;
 pub mod metric_groups;
 pub use metric_groups::*;
 
+/// POINT-IN-TIME RECOVERY: how far back a cluster can be recovered to, the window
+/// that leaves open — for a live cluster and for a deleted one — the source a cluster
+/// was created FROM, and the restore the clock owes such a cluster.
+pub mod cluster_recovery;
+pub use cluster_recovery::*;
+
+/// The COPY of a source cluster's database the cluster created from it is served
+/// over, which is what makes a point-in-time create carry the source's data.
+pub mod cluster_restore;
+
 /// The `ClusterStatus` values this service drives a cluster through, spelled as
 /// the enum spells them on the wire (`smithy_query(query="shape",
 /// shape="ClusterStatus")`: CREATING | ACTIVE | IDLE | INACTIVE | UPDATING |
@@ -125,6 +138,11 @@ pub const STATUS_UPDATING: &str = "UPDATING";
 pub const STATUS_DELETING: &str = "DELETING";
 /// See [`STATUS_CREATING`].
 pub const STATUS_DELETED: &str = "DELETED";
+/// See [`STATUS_CREATING`]: the status of a cluster whose creation did not
+/// complete — the restore of a cluster created from a point-in-time source could
+/// not be performed — which is the one status a cluster reports a
+/// `statusReason` with ([`Cluster::status_reason`]).
+pub const STATUS_FAILED: &str = "FAILED";
 /// See [`STATUS_CREATING`]: the status of a multi-Region cluster whose peering is
 /// not established on both sides yet, so the cluster is not usable
 /// ([`multi_region_setup_complete`]).
@@ -438,6 +456,35 @@ pub struct Cluster {
     /// peering has finished encrypting long before it is usable, and an update
     /// that touches no key leaves the configuration where it was.
     pub encryption_pending: Option<PendingTransition>,
+    /// How far back, in days, this cluster can be recovered to an earlier point
+    /// in time (`recoveryPeriodInDays`), as the create asked for it and every
+    /// later update rewrote it. `0` is a cluster opted out of point-in-time
+    /// recovery, which is also what a create naming neither the member nor a
+    /// source leaves ([`created_recovery_period`]).
+    pub recovery_period_in_days: i32,
+    /// The ARN of the cluster this one's data was created FROM, for a cluster
+    /// created from a point-in-time source, and `None` for one created empty.
+    /// Fixed for the cluster's whole life: it is what the cluster was made from
+    /// and no later call writes it ([`reported_source`]).
+    pub source_cluster_arn: Option<String>,
+    /// When `DeleteCluster` deleted this cluster, which is the instant its
+    /// recovery window is measured from and closes a recovery period later
+    /// ([`recovery_window_open`]). `None` for a cluster nobody has deleted.
+    pub deletion_time: Option<SystemTime>,
+    /// Why this cluster is in [`STATUS_FAILED`], as `ClusterStatusReasonCode`
+    /// spells it, or `None` for a cluster nothing failed. Written by the call
+    /// that leaves the clock owing [`STATUS_FAILED`], and reported only once
+    /// that status is the cluster's ([`Cluster::status_reason`]), exactly as a
+    /// stream's failure is ([`Stream::status_reason`]).
+    pub failure: Option<&'static str>,
+    /// The cluster's own SQL database: the engine behind the PostgreSQL endpoint
+    /// its data plane serves, held here beside the record as well as on the
+    /// plane, so the DATA of a deleted cluster outlives the listener for as long
+    /// as its recovery window is open — which is what a create from a deleted
+    /// source reads. `None` for a cluster whose data plane could not be opened.
+    /// Dropped when the window closes
+    /// ([`ComAmazonawsDsqlDsqlState::close_elapsed_recovery_windows`]).
+    pub database: Option<Arc<DatabaseEngine>>,
 }
 
 impl Cluster {
@@ -533,6 +580,39 @@ impl Cluster {
             return None;
         }
         self.mutation_conflict("be updated")
+    }
+
+    /// The refusal a DELETE of this cluster answers with, or `None` when the
+    /// cluster takes it.
+    ///
+    /// Every other mutation is refused by the status gate alone
+    /// ([`Self::mutation_conflict`]); a deletion is the one mutation a cluster in
+    /// [`STATUS_FAILED`] takes. That status is where a creation that could not be
+    /// performed leaves the cluster, and it is terminal — the clock owes it
+    /// nothing further ([`ComAmazonawsDsqlDsqlState::owed_after`]) — so a cluster
+    /// refused this one call could never be removed at all, and a caller holding
+    /// a failed cluster has nothing to do with it but delete it.
+    pub fn delete_conflict(&self) -> Option<ConflictException> {
+        if self.status == STATUS_FAILED {
+            return None;
+        }
+        self.mutation_conflict("be deleted")
+    }
+
+    /// The `statusReason` a read of this cluster reports: the reason code the
+    /// creation that could not be performed failed with.
+    ///
+    /// `statusReason` is "the reason that the cluster is in its current status.
+    /// Present only when the status is `FAILED`"
+    /// (`smithy_query(query="doc", shape="GetClusterOutput",
+    /// member="statusReason")`), so a cluster in any other status reports none,
+    /// exactly as a stream reports its own only in the status its failure
+    /// produced ([`Stream::status_reason`]).
+    pub fn status_reason(&self) -> Option<ClusterStatusReason> {
+        let error = self.failure.filter(|_| self.status == STATUS_FAILED)?;
+        Some(ClusterStatusReason {
+            error: error.to_string(),
+        })
     }
 
     /// The peer clusters this cluster's multi-Region configuration names, or an
@@ -1081,12 +1161,104 @@ impl ComAmazonawsDsqlDsqlState {
     ///
     /// A change can owe a FURTHER change of its own ([`Self::owed_after`]), so the
     /// passes run until nothing more moves, bounded by [`Self::SETTLE_PASSES`].
+    /// The clock owes one change that is not a status: the recovery window of a
+    /// deleted cluster closes, which drops the data that window was holding
+    /// ([`Self::close_elapsed_recovery_windows`]).
     pub fn settle(&mut self, now: SystemTime) {
         for _ in 0..Self::SETTLE_PASSES {
             if !self.settle_once(now) {
-                return;
+                break;
             }
         }
+        self.close_elapsed_recovery_windows(now);
+    }
+
+    /// Drop the DATA of every deleted cluster whose recovery window has closed at
+    /// `now`.
+    ///
+    /// A deleted cluster can be recovered "until `recoverableUntil`. After this
+    /// time, you can no longer recover the cluster" (`smithy_query(query="shape",
+    /// shape="RecoveryDetails")`), so what the window holds open is the database a
+    /// create from that cluster reads ([`Cluster::database`]) — and the instant it
+    /// closes is a change the CLOCK makes due, owed at that instant whether or not
+    /// anybody calls, which is why it is materialised here beside every other such
+    /// change and not by the call that happens to notice.
+    ///
+    /// The tombstone itself stays: it exists so an identifier this service has
+    /// handed out is never minted again ([`Self::mint_cluster_identifier`]), which
+    /// outlives the window. The scan is over [`Self::retired_clusters`], capped at
+    /// [`MAX_RETIRED_CLUSTERS`], so its cost is bounded by a constant the way
+    /// [`Self::settle_once`]'s is.
+    fn close_elapsed_recovery_windows(&mut self, now: SystemTime) {
+        for cluster in self.retired_clusters.values_mut() {
+            if cluster.database.is_some() && !recovery_window_open(cluster, now) {
+                cluster.database = None;
+            }
+        }
+    }
+
+    /// The cluster `identifier` names that a READ of it reports, or `None` when
+    /// this store holds none a read may report.
+    ///
+    /// A live cluster is always one. A DELETED cluster is one only for a read that
+    /// asks for it and only while it can still be recovered: `includeDeleted`
+    /// "specifies whether to return a deleted cluster that you can still recover.
+    /// If `true`, a deleted cluster is returned with the status `DELETED` until its
+    /// recovery window closes. If you omit this parameter or specify `false`, a
+    /// deleted cluster isn't found" (`smithy_query(query="doc",
+    /// shape="GetClusterInput", member="includeDeleted")`).
+    pub fn reported_cluster(
+        &self,
+        identifier: &str,
+        include_deleted: bool,
+        now: SystemTime,
+    ) -> Option<&Cluster> {
+        match self.clusters.get(identifier) {
+            Some(cluster) => Some(cluster),
+            None => include_deleted
+                .then(|| self.recoverable_cluster(identifier, now))
+                .flatten(),
+        }
+    }
+
+    /// Every cluster a LIST reports, in identifier order: the live ones, and the
+    /// deleted ones still inside their recovery window for a call that asks for
+    /// them (`ListClusters`' own `includeDeleted`, which states the same rule as
+    /// [`Self::reported_cluster`]'s).
+    pub fn listed_clusters(
+        &self,
+        include_deleted: bool,
+        now: SystemTime,
+    ) -> BTreeMap<&str, &Cluster> {
+        let live = self
+            .clusters
+            .iter()
+            .map(|(identifier, cluster)| (identifier.as_str(), cluster));
+        let deleted = self
+            .retired_clusters
+            .iter()
+            .filter(move |_| include_deleted)
+            .filter(|(_, cluster)| recovery_window_open(cluster, now))
+            .map(|(identifier, cluster)| (identifier.as_str(), cluster));
+        live.chain(deleted).collect()
+    }
+
+    /// The DELETED cluster `identifier` names while it can still be recovered at
+    /// `now`, or `None` when this store holds no such cluster or its recovery
+    /// window has closed ([`recovery_window_open`]).
+    pub fn recoverable_cluster(&self, identifier: &str, now: SystemTime) -> Option<&Cluster> {
+        self.retired_clusters
+            .get(identifier)
+            .filter(|cluster| recovery_window_open(cluster, now))
+    }
+
+    /// The cluster `identifier` names that a create may be made FROM at `now`: a
+    /// live cluster, or a deleted one whose recovery window has not closed — "you
+    /// can specify a deleted cluster whose recovery window hasn't closed"
+    /// (`smithy_query(query="doc", shape="PointInTimeSource",
+    /// member="sourceClusterIdentifier")`).
+    pub fn source_cluster(&self, identifier: &str, now: SystemTime) -> Option<&Cluster> {
+        self.reported_cluster(identifier, true, now)
     }
 
     /// The most passes one [`Self::settle`] makes.
@@ -2202,18 +2374,41 @@ impl PageBounds {
     pub fn page<V, S>(
         &self,
         entries: &BTreeMap<String, V>,
-        mut summarize: impl FnMut(&V) -> S,
+        summarize: impl FnMut(&V) -> S,
+    ) -> Page<S> {
+        self.page_of(
+            entries
+                .iter()
+                .map(|(identifier, value)| (identifier.as_str(), value)),
+            summarize,
+        )
+    }
+
+    /// [`Self::page`] over an identifier-ordered SEQUENCE of entries rather than
+    /// over one map.
+    ///
+    /// The same walk, for a reader whose collection is not a single map: the
+    /// clusters a `ListClusters` reports are the live ones and — for a call that
+    /// asks for them — the deleted ones still inside their recovery window
+    /// ([`ComAmazonawsDsqlDsqlState::listed_clusters`]), which is two maps read as
+    /// one identifier-ordered sequence. The cursor is the same cursor, so a page
+    /// resumes where the previous one stopped whichever entries the walk covers;
+    /// `entries` has to be in identifier order for it to, which is what every
+    /// caller hands it.
+    pub fn page_of<'a, V, S>(
+        &self,
+        entries: impl Iterator<Item = (&'a str, V)>,
+        mut summarize: impl FnMut(V) -> S,
     ) -> Page<S> {
         let mut items = Vec::new();
-        let mut last_identifier: Option<&String> = None;
+        let mut last_identifier: Option<&str> = None;
         let mut entries_remain = false;
 
         for (identifier, value) in entries
-            .iter()
             .filter(|(identifier, _)| {
                 self.resume_after
                     .as_ref()
-                    .is_none_or(|cursor| *identifier > cursor)
+                    .is_none_or(|cursor| *identifier > cursor.as_str())
             })
             // One past the page, so the token is emitted only when something
             // remains.
@@ -3276,6 +3471,12 @@ pub const MULTI_REGION_PROPERTIES_MEMBER: &str = "multiRegionProperties";
 /// ([`RecordedCall::answering`], through [`encode_metric_groups`]).
 pub const METRIC_GROUPS_MEMBER: &str = "metricGroups";
 
+/// The name a cluster's point-in-time recovery member carries on the wire
+/// (`smithy_query(query="operation", operation="CreateCluster")`:
+/// `recoveryDetails`), and so the key a recorded call keeps that answer under
+/// ([`RecordedCall::answering`]).
+pub const RECOVERY_DETAILS_MEMBER: &str = "recoveryDetails";
+
 /// The name a retired resource's creation-time member carries on the wire
 /// (`smithy_query(query="operation", operation="DeleteCluster,DeleteStream")`: a
 /// `@required` `creationTime` on each), and so the key a recorded call keeps
@@ -3468,6 +3669,17 @@ pub struct RecordedClusterCreation {
     pub multi_region_properties: Option<MultiRegionProperties>,
     /// The `metricGroups` the call answered.
     pub metric_groups: std::collections::BTreeSet<String>,
+    /// The `recoveryPeriodInDays` the `recoveryDetails` the call answered
+    /// reported.
+    ///
+    /// The period is the whole of that answer this record has to keep: the rest
+    /// of the structure the call reported is decided by the period together with
+    /// the cluster's creation time, which is fixed for its whole life — a created
+    /// cluster is not deleted, so it reported no `recoverableUntil`, and its
+    /// window reached back no further than the instant it was created
+    /// ([`recovery_details`]). An `UpdateCluster` can rewrite the period
+    /// afterwards, which is why the one the create answered is kept here.
+    pub recovery_period_in_days: i32,
 }
 
 impl RecordedClusterCreation {
@@ -3492,6 +3704,10 @@ impl RecordedClusterCreation {
                 METRIC_GROUPS_MEMBER,
                 &encode_metric_groups(&self.metric_groups),
             )
+            .answering(
+                RECOVERY_DETAILS_MEMBER,
+                &self.recovery_period_in_days.to_string(),
+            )
     }
 
     /// The answer `recorded` holds, or `None` when it is missing any member a
@@ -3511,6 +3727,10 @@ impl RecordedClusterCreation {
                 recorded.answered(MULTI_REGION_PROPERTIES_MEMBER)?,
             )?,
             metric_groups: decode_metric_groups(recorded.answered(METRIC_GROUPS_MEMBER)?)?,
+            recovery_period_in_days: recorded
+                .answered(RECOVERY_DETAILS_MEMBER)?
+                .parse()
+                .ok()?,
         })
     }
 }

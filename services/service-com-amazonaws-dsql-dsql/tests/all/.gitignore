@@ -1,0 +1,7 @@
+# Ad-hoc diagnostic probes: a file whose name carries `scratch` or `probe`, or
+# starts with `zz_`, under `tests/all/` is a throwaway used while tracing a defect,
+# never part of the suite `tests/all/main.rs` declares, so it stays out of the
+# repository. The prefix is deliberately one no suite of this crate is named with.
+*scratch*.rs
+*probe*.rs
+zz_*.rs

@@ -15,6 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-dsql-dsql.json");
 #[derive(Debug, Clone, Default)]
 pub struct GetClusterInput {
     pub identifier: String,
+    pub include_deleted: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#GetClusterOutput")]
@@ -25,10 +26,21 @@ pub struct GetClusterOutput {
     pub status: String,
     pub creation_time: ::aws_smithy_types::DateTime,
     pub deletion_protection_enabled: bool,
+    pub deletion_time: Option<::aws_smithy_types::DateTime>,
     pub multi_region_properties: Option<MultiRegionProperties>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub encryption_details: Option<EncryptionDetails>,
     pub endpoint: Option<String>,
+    pub recovery_details: Option<RecoveryDetails>,
+    pub source: Option<ClusterSourceDetails>,
+    pub creation_progress_percent: Option<i32>,
+    pub status_reason: Option<ClusterStatusReason>,
     pub metric_groups: Option<Vec<MetricGroupResponse>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#ClusterStatusReason")]
+#[derive(Debug, Clone, Default)]
+pub struct ClusterStatusReason {
+    pub error: String,
 }
 

@@ -84,6 +84,18 @@ impl ClusterDataPlane {
     pub fn endpoint_host(&self) -> &str {
         &self.endpoint_host
     }
+
+    /// The cluster's own SQL database, the engine every session on this plane runs
+    /// its statements on.
+    ///
+    /// Handed out so the cluster's RECORD can hold it too
+    /// ([`super::Cluster::database`]): the data of a deleted cluster outlives the
+    /// listener for as long as its recovery window is open, and a create made FROM
+    /// that cluster reads it ([`super::cluster_restore`]).
+    #[must_use]
+    pub fn database(&self) -> &Arc<sql_wire_planes::sql_engine::DatabaseEngine> {
+        self.plane.database()
+    }
 }
 
 /// The stored cluster one listener belongs to.
@@ -208,10 +220,16 @@ fn serving_state(status: &str) -> ServingState {
 /// the core could not bind, or when the SQL engine could not be started: the
 /// caller reports no data plane for the cluster rather than a port nothing is
 /// behind.
+///
+/// `database` is the database the plane serves: `None` for a cluster whose data
+/// starts empty, and the COPY of a source cluster's database for one created from
+/// a point-in-time source ([`super::cluster_restore`]), so the endpoint such a
+/// cluster publishes serves the data it was made from.
 pub async fn open_cluster_data_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     identifier: &str,
     endpoint_host: &str,
+    database: Option<super::cluster_restore::ClusterDatabase>,
 ) -> Result<ClusterDataPlane, String> {
     let state = super::service_state(engine)
         .ok_or_else(|| "this emulator's engine does not vend this service's store".to_string())?;
@@ -220,9 +238,15 @@ pub async fn open_cluster_data_plane<Eng: Send + Sync + 'static>(
         identifier: identifier.to_string(),
         endpoint_host: endpoint_host.to_string(),
     });
-    let plane =
-        sql_wire_planes::open_sql_wire_plane(engine, EngineWire::Postgres, served, SIGNING_NAME)
-            .await?;
+    let plane = sql_wire_planes::open_sql_wire_plane_over(
+        engine,
+        EngineWire::Postgres,
+        served,
+        SIGNING_NAME,
+        None,
+        database,
+    )
+    .await?;
     Ok(ClusterDataPlane {
         plane,
         endpoint_host: endpoint_host.to_string(),

@@ -1198,6 +1198,14 @@ pub fn retiring_cluster(identifier: &str, due_at: SystemTime) -> Cluster {
         // Seeded with its encryption configuration already in place, so the
         // clock owes it nothing on that member.
         encryption_pending: None,
+        // Seeded opted out of point-in-time recovery, created from no source and
+        // holding no database, so the deletion this seed is about takes nothing
+        // with it that a recovery window would keep.
+        recovery_period_in_days: 0,
+        source_cluster_arn: None,
+        deletion_time: Some(due_at),
+        failure: None,
+        database: None,
     }
 }
 

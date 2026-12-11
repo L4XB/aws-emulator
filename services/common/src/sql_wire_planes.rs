@@ -827,13 +827,38 @@ pub async fn open_sql_wire_plane_published_on<Eng: Send + Sync + 'static>(
     signing_name: &str,
     published_port: Option<u16>,
 ) -> Result<OpenedSqlPlane, String> {
+    open_sql_wire_plane_over(engine, wire, served, signing_name, published_port, None).await
+}
+
+/// [`open_sql_wire_plane_published_on`] over a database the CALLER already holds,
+/// rather than the fresh one this opens for a resource whose data starts empty.
+///
+/// What needs it is a resource CREATED FROM another one's data: a restore, a clone,
+/// a resource created from a snapshot. The data of such a resource is the other
+/// resource's database as [`sql_engine::DatabaseEngine::copy`] took it, so the
+/// plane has to be opened OVER that copy — a plane with an engine of its own would
+/// publish an endpoint serving an empty database for a resource reported as made
+/// from one that is not.
+///
+/// `database` is `None` for a resource whose data starts empty, which is what the
+/// entry points above pass.
+pub async fn open_sql_wire_plane_over<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    wire: EngineWire,
+    served: Arc<dyn ServedDatabase>,
+    signing_name: &str,
+    published_port: Option<u16>,
+    database: Option<Arc<DatabaseEngine>>,
+) -> Result<OpenedSqlPlane, String> {
     let listeners = shared_engine(engine)
         .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?
         .listeners();
-    let database = Arc::new(
-        DatabaseEngine::open()
-            .map_err(|error| format!("the SQL engine could not be started: {}", error.message))?,
-    );
+    let database = match database {
+        Some(database) => database,
+        None => Arc::new(DatabaseEngine::open().map_err(|error| {
+            format!("the SQL engine could not be started: {}", error.message)
+        })?),
+    };
     // How the product behind this endpoint resolves two writers, which the
     // owning service states ([`ServedDatabase::concurrency`]). Read once here:
     // it is a fact about the engine the resource runs and not about one session.

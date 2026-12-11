@@ -50,6 +50,27 @@ pub struct EncryptionDetails {
     pub encryption_status: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#RecoveryDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RecoveryDetails {
+    pub earliest_recoverable_time: Option<::aws_smithy_types::DateTime>,
+    pub recovery_period_in_days: i32,
+    pub recoverable_until: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.dsql#ClusterSourceDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ClusterSourceDetails {
+    pointInTime(PointInTimeSourceDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#PointInTimeSourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct PointInTimeSourceDetails {
+    pub source_cluster_arn: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#MetricGroupResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct MetricGroupResponse {
@@ -95,6 +116,10 @@ pub struct KinesisTargetDefinition {
 
 /// The values `ClusterStatus` accepts on the wire.
 pub const CLUSTER_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETED", "DELETING", "FAILED", "IDLE", "INACTIVE", "PENDING_DELETE", "PENDING_SETUP", "UPDATING"];
+
+
+/// The values `ClusterStatusReasonCode` accepts on the wire.
+pub const CLUSTER_STATUS_REASON_CODE_VALUES: &[&str] = &["CLUSTER_CMK_INACCESSIBLE", "INTERNAL_ERROR", "REMOTE_CLUSTER_CMK_INACCESSIBLE", "REMOTE_CLUSTER_SOURCE_CMK_INACCESSIBLE", "REMOTE_CLUSTER_SOURCE_TIME_OUT_OF_RANGE", "REMOTE_SOURCE_CLUSTER_ID_MISMATCH", "REMOTE_SOURCE_PRESENCE_MISMATCH", "REMOTE_SOURCE_TIME_MISMATCH", "SOURCE_CMK_INACCESSIBLE", "SOURCE_TIME_OUT_OF_RANGE"];
 
 
 /// The values `EncryptionStatus` accepts on the wire.

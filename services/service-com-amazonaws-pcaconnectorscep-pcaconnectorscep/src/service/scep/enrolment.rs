@@ -23,8 +23,9 @@
 //!    service opens the transported content-encryption key with the private half of the key
 //!    pair whose certificate `GetCACert` publishes;
 //! 5. the certification request inside has to carry a `challengePassword` that is one of the
-//!    passwords stored for the addressed connector — compared in constant time, so a wrong
-//!    password reveals nothing about a right one;
+//!    passwords stored for the addressed connector, read while that connector's own record
+//!    still says it is serving — compared in constant time, so a wrong password reveals
+//!    nothing about a right one;
 //! 6. the certificate is then issued BY that private CA, through its own managed issuance, so
 //!    the certificate a device enrols with is one that service holds and reports under the CA
 //!    that signed it; and
@@ -298,6 +299,16 @@ enum Authentication {
 /// The comparison is in CONSTANT TIME, so the answer to a wrong password reveals nothing about
 /// a right one, and it is made against the records of that connector ALONE: a password minted
 /// for another connector authenticates no enrolment here.
+///
+/// The connector also has to be SERVING at this instant, which is read from the record under
+/// the same lock the password is read with rather than carried in from an earlier read: a
+/// stored password authenticates a request only while the connector that owns it is in the one
+/// status that lets it serve one, which is the precondition the control plane's reader of the
+/// same password ([`crate::ops::get_challenge_password`]) and the sibling that MINTS one
+/// ([`crate::ops::create_challenge`]) hold a caller to. An enrolment resolves the record twice
+/// — once at the plane's entry and once here, with the connector's private CA read in between
+/// — so a teardown accepted between the two is observed here, and the password it left in the
+/// record for the rest of the teardown window authenticates nothing.
 fn authenticated<Eng: Send + Sync + 'static>(
     engine: &Eng,
     addressed: &AddressedConnector,
@@ -311,7 +322,10 @@ fn authenticated<Eng: Send + Sync + 'static>(
     // The connector's record, up to date with the clock, exactly as every other reader of it
     // sees it.
     store.settle(now);
-    let Some(connector) = store.connector_addressed(addressed) else {
+    let Some(connector) = store
+        .connector_addressed(addressed)
+        .filter(|connector| connector.is_active())
+    else {
         return Authentication::Refused;
     };
     let matched = connector.challenges.values().any(|challenge| {
@@ -408,4 +422,382 @@ fn certificates_of_pem(body: &str) -> Vec<Certificate> {
 /// request.
 fn encoded_pem(label: &str, der: &[u8]) -> String {
     ::pem::encode(&::pem::Pem::new(label.to_string(), der.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the enrolment's AUTHENTICATION comes to, over a table of stored records.
+    //!
+    //! The rule these rows assert: a stored challenge password authenticates an enrolment only
+    //! while the connector that owns it is in the one status that lets it serve one, read from
+    //! the record at the instant the password is matched — the same precondition the control
+    //! plane's reader of that password and the sibling that mints one hold a caller to. The
+    //! rows differ along what the rule generalises over: the `ConnectorStatus` the record is in
+    //! (every value of it), the access path the connector is published at and the one the
+    //! enrolment addressed, how many passwords the connector holds and which of them the
+    //! device encloses, and whose password it is.
+
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    use crate::state::{
+        self, AddressedAccessPath, AddressedConnector, PendingOutcome, PendingTransition,
+        StoredChallenge, StoredConnector,
+    };
+
+    use super::{authenticated, Authentication};
+
+    /// The Region every row runs in — not the emulator's default, so no row can pass by a
+    /// Region baked into the service.
+    const REGION: &str = "eu-west-1";
+
+    /// The VPC endpoint the endpoint-restricted rows publish their connector through.
+    const VPC_ENDPOINT_ID: &str = "vpce-0123456789abcdef0";
+
+    /// A password nothing minted, in the UUID format the `Password` member's own doc states
+    /// one is in, so a row offering it offers a value of the right SHAPE and the wrong value.
+    const UNMINTED_PASSWORD: &str = "00000000-0000-4000-8000-000000000000";
+
+    /// How far ahead the transition the clock owes a non-terminal row is held, so every call
+    /// in the row observes that status and nothing waits for the span to come due.
+    const HELD: Duration = Duration::from_secs(60 * 60);
+
+    /// A private CA ARN of the shape `CertificateAuthorityArn`'s own pattern takes.
+    fn ca_arn() -> String {
+        format!(
+            "arn:aws:acm-pca:{REGION}:000000000000:certificate-authority/\
+             11111111-2222-3333-4444-555555555555"
+        )
+    }
+
+    /// The transition the clock owes a connector in `status`, held undue: a connector in a
+    /// non-terminal status has one, a settled one has none.
+    fn pending_for(status: &str, now: SystemTime) -> Option<PendingTransition> {
+        let outcome = if status == state::STATUS_CREATING {
+            PendingOutcome::Status {
+                status: state::STATUS_ACTIVE.to_string(),
+                reason: None,
+            }
+        } else if status == state::STATUS_DELETING {
+            PendingOutcome::Removed
+        } else {
+            return None;
+        };
+        Some(PendingTransition {
+            outcome,
+            due_at: now + HELD,
+        })
+    }
+
+    /// A connector of this service as the control plane stores one: in `status`, published
+    /// through `vpc_endpoint_id` (or over the public internet when that is `None`), holding
+    /// `challenges` challenge passwords.
+    fn stored_connector(
+        connector_id: &str,
+        status: &str,
+        vpc_endpoint_id: Option<&str>,
+        challenges: usize,
+        now: SystemTime,
+    ) -> StoredConnector {
+        let arn = state::connector_arn(REGION, connector_id);
+        let mut connector = StoredConnector {
+            arn: arn.clone(),
+            certificate_authority_arn: ca_arn(),
+            connector_type: state::TYPE_GENERAL_PURPOSE.to_string(),
+            mobile_device_management: None,
+            open_id_configuration: None,
+            vpc_endpoint_id: vpc_endpoint_id.map(str::to_string),
+            status: status.to_string(),
+            // Only the failed status carries a reason, per the `StatusReason` member's doc.
+            status_reason: (status == state::STATUS_FAILED)
+                .then(|| state::REASON_PRIVATECA_INVALID_STATE.to_string()),
+            pending: pending_for(status, now),
+            endpoint: state::connector_endpoint(REGION, connector_id, vpc_endpoint_id),
+            created_at: now,
+            updated_at: now,
+            tags: BTreeMap::new(),
+            challenges: BTreeMap::new(),
+        };
+        for _ in 0..challenges {
+            let challenge_arn = state::challenge_arn(&arn, &state::new_uuid());
+            connector.challenges.insert(
+                challenge_arn.clone(),
+                StoredChallenge {
+                    arn: challenge_arn,
+                    connector_arn: arn.clone(),
+                    password: state::new_uuid(),
+                    created_at: now,
+                    updated_at: now,
+                    tags: BTreeMap::new(),
+                },
+            );
+        }
+        connector
+    }
+
+    /// The passwords a connector holds, in the order its challenges are stored in.
+    fn passwords(connector: &StoredConnector) -> Vec<String> {
+        connector
+            .challenges
+            .values()
+            .map(|challenge| challenge.password.clone())
+            .collect()
+    }
+
+    /// The access path an address naming `vpc_endpoint_id` — or naming none — takes.
+    fn access_path(vpc_endpoint_id: Option<&str>) -> AddressedAccessPath {
+        match vpc_endpoint_id {
+            Some(vpc_endpoint_id) => AddressedAccessPath::VpcEndpoint(vpc_endpoint_id.to_string()),
+            None => AddressedAccessPath::Public,
+        }
+    }
+
+    /// Which password the device encloses in its certification request.
+    #[derive(Debug, Clone, Copy)]
+    enum Offered {
+        /// The password at this position among the ADDRESSED connector's own.
+        Own(usize),
+        /// A password minted for another connector of the same Region.
+        OtherConnector,
+        /// A password no challenge of this service minted.
+        Unminted,
+    }
+
+    #[derive(Debug)]
+    struct Row {
+        name: &'static str,
+        /// The `ConnectorStatus` value the addressed connector's record is in.
+        status: &'static str,
+        /// The VPC endpoint the connector was published through, if any.
+        published_through: Option<&'static str>,
+        /// The access path the enrolment's address took.
+        addressed_through: Option<&'static str>,
+        /// How many challenge passwords the connector holds.
+        challenges: usize,
+        offered: Offered,
+        expected: Authentication,
+    }
+
+    /// The rows: every value of the model's `ConnectorStatus` (smithy_query: shape
+    /// ConnectorStatus — CREATING, ACTIVE, DELETING, FAILED), both access paths and an address
+    /// of each that the record was not published under, connectors holding none, one and
+    /// several passwords, the first and the last of those enclosed, and a password of another
+    /// connector as well as one nothing minted.
+    fn rows() -> Vec<Row> {
+        vec![
+            Row {
+                name: "serving public connector, its only password",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                addressed_through: None,
+                challenges: 1,
+                offered: Offered::Own(0),
+                expected: Authentication::Authenticated,
+            },
+            Row {
+                name: "serving public connector, the first of three passwords",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                addressed_through: None,
+                challenges: 3,
+                offered: Offered::Own(0),
+                expected: Authentication::Authenticated,
+            },
+            Row {
+                name: "serving connector reached through its VPC endpoint, the last of three",
+                status: state::STATUS_ACTIVE,
+                published_through: Some(VPC_ENDPOINT_ID),
+                addressed_through: Some(VPC_ENDPOINT_ID),
+                challenges: 3,
+                offered: Offered::Own(2),
+                expected: Authentication::Authenticated,
+            },
+            Row {
+                name: "creation not landed yet, its only password",
+                status: state::STATUS_CREATING,
+                published_through: None,
+                addressed_through: None,
+                challenges: 1,
+                offered: Offered::Own(0),
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "teardown accepted, the password still in the record",
+                status: state::STATUS_DELETING,
+                published_through: None,
+                addressed_through: None,
+                challenges: 1,
+                offered: Offered::Own(0),
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "teardown accepted on a VPC-endpoint connector, the last of three",
+                status: state::STATUS_DELETING,
+                published_through: Some(VPC_ENDPOINT_ID),
+                addressed_through: Some(VPC_ENDPOINT_ID),
+                challenges: 3,
+                offered: Offered::Own(2),
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "creation that failed, the second of two passwords",
+                status: state::STATUS_FAILED,
+                published_through: None,
+                addressed_through: None,
+                challenges: 2,
+                offered: Offered::Own(1),
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "serving connector, a password minted for another connector",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                addressed_through: None,
+                challenges: 1,
+                offered: Offered::OtherConnector,
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "serving connector, a password nothing minted",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                addressed_through: None,
+                challenges: 2,
+                offered: Offered::Unminted,
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "serving connector holding no password at all",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                addressed_through: None,
+                challenges: 0,
+                offered: Offered::Unminted,
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "serving connector restricted to a VPC endpoint, addressed publicly",
+                status: state::STATUS_ACTIVE,
+                published_through: Some(VPC_ENDPOINT_ID),
+                addressed_through: None,
+                challenges: 1,
+                offered: Offered::Own(0),
+                expected: Authentication::Refused,
+            },
+            Row {
+                name: "serving public connector, addressed through a VPC endpoint",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                addressed_through: Some(VPC_ENDPOINT_ID),
+                challenges: 1,
+                offered: Offered::Own(0),
+                expected: Authentication::Refused,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_stored_password_authenticates_only_while_its_connector_is_serving() {
+        for row in rows() {
+            let name = row.name;
+            let now = SystemTime::now();
+            let engine = ::engine::InMemoryEngine::new();
+            let connector_id = state::new_uuid();
+            let connector = stored_connector(
+                &connector_id,
+                row.status,
+                row.published_through,
+                row.challenges,
+                now,
+            );
+            // A second connector, serving and holding a password of its own, so a row can
+            // enclose a password this service minted for somebody else.
+            let other = stored_connector(&state::new_uuid(), state::STATUS_ACTIVE, None, 1, now);
+            let own = passwords(&connector);
+            let elsewhere = passwords(&other);
+            let connector_arn = connector.arn.clone();
+            {
+                let shared = state::service_state(&engine).expect("this service's own store");
+                let mut store = shared.lock();
+                store.connectors.insert(connector_arn.clone(), connector);
+                store.connectors.insert(other.arn.clone(), other);
+            }
+
+            let offered = match row.offered {
+                Offered::Own(index) => own.get(index).cloned().unwrap_or_else(|| {
+                    panic!(
+                        "case {name:?}: the row encloses password #{index} of the {} the \
+                         connector holds",
+                        own.len()
+                    )
+                }),
+                Offered::OtherConnector => elsewhere
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| panic!("case {name:?}: the other connector holds one")),
+                Offered::Unminted => UNMINTED_PASSWORD.to_string(),
+            };
+            let addressed = AddressedConnector {
+                region: REGION.to_string(),
+                connector_id: connector_id.clone(),
+                access_path: access_path(row.addressed_through),
+            };
+
+            let answer = authenticated(&engine, &addressed, &offered, now);
+            assert_eq!(
+                answer, row.expected,
+                "case {name:?}: a {} connector published at {:?} and addressed at {:?} must \
+                 answer {:?}, got {answer:?}",
+                row.status, row.published_through, row.addressed_through, row.expected
+            );
+
+            // Authenticating is a READ: whatever it answered, the record — the passwords
+            // included — is what the next caller still sees, and asking again answers the
+            // same.
+            let again = authenticated(&engine, &addressed, &offered, now);
+            assert_eq!(
+                again, row.expected,
+                "case {name:?}: a repeated authentication must answer {:?}, got {again:?}",
+                row.expected
+            );
+            let shared = state::service_state(&engine).expect("this service's own store");
+            let store = shared.lock();
+            let after = store
+                .connector(REGION, &connector_arn)
+                .unwrap_or_else(|| panic!("case {name:?}: the record must still be stored"));
+            assert_eq!(
+                after.status, row.status,
+                "case {name:?}: the authentication must leave the status alone, got {:?}",
+                after.status
+            );
+            // Compared without being rendered: a challenge password is `@sensitive`, so a
+            // failing row reports how many the connector holds and not which they are.
+            assert!(
+                passwords(after) == own,
+                "case {name:?}: an enrolment consumes no challenge password — the connector \
+                 held {} before it and holds {} after",
+                own.len(),
+                after.challenges.len()
+            );
+        }
+    }
+
+    /// The passwords are read out of the SHARED engine's store, so a holder that is not that
+    /// engine answers that no password could be read at all — which the plane reports as its
+    /// own failure — rather than refusing the device.
+    #[test]
+    fn a_store_that_cannot_be_reached_is_not_a_refusal() {
+        let addressed = AddressedConnector {
+            region: REGION.to_string(),
+            connector_id: state::new_uuid(),
+            access_path: AddressedAccessPath::Public,
+        };
+        let answer = authenticated(&(), &addressed, UNMINTED_PASSWORD, SystemTime::now());
+        assert_eq!(
+            answer,
+            Authentication::NoStore,
+            "case \"no store\": expected {:?}, got {answer:?}",
+            Authentication::NoStore
+        );
+    }
 }

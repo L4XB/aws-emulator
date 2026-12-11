@@ -1006,6 +1006,11 @@ async fn the_store_is_bounded_whatever_region_a_caller_names() {
             );
             continue;
         }
+        // A Region this account has not turned on serves it nothing at all, so its refusal
+        // says nothing about the store's ceiling: the sweep looks at the next Region instead.
+        if error_code(&response) == "UnrecognizedClientException" {
+            continue;
+        }
         assert_eq!(
             error_code(&response),
             "LimitExceededException",

@@ -52,6 +52,10 @@
 //! The opaque handles those records are addressed by across calls — the pagination cursor a
 //! listing continues at and the shard iterator a reader holds — are one concern of their own
 //! and live beside this file ([`cursors`]).
+//!
+//! One fact it holds is not about a resource of this service at all: whether the regional
+//! endpoint a request reached serves this account in the first place ([`region_opt_in`]),
+//! which is read from the service that owns the account's Region opt-ins.
 
 mod arn_format;
 mod capacity_mode_window;
@@ -64,6 +68,7 @@ mod expiry_instant;
 mod injected_stream_faults;
 mod kms_key;
 mod queues;
+mod region_opt_in;
 mod reported_instants;
 mod reserved_tag_keys;
 mod service_execution_role;
@@ -92,6 +97,7 @@ pub use expiry_instant::*;
 pub use injected_stream_faults::*;
 pub use kms_key::*;
 pub use queues::*;
+pub use region_opt_in::*;
 pub use reported_instants::*;
 pub use reserved_tag_keys::*;
 pub use service_execution_role::*;

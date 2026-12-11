@@ -65,6 +65,12 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # Who a request's credential speaks for: the session the token service minted that access key
 # id for, which is what an authorization decision is taken about.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The AWS Account service, which OWNS which Regions this account has turned on
+# (`EnableRegion` / `DisableRegion`, reported by `GetRegionOptStatus`): this endpoint is
+# regional, so a request addressed to a Region the account has not turned on is refused ahead
+# of every operation (`crate::state::region_opt_in`). A cross-service READ of the account's own
+# opt-in state on the shared engine, so the opt-in is not copied here.
+service-com-amazonaws-account-account = { workspace = true }
 # What that principal may do: the identity-based policy documents and the permissions
 # boundary IAM holds for it, read through IAM's own accessors.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }

@@ -120,10 +120,22 @@
 //! endpoint binds nothing for ([`::service_common::front_door::UnroutedRoute`]), so such a
 //! request is answered before any operation of this model is reached and nothing of any
 //! stream is read or written for it.
+//!
+//! ## This service's seventh edited seam: the Region the endpoint was reached at
+//!
+//! Kinesis is reached through a REGIONAL endpoint, and a Region the account has not turned on
+//! serves it nothing at all: every request addressed there is refused rather than answered
+//! with an empty result, which is what lets a client tell "this Region is not available to me"
+//! from "this Region holds nothing of mine". [`region_admission`] takes that decision ahead of
+//! every route this endpoint serves — the operations of the table above and the event-stream
+//! route alike — because it is a fact of the ENDPOINT the request reached rather than of the
+//! operation it named, and the opt-in itself is read from the service that owns it
+//! ([`crate::state::region_opt_in`]).
 
 mod authorization;
 mod cbor;
 mod front_door;
+mod region_admission;
 mod submitted_batch;
 mod unreadable_values;
 mod validation;
@@ -161,7 +173,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: Arc<crate::ServiceDefinition<Eng>>,
     /// The same operations the generated table holds, each wrapped in
     /// [`authorization::Authorized`] (IAM decides the call) inside [`StatedPerOperation`] (a
-    /// refused request is worded the way this service words it). Keyed by the routing key the
+    /// refused request is worded the way this service words it) inside
+    /// [`region_admission::RegionAdmitted`] (the Region the endpoint was reached at serves this
+    /// account at all). Keyed by the routing key the
     /// protocol resolves — the key the generated table uses — and built from the SAME shared
     /// engine, so a wrapped operation reads and writes the one store.
     stated: OperationRoutingTable,
@@ -169,8 +183,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// generated table in a servable form — the shim of an operation whose output is a
     /// `@streaming` union declines the request — so it is held here behind an
     /// [`EventStreamRoute`] and routed by [`EmulatedService::override_operation`], built from
-    /// the same shared engine as everything else.
-    subscribe_to_shard: EventStreamRoute<crate::ops::subscribe_to_shard::SubscribeToShard<Eng>>,
+    /// the same shared engine as everything else — and behind the same Region admission every
+    /// other route of this endpoint is served behind, because that gate is a fact of the
+    /// endpoint rather than of one operation.
+    subscribe_to_shard: region_admission::RegionAdmitted<
+        EventStreamRoute<crate::ops::subscribe_to_shard::SubscribeToShard<Eng>>,
+        Eng,
+    >,
     /// The endpoint's own answer for a request this endpoint dispatches to no operation at
     /// all — a verb its API is not served on ([`front_door`]) — which is the tree's one
     /// statement of that answer. Held here because [`Service::override_operation`] hands back
@@ -184,7 +203,9 @@ const SUBSCRIBE_TO_SHARD_OPERATION: &str = "SubscribeToShard";
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
 /// [`authorization::Authorized`] (IAM decides the call) inside [`StatedPerOperation`] (a
-/// refused request is worded the way this service words it) and keyed by its operation shape
+/// refused request is worded the way this service words it) inside
+/// [`region_admission::RegionAdmitted`] (a request addressed to a Region this account has not
+/// turned on is refused ahead of all of it) and keyed by its operation shape
 /// name — the routing key `ServerHttpProtocol::routing_key` resolves and the generated table
 /// is keyed by.
 macro_rules! wrap_operations {
@@ -192,12 +213,15 @@ macro_rules! wrap_operations {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new(StatedPerOperation::new(
-                    authorization::Authorized::new(
-                        crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                        ::std::sync::Arc::clone(&$engine),
+                ::std::boxed::Box::new(region_admission::RegionAdmitted::new(
+                    StatedPerOperation::new(
+                        authorization::Authorized::new(
+                            crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                            ::std::sync::Arc::clone(&$engine),
+                        ),
+                        ::std::sync::Arc::clone(&$in_cbor),
                     ),
-                    ::std::sync::Arc::clone(&$in_cbor),
+                    ::std::sync::Arc::clone(&$engine),
                 )) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -285,8 +309,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry,
             stated,
-            subscribe_to_shard: EventStreamRoute(
-                crate::ops::subscribe_to_shard::SubscribeToShard::new(Arc::clone(&engine)),
+            subscribe_to_shard: region_admission::RegionAdmitted::new(
+                EventStreamRoute(crate::ops::subscribe_to_shard::SubscribeToShard::new(
+                    Arc::clone(&engine),
+                )),
+                Arc::clone(&engine),
             ),
             endpoint_surface: ::service_common::front_door::UnroutedRoute,
         }

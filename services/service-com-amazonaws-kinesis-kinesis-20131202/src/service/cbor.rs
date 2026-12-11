@@ -210,6 +210,22 @@ pub fn refusal_response(violations: Vec<Violation>, stated: Refused) -> RtRespon
     ))
 }
 
+/// A refusal this endpoint answers a request in this representation with AHEAD of any
+/// operation and outside the constraint walk — a request the endpoint does not serve at all,
+/// whose class and sentence `error` carries — in the framework's CBOR envelope.
+///
+/// Nothing of the wording is chosen here: the class, the sentence and the status are the
+/// refusal's own, exactly as the JSON representation renders them, so the two encodings answer
+/// one refusal.
+#[must_use]
+pub fn pre_dispatch_refusal(error: ProtocolError) -> RtResponse {
+    labelled(smithy_server_runtime::protocol_error_response_with(
+        CBOR_ENVELOPE,
+        error,
+        None,
+    ))
+}
+
 /// `resp` labelled as this representation, where it carries the framework's own CBOR label.
 ///
 /// The CBOR error envelope is shared with `rpcv2Cbor`, which labels its bodies

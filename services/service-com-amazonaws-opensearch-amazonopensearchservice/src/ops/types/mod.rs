@@ -24,11 +24,14 @@ pub mod associate_packages_types;
 pub mod attach_data_source_types;
 pub mod authorize_vpc_endpoint_access_types;
 pub mod cancel_domain_config_change_types;
+pub mod cancel_ingestion_job_types;
 pub mod cancel_service_software_update_types;
 pub mod compare_domain_configuration_types;
 pub mod create_application_types;
 pub mod create_domain_types;
 pub mod create_index_types;
+pub mod create_ingestion_job_types;
+pub mod create_ingestion_stream_types;
 pub mod create_outbound_connection_types;
 pub mod create_package_types;
 pub mod create_vpc_endpoint_types;
@@ -38,6 +41,7 @@ pub mod delete_direct_query_data_source_types;
 pub mod delete_domain_types;
 pub mod delete_inbound_connection_types;
 pub mod delete_index_types;
+pub mod delete_ingestion_stream_types;
 pub mod delete_outbound_connection_types;
 pub mod delete_package_types;
 pub mod delete_vpc_endpoint_types;
@@ -72,6 +76,8 @@ pub mod get_default_application_setting_types;
 pub mod get_direct_query_data_source_types;
 pub mod get_domain_maintenance_status_types;
 pub mod get_index_types;
+pub mod get_ingestion_job_types;
+pub mod get_ingestion_stream_types;
 pub mod get_migration_types;
 pub mod get_package_version_history_types;
 pub mod get_upgrade_history_types;
@@ -84,6 +90,8 @@ pub mod list_direct_query_data_sources_types;
 pub mod list_domain_maintenances_types;
 pub mod list_domain_names_types;
 pub mod list_domains_for_package_types;
+pub mod list_ingestion_jobs_types;
+pub mod list_ingestion_streams_types;
 pub mod list_insights_types;
 pub mod list_instance_type_details_types;
 pub mod list_migrations_types;
@@ -140,6 +148,8 @@ pub use authorize_vpc_endpoint_access_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_domain_config_change_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_service_software_update_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use compare_domain_configuration_types::*;
@@ -149,6 +159,10 @@ pub use create_application_types::*;
 pub use create_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_index_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_ingestion_stream_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_outbound_connection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -167,6 +181,8 @@ pub use delete_domain_types::*;
 pub use delete_inbound_connection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_index_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_ingestion_stream_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_outbound_connection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -236,6 +252,10 @@ pub use get_domain_maintenance_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_index_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_ingestion_stream_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_migration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_package_version_history_types::*;
@@ -259,6 +279,10 @@ pub use list_domain_maintenances_types::*;
 pub use list_domain_names_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_domains_for_package_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_ingestion_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_ingestion_streams_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_insights_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

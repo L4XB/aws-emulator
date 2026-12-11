@@ -109,6 +109,16 @@ pub struct ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// order-stable, which is what lets two reads of the set report it in the same
     /// order. Bounded per application by [`MIGRATION_QUOTA`].
     pub migrations: BTreeMap<String, Migration>,
+    /// The task performing the ingestion each of this account's ingestion streams and jobs
+    /// still owes, keyed by that record's own id
+    /// ([`ComAmazonawsOpensearchAmazonopensearchserviceState::register_ingestion_task`]).
+    ///
+    /// Held BESIDE the records rather than on one, because a [`Domain`] is cloned by every
+    /// read and a running task is not a value to copy. Dropping a handle detaches the task
+    /// and aborting it stops the work, which is what a cancelled job's and a released
+    /// stream's own call does ([`Self::abort_ingestion_task`]), so no ingestion goes on for a
+    /// record that has been stopped.
+    pub ingestion_tasks: BTreeMap<String, ::tokio::task::JoinHandle<()>>,
     /// The claim on the ONE cluster-metric sampler of this store: the task that observes
     /// every provisioned domain's `AWS/ES` gauges on a cadence
     /// ([`cluster_metrics::drive_metric_sampling`]). It holds no reading of its own — the
@@ -139,6 +149,7 @@ impl Default for ComAmazonawsOpensearchAmazonopensearchserviceState {
             applications: BTreeMap::new(),
             direct_query_data_sources: BTreeMap::new(),
             migrations: BTreeMap::new(),
+            ingestion_tasks: BTreeMap::new(),
             metric_sampling: cluster_metrics::MetricSampling::default(),
         }
     }

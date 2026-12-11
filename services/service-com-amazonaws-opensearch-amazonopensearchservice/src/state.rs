@@ -45,6 +45,14 @@ use std::time::{Duration, SystemTime};
 pub mod authorization;
 pub mod ingest;
 
+/// The INGESTION a domain performs from Amazon S3: the records an ingestion stream and an
+/// ingestion job are reported from, the source each of them reads, and the documents it
+/// writes into the domain's own index.
+pub mod ingestion;
+/// The work an accepted ingestion OWES: the Amazon S3 objects it lists, reads and indexes,
+/// and the Amazon SQS notifications a stream takes in.
+pub mod ingestion_worker;
+
 /// The INSTANT a value of a field mapped as a date stands for: the format set such a
 /// mapping accepts, and the one parser every path that compares such a value reads it
 /// through.
@@ -282,6 +290,7 @@ pub use capabilities::*;
 pub use domains::*;
 pub use indexes::*;
 pub use index_refresh::*;
+pub use ingestion::*;
 pub use managed_cluster_settings::*;
 pub use index_schema::*;
 pub use instance_types::*;

@@ -293,6 +293,24 @@ pub struct Domain {
     /// manages it and `DescribeDomainChangeProgress` reports it — all from THIS one record.
     /// See [`cloned_blue_green::ClonedBlueGreenUpgrade`].
     pub cloned_blue_green: Option<cloned_blue_green::ClonedBlueGreenUpgrade>,
+    /// This domain's INGESTION STREAMS, keyed by their `IngestionStreamId` — unique per
+    /// stream, so the id IS the key. `CreateIngestionStream` mints one,
+    /// `GetIngestionStream` reports it, `ListIngestionStreams` pages the set and
+    /// `DeleteIngestionStream` releases one — all from THIS one record, so no two of them
+    /// can report one stream differently. Held on the domain rather than beside it,
+    /// because a stream ingests INTO a domain: the record goes when `DeleteDomain`
+    /// releases the domain that holds it. Bounded by
+    /// [`ingestion::INGESTION_IN_FLIGHT_QUOTA`] and [`ingestion::INGESTION_HISTORY`].
+    pub ingestion_streams: BTreeMap<String, ingestion::IngestionStreamRecord>,
+    /// This domain's INGESTION JOBS, keyed by their `IngestionJobId`. The one-time
+    /// counterpart of [`Self::ingestion_streams`], read and written by the four ingestion
+    /// job operations alone.
+    pub ingestion_jobs: BTreeMap<String, ingestion::IngestionJobRecord>,
+    /// The place in this domain's ingestion history the LAST ingestion took, which
+    /// [`Domain::next_ingestion_sequence`] advances: an ingestion's own identifier is
+    /// drawn rather than counted, so this is what keeps the records in the order they were
+    /// minted and lets the history release the oldest one first.
+    pub ingestion_seq: u64,
     /// The insights this domain holds, keyed by their `InsightId` — unique across
     /// the account's insights, so the id IS the key. See [`InsightRecord`].
     ///
@@ -854,6 +872,10 @@ impl Domain {
         // An association of a package with this domain is owed its outcome by that
         // same clock, and likewise on its own span.
         self.settle_package_associations(now);
+        // An INGESTION of this domain is owed the moves of its own lifecycle by that same
+        // clock, each on its own span: a stream comes up and a job completes whether or
+        // not anybody looked ([`ingestion`]).
+        self.settle_ingestion(now);
         // A by-query write a client OFFLOADED is owed its documents by that same clock,
         // on the pace the request asked for: every document its throttle has made due is
         // removed here, so what a poll of its handle reports and what a count of the

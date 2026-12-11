@@ -42,9 +42,3 @@ pub enum CapabilityBaseResponseConfig {
     aiConfig(AIConfig),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ServiceQuotaExceededException")]
-#[derive(Debug, Clone, Default)]
-pub struct ServiceQuotaExceededException {
-    pub message: Option<String>,
-}
-

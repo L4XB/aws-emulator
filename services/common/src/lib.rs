@@ -976,6 +976,12 @@ pub mod ssm_client;
 /// The ONE read of an Amazon S3 object a service was pointed at, and the ONE reading of
 /// what the object store's answer about it established, over that same hop.
 pub mod s3_object_read;
+/// The ONE reading of the Amazon S3 SOURCE an ingestion into a search index reads: the
+/// bucket a name or an ARN addresses, the keys a listing answers, the documents one object
+/// holds and the ids they are indexed under, the record a failure is written as, and the
+/// objects an Amazon S3 event notification names — so the services that ingest cannot
+/// disagree about any of them.
+pub mod ingestion_source;
 /// The ONE reading of whether the permissions in force allow an Amazon S3 call a service makes
 /// UNDER a caller-supplied role: the destination bucket's own policy and the role's
 /// identity-based policies, weighed the way IAM weighs the two within one account.

@@ -932,6 +932,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // And no cloned blue/green upgrade: `UpgradeDomain` carrying that deployment
             // strategy is what starts one.
             cloned_blue_green: None,
+            // A domain this create has just minted ingests from nowhere:
+            // `CreateIngestionStream` and `CreateIngestionJob` are what start an
+            // ingestion, under the first place in this domain's ingestion history.
+            ingestion_streams: BTreeMap::new(),
+            ingestion_jobs: BTreeMap::new(),
+            ingestion_seq: 0,
             // A domain this create has just minted holds no insight either: the
             // service raises an insight from what it observes of a running domain.
             insights: BTreeMap::new(),

@@ -27,7 +27,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::service_common::s3_object_read::{answered_refusal, read_object, ObjectRead};
+use ::service_common::ingestion_source::{
+    bucket_name, failure_record, list_source_keys, notified_objects, source_documents, Source,
+    SourceListing as AnsweredListing, SourceRefusal, INGEST_CHUNK, MAX_NOTIFICATIONS_PER_ROUND,
+    MAX_OBJECTS_PER_ROUND, MAX_OBJECT_BYTES,
+};
+use ::service_common::s3_object_read::{read_object, ObjectRead};
 use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::ingestion::{
@@ -40,31 +45,10 @@ use super::ingestion::{
 };
 use super::{ComAmazonawsOpensearchserverlessOpensearchserverlessState as ServiceState, COLLECTION_ACTIVE};
 
-/// The most objects one ingestion round lists from one source.
-///
-/// EMULATOR RESOURCE GUARD, not an AWS limit: every object listed is read into memory and
-/// indexed into a store this process holds, so the round is bounded rather than sized by
-/// however many objects a bucket happens to hold. With [`MAX_OBJECT_BYTES`] it is also what
-/// bounds the memory ONE round can hold at once (the two multiplied), which is why neither is
-/// generous. Far past the handful a case stages.
-const MAX_OBJECTS_PER_ROUND: i32 = 100;
-
-/// The most bytes of ONE object an ingestion buffers. An object past it is accounted for as
-/// failed rather than read, exactly as [`read_object`] reports it. Far past a document an
-/// index maps.
-const MAX_OBJECT_BYTES: usize = 256 * 1024;
-
-/// How many objects one ingestion holds in memory at once.
-///
-/// EMULATOR RESOURCE GUARD: a round reads its keys in chunks of this size and writes each
-/// chunk into the index before reading the next, so the memory one round holds is bounded by
-/// this many objects of [`MAX_OBJECT_BYTES`] rather than by however many keys the round was
-/// handed.
-const INGEST_CHUNK: usize = 10;
-
-/// The most notifications one drain of a stream's queue takes in: Amazon SQS's own
-/// `ReceiveMessage` maximum, so one call takes a whole batch.
-const MAX_NOTIFICATIONS_PER_ROUND: i32 = 10;
+// The bounds one ingestion round runs under — how many objects it lists, how many bytes of
+// one object it buffers, how many objects it holds at once, and how many notifications one
+// drain takes in — are the shared ones every ingesting service of this emulator reads its
+// source under (`::service_common::ingestion_source`), imported above.
 
 /// How long a stream waits between two drains of its queue.
 ///
@@ -97,11 +81,6 @@ const DESTINATION_PAUSE: Duration = Duration::from_millis(25);
 /// and short enough to poll through.
 const INGESTING_FOR: Duration = Duration::from_secs(3);
 
-/// The member of an Amazon S3 event notification holding one record per object event, and
-/// the members a record names the bucket and the object key in — the shape Amazon S3
-/// documents for the notification it delivers to a queue.
-const NOTIFICATION_RECORDS: &str = "Records";
-
 /// What one source listing answered: the keys it holds, or why no object can be read from it.
 enum SourceListing {
     /// The object store answered the listing, and these are the keys under the source.
@@ -119,14 +98,6 @@ struct Plan {
     collection_arn: String,
     index_name: String,
     failure_index_name: Option<String>,
-}
-
-/// One Amazon S3 source an ingestion reads: the bucket, the account that owns it and the key
-/// prefix that narrows the listing.
-struct Source {
-    bucket: String,
-    owner: Option<String>,
-    key_prefix: Option<String>,
 }
 
 /// Run the bulk ingestion the `CreateIngestionJob` call that returns this accepted.
@@ -467,60 +438,23 @@ async fn destination_is_ready(
     false
 }
 
-/// The keys the source `source` holds, as the object store answers them.
+/// The keys the source `source` holds, as the object store answers them — read through the
+/// shared source reading every ingesting service of this emulator goes through
+/// ([`list_source_keys`]), with this API's own failure code put on what it refused.
 async fn source_listing(
     callback: &EmbeddedEmulator,
     region: &str,
     source: &Source,
 ) -> SourceListing {
-    if source.bucket.trim().is_empty() {
-        return SourceListing::Refused(INGESTION_FAILURE_SOURCE_NOT_FOUND);
-    }
-    // Built by the shared constructor, so this hop is configured exactly as every other
-    // emulated service's hop into the object store is.
-    let client = ::service_common::s3_client::s3_client(callback, region);
-    let mut listing = client
-        .list_objects_v2()
-        .bucket(bucket_name(&source.bucket))
-        .max_keys(MAX_OBJECTS_PER_ROUND);
-    if let Some(prefix) = source.key_prefix.as_deref().filter(|p| !p.is_empty()) {
-        listing = listing.prefix(prefix);
-    }
-    if let Some(owner) = source.owner.as_deref().filter(|owner| !owner.is_empty()) {
-        listing = listing.expected_bucket_owner(owner);
-    }
-    match listing.send().await {
-        Ok(answered) => SourceListing::Keys(
-            answered
-                .contents()
-                .iter()
-                .filter_map(|object| object.key())
-                // A key ending in `/` is the folder marker a console creates, which holds no
-                // document to ingest.
-                .filter(|key| !key.is_empty() && !key.ends_with('/'))
-                .map(str::to_string)
-                .collect(),
-        ),
-        Err(error) => match answered_refusal(&error) {
-            ObjectRead::Absent => SourceListing::Refused(INGESTION_FAILURE_SOURCE_NOT_FOUND),
-            ObjectRead::Denied => {
-                SourceListing::Refused(INGESTION_FAILURE_SOURCE_ACCESS_DENIED)
-            }
-            ObjectRead::Served(_) | ObjectRead::Unreadable | ObjectRead::Unanswered => {
-                SourceListing::Unanswered
-            }
-        },
-    }
-}
-
-/// The bucket NAME `value` addresses: `IngestionJobS3Source$bucket` and
-/// `StreamBucketConfig$bucket` are both "the name or Amazon Resource Name (ARN) of the Amazon
-/// S3 bucket", and Amazon S3's own operations take the name, so an ARN is read down to the
-/// bucket it names (`arn:<partition>:s3:::<bucket>`).
-fn bucket_name(value: &str) -> String {
-    match value.rsplit_once(':') {
-        Some((prefix, bucket)) if prefix.starts_with("arn:") => bucket.to_string(),
-        _ => value.to_string(),
+    match list_source_keys(callback, region, source).await {
+        AnsweredListing::Keys(keys) => SourceListing::Keys(keys),
+        AnsweredListing::Refused(SourceRefusal::NotFound) => {
+            SourceListing::Refused(INGESTION_FAILURE_SOURCE_NOT_FOUND)
+        }
+        AnsweredListing::Refused(SourceRefusal::AccessDenied) => {
+            SourceListing::Refused(INGESTION_FAILURE_SOURCE_ACCESS_DENIED)
+        }
+        AnsweredListing::Unanswered => SourceListing::Unanswered,
     }
 }
 
@@ -648,15 +582,11 @@ async fn ingest_chunk(
 /// The documents one ingested object holds, under the ids the index takes them by, or `None`
 /// when its bytes hold no JSON document an index takes.
 ///
-/// A bulk source object holds either ONE JSON document or a SEQUENCE of them, one per line —
-/// the newline-delimited JSON a bulk source is written in — so both are read here, by the
-/// maintained JSON parser this crate already reads documents with and through the one
-/// conversion this crate makes of a parsed value ([`super::document_from_json`]).
-///
-/// The ids: an object holding one document is indexed under the object's OWN key, so a reader
-/// addresses the document by the key it came from; one holding several indexes its n-th
-/// document under `<key>:<n>`, counted from 1, so the documents of one object neither collide
-/// with each other nor with another object's and each id still names where it came from.
+/// Which documents an object's bytes hold, and the id each is indexed under, is the shared
+/// reading every ingesting service of this emulator goes through
+/// ([`source_documents`]); what is this crate's own is the one conversion it makes of a
+/// parsed value ([`super::document_from_json`]), since a document of a collection's index is
+/// stored as the modelled document shape.
 ///
 /// BOUNDED by [`MAX_OBJECT_BYTES`], the most bytes of one object an ingestion buffers at all:
 /// how many documents one object yields is bounded by how many lines fit in that, and the
@@ -666,52 +596,17 @@ fn ingested_documents(
     key: &str,
     bytes: &[u8],
 ) -> Option<Vec<(String, ::aws_smithy_types::Document)>> {
-    // One document is read whole rather than by lines, so a source written across several
-    // lines is the one document it is.
-    if let Ok(value) = ::serde_json::from_slice::<::serde_json::Value>(bytes) {
-        // A document is an OBJECT of fields: a bare scalar or array is not one an index maps.
-        if !value.is_object() {
-            return None;
-        }
-        return Some(vec![(key.to_string(), super::document_from_json(&value)?)]);
-    }
-
-    let text = ::std::str::from_utf8(bytes).ok()?;
-    let mut documents: Vec<(String, ::aws_smithy_types::Document)> = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let value: ::serde_json::Value = ::serde_json::from_str(line).ok()?;
-        if !value.is_object() {
-            return None;
-        }
-        let position = documents.len().saturating_add(1);
-        documents.push((
-            format!("{key}:{position}"),
-            super::document_from_json(&value)?,
-        ));
-    }
-    (!documents.is_empty()).then_some(documents)
+    source_documents(key, bytes)?
+        .iter()
+        .map(|(id, value)| Some((id.clone(), super::document_from_json(value)?)))
+        .collect()
 }
 
-/// What the failure index records for one object that could not be ingested.
+/// What the failure index records for one object that could not be ingested — the shared
+/// record every ingesting service writes, as the modelled document this crate stores.
 fn failure_document(bucket: &str, key: &str, reason: &str) -> ::aws_smithy_types::Document {
-    ::aws_smithy_types::Document::Object(
-        [
-            (
-                "bucket".to_string(),
-                ::aws_smithy_types::Document::String(bucket.to_string()),
-            ),
-            (
-                "objectKey".to_string(),
-                ::aws_smithy_types::Document::String(key.to_string()),
-            ),
-            (
-                "reason".to_string(),
-                ::aws_smithy_types::Document::String(reason.to_string()),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    )
+    super::document_from_json(&failure_record(bucket, key, reason))
+        .unwrap_or(::aws_smithy_types::Document::Null)
 }
 
 /// Take in one batch of the notifications the queue `queue_arn` holds, ingesting the objects
@@ -792,70 +687,6 @@ async fn drain_notifications(
     Some(counted)
 }
 
-/// The objects one Amazon S3 event notification names, grouped by the bucket they are in.
-struct NotifiedBucket {
-    bucket: String,
-    /// The keys the notification named in that bucket, each ONCE: a body naming one key
-    /// twice names one object, so it is read once.
-    keys: Vec<String>,
-}
-
-/// The objects one Amazon S3 event notification names, by bucket.
-///
-/// Amazon S3 delivers a notification as a JSON document whose `Records` each carry
-/// `s3.bucket.name` and `s3.object.key`, with the key URL-encoded — so the key is decoded
-/// through the framework's own decoder rather than read as given.
-///
-/// The body is written by whoever SENT the message, so what is read out of it is bounded
-/// here as well as at the call site: a key is kept only once per bucket, and at most
-/// [`MAX_OBJECTS_PER_ROUND`] keys are taken from one body, whatever its `Records` holds.
-fn notified_objects(body: &str) -> Vec<NotifiedBucket> {
-    let Ok(::serde_json::Value::Object(document)) = ::serde_json::from_str(body) else {
-        return Vec::new();
-    };
-    let bound = usize::try_from(MAX_OBJECTS_PER_ROUND).unwrap_or_default();
-    let mut named: Vec<NotifiedBucket> = Vec::new();
-    let mut taken = 0usize;
-    for record in document
-        .get(NOTIFICATION_RECORDS)
-        .and_then(::serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if taken >= bound {
-            break;
-        }
-        let bucket = record
-            .pointer("/s3/bucket/name")
-            .and_then(::serde_json::Value::as_str)
-            .unwrap_or_default();
-        let key = record
-            .pointer("/s3/object/key")
-            .and_then(::serde_json::Value::as_str)
-            .unwrap_or_default();
-        if bucket.is_empty() || key.is_empty() {
-            continue;
-        }
-        let key = notified_key(key);
-        match named.iter_mut().find(|held| held.bucket == bucket) {
-            Some(held) => {
-                if held.keys.contains(&key) {
-                    continue;
-                }
-                held.keys.push(key);
-            }
-            None => named.push(NotifiedBucket {
-                bucket: bucket.to_string(),
-                keys: vec![key],
-            }),
-        }
-        taken += 1;
-    }
-    named
-}
-
-/// The object key a notification names, decoded: Amazon S3 URL-encodes the key in the
-/// notification it delivers, writing a space as `+`.
-fn notified_key(key: &str) -> String {
-    ::smithy_server_runtime::percent_decode(&key.replace('+', " "))
-}
+// Which objects one Amazon S3 event notification names — the `Records` it carries, by
+// bucket, each key decoded once — is the shared reading every ingesting service of this
+// emulator goes through (`::service_common::ingestion_source::notified_objects`).

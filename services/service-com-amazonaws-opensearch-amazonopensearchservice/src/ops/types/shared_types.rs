@@ -200,6 +200,12 @@ pub struct AuthorizedPrincipal {
     pub service_options: Option<ServiceOptions>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ThrottlingException")]
+#[derive(Debug, Clone, Default)]
+pub struct ThrottlingException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ServiceSoftwareOptions")]
 #[derive(Debug, Clone, Default)]
 pub struct ServiceSoftwareOptions {
@@ -694,10 +700,107 @@ pub struct InvalidTypeException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ThrottlingException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionJobSource")]
 #[derive(Debug, Clone, Default)]
-pub struct ThrottlingException {
+pub struct IngestionJobSource {
+    pub s3: IngestionJobS3Source,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionJobS3Source")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionJobS3Source {
+    pub bucket: String,
+    pub bucket_owner_account_id: Option<String>,
+    pub key_prefix: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionJobDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionJobDetail {
+    pub ingestion_job_id: Option<String>,
+    pub arn: Option<String>,
+    pub domain_arn: Option<String>,
+    pub domain_name: Option<String>,
+    pub ingestion_job_name: Option<String>,
+    pub index_name: Option<String>,
+    pub failure_index_name: Option<String>,
+    pub source: Option<IngestionJobSource>,
+    pub status: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub state: Option<String>,
+    pub statistics: Option<IngestionStatistics>,
+    pub failure_reasons: Option<Vec<IngestionIssue>>,
+    pub active_alerts: Option<Vec<IngestionIssue>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionStatistics")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStatistics {
+    pub s3: Option<IngestionS3Statistics>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionS3Statistics")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionS3Statistics {
+    pub objects_discovered: Option<i64>,
+    pub objects_ingested: Option<i64>,
+    pub objects_failed: Option<i64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionIssue")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionIssue {
+    pub code: Option<String>,
     pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ServiceQuotaExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceQuotaExceededException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionStreamSource")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamSource {
+    pub s3: IngestionStreamS3Source,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionStreamS3Source")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamS3Source {
+    pub sqs_arn: String,
+    pub buckets: Option<Vec<IngestionStreamBucketConfig>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionStreamBucketConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamBucketConfig {
+    pub bucket: String,
+    pub bucket_owner_account_id: Option<String>,
+    pub initial_scan: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#IngestionStreamDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct IngestionStreamDetail {
+    pub ingestion_stream_id: Option<String>,
+    pub arn: Option<String>,
+    pub domain_arn: Option<String>,
+    pub domain_name: Option<String>,
+    pub ingestion_stream_name: Option<String>,
+    pub index_name: Option<String>,
+    pub failure_index_name: Option<String>,
+    pub source: Option<IngestionStreamSource>,
+    pub role_arn: Option<String>,
+    pub status: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub state: Option<String>,
+    pub statistics: Option<IngestionStatistics>,
+    pub failure_reasons: Option<Vec<IngestionIssue>>,
+    pub active_alerts: Option<Vec<IngestionIssue>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.opensearch#ConnectionProperties")]
@@ -1283,6 +1386,26 @@ pub const INBOUND_CONNECTION_STATUS_CODE_VALUES: &[&str] = &["ACTIVE", "APPROVED
 
 /// The values `IndexStatus` accepts on the wire.
 pub const INDEX_STATUS_VALUES: &[&str] = &["CREATED", "DELETED", "UPDATED"];
+
+
+/// The values `IngestionInitialScan` accepts on the wire.
+pub const INGESTION_INITIAL_SCAN_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `IngestionIssueCode` accepts on the wire.
+pub const INGESTION_ISSUE_CODE_VALUES: &[&str] = &["DESTINATION_ACCESS_DENIED", "DESTINATION_RESOURCE_NOT_FOUND", "INTERNAL_SERVER_ERROR", "SOURCE_ACCESS_DENIED", "SOURCE_RESOURCE_NOT_FOUND"];
+
+
+/// The values `IngestionJobStatus` accepts on the wire.
+pub const INGESTION_JOB_STATUS_VALUES: &[&str] = &["ACTIVE", "CANCELLED", "CANCELLING", "CANCEL_FAILED", "COMPLETED", "CREATE_FAILED", "CREATING", "FAILED"];
+
+
+/// The values `IngestionState` accepts on the wire.
+pub const INGESTION_STATE_VALUES: &[&str] = &["FAILED", "INGESTION_COMPLETE", "INGESTION_IN_PROGRESS", "SCANNING", "STARTING", "STOPPED"];
+
+
+/// The values `IngestionStreamStatus` accepts on the wire.
+pub const INGESTION_STREAM_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CREATING", "DELETED", "DELETE_FAILED", "DELETING"];
 
 
 /// The values `InitiatedBy` accepts on the wire.

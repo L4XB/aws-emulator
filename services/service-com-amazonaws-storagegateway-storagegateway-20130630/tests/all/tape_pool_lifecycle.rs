@@ -570,8 +570,8 @@ async fn delete_tape_pool_refuses_a_missing_pool_as_not_found() {
 
     // The rows differ along everything the rule generalises over: a pool deleted a moment
     // ago, an id nothing minted, the modelled maximum ARN length, the shortest ARN of this
-    // account and region, another region, another account, and an ARN naming a different
-    // resource kind entirely.
+    // account and region, another region and another account. An ARN naming a resource of
+    // ANOTHER type is not a missing pool at all — see `arn_resource_type`.
     let cases: Vec<(&str, String)> = vec![
         ("a pool deleted a moment ago", deleted.clone()),
         ("a pool id nothing ever minted", NEVER_CREATED_POOL.to_string()),
@@ -590,10 +590,6 @@ async fn delete_tape_pool_refuses_a_missing_pool_as_not_found() {
         (
             "a pool of another account",
             format!("arn:aws:storagegateway:{REGION}:111122223333:{POOL_RESOURCE}/pool-0000FFFF"),
-        ),
-        (
-            "an ARN naming a gateway rather than a pool",
-            format!("arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:gateway/sgw-0000FFFF"),
         ),
     ];
 

@@ -258,6 +258,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
+        // `GatewayARN` names the GATEWAY the share is created on: an ARN of any other
+        // resource type is a value this member does not accept, so it is refused as a
+        // malformed parameter rather than looked up and reported as a gateway that is not
+        // there.
+        if let Some(refusal) =
+            crate::state::wrong_resource(&input.gateway_arn, crate::state::GATEWAY_RESOURCE)
+        {
+            return Err(
+                CreateNFSFileShareErrorModeled::InvalidGatewayRequestException(refusal).into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateNFSFileShareErrorModeled::InternalServerError(
                 InternalServerError {

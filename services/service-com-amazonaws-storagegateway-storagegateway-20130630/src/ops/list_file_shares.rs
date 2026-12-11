@@ -163,6 +163,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
+        // A `GatewayARN` the request carries names a GATEWAY: an ARN of any other resource
+        // type is a value this member does not accept, so it is refused as a malformed
+        // parameter rather than looked up and reported as a gateway that is not there.
+        if let Some(refusal) = input.gateway_arn.as_deref().and_then(|gateway_arn| {
+            crate::state::wrong_resource(gateway_arn, crate::state::GATEWAY_RESOURCE)
+        }) {
+            return Err(
+                ListFileSharesErrorModeled::InvalidGatewayRequestException(refusal).into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListFileSharesErrorModeled::InternalServerError(
                 InternalServerError {

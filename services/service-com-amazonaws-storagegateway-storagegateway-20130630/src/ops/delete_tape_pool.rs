@@ -150,6 +150,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
+        // `PoolARN` names a CUSTOM TAPE POOL: an ARN of any other resource type is a value
+        // this member does not accept, so it is refused as a malformed parameter rather
+        // than looked up and reported as a pool that is not there.
+        if let Some(refusal) =
+            crate::state::wrong_resource(&input.pool_arn, crate::state::TAPE_POOL_RESOURCE)
+        {
+            return Err(DeleteTapePoolErrorModeled::InvalidGatewayRequestException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteTapePoolErrorModeled::InternalServerError(
                 InternalServerError {

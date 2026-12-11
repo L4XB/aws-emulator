@@ -17,13 +17,19 @@
 //! the whole gateway→share relation: there is deliberately no second index of
 //! share ARNs on the gateway record, so the two can never disagree.
 //!
+//! An ARN member of a request is checked against the resource type it names before any
+//! of these maps is consulted; that check and the refusal it states live in
+//! [`resource_arn`].
+//!
 //! Every projection the model asks for (`GatewayInfo`,
 //! `DescribeGatewayInformationOutput`, `FileShareInfo`, `NFSFileShareInfo`) is
 //! built here, from the stored record, so no handler invents a value.
 
+mod resource_arn;
 mod smb_ldaps;
 mod tape_pools;
 
+pub use resource_arn::*;
 pub use smb_ldaps::*;
 pub use tape_pools::*;
 
@@ -556,12 +562,20 @@ pub fn paginate<T>(ordered: impl IntoIterator<Item = (String, T)>, limit: Option
 
 /// The ARN of the gateway `gateway_id` names, in `region`.
 pub fn gateway_arn(region: &str, gateway_id: &str) -> String {
-    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("gateway/{gateway_id}"))
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{GATEWAY_RESOURCE}/{gateway_id}"),
+    )
 }
 
 /// The ARN of the file share `file_share_id` names, in `region`.
 pub fn file_share_arn(region: &str, file_share_id: &str) -> String {
-    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("share/{file_share_id}"))
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{FILE_SHARE_RESOURCE}/{file_share_id}"),
+    )
 }
 
 /// The region this request was signed for — the region this service's ARNs name.

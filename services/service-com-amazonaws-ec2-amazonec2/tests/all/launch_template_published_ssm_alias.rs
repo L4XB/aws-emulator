@@ -37,8 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{element, elements, indexed};
 
-/// The Region every call here is signed for. Neither a launch template nor a published
-/// parameter carries a Region member, so the Region only selects the ec2Query envelope.
+/// The Region whose published parameters these requests resolve.
 const REGION: &str = "us-east-1";
 
 /// The instance type every template here names, so a launch from it places a real type of
@@ -89,7 +88,7 @@ fn published_catalog(engine: &engine::InMemoryEngine) -> Vec<(String, String)> {
     let catalog: Vec<(String, String)> = engine
         .state::<Ec2State>()
         .lock()
-        .public_ssm_parameter_image_ids(engine::emulator_account_id())
+        .public_ssm_parameter_image_ids_in_region(engine::emulator_account_id(), REGION)
         .into_iter()
         .collect();
     assert!(

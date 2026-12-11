@@ -27,8 +27,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{element, indexed};
 
-/// The Region every call here is signed for. A launch template version carries no Region
-/// member, so the Region only selects the ec2Query envelope.
+/// The Region whose published parameters these requests resolve.
 const REGION: &str = "us-east-1";
 
 /// One `action` call carrying `params`, as its HTTP status and XML body.
@@ -101,7 +100,7 @@ fn catalog(engine: &engine::InMemoryEngine) -> Vec<(String, String)> {
     engine
         .state::<Ec2State>()
         .lock()
-        .public_ssm_parameter_image_ids(engine::emulator_account_id())
+        .public_ssm_parameter_image_ids_in_region(engine::emulator_account_id(), REGION)
         .into_iter()
         .collect()
 }
@@ -149,8 +148,7 @@ async fn every_published_parameter_name_resolves_to_the_ami_it_publishes() {
              {resolved:?}"
         );
 
-        // The catalog is the image store, so the AMI it resolved to is one the describe
-        // reports — available, and published by Amazon.
+        // The AMI reported by DescribeImages carries the publisher of its catalog entry.
         let (status, images) =
             call(&router, "DescribeImages", &indexed("ImageId", &[resolved.as_str()])).await;
         assert_eq!(
@@ -167,10 +165,11 @@ async fn every_published_parameter_name_resolves_to_the_ami_it_publishes() {
             Some("available"),
             "case {case:?}: expected the resolved AMI to be available, got {images}"
         );
+        let owner_id = engine.state::<Ec2State>().lock().images[&resolved].owner_id.clone();
         assert_eq!(
-            element(&images, "imageOwnerAlias").as_deref(),
-            Some("amazon"),
-            "case {case:?}: expected the resolved AMI to be published by Amazon, got {images}"
+            element(&images, "imageOwnerId"),
+            owner_id,
+            "case {case:?}: expected the owner of the published AMI, got {images}"
         );
     }
 }

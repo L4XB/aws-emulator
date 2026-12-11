@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSystemLogsForSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSystemLogsForSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSystemLogsForSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Answers the DOWNLOAD LOCATION of one interactive session's system log: `SystemLogsUrl` is
+//! "The URL to download the system logs for the session", so what this call hands out is an
+//! address rather than the log itself.
+//!
+//! The session is resolved by the whole of its address — the `Id` the request names, in the
+//! Region the call is served in ([`crate::state::ComAmazonawsGlueAwsglueState::sessions`]) —
+//! so an id this endpoint holds no session under is refused with the modelled
+//! `EntityNotFoundException` in the sentence this service words a session miss addressed by
+//! `Id` with ([`crate::state::messages::session_not_found`], the one `GetSession` answers),
+//! rather than handed the address of a log of a session that is not there.
+//!
+//! The address itself is presigned against this emulator's own signer
+//! ([`crate::state::session_system_logs_url`]), so a caller that follows it reaches the
+//! emulator that answered — the route serving it is
+//! [`crate::service::session_system_logs`] — and it stops working once the validity it was
+//! signed for has passed. What a download then answers is this session's own record rendered
+//! as a log ([`crate::state::SessionEntry::system_log`]).
+//!
+//! REPORTING: the one write this read makes is the status changes the CLOCK had already made
+//! due for the session and its statements, exactly as the session read makes them
+//! ([`crate::state::SessionEntry::settle_if_due`]), so the log reports the statuses the clock
+//! had reached and two reads of a settled session agree.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +159,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSystemLogsForSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSystemLogsForSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSystemLogsForSession"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(GetSystemLogsForSessionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue session store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // A session is served only through the endpoint that created it, so the Region and the
+        // id together are the whole address this read resolves.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        {
+            let mut store = state.lock();
+            let Some(entry) = store.session_mut(&region, &input.id) else {
+                return Err(GetSystemLogsForSessionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        // The refusal names the id that resolved to nothing, which is the
+                        // whole address of a session.
+                        message: Some(crate::state::messages::session_not_found(&input.id)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            // The only writes a read makes: the status changes the clock had already made due
+            // to the session and to the statements run on it, so the log the download serves
+            // reports what the clock had reached.
+            entry.settle_if_due(now);
+            entry.settle_due_statements(now);
+        }
+
+        // "The URL to download the system logs for the session": the presigned address of THIS
+        // session's log on this emulator, which the route beside it serves.
+        let Some(system_logs_url) =
+            crate::state::session_system_logs_url(ctx, &region, &input.id)
+        else {
+            return Err(GetSystemLogsForSessionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some(
+                        "the system logs download URL for this session could not be signed"
+                            .into(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        Ok(GetSystemLogsForSessionOutput {
+            system_logs_url: Some(system_logs_url),
+        })
     }
 }

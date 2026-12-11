@@ -112,6 +112,11 @@ pub mod integration_properties;
 /// what it answers is a property of the protocol rather than of any one operation.
 pub mod unreadable_values;
 
+/// Serves the presigned address `GetSystemLogsForSession` hands out for a session's SYSTEM
+/// LOG: the model binds no operation to that path, so the route is claimed in
+/// [`Service::override_operation`] below rather than through the generated routing table.
+pub mod session_system_logs;
+
 /// The predefined worker types this service accepts, and the clause a value outside them is
 /// refused with: the one statement of that value set, which several operations judge a
 /// request against.
@@ -154,6 +159,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// and names the request its response answers. Held, not built per request:
     /// `override_operation` hands back a borrow of it.
     request_id: RequestIdHeaderOperation,
+    /// Serves a download of the presigned address this service hands out for a session's
+    /// system log. Claimed through [`Service::override_operation`], which hands it the
+    /// requests it claims (see [`session_system_logs`]).
+    session_system_logs: session_system_logs::SessionSystemLogsRoute<Eng>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
@@ -168,10 +177,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(engine)),
+            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
+                Arc::clone(&engine),
+            )),
             input_refusals: glue_input_validation_table::<Eng>(),
             request_id: RequestIdHeaderOperation,
             rest_json_media_type: RequestIdReportedOperation::new(with_rest_json_media_type),
+            session_system_logs: session_system_logs::SessionSystemLogsRoute::new(engine),
         }
     }
 }
@@ -210,6 +222,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // which the layer pays only to decide this.
         if unreadable_values::refuses(self.definition(), req) {
             return Some(&unreadable_values::UNREADABLE_VALUES);
+        }
+        // The DOWNLOAD of a session's system log, which the generated table cannot serve: the
+        // model binds no operation to that path, because the log is the artifact a
+        // `GetSystemLogsForSessionResponse` member points at rather than an API call (see
+        // [`session_system_logs`]).
+        if self
+            .session_system_logs
+            .claims(req, self.entry.identity().signing_name())
+            .is_some()
+        {
+            return Some(&self.session_system_logs as &dyn ErasedOperation);
         }
         // Serve the operations whose own input validation this service words itself
         // through their [`GlueInputValidation`] wrapper, so a request that leaves one of

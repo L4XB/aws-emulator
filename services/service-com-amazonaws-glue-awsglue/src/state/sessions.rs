@@ -149,6 +149,15 @@ pub struct SessionEntry {
     pub last_active_on: SystemTime,
     /// One of the modelled `SessionStatus` values: "The session status."
     pub status: String,
+    /// The instant this session ENTERED [`Self::status`]: the instant its create recorded it,
+    /// and thereafter the instant the change was DUE at rather than the instant some later
+    /// call materialised it ([`Self::settle_if_due`]).
+    ///
+    /// The modelled `Session` shape carries no member for it; it is kept because the
+    /// session's own system log reports when it reached the status it is in
+    /// ([`Self::system_log`]), and a log stamped with the instant somebody read the record
+    /// would report a different moment to each reader.
+    pub status_since: SystemTime,
     /// The instant the clock owes this session its next status; `None` once it rests in a
     /// status only a caller can move it out of.
     pub settles_at: Option<SystemTime>,
@@ -252,6 +261,7 @@ impl SessionEntry {
             created_on: now,
             last_active_on: now,
             status: SESSION_STATUS_PROVISIONING.to_string(),
+            status_since: now,
             settles_at: Some(now.checked_add(SESSION_SETTLES_AFTER).unwrap_or(now)),
             settles_to: SESSION_STATUS_READY.to_string(),
             completed_on: None,
@@ -317,6 +327,8 @@ impl SessionEntry {
         if let Some(due) = self.settles_at.filter(|due| *due <= now) {
             self.settles_at = None;
             self.status = self.settles_to.clone();
+            // The status was reached when it fell due, not when somebody read it.
+            self.status_since = due;
             if self.status == SESSION_STATUS_STOPPED {
                 // The session ended when its tear-down fell due, not when somebody read it.
                 self.completed_on = Some(due);
@@ -328,6 +340,7 @@ impl SessionEntry {
         if let Some(due) = self.times_out_at().filter(|due| *due <= now) {
             self.status = SESSION_STATUS_TIMEOUT.to_string();
             // The session ended when the timeout fell due, not when somebody read it.
+            self.status_since = due;
             self.completed_on = Some(due);
         }
     }
@@ -345,6 +358,7 @@ impl SessionEntry {
     /// on an environment that is no longer running it.
     pub fn stop(&mut self, now: SystemTime) {
         self.status = SESSION_STATUS_STOPPING.to_string();
+        self.status_since = now;
         self.settles_at = Some(now.checked_add(SESSION_SETTLES_AFTER).unwrap_or(now));
         self.settles_to = SESSION_STATUS_STOPPED.to_string();
         for statement in &mut self.statements {

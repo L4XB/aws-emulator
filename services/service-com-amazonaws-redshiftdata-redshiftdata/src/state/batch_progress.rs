@@ -38,16 +38,21 @@ pub struct BatchProgress {
     store: ::engine::ServiceState<ComAmazonawsRedshiftdataRedshiftdataState>,
     /// The `Id` of the batch whose statements are being reported.
     id: String,
+    /// Whether the submission asked for the CSV form of its results, which is
+    /// what decides how a statement's `ResultSize` is measured
+    /// ([`Execution::measure_returned_size`]).
+    csv_form: bool,
 }
 
 impl BatchProgress {
     /// Where the batch recorded under `id` reports its progress, or `None` when
     /// `engine` holds no store for this service — in which case the execution
     /// reports nothing instead of reporting it somewhere else.
-    pub fn of<Eng: Send + Sync + 'static>(engine: &Eng, id: &str) -> Option<Self> {
+    pub fn of<Eng: Send + Sync + 'static>(engine: &Eng, id: &str, csv_form: bool) -> Option<Self> {
         Some(Self {
             store: service_state(engine)?,
             id: id.to_string(),
+            csv_form,
         })
     }
 
@@ -75,6 +80,10 @@ impl BatchProgress {
         if !execution.catalogue.is_empty() {
             return;
         }
+        // What this statement returned is measured BEFORE the state lock is
+        // taken: a CSV result's size is a walk of its values, and this call
+        // runs on the pool that ran the statement.
+        execution.measure_returned_size(self.csv_form);
         let now = Instant::now();
         let now_wall = SystemTime::now();
         let mut store = self.store.lock();

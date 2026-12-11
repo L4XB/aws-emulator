@@ -275,37 +275,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// carrying the page as CSV text, the FIRST page led by the header line of the
 /// result's column names.
 ///
-/// The text is written by the `csv` crate, so the separator, the quoting of a
-/// value carrying a comma, a quote or a newline, and the line terminator are a
-/// CSV writer's and not this service's own rendering; the TEXT of each value is
-/// the one the statement's own `ResultSize` is measured over
-/// ([`crate::state::value_text`]). The terminator is the
-/// CRLF the CSV format itself specifies (RFC 4180 §2: "Each record is located
-/// on a separate line, delimited by a line break (CRLF)"), so a record's own
-/// embedded newline stays distinguishable from the end of a record.
+/// The document itself is rendered by [`crate::state::csv_document`], the one
+/// place this service writes a result's CSV form, so the text served here and
+/// the `ResultSize` the statement reports for the same result are the same
+/// bytes.
 fn csv_records(
     column_metadata: &[ColumnMetadata],
     rows: &[Vec<Field>],
     with_header: bool,
 ) -> Result<Vec<QueryRecords>, String> {
-    let mut writer = csv::WriterBuilder::new()
-        .terminator(csv::Terminator::CRLF)
-        .from_writer(Vec::new());
-    if with_header {
-        let header: Vec<String> = column_metadata
-            .iter()
-            .map(|column| column.name.clone().unwrap_or_default())
-            .collect();
-        writer.write_record(&header).map_err(|e| e.to_string())?;
-    }
-    for row in rows {
-        let cells: Vec<String> = row.iter().map(crate::state::value_text).collect();
-        writer.write_record(&cells).map_err(|e| e.to_string())?;
-    }
-    let rendered = writer
-        .into_inner()
-        .map_err(|error| error.error().to_string())?;
-    let rendered = String::from_utf8(rendered).map_err(|error| error.to_string())?;
+    let rendered = crate::state::csv_document(column_metadata, rows, with_header)?;
     Ok(vec![QueryRecords::CSVRecords(rendered)])
 }
 

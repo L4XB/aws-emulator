@@ -84,8 +84,10 @@ pub struct Statement {
     pub(super) has_result_set: bool,
     /// `ResultRows`: rows returned, or rows affected for a DML statement.
     pub(super) result_rows: i64,
-    /// `ResultSize`: the size in bytes of the result the statement returned
-    /// ([`result_size`]), which is 0 for a statement that returned none.
+    /// `ResultSize`: the size in bytes of the result the statement returned —
+    /// the bytes of the document it was returned in ([`csv_result_size`] for a
+    /// result read in the CSV form, [`result_size`] for one read as records) —
+    /// which is 0 for a statement that returned none.
     pub(super) result_size: i64,
     /// Whether the caller asked for an EventBridge event.
     pub with_event: bool,
@@ -170,6 +172,10 @@ impl Statement {
         self.duration_nanos = execution.duration_nanos;
         self.has_result_set = execution.has_result_set;
         self.result_rows = execution.result_rows;
+        // The size the execution measured for what it returned, in the form the
+        // submission asked for ([`Execution::measure_returned_size`], which the
+        // execution calls before it reaches this record): copied here, so no
+        // walk of the result happens under the lock this writes under.
         self.result_size = execution.result_size;
         // The query the warehouse ran it as, taken off the execution before the
         // handle onto that execution is dropped.
@@ -335,7 +341,7 @@ impl Statement {
     /// Whether this statement's result is read in the CSV form: the format the
     /// request asked for, whatever case it spelled the token in.
     pub fn result_format_is_csv(&self) -> bool {
-        self.result_format.eq_ignore_ascii_case("CSV")
+        super::result_format_is_csv(&self.result_format)
     }
 
     /// `QueryString`: the text of one statement. A batch has no single query

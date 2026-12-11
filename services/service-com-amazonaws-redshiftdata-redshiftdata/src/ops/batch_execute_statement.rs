@@ -516,6 +516,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which is then rolled back — and never another request's.
         let engine_timeout = crate::state::engine_timeout(&*self.engine);
         let bound = crate::state::ExecutionBound::new();
+        // The form this submission's results are read in, which is what decides
+        // how each statement's size is measured: the execution measures it
+        // itself, on the blocking pool, so no walk of a result happens under the
+        // state lock.
+        let csv_form = crate::state::result_format_is_csv(&submission.result_format);
 
         // Admitted, given a place in its database's queue and recorded as
         // SUBMITTED with one statement per `Sqls` entry, under ONE state lock
@@ -738,9 +743,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Where the batch reports WHICH of its statements it has
                 // reached, so a caller polling it sees the statements it has
                 // finished and the one being run ([`state::batch_progress`]).
-                let progress =
-                    crate::state::batch_progress::BatchProgress::of(&*running, &started);
-                let produced = crate::state::run_batch_on(
+                let progress = crate::state::batch_progress::BatchProgress::of(
+                    &*running, &started, csv_form,
+                );
+                let mut produced = crate::state::run_batch_on(
                     &handle,
                     &sqls,
                     &parameters,
@@ -751,6 +757,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &plane,
                     progress.as_ref(),
                 );
+                // What each statement returned is measured here, beside the work
+                // that produced it, for the statements the batch's own progress
+                // did not report as they finished; the records these are written
+                // on then only copy the number. Measuring twice measures the
+                // same bytes.
+                for execution in &mut produced {
+                    execution.measure_returned_size(csv_form);
+                }
                 // Still holding this database's turn, so the copy is brought
                 // back to what this batch committed before the next submission
                 // runs.

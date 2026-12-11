@@ -10,10 +10,13 @@
 //! ORIGIN (the relation it is read from, and the nullability that relation
 //! declares for it), whichever operation is reporting it.
 //!
-//! The two surfaces differ in ONE member. `length`, "the length of the column",
-//! is a fact of a column's DECLARATION, so the catalogue read reports it
-//! ([`catalogue_column_metadata`]) and the result-set read — which describes
-//! whatever a statement produced, declaration or not — does not.
+//! The two surfaces differ in THREE members. `length`, "the length of the
+//! column", is a fact of a column's DECLARATION, so the catalogue read reports
+//! it ([`catalogue_column_metadata`]) and the result-set read — which describes
+//! whatever a statement produced, declaration or not — does not. `isSigned` and
+//! `isCaseSensitive` are facts of the VALUES a read returned, which a catalogue
+//! read returns none of, so they are reported by the result-set read and left at
+//! their modelled default by the catalogue one.
 
 use super::*;
 
@@ -441,8 +444,9 @@ pub(super) fn column_metadata(
 }
 
 /// Build the modelled `ColumnMetadata` for one column of the database's
-/// CATALOGUE, which carries one fact more than the result-set projection does:
-/// `length`, "the length of the column".
+/// CATALOGUE, which differs from the result-set projection in three members:
+/// `length`, "the length of the column", and the two flags `isSigned` and
+/// `isCaseSensitive`.
 ///
 /// A catalogue read describes a column the database DECLARES, so that column's
 /// declared width is known and reported — the same width `precision` carries
@@ -453,8 +457,16 @@ pub(super) fn column_metadata(
 /// ([`precision_of`]). A column no type was resolved for declares no width and
 /// reports none.
 ///
-/// Everything else a column reports is the one projection both surfaces share
-/// ([`column_metadata`]), so the two answers differ in this member alone.
+/// `isSigned` ("a value that indicates whether an integer column is signed")
+/// and `isCaseSensitive` ("a value that indicates whether the column is
+/// case-sensitive") are facts of the VALUES a statement returned, which a
+/// catalogue read returns none of: this surface reports both at their modelled
+/// default of `false` whatever type the column declares, and the result-set
+/// projection is where a type's signedness and case-sensitivity are reported
+/// ([`column_metadata`]).
+///
+/// Everything else a column reports is the one projection both surfaces share,
+/// so the two answers differ in these three members alone.
 pub(super) fn catalogue_column_metadata(
     name: &str,
     column_type: Option<&ColumnType>,
@@ -462,6 +474,8 @@ pub(super) fn catalogue_column_metadata(
 ) -> ColumnMetadata {
     ColumnMetadata {
         length: column_type.map_or(0, precision_of),
+        is_signed: false,
+        is_case_sensitive: false,
         ..column_metadata(name, column_type, origin)
     }
 }

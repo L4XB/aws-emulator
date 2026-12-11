@@ -219,6 +219,9 @@ mod column_origins;
 mod schema_catalogue;
 /// The size a statement's result is reported as, and the text a value carries.
 mod result_size;
+/// How many rows ONE statement's execution affected, measured over that
+/// statement alone.
+mod affected_rows;
 /// The statement record one submission keeps, and the reads of it the Data
 /// API's operations answer from.
 mod statement_record;
@@ -3142,8 +3145,7 @@ fn execute_once(
     }
 
     if statement.column_count() == 0 {
-        let affected = statement.execute(bound.as_slice())?;
-        return Ok(Produced::Affected(i64::try_from(affected).unwrap_or(i64::MAX)));
+        return affected_rows::produced(connection, &mut statement, bound.as_slice());
     }
 
     // Column names and declared types are read before the query starts, so the

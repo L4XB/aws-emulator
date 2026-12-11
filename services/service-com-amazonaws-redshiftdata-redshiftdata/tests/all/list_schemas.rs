@@ -52,6 +52,14 @@ fn reported(response: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The `Databases` a response reports, as plain strings.
+fn database_names(response: &Value) -> Vec<String> {
+    list(response, "Databases")
+        .iter()
+        .map(|database| database.as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
 /// The `Message` an error body carries, or `None` when it carries none.
 fn message(response: &Value) -> Option<&str> {
     response["Message"].as_str()
@@ -379,6 +387,10 @@ async fn a_provisioned_database_holds_the_schemas_it_was_created_with() {
 
     for (label, target, database) in &rows {
         let request = connect(target, database);
+        // The databases the warehouse holds before anything is listed, so what
+        // the read must leave unchanged is the warehouse's own catalogue rather
+        // than a list written into this test.
+        let before = database_names(&warehouses.data_ok("ListDatabases", &request).await);
         let listed = warehouses.data_ok("ListSchemas", &request).await;
         assert_eq!(
             reported(&listed),
@@ -412,11 +424,8 @@ async fn a_provisioned_database_holds_the_schemas_it_was_created_with() {
         );
         let databases = warehouses.data_ok("ListDatabases", &request).await;
         assert_eq!(
-            list(&databases, "Databases")
-                .iter()
-                .map(|name| name.as_str().unwrap_or_default().to_string())
-                .collect::<Vec<String>>(),
-            expected(&[database]),
+            database_names(&databases),
+            before,
             "case {label}: listing schemas added no database, got {databases}"
         );
 

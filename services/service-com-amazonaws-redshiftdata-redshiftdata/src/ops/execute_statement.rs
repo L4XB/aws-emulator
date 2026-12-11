@@ -488,6 +488,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CancelStatement` stops this statement's work and never another's.
         let engine_timeout = crate::state::engine_timeout(&*self.engine);
         let bound = crate::state::ExecutionBound::new();
+        // The form this submission's result is read in, which is what decides
+        // how its size is measured: the execution measures it itself, on the
+        // blocking pool, so no walk of a result happens under the state lock.
+        let csv_form = crate::state::result_format_is_csv(&submission.result_format);
 
         // Admitted, given a place in its database's queue and recorded as
         // SUBMITTED under ONE state lock, which is then RELEASED: the `Id` this
@@ -708,7 +712,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if !on_copy {
                     crate::state::read_mirror::entering(&*running, &logged, reads_only);
                 }
-                let produced = vec![crate::state::run_on(
+                let mut produced = vec![crate::state::run_on(
                     &handle,
                     &sql,
                     &parameters,
@@ -717,6 +721,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &scope,
                     &plane,
                 )];
+                // What the statement returned is measured here, beside the work
+                // that produced it: the record this is written on then only
+                // copies the number.
+                for execution in &mut produced {
+                    execution.measure_returned_size(csv_form);
+                }
                 // Still holding this database's turn, so the copy is brought
                 // back to what this submission committed before the next one
                 // runs.

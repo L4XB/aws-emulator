@@ -67,10 +67,12 @@ pub enum TargetResolution {
 pub struct TargetFacts {
     /// Whether the target exists in the Region at all.
     pub resolution: TargetResolution,
-    /// The databases the owner reports the warehouse was provisioned with, in
-    /// the order the owner reports them. Empty for a target that does not exist
-    /// and for one whose owner could not be asked — nothing is invented from
-    /// silence.
+    /// The databases this service knows the warehouse HAS without a statement
+    /// having run on it: the ones its owner reports it was provisioned with, in
+    /// the order the owner reports them, and — for a serverless workgroup — the
+    /// databases every workgroup serves ([`WORKGROUP_OWN_DATABASES`]). Empty for
+    /// a target that does not exist and for one whose owner could not be asked —
+    /// nothing is invented from silence.
     pub provisioned_databases: Vec<String>,
     /// The databases of the warehouse a statement has DROPPED, as this service's
     /// own catalogue records them ([`super::database_catalogue`]).
@@ -210,6 +212,21 @@ pub fn cluster_arn(identifier: &str, region: &str) -> String {
 pub fn absent_database_message(database: &str) -> String {
     format!("FATAL: database \"{database}\" does not exist")
 }
+
+/// The databases a Redshift Serverless workgroup serves WHATEVER its namespace
+/// was created with, beside the one its `dbName` names: they are databases of
+/// the warehouse from the moment it exists, before any statement has run.
+///
+/// * `awsdatacatalog` is the AWS Glue Data Catalog, which Amazon Redshift
+///   exposes as a database of that name — the one a client reaches external
+///   (Spectrum, Lake Formation) tables through.
+/// * `dev` is Redshift's own first database: the name it gives a namespace's
+///   first database when the create names none (`CreateNamespace$dbName`'s
+///   default, and `CreateCluster$DBName`'s), and which a namespace created under
+///   another name holds all the same — recorded behaviour, read off the
+///   `ListDatabases` answer for a workgroup whose namespace was created with a
+///   database of its own.
+const WORKGROUP_OWN_DATABASES: &[&str] = &["awsdatacatalog", "dev"];
 
 /// Every database of one warehouse the Data API's catalogue holds: the databases
 /// this emulator opened because a statement ran on them (`held`), together with
@@ -566,7 +583,8 @@ async fn describe_cluster(
 /// A workgroup is compute; its databases belong to the namespace it is attached
 /// to, whose `dbName` is "the name of the first database created in the
 /// namespace" — so the workgroup is resolved first and its namespace then asked
-/// for that database.
+/// for that database. Beside it stand the databases a serverless namespace holds
+/// WHATEVER its create named ([`WORKGROUP_OWN_DATABASES`]).
 async fn describe_workgroup(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -584,10 +602,13 @@ async fn describe_workgroup(
     if resolved.resolution != TargetResolution::Exists {
         return TargetFacts::without_databases(resolved.resolution).with_arn(arn);
     }
-    let provisioned_databases = match resolved.namespace {
-        Some(namespace) => namespace_databases(ctx, region, &namespace).await,
-        None => Vec::new(),
-    };
+    let mut provisioned_databases: Vec<String> = WORKGROUP_OWN_DATABASES
+        .iter()
+        .map(|database| (*database).to_string())
+        .collect();
+    if let Some(namespace) = resolved.namespace {
+        provisioned_databases.extend(namespace_databases(ctx, region, &namespace).await);
+    }
     TargetFacts {
         resolution: resolved.resolution,
         provisioned_databases,

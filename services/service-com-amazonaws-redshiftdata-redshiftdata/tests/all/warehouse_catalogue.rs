@@ -12,7 +12,8 @@
 //!    namespace's `dbName`, a provisioned cluster's `DBName` — from the moment it
 //!    exists, so the Data API lists that database and resolves a connection
 //!    through it before any statement has ever run, while a database no warehouse
-//!    of that name holds is still a missing resource;
+//!    of that name holds is still a missing resource; a serverless workgroup also
+//!    holds the databases every workgroup serves ([`WORKGROUP_OWN_DATABASES`]);
 //! 2. how a request SELECTS its compute target is judged against the targets it
 //!    NAMED: a request that names none of the targets an operation accepts, or
 //!    more than one of them where at least one really exists, is refused with
@@ -50,6 +51,11 @@ const SESSION_ID: &str = "3dc6a4b5-5e2b-4b5a-9f1d-6b6d2b6c7a8e";
 /// is the one a column's metadata names.
 const DEFAULT_SCHEMA: &str = "public";
 
+/// The databases a Redshift Serverless workgroup serves BESIDE the one its
+/// namespace was created with: the AWS Glue Data Catalog, which Amazon Redshift
+/// exposes as a database of this name, and `dev`, Redshift's own first database.
+const WORKGROUP_OWN_DATABASES: [&str; 2] = ["awsdatacatalog", "dev"];
+
 /// The `Message` an error body carries, or `None` when it carries none.
 fn message(response: &Value) -> Option<&str> {
     response["Message"].as_str()
@@ -77,6 +83,29 @@ struct Warehouse {
     label: &'static str,
     target: Value,
     provisioned: String,
+    /// Whether the warehouse is a serverless WORKGROUP, which holds the
+    /// databases every workgroup serves beside the provisioned one.
+    serverless: bool,
+}
+
+impl Warehouse {
+    /// The databases this warehouse's catalogue must report, in name order: the
+    /// ones it holds from the moment it exists, plus any a statement `created`
+    /// since.
+    fn catalogue(&self, created: &[&str]) -> Vec<String> {
+        let mut names = vec![self.provisioned.clone()];
+        if self.serverless {
+            names.extend(
+                WORKGROUP_OWN_DATABASES
+                    .iter()
+                    .map(|database| (*database).to_string()),
+            );
+        }
+        names.extend(created.iter().map(|database| (*database).to_string()));
+        names.sort();
+        names.dedup();
+        names
+    }
 }
 
 /// The database a serverless namespace was created with, read back from the
@@ -131,33 +160,39 @@ async fn provisioned_warehouses() -> (Warehouses, Vec<Warehouse>) {
             label: "a workgroup whose namespace named its first database",
             target: json!({"WorkgroupName": "catalogue-workgroup", "DbUser": "awsuser"}),
             provisioned: "devdb".to_string(),
+            serverless: true,
         },
         Warehouse {
             label: "the same kind of workgroup named by ARN",
             target: json!({"WorkgroupName": arn, "DbUser": "awsuser"}),
             provisioned: "reporting".to_string(),
+            serverless: true,
         },
         Warehouse {
             label: "a workgroup whose namespace left its first database to the service",
             target: json!({"WorkgroupName": "defaulted-workgroup", "DbUser": "awsuser"}),
             provisioned: defaulted,
+            serverless: true,
         },
         Warehouse {
             label: "a provisioned cluster created with a database of its own",
             target: json!({"ClusterIdentifier": "catalogue-cluster", "DbUser": "awsuser"}),
             provisioned: "analytics".to_string(),
+            serverless: false,
         },
         Warehouse {
             label: "a second provisioned cluster, created with another database",
             target: json!({"ClusterIdentifier": "second-cluster", "DbUser": "awsuser"}),
             provisioned: "dev".to_string(),
+            serverless: false,
         },
     ];
     (warehouses, rows)
 }
 
-/// A warehouse's own database is listed, and can be connected through, before
-/// any statement has run on it — and it is listed for THAT warehouse only.
+/// A warehouse's own databases are listed, and can be connected through, before
+/// any statement has run on it — and a database of ANOTHER warehouse is not one
+/// of them.
 #[tokio::test]
 async fn a_warehouse_lists_the_database_it_was_provisioned_with() {
     let (warehouses, rows) = provisioned_warehouses().await;
@@ -169,20 +204,20 @@ async fn a_warehouse_lists_the_database_it_was_provisioned_with() {
             .await;
         assert_eq!(
             reported(&response),
-            vec![row.provisioned.clone()],
-            "case {label}: a warehouse no statement has run on holds exactly the database it \
-             was created with ({:?}), got {response}",
-            row.provisioned
+            row.catalogue(&[]),
+            "case {label}: a warehouse no statement has run on holds exactly the databases it \
+             has from the moment it exists ({:?}), got {response}",
+            row.catalogue(&[])
         );
         assert!(
             response.get("NextToken").is_none(),
-            "case {label}: one page holds that database, got {response}"
+            "case {label}: one page holds those databases, got {response}"
         );
 
         // The databases of ANOTHER warehouse are not this one's: connecting
         // through one of them names a database this warehouse does not hold.
         for other in &rows {
-            if other.provisioned == row.provisioned {
+            if row.catalogue(&[]).contains(&other.provisioned) {
                 continue;
             }
             let (status, response) = warehouses
@@ -240,7 +275,7 @@ async fn a_created_database_joins_the_provisioned_one() {
             .await;
         assert_eq!(
             reported(&response),
-            vec![row.provisioned.clone()],
+            row.catalogue(&[]),
             "case {label}: a statement that failed to connect added no database, got {response}"
         );
 
@@ -266,8 +301,7 @@ async fn a_created_database_joins_the_provisioned_one() {
             );
         }
 
-        let mut expected = vec![row.provisioned.clone(), "scratch".to_string()];
-        expected.sort();
+        let expected = row.catalogue(&["scratch"]);
         let response = warehouses
             .data_ok("ListDatabases", &connect(&row.target, "scratch"))
             .await;

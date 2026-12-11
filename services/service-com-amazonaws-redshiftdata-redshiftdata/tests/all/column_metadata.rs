@@ -7,7 +7,9 @@
 //! The RULE under test: a column is described from its TYPE and from its
 //! ORIGIN, and the same description serves a result set (`GetStatementResult`)
 //! and a table of the catalog (`DescribeTable`) — except for `length`, which
-//! the catalogue surface populates and the result-set surface does not.
+//! the catalogue surface populates and the result-set surface does not, and for
+//! `isSigned`/`isCaseSensitive`, which the catalogue surface leaves at their
+//! modelled default.
 //!
 //! * `precision` is "the precision value of a decimal number column, or the
 //!   column length for a non-numeric column": the size the column's type
@@ -142,14 +144,27 @@ async fn a_stored_column_reports_the_size_its_declaration_calls_for() {
             "case {case}: expected one catalogued column, got {described}"
         );
         assert_type(case, &catalogued[0], row.precision, row.scale, row.precision);
-        // The two surfaces describe the column identically but for `length`,
-        // which only the catalogue read carries.
+        // A catalogue read leaves the two value flags at their modelled
+        // default, whatever type the column declares.
+        for flag in ["isSigned", "isCaseSensitive"] {
+            assert_eq!(
+                catalogued[0][flag],
+                json!(false),
+                "case {case}: a catalogued column reports {flag} at its modelled default, got \
+                 {described}"
+            );
+        }
+        // Apart from those and from `length`, which only the catalogue read
+        // carries, the two surfaces describe the column identically.
         let mut data_path = catalogued[0].clone();
         data_path["length"] = json!(0);
+        let mut result_set = columns[0].clone();
+        result_set["isSigned"] = json!(false);
+        result_set["isCaseSensitive"] = json!(false);
         assert_eq!(
-            data_path, columns[0],
+            data_path, result_set,
             "case {case}: the catalog and the result set describe the column the same way apart \
-             from its length, got {described}"
+             from its length and the two value flags, got {described}"
         );
     }
 }

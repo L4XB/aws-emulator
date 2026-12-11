@@ -114,8 +114,11 @@ pub fn iam_user_key(arn: &str) -> Option<String> {
 /// Why an MFA challenge failed, and how AWS words each case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MfaChallengeFailure {
-    /// The request named no device the code could be validated against: no serial number,
-    /// or a serial number naming no MFA device enabled for the calling identity.
+    /// The request carried one half of the pair: a serial number with no code to validate, or
+    /// a code with no device named to validate it against.
+    IncompletePair,
+    /// The request named no device the code could be validated against: a serial number naming
+    /// no MFA device enabled for the calling identity.
     SerialNotAssociated,
     /// A device of the calling identity answers that serial number, but not the code the
     /// request presented.
@@ -135,6 +138,10 @@ impl MfaChallengeFailure {
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
+            Self::IncompletePair => {
+                "MultiFactorAuthentication failed, must provide both MFA serial number and one \
+                 time pass code."
+            }
             Self::SerialNotAssociated => {
                 "MultiFactorAuthentication failed, unable to validate MFA code.  Please verify \
                  your MFA serial number is valid and associated with this user."
@@ -178,9 +185,11 @@ pub fn mfa_challenge_failure(
         // No challenge: nothing to validate, and nothing MFA-gated is claimed either.
         (None, None) => return None,
         (Some(serial_number), Some(presented)) => (serial_number, presented),
-        // Half a challenge cannot be validated: a code with no device named to validate it
-        // against, or a device named with no code to validate.
-        _ => return Some(MfaChallengeFailure::SerialNotAssociated),
+        // Half a challenge cannot be validated at all, and the two members "are only
+        // meaningful as a pair": the caller is told its request was INCOMPLETE rather than
+        // that a code failed to validate against a device, which is what the other classes
+        // say.
+        _ => return Some(MfaChallengeFailure::IncompletePair),
     };
     let enabled = device.filter(|device| {
         device.serial_number == serial_number

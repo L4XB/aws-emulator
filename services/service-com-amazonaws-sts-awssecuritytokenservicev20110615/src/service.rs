@@ -349,7 +349,22 @@ fn stated_refusal<O: smithy_server_runtime::Operation>(
     protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<aws_smithy_schema_server::Violation>, Refused)> {
-    let violations = ::service_common::validation::refusing_violations::<O>(protocol, req);
+    // The walk hands back each violation with how a clause can state the value it is about,
+    // which is what lets a clause stated at a COLLECTION member quote the collection the
+    // request carried: the framework stores its own count summary there (`<n> items`), a
+    // rendering no caller sent, while AWS quotes the member's value — the list rendered the
+    // way a list renders. Both restorations are the shared ones, so this service holds no
+    // rendering of its own.
+    let violations: Vec<aws_smithy_schema_server::Violation> =
+        ::service_common::validation::refusing_violations_with_echoes::<O>(protocol, req)
+            .into_iter()
+            .map(|(violation, echo)| {
+                let quoted = ::service_common::validation_message::quoting_the_whole_submitted_value(
+                    violation, &echo,
+                );
+                ::service_common::validation_message::quoting_the_submitted_collection(quoted, echo)
+            })
+            .collect();
     let stated = stated_violations(&violations)?;
     Some((violations, stated))
 }

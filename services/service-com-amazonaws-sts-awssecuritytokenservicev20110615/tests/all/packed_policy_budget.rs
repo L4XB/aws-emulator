@@ -128,14 +128,20 @@ impl SessionState {
     }
 
     /// `count` managed session policy ARNs of `arn_chars` characters each.
+    ///
+    /// The characters past the fixed part go into the policy's PATH rather than into its
+    /// friendly name: IAM bounds a policy name at 128 characters and a path at 512, so an ARN
+    /// padded in the name would name no managed policy at all and be refused on the input
+    /// before any packed size is measured.
     fn of_policy_arns(count: usize, arn_chars: usize) -> Self {
         Self {
             policy_arns: (1..=count)
                 .map(|index| {
-                    let prefix = format!("arn:aws:iam::aws:policy/Packed{index}");
+                    let fixed = format!("arn:aws:iam::aws:policy//Packed{index}");
+                    let padding = arn_chars.saturating_sub(fixed.len());
                     format!(
-                        "{prefix}{}",
-                        "A".repeat(arn_chars.saturating_sub(prefix.len()))
+                        "arn:aws:iam::aws:policy/{}/Packed{index}",
+                        "A".repeat(padding)
                     )
                 })
                 .collect(),

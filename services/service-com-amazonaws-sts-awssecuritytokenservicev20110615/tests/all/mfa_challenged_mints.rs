@@ -271,14 +271,14 @@ async fn a_challenge_the_device_does_not_answer_mints_nothing() {
         (
             "a code with no serial beside it",
             vec![("TokenCode", pass_code(&seed, step))],
-            "MultiFactorAuthentication failed, unable to validate MFA code.  Please verify your \
-             MFA serial number is valid and associated with this user.",
+            "MultiFactorAuthentication failed, must provide both MFA serial number and one time \
+             pass code.",
         ),
         (
             "a serial with no code beside it",
             vec![("SerialNumber", serial_number.clone())],
-            "MultiFactorAuthentication failed, unable to validate MFA code.  Please verify your \
-             MFA serial number is valid and associated with this user.",
+            "MultiFactorAuthentication failed, must provide both MFA serial number and one time \
+             pass code.",
         ),
     ];
 

@@ -305,7 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::saml::{self, AssertionDefect};
         use crate::state::{
             packed_policy_bytes, packed_policy_size, packed_policy_too_large_message,
-            parse_role_arn, relayed_policy_document_error, sts_arn, Identity, NewSession,
+            relayed_policy_document_error, sts_arn, Identity, NewSession,
             SessionKind, SessionPolicies, ASSUME_ROLE_DEFAULT_DURATION_SECONDS,
             MAX_MANAGED_SESSION_POLICIES, SESSION_TOKEN_SIZE_LIMIT,
         };
@@ -321,16 +321,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = ctx.credential_store();
 
-        // The ROLE ARN decides the account the session belongs to and the role name the
-        // assumed-role ARN carries. Its length and character set are modelled, but being an
-        // IAM role ARN of an account is not, so it is refused here — request-shape
-        // validation, which is decided before anything is authenticated or authorized.
-        if parse_role_arn(&input.role_arn).is_none() {
-            return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-                "RoleArn '{}' is not an IAM role ARN of the form \
-                 arn:<partition>:iam::<account>:role/<name>",
-                input.role_arn
-            )));
+        // The two ARN members of this exchange are read FIRST, each against the form its own
+        // member documents, and each refusal states AWS's fixed sentence for that member:
+        // the ROLE ARN decides the account the session belongs to and the role name the
+        // assumed-role ARN carries ("the Amazon Resource Name (ARN) of the role that the
+        // caller is assuming"), and the PRINCIPAL ARN is "the ARN of the SAML provider in IAM
+        // that describes the IdP". Their length and character set are modelled; naming a
+        // resource of that form is not, so it is refused here — request-shape validation,
+        // decided before the session policy is parsed and before anything is authenticated
+        // or authorized, because a caller is told to fix the ARN it sent whatever else the
+        // request carries.
+        if let Some(defect) = crate::state::role_arn_defect(&input.role_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                defect.message(),
+            ));
+        }
+        if !crate::state::names_an_iam_saml_provider(&input.principal_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::INVALID_PRINCIPAL_ARN_MESSAGE,
+            ));
         }
 
         // The inline session policy is part of the REQUEST, and it is read before anything
@@ -402,6 +411,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::policy_arns_over_limit_message(),
+            ));
+        }
+
+        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
+        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
+        // operation carrying `PolicyArns` makes of it
+        // (`crate::state::names_a_non_managed_policy`).
+        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
             ));
         }
 

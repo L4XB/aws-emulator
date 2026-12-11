@@ -303,6 +303,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
+        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
+        // operation carrying `PolicyArns` makes of it
+        // (`crate::state::names_a_non_managed_policy`).
+        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
+            ));
+        }
+
         // The same packed-token rule this service applies to every mint: the measured
         // size of the session policies and session tags, refused past the token budget
         // with the size and the limit named, and reported as the percentage of that

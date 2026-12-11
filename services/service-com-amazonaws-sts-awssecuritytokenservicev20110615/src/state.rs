@@ -66,6 +66,14 @@ pub use root_session::*;
 /// END USER rather than about the principal the session speaks for.
 pub mod identity_propagation;
 
+/// The input members the credential-vending operations SHARE — `PolicyArns`, the SAML
+/// exchange's two ARNs, the `ProvidedContexts` pair, the web identity exchange's `ProviderId`
+/// — each read against what the model constrains it to, and the sentence AWS refuses each
+/// with. One concern, one file: the same member appears on several operations, so no two of
+/// them can judge it differently or word its refusal differently.
+mod input_members;
+pub use input_members::*;
+
 /// What a `GetScopedCredentials` scope-down of the CALLING session is decided by: how many
 /// layers a session may carry, how long a scoped credential may last, and the sentences a
 /// refused scope-down is stated with. One concern, one file.
@@ -3111,7 +3119,18 @@ enum RanOutOfInput {
 /// operation it was passed to.
 fn session_policy_error(policy: &str, ran_out: RanOutOfInput) -> Option<String> {
     match serde_json::from_str::<serde_json::Value>(policy) {
-        Ok(value) if value.is_object() => None,
+        // A document that IS a JSON object is read against the policy LANGUAGE next: an
+        // inline session policy is "a JSON policy document", and "the `Effect` element is
+        // required and specifies whether the statement results in an allow or an explicit
+        // deny" (AWS *IAM JSON policy elements: Effect*), so a statement deciding by neither
+        // states no effect any policy engine could read. The value is named as the document
+        // spelled it, which is what the caller has to change, and the reading is the tree's
+        // shared one (`::service_common::iam_policy::undefined_effect_of`), so no two
+        // services differ on which effects the language defines.
+        Ok(value) if value.is_object() => {
+            ::service_common::iam_policy::undefined_effect_of(&value)
+                .map(|stated| format!("{UNDEFINED_EFFECT_CLAUSE}{stated}"))
+        }
         Ok(value) => Some(format!(
             "The policy document must be a JSON object, not {}",
             json_type_name(&value)
@@ -3128,6 +3147,13 @@ fn session_policy_error(policy: &str, ran_out: RanOutOfInput) -> Option<String> 
         Err(parse) => Some(policy_parse_message(policy, &parse)),
     }
 }
+
+/// How AWS opens the refusal of a statement whose `Effect` names neither decision the policy
+/// language defines: the clause, followed by the effect the statement stated.
+///
+/// The value is the only variable part — a refusal names what the caller wrote rather than
+/// restating the two decisions — and it is the one place this message differs per request.
+const UNDEFINED_EFFECT_CLAUSE: &str = "Invalid effect: ";
 
 /// The JSON type a value carries, named the way the refusal names it.
 fn json_type_name(value: &serde_json::Value) -> &'static str {

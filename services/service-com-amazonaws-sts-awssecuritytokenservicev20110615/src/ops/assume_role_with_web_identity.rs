@@ -395,7 +395,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             packed_policy_bytes, packed_policy_size, packed_policy_too_large_message,
-            parse_role_arn, relayed_policy_document_error, sts_arn, Identity, NewSession,
+            relayed_policy_document_error, sts_arn, Identity, NewSession,
             SessionKind, SessionPolicies, ASSUME_ROLE_DEFAULT_DURATION_SECONDS,
             ATTACHED_TAG_PUBLISHED_CONDITION_KEYS, MAX_MANAGED_SESSION_POLICIES,
             SESSION_TOKEN_SIZE_LIMIT, TAG_SESSION_ACTION,
@@ -431,6 +431,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The `ProviderId` names an OAUTH 2.0 identity provider, and is not a parameter an
+        // OpenID Connect exchange carries at all: it is judged as the PARAMETER it is, ahead
+        // of the token, so a caller is told to drop it rather than to fetch another token
+        // (`crate::state::unrecognized_oauth_provider`).
+        if crate::state::unrecognized_oauth_provider(
+            input.provider_id.as_deref(),
+            &input.web_identity_token,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::UNRECOGNIZED_OAUTH_PROVIDER_MESSAGE,
+            ));
+        }
+
         // The TOKEN is what this caller is, and it is decided next: the recorded behaviour
         // of a well-formed but nonexistent `RoleArn` presented with an unreadable token is
         // the token's refusal, not the role's.
@@ -458,12 +471,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The role ARN decides the account the session belongs to and the role name the
         // assumed-role ARN carries. Its length and character set are modelled, but being
         // an IAM role ARN of an account is not, so it is refused here.
-        if parse_role_arn(&input.role_arn).is_none() {
-            return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-                "RoleArn '{}' is not an IAM role ARN of the form \
-                 arn:<partition>:iam::<account>:role/<name>",
-                input.role_arn
-            )));
+        if let Some(defect) = crate::state::role_arn_defect(&input.role_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                defect.message(),
+            ));
         }
 
         // The managed session policies a mint may name are capped by the operation's
@@ -473,6 +484,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::policy_arns_over_limit_message(),
+            ));
+        }
+
+        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
+        // to use as a session policy" (`PolicyDescriptorType$arn`), the same reading every
+        // operation carrying `PolicyArns` makes of it
+        // (`crate::state::names_a_non_managed_policy`).
+        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
             ));
         }
 

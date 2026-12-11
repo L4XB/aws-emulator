@@ -63,6 +63,13 @@ const MFA_SERIAL_NOT_ASSOCIATED: &str = concat!(
     "  Please verify your MFA serial number is valid and associated with this user."
 );
 
+/// The sentence AWS refuses HALF a challenge with: the two members are only meaningful as a
+/// pair, so the caller is told its request was incomplete rather than that a code failed to
+/// validate.
+const MFA_INCOMPLETE_PAIR: &str =
+    "MultiFactorAuthentication failed, must provide both MFA serial number and one time pass \
+     code.";
+
 /// The sentence AWS refuses a code the caller's own device does not answer with. Written in
 /// two pieces so the trailing space stays visible: it is part of the fixed text.
 const MFA_INVALID_PASS_CODE: &str = concat!(
@@ -275,13 +282,13 @@ async fn an_mfa_challenge_is_decided_against_the_device_the_account_holds() {
                 case: "a serial with no code to validate",
                 serial_number: Some(own_device.clone()),
                 token_code: None,
-                refusal: Some(MFA_SERIAL_NOT_ASSOCIATED),
+                refusal: Some(MFA_INCOMPLETE_PAIR),
             },
             Challenge {
                 case: "a code with no device named",
                 serial_number: None,
                 token_code: Some("123456".to_string()),
-                refusal: Some(MFA_SERIAL_NOT_ASSOCIATED),
+                refusal: Some(MFA_INCOMPLETE_PAIR),
             },
             Challenge {
                 case: "the caller's own device, with a code it does not answer",

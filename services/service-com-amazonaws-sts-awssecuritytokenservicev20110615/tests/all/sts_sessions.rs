@@ -1304,8 +1304,11 @@ async fn a_minimum_session_token_size_inside_the_modelled_range_is_served() {
 /// context STS never granted.
 ///
 /// The rows differ along what the rule generalises over: how many contexts the request
-/// carries, which context provider they name, and which halves of a `ProvidedContext` are
-/// filled in.
+/// carries and which halves of a `ProvidedContext` are filled in. WHICH provider the entry
+/// names is its own rule, stated beside it
+/// (`assume_role_family_input_validation.rs`): a value that names no published context
+/// provider is refused as that member rather than as the assertion, so every row here names
+/// one that exists.
 #[tokio::test]
 async fn assume_role_refuses_a_trusted_context_assertion_it_did_not_issue() {
     let (router, engine) = emulator();
@@ -1326,11 +1329,11 @@ async fn assume_role_refuses_a_trusted_context_assertion_it_did_not_issue() {
             ],
         ),
         (
-            "one context naming another provider",
+            "one context carrying another assertion",
             vec![
                 (
                     "ProvidedContexts.member.1.ProviderArn",
-                    format!("arn:aws:iam::{}:contextProvider/custom", emulator_account()),
+                    "arn:aws:iam::aws:contextProvider/IdentityCenter".to_string(),
                 ),
                 (
                     "ProvidedContexts.member.1.ContextAssertion",
@@ -1383,9 +1386,7 @@ async fn assume_role_refuses_a_trusted_context_assertion_it_did_not_issue() {
         let message =
             super::malformed_session_policy::decode_xml_text(&member(case, &body, "Message"));
         assert_eq!(
-            message,
-            "The context assertion that was provided is invalid: it does not match a trusted \
-             context provider.",
+            message, "Invalid context assertion.",
             "case {case:?}: expected the error's own sentence, got {message:?}"
         );
         assert!(

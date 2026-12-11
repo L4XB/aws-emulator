@@ -318,7 +318,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             caller_may_call, duplicate_tag_key, inherited_transitive_tags, long_term_identity,
-            not_authorized_message, packed_policy_size, parse_role_arn,
+            not_authorized_message, packed_policy_size,
             relayed_policy_document_error, resolve_request_caller, sts_arn, Identity, NewSession,
             SessionKind, SessionPolicies, ASSUME_ROLE_ACTION,
             ASSUME_ROLE_DEFAULT_DURATION_SECONDS, MAX_MANAGED_SESSION_POLICIES, MAX_SESSION_TAGS,
@@ -338,32 +338,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The role ARN decides the account the session belongs to and the role name
         // the assumed-role ARN carries. Its length and character set are modeled, but
         // being an IAM role ARN of an account is not, so it is refused here.
-        if parse_role_arn(&input.role_arn).is_none() {
-            return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-                "RoleArn '{}' is not an IAM role ARN of the form \
-                 arn:<partition>:iam::<account>:role/<name>",
-                input.role_arn
-            )));
+        if let Some(defect) = crate::state::role_arn_defect(&input.role_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                defect.message(),
+            ));
         }
 
-        // A trusted context assertion is "signed and encrypted by Amazon Web Services STS"
-        // (`ProvidedContexts`, this service's model). This emulator issues none, so every
-        // assertion presented to it is one that matches no trusted context provider — the
-        // condition `InvalidContextAssertion` is the modelled answer for — and the request is
-        // refused rather than served under a context this service never granted.
-        if input
-            .provided_contexts
-            .as_ref()
-            .is_some_and(|given| !given.is_empty())
+        // Each half of a `ProvidedContext` is judged on its own terms, and the class says
+        // which half was wrong: a provider ARN outside what `arnType` admits is a defect of
+        // the REQUEST, while an assertion this service did not issue — which is every
+        // assertion presented to it — is the condition `InvalidContextAssertion` is the
+        // modelled answer for (`crate::state::provided_context_defect`). Either way the
+        // request is refused rather than served under a context this service never granted.
+        if let Some(defect) = crate::state::provided_context_defect(input.provided_contexts.as_deref())
         {
-            return Err(
-                AssumeRoleErrorModeled::InvalidContextAssertionException(
-                    InvalidContextAssertionException {
-                        message: Some(INVALID_CONTEXT_ASSERTION_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+            return Err(match defect {
+                crate::state::ProvidedContextDefect::ProviderArn => {
+                    crate::scaffolded::Scaffolded::validation_error(defect.message())
+                }
+                crate::state::ProvidedContextDefect::Assertion => {
+                    AssumeRoleErrorModeled::InvalidContextAssertionException(
+                        InvalidContextAssertionException {
+                            message: Some(defect.message().to_string()),
+                        },
+                    )
+                    .into()
+                }
+            });
         }
 
         // An inline session policy is read only AFTER the role's trust policy has decided
@@ -392,6 +393,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if named_policy_arns.len() > MAX_MANAGED_SESSION_POLICIES {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::policy_arns_over_limit_message(),
+            ));
+        }
+
+        // WHAT a named managed session policy has to be: "the ARN of the IAM managed policy
+        // to use as a session policy" (`PolicyDescriptorType$arn`), so an ARN naming any
+        // other resource scopes nothing and the mint is refused rather than served under a
+        // boundary that was never applied (`crate::state::names_a_non_managed_policy`).
+        if crate::state::names_a_non_managed_policy(&named_policy_arns) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::NOT_A_MANAGED_POLICY_ARN_MESSAGE,
             ));
         }
 
@@ -896,12 +907,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How AWS states the refusal of a trusted context assertion it will not act on: "the
-/// request was rejected because the context assertion that was provided is invalid. This can
-/// happen if the context assertion supplied in the `ProvidedContexts` parameter is malformed,
-/// has expired, or does not match a trusted context provider"
-/// (`InvalidContextAssertionException`, this service's model). Fixed text: the sentence names
-/// the condition and nothing of the assertion, which is credential material STS signed.
-const INVALID_CONTEXT_ASSERTION_MESSAGE: &str =
-    "The context assertion that was provided is invalid: it does not match a trusted context \
-     provider.";
+// How AWS states the refusal of a trusted context assertion it will not act on, and the
+// class each half of a `ProvidedContext` earns, live in
+// `crate::state::ProvidedContextDefect`: the sentences are the same wherever the member
+// appears, so the handler above states only which modelled error each class travels as.

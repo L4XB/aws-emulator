@@ -111,9 +111,11 @@ impl From<BatchGetFreeTrialInfoErrorModeled> for BatchGetFreeTrialInfoError {
 /// The `CloudProvider` token of a free trial of a `ResourceScanType` scan, whose resources
 /// are Amazon Web Services resources. The `VM`, `CONTAINER_IMAGE` and
 /// `SERVERLESS_FUNCTION` free trial types cover resources another cloud provider's
-/// connector brings in, so they belong to no scan type this service enables.
+/// connector brings in, and `MACHINE_IMAGE` covers Amazon Machine Image scanning, which
+/// is not a `ResourceScanType` either ([`crate::state::AMI_RESOURCE_TYPE`]), so none of
+/// the four belongs to a scan type this service enables.
 /// Source: `smithy_query(query="shape", shape="CloudProvider,FreeTrialType")` —
-/// `AWS | AZURE | NOT_APPLICABLE`.
+/// `AWS | AZURE | GCP | NOT_APPLICABLE`.
 const CLOUD_PROVIDER_AWS: &str = "AWS";
 
 /// The `BatchGetFreeTrialInfo` operation.

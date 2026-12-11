@@ -162,7 +162,7 @@ fn modelled_cases() -> Vec<Case> {
         Case {
             local: "WorkGroupSummary",
             schema: WORK_GROUP_SUMMARY_SCHEMA,
-            recorded: &[],
+            recorded: &["UpgradeAgentConfiguration"],
         },
         Case {
             local: "SystemTableStatus",

@@ -128,7 +128,7 @@ const CURRENCY: &str = "USD";
 /// The `CloudProvider` token for usage metered on Amazon Web Services resources, which is
 /// what every `ResourceScanType` scan covers.
 /// Source: `smithy_query(query="shape", shape="CloudProvider")` —
-/// `AWS | AZURE | NOT_APPLICABLE`.
+/// `AWS | AZURE | GCP | NOT_APPLICABLE`.
 const CLOUD_PROVIDER_AWS: &str = "AWS";
 
 /// The `UsageType` meters one `ResourceScanType`'s scans produce, in model order.
@@ -137,8 +137,12 @@ const CLOUD_PROVIDER_AWS: &str = "AWS";
 /// hours for its EC2 scans, one entry per container image scan, function hours for its
 /// Lambda scans, one entry per code-repository analysis — so each usage type belongs to
 /// exactly the scan type whose scans meter it, and a scan type that is off meters nothing.
-/// The `AZURE_*` usage types are metered on resources an Azure connector covers rather
-/// than on a `ResourceScanType`, so they belong to no entry here.
+///
+/// A usage type metered on something that is NOT a `ResourceScanType` belongs to no entry
+/// here: the `AZURE_*` and `GCP_*` types are metered on the resources another cloud
+/// provider's connector covers, and the `EC2_AMI_*` types on Amazon Machine Image
+/// scanning, which this service reports its own status for
+/// ([`crate::state::AMI_RESOURCE_TYPE`]) and which no `Enable` request can name.
 ///
 /// Source: `smithy_query(query="shape", shape="UsageType,ResourceScanType")`.
 fn usage_types_of(resource_scan_type: &str) -> &'static [&'static str] {

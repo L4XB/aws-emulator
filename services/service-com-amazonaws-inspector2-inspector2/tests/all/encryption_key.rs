@@ -13,23 +13,60 @@
 //! serialization — so what is asserted here is the wire behaviour a client sees.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_inspector2_inspector2::ops;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The signed-request harness this crate's suites share: `router()` builds a router over
 // its own engine, `send_in` sends one restJson1 request with a given method.
 use crate::filters_and_enablement::{router, send_in};
 
-/// Every `ResourceType` token, in model order.
+/// Every `ResourceType` token, in model order: the Amazon Web Services resource types,
+/// the Amazon Machine Image one, and the resource types another cloud provider's
+/// connector brings in (Microsoft Azure, then Google Cloud Platform).
 /// Source: `smithy_query(query="shape", shape="ResourceType")`.
-pub(crate) const RESOURCE_TYPES: [&str; 8] = [
+pub(crate) const RESOURCE_TYPES: [&str; 12] = [
     "AWS_EC2_INSTANCE",
     "AWS_ECR_CONTAINER_IMAGE",
     "AWS_ECR_REPOSITORY",
     "AWS_LAMBDA_FUNCTION",
     "CODE_REPOSITORY",
+    "MACHINE_IMAGE",
     "Microsoft.Compute/virtualMachines",
     "Microsoft.ContainerRegistry/registry/containerImage",
     "Microsoft.Web/sites",
+    "artifactregistry.googleapis.com/DockerImage",
+    "cloudfunctions.googleapis.com/Function",
+    "compute.googleapis.com/Instance",
+];
+
+/// Values `ResourceType` does NOT declare, each with what it is instead, so a refusal is
+/// about the admissible SET rather than about one misspelling: the whole set is what the
+/// model declares for this member and not a prefix of it.
+///
+/// Source: `smithy_query(query="shape",
+/// shape="ResourceType,CoverageResourceType,ScanSource")` —
+/// `Microsoft.ContainerRegistry/registries` and
+/// `artifactregistry.googleapis.com/Repository` are `CoverageResourceType` tokens that
+/// `ResourceType` does not declare, and `MACHINE_IMAGE_SCAN` is a `ScanSource` one.
+const UNMODELLED_RESOURCE_TYPES: [(&str, &str); 6] = [
+    ("a ScanSource token", "MACHINE_IMAGE_SCAN"),
+    ("a lower-case MACHINE_IMAGE", "machine_image"),
+    (
+        "a CoverageResourceType-only registry token",
+        "Microsoft.ContainerRegistry/registries",
+    ),
+    (
+        "a CoverageResourceType-only repository token",
+        "artifactregistry.googleapis.com/Repository",
+    ),
+    (
+        "a Google Cloud Platform instance token in the wrong case",
+        "compute.googleapis.com/instance",
+    ),
+    (
+        "a Google Cloud Platform function token without its domain",
+        "Function",
+    ),
 ];
 
 /// Every `ScanType` token.
@@ -154,7 +191,7 @@ async fn get_reports_the_key_update_put_in_force_for_each_modelled_pair() {
 /// customer managed key, so neither the resource type nor the scan type is ignored.
 #[tokio::test]
 async fn a_configured_key_is_scoped_to_its_pair() {
-    // One row per pair that gets a key; the assertions sweep the other 23 pairs.
+    // One row per pair that gets a key; the assertions sweep every other modelled pair.
     let configured: [(&str, &str, &str); 3] = [
         ("AWS_LAMBDA_FUNCTION", "CODE", KEY_ARNS[0]),
         ("AWS_ECR_CONTAINER_IMAGE", "PACKAGE", KEY_ARNS[1]),
@@ -304,6 +341,80 @@ async fn a_malformed_key_arn_is_refused_and_configures_nothing() {
         assert_eq!(
             body["kmsKeyId"], in_force,
             "case {case}: a refused update must leave the configured key in force, got {body}"
+        );
+    }
+}
+
+/// The resource types this surface serves are EXACTLY the tokens `ResourceType` declares:
+/// the table every sweep in this suite walks is the enum's whole value set, and a value the
+/// enum does not declare is refused at the boundary — by the read as well as by the
+/// write — and leaves the key in force at the pair it named alone.
+///
+/// The positive half of the rule is the sweeps above and the whole-scope-space suites in
+/// `encryption_key_scope`, which this keeps honest: without the first assertion a token a
+/// model update adds to `ResourceType` drops out of all of them with nothing failing.
+#[tokio::test]
+async fn the_served_resource_types_are_exactly_the_modelled_ones() {
+    // The table has to be the enum's WHOLE value set, compared against the values codegen
+    // derives from the model (which it alphabetises), so the comparison is with the model
+    // rather than with a second hand-written list.
+    let mut served: Vec<&str> = RESOURCE_TYPES.to_vec();
+    served.sort_unstable();
+    assert_eq!(
+        served,
+        ops::types::RESOURCE_TYPE_VALUES.to_vec(),
+        "the pair space this suite walks must be exactly the tokens the model declares for \
+         ResourceType, got {served:?}"
+    );
+
+    // One pair holds a key, so a refusal is measured against a store that has something to
+    // lose.
+    let router = router();
+    let in_force = KEY_ARNS[3];
+    let (status, error_type, body) =
+        update_encryption_key(&router, in_force, "MACHINE_IMAGE", "PACKAGE").await;
+    assert_eq!(
+        status, 200,
+        "putting a key in force first: expected 200, got {status} / {body} ({error_type:?})"
+    );
+
+    // A value outside the enum is refused whichever operation carries it.
+    for (name, resource_type) in UNMODELLED_RESOURCE_TYPES {
+        let case = format!("unmodelled {name}: {resource_type:?}");
+
+        let (status, error_type, body) =
+            update_encryption_key(&router, KEY_ARNS[0], resource_type, "PACKAGE").await;
+        assert_eq!(
+            status, 400,
+            "case {case}: UpdateEncryptionKey: expected 400, got {status} / {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("ValidationException"),
+            "case {case}: expected ValidationException, got {error_type:?} / {body}"
+        );
+
+        let (status, error_type, body) = get_encryption_key(&router, resource_type, "PACKAGE").await;
+        assert_eq!(
+            status, 400,
+            "case {case}: GetEncryptionKey: expected 400, got {status} / {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("ValidationException"),
+            "case {case}: expected ValidationException, got {error_type:?} / {body}"
+        );
+
+        // The refused request wrote nothing: neither the pair it named nor the one holding
+        // a key moved.
+        let (status, _, body) = get_encryption_key(&router, "MACHINE_IMAGE", "PACKAGE").await;
+        assert_eq!(
+            status, 200,
+            "case {case}: GetEncryptionKey after a refusal: expected 200, got {status} / {body}"
+        );
+        assert_eq!(
+            body["kmsKeyId"], in_force,
+            "case {case}: a refused request must leave the configured key in force, got {body}"
         );
     }
 }

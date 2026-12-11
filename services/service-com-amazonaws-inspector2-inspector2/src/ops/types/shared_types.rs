@@ -1059,7 +1059,7 @@ pub const RULE_SET_CATEGORY_VALUES: &[&str] = &["IAC", "SAST", "SCA"];
 
 
 /// The values `Runtime` accepts on the wire.
-pub const RUNTIME_VALUES: &[&str] = &["DOTNETCORE_3_1", "DOTNET_10", "DOTNET_6", "DOTNET_7", "DOTNET_8", "GO_1_X", "JAVA_11", "JAVA_17", "JAVA_21", "JAVA_25", "JAVA_8", "JAVA_8_AL2", "NODEJS", "NODEJS_12_X", "NODEJS_14_X", "NODEJS_16_X", "NODEJS_18_X", "NODEJS_20_X", "NODEJS_22_X", "NODEJS_24_X", "PYTHON_3_10", "PYTHON_3_11", "PYTHON_3_12", "PYTHON_3_13", "PYTHON_3_14", "PYTHON_3_7", "PYTHON_3_8", "PYTHON_3_9", "RUBY_2_7", "RUBY_3_2", "RUBY_3_3", "UNSUPPORTED"];
+pub const RUNTIME_VALUES: &[&str] = &["DOTNETCORE_3_1", "DOTNET_10", "DOTNET_6", "DOTNET_7", "DOTNET_8", "GO_1_X", "JAVA_11", "JAVA_17", "JAVA_21", "JAVA_25", "JAVA_8", "JAVA_8_AL2", "NODEJS", "NODEJS_12_X", "NODEJS_14_X", "NODEJS_16_X", "NODEJS_18_X", "NODEJS_20_X", "NODEJS_22_X", "NODEJS_24_X", "NODEJS_26_X", "PYTHON_3_10", "PYTHON_3_11", "PYTHON_3_12", "PYTHON_3_13", "PYTHON_3_14", "PYTHON_3_7", "PYTHON_3_8", "PYTHON_3_9", "RUBY_2_7", "RUBY_3_2", "RUBY_3_3", "UNSUPPORTED"];
 
 
 /// The values `RuntimeReachability` accepts on the wire.

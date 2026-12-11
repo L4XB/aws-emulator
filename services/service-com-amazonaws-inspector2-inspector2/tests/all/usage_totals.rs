@@ -37,8 +37,9 @@ const RESOURCE_SCAN_TYPES: [&str; 5] = ["EC2", "ECR", "LAMBDA", "LAMBDA_CODE", "
 /// The usage types one scan type's scans meter, as the service under test reports them.
 ///
 /// Source: `smithy_query(query="shape", shape="UsageType,ResourceScanType")` — the
-/// `AZURE_*` usage types are metered on Azure connector resources rather than on a
-/// `ResourceScanType`, so no scan type lists them.
+/// `AZURE_*` and `GCP_*` usage types are metered on the resources another cloud
+/// provider's connector covers, and the `EC2_AMI_*` ones on Amazon Machine Image
+/// scanning, none of which is a `ResourceScanType`, so no scan type lists them.
 fn expected_usage_types(resource_scan_type: &str) -> &'static [&'static str] {
     match resource_scan_type {
         "EC2" => &["EC2_INSTANCE_HOURS", "EC2_AGENTLESS_INSTANCE_HOURS"],
@@ -163,7 +164,8 @@ async fn list(
 #[tokio::test]
 async fn usage_entries_are_the_meters_of_the_enabled_scan_types() {
     // Rows: each scan type on its own — including ones this issue never cited — two
-    // combinations, and all five at once (the modelled `resourceTypes` bounds are 1..5).
+    // combinations, and all five at once (`ResourceScanType` declares five tokens, so that
+    // is every scan type there is).
     let cases: [&[&str]; 8] = [
         &["EC2"],
         &["ECR"],

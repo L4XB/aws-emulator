@@ -566,7 +566,7 @@ fn computed_text(text: String) -> Evaluated {
 /// is a whole number `f64` represents exactly, and the number itself otherwise. A result that is
 /// not a number a JSON document can carry (a division by zero) is undecided rather than a
 /// value.
-fn number(computed: f64, whole: bool) -> Evaluated {
+pub(super) fn number(computed: f64, whole: bool) -> Evaluated {
     if whole && computed.fract() == 0.0 && computed.abs() < super::INTEGER_RESULT_CEILING {
         #[allow(clippy::cast_possible_truncation)]
         return Evaluated::Known(Value::Number(::serde_json::Number::from(computed as i64)));

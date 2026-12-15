@@ -435,6 +435,8 @@ pub struct Caller {
     /// carry be decided rather than left undecided. A long-term credential's tags live in
     /// IAM and are not read here, so such a caller declares nothing about them.
     pub tags_known: bool,
+    /// Only the request's supported SigV4 policy values, captured once for all decisions.
+    pub signing_conditions: Vec<(&'static str, String)>,
 }
 
 impl Caller {
@@ -593,6 +595,10 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         };
     };
     let mut caller = Caller {
+        signing_conditions: super::sigv4::policy_conditions(
+            ctx.parts(),
+            ::std::time::SystemTime::now(),
+        ),
         // Whether NOTHING identity-based bounds this request is a question about the identity
         // whose documents are in force for the credential presented, not about the principal
         // it speaks for: a federated-user session is judged on the IAM user whose long-term
@@ -1113,6 +1119,9 @@ impl AddressedTags {
 /// account-wide action ([`account_wide_denial`]) answer the same keys.
 fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(String, String)> {
     let mut context = conditions.to_vec();
+    for (key, value) in &caller.signing_conditions {
+        context.push(((*key).to_owned(), value.clone()));
+    }
     context.extend(authorization::global_conditions(
         &caller.identity_arn,
         &caller.user_id,
@@ -1147,7 +1156,8 @@ fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(S
 }
 
 /// The condition keys a decision about `caller` DECLARES it answers: the list this service
-/// publishes for every request, plus the session-tag FAMILY for a caller whose tags are known
+/// publishes for every request, the signing keys answered by this request, and the
+/// session-tag FAMILY for a caller whose tags are known
 /// in full.
 ///
 /// The family is declared only for such a caller, so a clause over a tag the principal does
@@ -1155,11 +1165,14 @@ fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(S
 /// gate cannot read. Borrowed rather than copied where nothing is added, since that is the
 /// common case.
 fn published_keys(caller: &Caller) -> ::std::borrow::Cow<'static, [&'static str]> {
-    if !caller.tags_known {
+    if !caller.tags_known && caller.signing_conditions.is_empty() {
         return ::std::borrow::Cow::Borrowed(PUBLISHED_CONDITION_KEYS);
     }
     let mut published = PUBLISHED_CONDITION_KEYS.to_vec();
-    published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
+    if caller.tags_known {
+        published.push(PRINCIPAL_TAG_CONDITION_KEY_FAMILY);
+    }
+    published.extend(caller.signing_conditions.iter().map(|(key, _)| *key));
     ::std::borrow::Cow::Owned(published)
 }
 

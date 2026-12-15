@@ -306,6 +306,44 @@ pub(super) fn request_credential_scope(
 /// how every SigV4 field travels on such a request.
 const CREDENTIAL_PARAMETER: &str = "X-Amz-Credential";
 
+/// Policy values for this authenticated REST request. The server verifies the
+/// signature and URL lifetime separately. Keep only the method and elapsed
+/// milliseconds in the policy context, never the signed URL or its credentials.
+/// https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html
+pub(super) fn policy_conditions(
+    parts: &::http::request::Parts,
+    now: SystemTime,
+) -> Vec<(&'static str, String)> {
+    let header = parts
+        .headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty());
+    let query = parts.uri.query().unwrap_or_default();
+    if credential_scope(header, query).is_none() {
+        return Vec::new();
+    }
+    if let Some(value) = header {
+        return if value.split_ascii_whitespace().next() == Some(SIGV4_ALGORITHM) {
+            vec![("s3:authType", "REST-HEADER".to_owned())]
+        } else {
+            Vec::new()
+        };
+    }
+    if query_parameter(query, "X-Amz-Algorithm").as_deref() != Some(SIGV4_ALGORITHM) {
+        return Vec::new();
+    }
+    let mut result = vec![("s3:authType", "REST-QUERY-STRING".to_owned())];
+    if let Some(issued) = query_parameter(query, "X-Amz-Date")
+        .as_deref()
+        .and_then(amz_instant)
+    {
+        let age = now.duration_since(issued).unwrap_or_default().as_millis();
+        result.push(("s3:signatureAge", age.to_string()));
+    }
+    result
+}
+
 /// The note [`remember`] recorded for the request this thread is serving, TAKEN: the note is
 /// request-scoped, so reading it is what ends it. A later refusal on this thread that was
 /// not preceded by this service's own routing of a request then reads nothing at all rather

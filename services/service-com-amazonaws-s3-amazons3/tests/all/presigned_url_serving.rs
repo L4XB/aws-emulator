@@ -711,3 +711,74 @@ async fn a_presigned_url_serves_an_object_assembled_from_parts() {
         );
     }
 }
+
+#[tokio::test]
+async fn bucket_policy_can_shorten_a_presigned_get_without_expiring_other_objects() {
+    let mut emulator = Emulator::new();
+    emulator.enforce_signatures(false);
+    let bucket = format!("/{BUCKET}");
+    assert_eq!(staged(&emulator, "PUT", &bucket, b"").await.status, 200);
+    let protected = format!("{bucket}/proof/data");
+    let other = format!("{bucket}/other/data");
+    for path in [&protected, &other] {
+        assert_eq!(staged(&emulator, "PUT", path, b"payload").await.status, 200);
+    }
+    let mut policy = serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Deny", "Principal": "*", "Action": "s3:GetObject",
+            "Resource": format!("arn:aws:s3:::{BUCKET}/proof/*"),
+            "Condition": {
+                "StringEquals": {"s3:authType": "REST-QUERY-STRING"},
+                "NumericGreaterThan": {"s3:signatureAge": 45000}
+            }
+        }]
+    });
+    let policy_path = format!("{bucket}?policy");
+    let applied = staged(&emulator, "PUT", &policy_path, policy.to_string().as_bytes()).await;
+    assert_eq!(applied.status, 204);
+    emulator.enforce_signatures(true);
+    let now = whole_second(SystemTime::now());
+    for (path, seconds, status) in [
+        (&protected, 0, 200),
+        (&other, 90, 200),
+        (&protected, 90, 403),
+        (&protected, 1, 200),
+    ] {
+        let url = presigned(
+            &emulator,
+            "GET",
+            path,
+            &[],
+            now - Duration::from_secs(seconds),
+            Duration::from_secs(900),
+        );
+        let answer = fetch(&emulator, "GET", &url, b"").await;
+        assert_eq!(answer.status, status, "path {path}, age {seconds}");
+        if status == 403 {
+            assert_eq!(answer.error_code(), "AccessDenied");
+        } else {
+            assert_eq!(answer.body.as_ref(), b"payload");
+        }
+    }
+
+    // The identical signed request must work once only the policy limit changes.
+    let url = presigned(
+        &emulator,
+        "GET",
+        &protected,
+        &[],
+        now - Duration::from_secs(90),
+        Duration::from_secs(900),
+    );
+    assert_eq!(fetch(&emulator, "GET", &url, b"").await.status, 403);
+    policy["Statement"][0]["Condition"]["NumericGreaterThan"]["s3:signatureAge"] =
+        serde_json::json!(180000);
+    emulator.enforce_signatures(false);
+    let applied = staged(&emulator, "PUT", &policy_path, policy.to_string().as_bytes()).await;
+    assert_eq!(applied.status, 204);
+    emulator.enforce_signatures(true);
+    let released = fetch(&emulator, "GET", &url, b"").await;
+    assert_eq!(released.status, 200);
+    assert_eq!(released.body.as_ref(), b"payload");
+}

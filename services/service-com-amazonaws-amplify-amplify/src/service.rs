@@ -242,6 +242,89 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+    /// Handle the incoming endpoint already advertised by CreateWebhook. Resolve
+    /// the binding under the same lock as the enqueue, so changing a webhook's
+    /// branch or deleting the webhook takes effect before the next submission.
+    fn serve_incoming_webhook(&self, req: &RtRequest, host: &str, uri: &str) -> RtResponse {
+        if req.method() != "POST" {
+            return plane_error(
+                405,
+                "MethodNotAllowed",
+                "Incoming webhooks accept POST only",
+            );
+        }
+        let missing = || {
+            plane_error(
+                404,
+                "NotFoundException",
+                "The requested webhook does not exist",
+            )
+        };
+        let Some((_, query)) = uri.split_once('?') else {
+            return missing();
+        };
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return plane_error(
+                500,
+                "InternalFailureException",
+                "The Amplify store is unavailable",
+            );
+        };
+        let mut store = state.lock();
+        // Keep the entire published locator opaque. Use the same stored binding
+        // exposed by GetWebhook, including its current branch after UpdateWebhook.
+        let url = format!(
+            "https://{}{INCOMING_PATH}?{query}",
+            host.to_ascii_lowercase()
+        );
+        let Some((app_id, branch_name)) = store.apps.iter().find_map(|(app_id, app)| {
+            app.webhooks
+                .values()
+                .find(|hook| hook.webhook_url == url)
+                .map(|hook| (app_id.clone(), hook.branch_name.clone()))
+        }) else {
+            return missing();
+        };
+        let input = crate::ops::types::StartJobInput {
+            app_id,
+            branch_name,
+            job_type: "WEB_HOOK".to_owned(),
+            job_id: None,
+            job_reason: None,
+            commit_id: None,
+            commit_message: None,
+            commit_time: None,
+        };
+        use crate::ops::start_job::StartJobErrorModeled as Error;
+        use crate::scaffolded::Scaffolded::Modeled;
+        match store.enqueue_repository_build(input) {
+            Ok(_) => {
+                let mut response = RtResponse::new(
+                    StatusCode::try_from(200u16).expect("200 is a valid status"),
+                    SdkBody::empty(),
+                );
+                response.headers_mut().insert("content-length", "0");
+                response
+            }
+            Err(Modeled(Error::NotFoundException(_))) => missing(),
+            Err(Modeled(Error::BadRequestException(_))) => plane_error(
+                400,
+                "BadRequestException",
+                "A connected repository is required",
+            ),
+            Err(Modeled(Error::LimitExceededException(_))) => plane_error(
+                429,
+                "LimitExceededException",
+                "The branch job limit was reached",
+            ),
+            Err(_) => plane_error(
+                500,
+                "InternalFailureException",
+                "Unable to enqueue the build",
+            ),
+        }
+    }
+
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -606,6 +689,26 @@ impl<Eng: Send + Sync + 'static> std::fmt::Debug for EmulatedService<Eng> {
     }
 }
 
+const INCOMING_PATH: &str = "/prod/webhooks";
+
+/// Only claim the dedicated Amplify hostname and path used in the published
+/// locator. The operation itself resolves the URL against the current store.
+fn incoming_webhook(host: &str, path: &str) -> bool {
+    if path != INCOMING_PATH {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    lower
+        .strip_prefix("webhooks.amplify.")
+        .and_then(|suffix| suffix.strip_suffix(".amazonaws.com"))
+        .is_some_and(|region| {
+            !region.is_empty()
+                && region
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
@@ -635,6 +738,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 .get(::http::header::HOST)
                 .and_then(|value| value.to_str().ok()),
         ) {
+            if incoming_webhook(host, parts.uri.path()) {
+                return true;
+            }
             if self.hosts_a_branch(&crate::state::HostedSiteAddress::Host(host)) {
                 return true;
             }
@@ -728,6 +834,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             &uri,
             req.headers().get("host"),
         ) {
+            if incoming_webhook(host, request_path) {
+                return Some(self.serve_incoming_webhook(req, host, &uri));
+            }
             let address = crate::state::HostedSiteAddress::Host(host);
             if self.hosts_a_branch(&address) {
                 return Some(self.serve_hosted_site(req, &address, request_path));

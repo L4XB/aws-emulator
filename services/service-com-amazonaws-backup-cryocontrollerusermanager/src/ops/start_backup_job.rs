@@ -543,6 +543,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             }
         }
 
+        // A replay returns the original job even if the limits have since
+        // changed. Check new work under the store lock before recording any
+        // job, recovery point or idempotency token.
+        let lock = store
+            .vault(region, &input.backup_vault_name)
+            .and_then(|vault| vault.lock.as_ref());
+        if let Some(refusal) =
+            crate::state::rejected_backup_retention(lock, input.lifecycle.as_ref())
+        {
+            return Err(StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into());
+        }
+
         // The stores are in memory and every request adds to them, so the
         // number of jobs and recovery points they keep is bounded. AWS caps
         // concurrent backup jobs per account and answers the same modelled

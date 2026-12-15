@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a VAULT-LOCK action answers once the lock it addresses has become immutable.
+//! Vault retention bounds for new backups and immutability rules for lock configuration.
 //!
 //! # The rule this module holds
 //!
@@ -21,7 +21,35 @@
 //! The two sentences live here, beside each other and away from either handler, so the pair
 //! cannot drift into one shared sentence again.
 
-use crate::ops::types::InvalidRequestException;
+use crate::ops::types::{InvalidParameterValueException, InvalidRequestException, Lifecycle};
+
+/// New on-demand backups must respect both inclusive vault limits, even while
+/// the lock is changeable. An absent expiry or the indefinite sentinel exceeds
+/// every finite maximum and meets every minimum. Existing points are unaffected.
+///
+/// See <https://docs.aws.amazon.com/aws-backup/latest/APIReference/API_PutBackupVaultLockConfiguration.html>.
+pub fn rejected_backup_retention(
+    lock: Option<&super::VaultLock>,
+    lifecycle: Option<&Lifecycle>,
+) -> Option<InvalidParameterValueException> {
+    let lock = lock?;
+    let days = lifecycle
+        .and_then(|value| value.delete_after_days)
+        .filter(|&days| days != super::INDEFINITE_LIFECYCLE_DAYS);
+    let outside = match days {
+        Some(days) => {
+            lock.min_retention_days.is_some_and(|min| days < min)
+                || lock.max_retention_days.is_some_and(|max| days > max)
+        }
+        None => lock.max_retention_days.is_some(),
+    };
+    outside.then(|| InvalidParameterValueException {
+        message: Some(
+            "The requested retention period is outside the backup vault's permitted range.".into(),
+        ),
+        ..Default::default()
+    })
+}
 
 /// The sentence AWS states when a PUT of a vault-lock configuration addresses a lock that
 /// is already immutable — fixed text in full, naming nothing of the request.

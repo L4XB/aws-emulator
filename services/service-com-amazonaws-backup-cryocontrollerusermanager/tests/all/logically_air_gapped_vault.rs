@@ -515,7 +515,17 @@ async fn a_vault_still_creating_cannot_receive_a_backup() {
     );
 
     sleep(PAST_SETTLE);
-    let (status, started) = start_job(&router, &job).await;
+    // Availability alone is insufficient. The requested lifetime must also
+    // respect the immutable bounds established at vault creation.
+    let (status, refused) = start_job(&router, &job).await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "InvalidParameterValueException"),
+        "expected the available vault to refuse an unbounded job, got {refused:?}"
+    );
+    let mut bounded: serde_json::Value = serde_json::from_str(&job).unwrap();
+    bounded["Lifecycle"] = json!({"DeleteAfterDays": 365});
+    let (status, started) = start_job(&router, &bounded.to_string()).await;
     assert_eq!(
         status, 200,
         "case \"job into an AVAILABLE vault\": expected 200, got {status} {started:?}"

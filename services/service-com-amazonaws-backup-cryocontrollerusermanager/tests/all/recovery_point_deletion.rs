@@ -503,6 +503,8 @@ async fn a_vault_lock_retains_a_recovery_point_until_its_retention_elapses() {
     /// model documents allow (`ChangeableForDays` 3..=36500, retention 1..=36500).
     const LOCK_WITH_RETENTION: &str =
         r#"{"MinRetentionDays":1,"MaxRetentionDays":36500,"ChangeableForDays":3}"#;
+    /// A finite maximum would prevent creating either indefinite point.
+    const MINIMUM_ONLY: &str = r#"{"MinRetentionDays":1,"ChangeableForDays":3}"#;
     /// A lock that sets no retention bounds at all.
     const LOCK_WITHOUT_RETENTION: &str = r#"{"ChangeableForDays":36500}"#;
 
@@ -548,14 +550,14 @@ async fn a_vault_lock_retains_a_recovery_point_until_its_retention_elapses() {
         ),
         (
             "locked, a point with no lifecycle at all",
-            Some(LOCK_WITH_RETENTION),
+            Some(MINIMUM_ONLY),
             None,
             365,
             true,
         ),
         (
             "locked, a point kept indefinitely",
-            Some(LOCK_WITH_RETENTION),
+            Some(MINIMUM_ONLY),
             Some(r#"{"DeleteAfterDays":-1}"#),
             36_500,
             true,

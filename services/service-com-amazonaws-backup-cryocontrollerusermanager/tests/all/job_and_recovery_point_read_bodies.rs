@@ -439,6 +439,7 @@ async fn a_job_reports_the_vault_type_only_for_a_vault_that_is_not_ordinary() {
             "BackupVaultName": vault,
             "ResourceArn": format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/orders"),
             "IamRoleArn": backup_role(),
+            "Lifecycle": {"DeleteAfterDays": 30},
         })
         .to_string();
         let (status, started) = start_job(&router, &body).await;

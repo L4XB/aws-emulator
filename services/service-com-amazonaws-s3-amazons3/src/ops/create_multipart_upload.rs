@@ -693,11 +693,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // write of that object is judged by, through the one gate every object write of this
         // service shares ([`crate::service::object_write::disabled_acl_refusal`] carries it):
         // "when you initiate a multipart upload, you specify the options you want on the
-        // finished object", and a bucket whose ACLs are disabled accepts only an ACL that
-        // reaches no further than its owner. Asked before the upload is registered, so an
-        // initiation S3 would not serve leaves no upload behind for `ListMultipartUploads` to
-        // report, while an owner-only ACL — which grants nobody but that owner anything — is
-        // admitted. A bucket this emulator does not hold is answered by the initiation below.
+        // finished object". Check before registering the upload so a refusal leaves no
+        // upload for `ListMultipartUploads`. The initiation below handles a missing bucket.
         {
             let store = state.lock();
             if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {

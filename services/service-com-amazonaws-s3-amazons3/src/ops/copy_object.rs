@@ -756,10 +756,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // that bucket's ownership exactly as `PutObject` judges its own, through the one gate
         // every object write shares
         // ([`crate::service::object_write::disabled_acl_refusal`] carries the rule): a bucket
-        // whose ACLs are disabled refuses a copy naming an ACL that reaches beyond its owner,
-        // before anything is written, so a request S3 would not serve cannot leave an object
-        // behind here — while an owner-only ACL, which grants nobody but that owner anything,
-        // is accepted and stored.
+        // with enforced ownership checks the requested ACL before storing the copy.
         if let Some(refusal) = crate::service::object_write::disabled_acl_refusal(
             destination,
             input.acl.as_deref(),

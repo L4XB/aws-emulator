@@ -655,26 +655,11 @@ pub fn append_extends_its_encryption(
     algorithm(stored) == algorithm(writing)
 }
 
-/// The `ObjectCannedACL` values that are a BUCKET OWNER FULL CONTROL ACL: they give the
-/// bucket owner `FULL_CONTROL` of the object and give nobody else anything.
-///
-/// The OBJECT rows of the published *Canned ACL* table (Amazon S3 User Guide, *Canned ACL*),
-/// read for who each row grants to and with what: `private` gives the owner `FULL_CONTROL` and
-/// "no one else has access rights", `bucket-owner-full-control` gives "both the object owner
-/// and the bucket owner" `FULL_CONTROL`, and `bucket-owner-read` gives the bucket owner `READ`
-/// beside the object owner's `FULL_CONTROL` — and under the Object Ownership setting that
-/// disables ACLs the bucket owner IS the object owner, so each of the three leaves that one
-/// grantee in full control and reaches nobody else. Every other value the member's enum
-/// publishes (`smithy_query(query="shape",shape="ObjectCannedACL")`: `public-read`,
-/// `public-read-write`, `authenticated-read`, `aws-exec-read`) grants to a predefined group or
-/// to another AWS service's account, which is a third party.
-///
-/// Classified by the VALUE rather than by this emulator's expansion of it
-/// ([`state::object_canned_acl_grants`]), because one published row's grantee — the Amazon EC2
-/// account `aws-exec-read` grants `READ` to — has no canonical user id to expand to, so the
-/// expansion of that row states fewer grantees than the row does.
-pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 3] =
-    ["private", "bucket-owner-read", "bucket-owner-full-control"];
+/// With BucketOwnerEnforced, S3 admits only one canned ACL. An omitted ACL
+/// is distinct from explicitly asking for `private`, even when the caller
+/// and bucket owner are the same account. Explicit grants use a separate path.
+/// https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-ownership-error-responses.html
+const OWNER_FULL_CONTROL_CANNED_ACL: &str = "bucket-owner-full-control";
 
 /// Whether `grants` is a bucket owner full control ACL: it gives the bucket owner
 /// `FULL_CONTROL` and gives nobody else anything.
@@ -732,13 +717,10 @@ pub fn grants_from_headers(
 /// "Buckets that use this setting only accept PUT requests that don't specify an ACL or PUT
 /// requests that specify bucket owner full control ACLs … PUT requests that contain other ACLs
 /// … fail and return a 400 error with the error code `AccessControlListNotSupported`"
-/// (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy): what such a
-/// bucket admits is an ACL leaving the bucket owner in full control of the object and granting
-/// nobody else anything, and every other ACL is refused. The ACL the request DESCRIBES decides
-/// it, whichever of the member's two forms it was spelled in — a canned value
-/// ([`OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS`]) or the explicit grant headers
-/// ([`grants_are_the_owners_full_control`]) — and a request naming both forms is refused for
-/// that before it reaches here.
+/// (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy).
+/// A canned header must name [`OWNER_FULL_CONTROL_CANNED_ACL`]. Evaluate explicit
+/// grant headers with [`grants_are_the_owners_full_control`]. Requests combining
+/// both forms are rejected before this point.
 ///
 /// The ONE place that gate lives for every write that can carry the member, so `PutObject`,
 /// `CopyObject` and `CreateMultipartUpload` admit and refuse exactly the same ACLs, and each
@@ -753,7 +735,7 @@ pub fn disabled_acl_refusal<E>(
         return None;
     }
     let admitted = match canned {
-        Some(canned) => OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS.contains(&canned),
+        Some(canned) => canned == OWNER_FULL_CONTROL_CANNED_ACL,
         None => grants.is_none_or(grants_are_the_owners_full_control),
     };
     (!admitted).then(|| {
@@ -901,35 +883,10 @@ mod tests {
         }
     }
 
-    /// The canned-ACL catalog this module classifies by, so it cannot drift from the model's
-    /// own enum: every value admitted on a bucket that allows no ACLs is a published
-    /// `ObjectCannedACL`, and the published values it leaves out are the ones granting to
-    /// somebody other than the bucket owner, each of which such a bucket refuses.
     #[test]
-    fn every_owner_full_control_canned_acl_is_one_the_model_publishes() {
+    fn the_enforced_canned_acl_is_published_by_the_model() {
         let published = crate::ops::types::OBJECT_CANNED_A_C_L_VALUES;
-        for canned in OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS {
-            assert!(
-                published.contains(&canned),
-                "case {canned:?}: every admitted canned ACL must be a published \
-                 ObjectCannedACL value, which {published:?} does not hold"
-            );
-        }
-        let refused: Vec<&&str> = published
-            .iter()
-            .filter(|canned| !OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS.contains(canned))
-            .collect();
-        assert_eq!(
-            refused,
-            vec![
-                &"authenticated-read",
-                &"aws-exec-read",
-                &"public-read",
-                &"public-read-write"
-            ],
-            "the values left over must be exactly the published ones granting beyond the \
-             bucket owner, got {refused:?} of {published:?}"
-        );
+        assert!(published.contains(&OWNER_FULL_CONTROL_CANNED_ACL));
     }
 
     /// The key rules, at the ceiling and one byte past it, and over a key carrying the one

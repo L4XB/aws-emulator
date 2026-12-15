@@ -372,6 +372,17 @@ fn write_rows() -> Vec<WriteRow> {
 /// fresh bucket carries it (no row's policy grants the public anything).
 async fn configured_bucket(router: &MultiServiceRouter, row: &WriteRow) {
     bucket(router, row.bucket).await;
+    // Exercise the policy condition in isolation. Both canned ACLs must be
+    // valid for this bucket before the policy distinguishes the two writes.
+    if row.headers.iter().any(|(name, _)| *name == "x-amz-acl") {
+        let ownership = super::bucket_ownership_controls::put_ownership_controls(
+            router,
+            row.bucket,
+            &["BucketOwnerPreferred"],
+        )
+        .await;
+        assert_eq!(ownership.status, 200, "case {:?}", row.case);
+    }
     if let Some(policy) = row.policy.as_deref() {
         let attached = put_bucket_policy(router, row.bucket, policy).await;
         assert_eq!(

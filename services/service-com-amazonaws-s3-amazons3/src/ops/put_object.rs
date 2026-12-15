@@ -1151,9 +1151,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // replaces goes with it, exactly as its tag set does.
         let acl = requested_acl(&input)?;
         if let Some(grants) = acl.as_deref() {
-            // A bucket whose Object Ownership setting disables ACLs accepts only an ACL that
-            // reaches no further than its owner, through the one gate every object write of
-            // this service shares
+            // Enforced ownership checks the requested canned ACL or explicit grants
+            // before the write, through the gate shared by every object write
             // ([`crate::service::object_write::disabled_acl_refusal`] carries the rule).
             if let Some(refusal) = crate::service::object_write::disabled_acl_refusal(
                 bucket_record,

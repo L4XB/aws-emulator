@@ -12,12 +12,10 @@
 //! * "Buckets that use this setting only accept PUT requests that don't specify an ACL or PUT
 //!   requests that specify bucket owner full control ACLs … PUT requests that contain other
 //!   ACLs … fail and return a 400 error with the error code `AccessControlListNotSupported`"
-//!   (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy) — so the
-//!   setting that disables ACLs admits an ACL that leaves the bucket owner in full control of
-//!   the object and grants nobody else anything, and refuses every other. Which grantees and
-//!   permissions a canned value names comes from the published *Canned ACL* table (Amazon S3
-//!   User Guide), whose values are the ones `ObjectCannedACL` publishes
-//!   (`smithy_query(query="shape",shape="ObjectCannedACL")`).
+//!   (`PutObjectRequest$ACL`). The S3 Object Ownership troubleshooting guide specifies
+//!   the allowed canned header. Inferring acceptance from the effective owner after the
+//!   write would also admit `private` and `bucket-owner-read` on a same-account request.
+//!   https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-ownership-error-responses.html
 //! * The gate belongs to the WRITE, not to one operation: `CreateMultipartUpload`'s own `ACL`
 //!   member is the same `x-amz-acl` header targeting the same enum, and "when you initiate a
 //!   multipart upload, you specify the options you want on the finished object" — so an
@@ -56,15 +54,8 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 /// The ACLs an object-creating write can name, each with whether a bucket whose ownership
 /// setting disables ACLs accepts it.
 ///
-/// The canned rows are every value `ObjectCannedACL` publishes, classified by what the
-/// published *Canned ACL* table says the row grants and to whom: `private` gives the owner
-/// `FULL_CONTROL` and "no one else has access rights", `bucket-owner-full-control` gives "both
-/// the object owner and the bucket owner" `FULL_CONTROL` and `bucket-owner-read` adds the
-/// bucket owner's `READ` to the object owner's `FULL_CONTROL` — each of the three leaves the
-/// bucket owner in full control and reaches nobody else, since the setting that disables ACLs
-/// makes the bucket owner the owner of every object. `public-read` and `public-read-write`
-/// grant to `AllUsers`, `authenticated-read` to `AuthenticatedUsers` and `aws-exec-read` to an
-/// Amazon EC2 account: each of those is a third party.
+/// Only the explicit bucket owner full control canned ACL is accepted alongside
+/// omission. Keep both cases in the matrix even when the caller owns the bucket.
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
@@ -74,11 +65,11 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 fn acl_rows() -> Vec<AclRow> {
     let owner = canonical_user_id();
     let mut rows: Vec<AclRow> = vec![
-        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())], true),
+        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())], false),
         (
             "the canned ACL bucket-owner-read",
             vec![("x-amz-acl", "bucket-owner-read".to_string())],
-            true,
+            false,
         ),
         (
             "the canned ACL bucket-owner-full-control",
@@ -393,13 +384,11 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
     let bucket = "ownership-gate-owner-only";
     bucket_with_ownership(&router, bucket, "BucketOwnerEnforced").await;
 
-    // One flow per canned value a bucket with ACLs disabled admits, so the rule is pinned over
-    // the whole class rather than over the one value a client happens to stamp on a copy.
-    for (index, canned) in ["bucket-owner-read", "bucket-owner-full-control", "private"]
+    // Exercise both accepted forms through copy and completed multipart upload.
+    for (index, acl) in [vec![], vec![("x-amz-acl", "bucket-owner-full-control")]]
         .into_iter()
         .enumerate()
     {
-        let acl = [("x-amz-acl", canned)];
         let copied = format!("copied-{index}");
         let copy = copy_object(
             &router,
@@ -412,7 +401,7 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
         assert_eq!(
             copy.status,
             200,
-            "case {canned:?}: the copy must be served, got {} with body {:?}",
+            "case {acl:?}: the copy must be served, got {} with body {:?}",
             copy.status,
             text(&copy)
         );
@@ -420,14 +409,14 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
         assert_eq!(
             read.status,
             200,
-            "case {canned:?}: the copy must be readable back, got {} with body {:?}",
+            "case {acl:?}: the copy must be readable back, got {} with body {:?}",
             read.status,
             text(&read)
         );
         assert_eq!(
             read.body.as_ref(),
             BODY,
-            "case {canned:?}: the copy must carry the source's bytes, got {:?}",
+            "case {acl:?}: the copy must carry the source's bytes, got {:?}",
             text(&read)
         );
 
@@ -436,7 +425,7 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
         assert_eq!(
             initiated.status,
             200,
-            "case {canned:?}: the initiation must be served, got {} with body {:?}",
+            "case {acl:?}: the initiation must be served, got {} with body {:?}",
             initiated.status,
             text(&initiated)
         );
@@ -456,7 +445,7 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
         assert_eq!(
             completed.status,
             200,
-            "case {canned:?}: the completion must be served, got {} with body {:?}",
+            "case {acl:?}: the completion must be served, got {} with body {:?}",
             completed.status,
             text(&completed)
         );
@@ -464,7 +453,7 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
         assert_eq!(
             assembled.body.as_ref(),
             BODY,
-            "case {canned:?}: the assembled object must carry the part's bytes, got {:?}",
+            "case {acl:?}: the assembled object must carry the part's bytes, got {:?}",
             text(&assembled)
         );
 
@@ -475,7 +464,44 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
         owed.sort();
         assert!(
             owed.iter().all(|key| held.contains(key)),
-            "case {canned:?}: the bucket must hold {owed:?}, got {held:?}"
+            "case {acl:?}: the bucket must hold {owed:?}, got {held:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn refused_canned_acls_preserve_existing_bytes_until_the_ownership_mode_changes() {
+    let router = router();
+    let bucket = "ownership-replacement";
+    bucket_with_ownership(&router, bucket, "BucketOwnerEnforced").await;
+
+    for canned in ["private", "bucket-owner-read"] {
+        let headers = [("x-amz-acl", canned)];
+        let missing = get_object(&router, bucket, canned, "", &[]).await;
+        assert_eq!(missing.status, 404);
+        let write = put_object(&router, bucket, canned, b"new", &headers).await;
+        assert_eq!(write.status, 400, "{canned}");
+        assert_eq!(write.error_code(), "AccessControlListNotSupported");
+        let absent = get_object(&router, bucket, canned, "", &[]).await;
+        assert_eq!(absent.status, 404);
+        assert_eq!(absent.error_code(), "NoSuchKey");
+
+        let replace = put_object(&router, bucket, SOURCE_KEY, b"new", &headers).await;
+        assert_eq!(replace.status, 400);
+        assert_eq!(replace.error_code(), "AccessControlListNotSupported");
+        let existing = get_object(&router, bucket, SOURCE_KEY, "", &[]).await;
+        assert_eq!(existing.status, 200);
+        assert_eq!(existing.body.as_ref(), BODY);
+    }
+
+    let change = put_ownership_controls(&router, bucket, &["BucketOwnerPreferred"]).await;
+    assert_eq!(change.status, 200);
+    for canned in ["private", "bucket-owner-read"] {
+        let headers = [("x-amz-acl", canned)];
+        let write = put_object(&router, bucket, canned, b"new", &headers).await;
+        assert_eq!(write.status, 200, "{canned}");
+        let read = get_object(&router, bucket, canned, "", &[]).await;
+        assert_eq!(read.status, 200);
+        assert_eq!(read.body.as_ref(), b"new");
     }
 }

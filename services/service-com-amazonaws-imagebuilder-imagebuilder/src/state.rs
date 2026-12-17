@@ -258,6 +258,10 @@ pub use output_ami_distribution::*;
 mod schedule_expression;
 pub use schedule_expression::*;
 
+/// Region-scoped lifecycle policy definitions.
+mod lifecycle;
+pub use lifecycle::*;
+
 use crate::ops::types::{
     AdditionalInstanceConfiguration, AmiDistributionConfiguration, CancelImageCreationInput,
     Component,
@@ -1596,6 +1600,8 @@ pub enum TaggedResource {
     InfrastructureConfiguration,
     /// A distribution configuration ([`DISTRIBUTION_CONFIGURATION_ARN_PREFIX`]).
     DistributionConfiguration,
+    /// A stored Image Builder lifecycle policy.
+    LifecyclePolicy,
     /// One component build version ([`COMPONENT_ARN_PREFIX`]).
     Component,
     /// An image recipe ([`IMAGE_RECIPE_ARN_PREFIX`]).
@@ -1621,6 +1627,8 @@ pub struct ComAmazonawsImagebuilderImagebuilderState {
     /// its Region and its normalized name, so one key says where a configuration lives
     /// and which name is taken there.
     pub distribution_configurations: BTreeMap<String, DistributionConfigurationRecord>,
+    /// Lifecycle policies keyed by regional policy ARN.
+    pub lifecycle_policies: BTreeMap<String, LifecycleRecord>,
     /// Every stored component build version, keyed by its own build version ARN — which
     /// carries its Region, its normalized name, its version and its build number.
     pub components: BTreeMap<String, ComponentRecord>,
@@ -2364,6 +2372,13 @@ impl ComAmazonawsImagebuilderImagebuilderState {
         if self.distribution_configuration(arn, request_region).is_some() {
             return Some(TaggedResource::DistributionConfiguration);
         }
+        if self
+            .lifecycle_policies
+            .get(arn)
+            .is_some_and(|r| r.region == request_region)
+        {
+            return Some(TaggedResource::LifecyclePolicy);
+        }
         if self.component(arn, request_region).is_some() {
             return Some(TaggedResource::Component);
         }
@@ -2405,6 +2420,10 @@ impl ComAmazonawsImagebuilderImagebuilderState {
                 .infrastructure_configurations
                 .get(arn)
                 .and_then(|record| record.tags.clone()),
+            TaggedResource::LifecyclePolicy => self
+                .lifecycle_policies
+                .get(arn)
+                .and_then(|r| r.tags.clone()),
             TaggedResource::DistributionConfiguration => self
                 .distribution_configurations
                 .get(arn)
@@ -2451,6 +2470,9 @@ impl ComAmazonawsImagebuilderImagebuilderState {
                 .infrastructure_configurations
                 .get_mut(arn)
                 .map(|record| &mut record.tags),
+            TaggedResource::LifecyclePolicy => {
+                self.lifecycle_policies.get_mut(arn).map(|r| &mut r.tags)
+            }
             TaggedResource::DistributionConfiguration => self
                 .distribution_configurations
                 .get_mut(arn)

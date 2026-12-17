@@ -963,6 +963,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the documented defaults rather than the request's text.
     pub fn launch_template_instance_detail(
         &self,
+        region: &str,
         data: &RequestLaunchTemplateData,
         image_id: Option<&str>,
     ) -> InstanceDetail {
@@ -1085,7 +1086,7 @@ impl ComAmazonawsEc2Amazonec2State {
                     .is_ok()
                 }),
             host_id,
-            account_metadata_defaults: self.instance_metadata_defaults(),
+            account_metadata_defaults: self.instance_metadata_defaults(region),
             image_imds_support: image_imds_support.as_deref(),
         })
         .unwrap_or_default()

@@ -4288,12 +4288,12 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// and the ones that change it cannot disagree; bounded by
     /// [`MAX_AWS_ORGANIZATIONS_INTEGRATION_REGIONS`].
     pub(super) aws_organizations_integration: BTreeMap<String, BTreeSet<&'static str>>,
-    /// The account's instance metadata service (IMDS) defaults — see the module docs.
+    /// Nonempty IMDS defaults indexed by the request Region.
     ///
     /// Read it through [`Self::instance_metadata_defaults`] and write it through
     /// [`Self::set_instance_metadata_defaults`], so `ModifyInstanceMetadataDefaults` and
     /// `GetInstanceMetadataDefaults` cannot disagree about one account's defaults.
-    pub(super) instance_metadata_defaults: AccountInstanceMetadataDefaults,
+    pub(super) instance_metadata_defaults: BTreeMap<String, AccountInstanceMetadataDefaults>,
     /// The account's Spot Instance data feed subscription, and `None` when it holds none —
     /// see the module docs.
     ///
@@ -4324,24 +4324,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// disagree about one Region. PRIVATE, like the single-word setting above, so those
     /// accessors are the only way in.
     pub(super) ebs_encryption_by_default_regions: BTreeSet<String>,
-    /// Whether this account has access to the EC2 SERIAL CONSOLE of its instances.
-    ///
-    /// ONE value for the whole account rather than a map keyed by Region, because the
-    /// setting is an account-level fact of the account itself: "access to the EC2 serial
-    /// console of ALL instances is enabled for your account"
-    /// (`GetSerialConsoleAccessStatusResult$SerialConsoleAccessEnabled`) — the doc of the
-    /// operation that reports it names no Region at all, unlike the EBS encryption-by-default
-    /// setting above, whose own doc scopes it to "your account in the current Region". A
-    /// single `bool` therefore also needs no storage ceiling: nothing a caller sends can grow
-    /// it.
-    ///
-    /// Starts `false`: "By default, access to the EC2 serial console is disabled for your
-    /// account" (`GetSerialConsoleAccessStatus`). Read it through
-    /// [`Self::serial_console_access_enabled`] and write it through
-    /// [`Self::set_serial_console_access_enabled`], so the operation that reports it and the
-    /// two that change it cannot disagree. PRIVATE, like the settings above, so those
-    /// accessors are the only way in.
-    pub(super) serial_console_access_enabled: bool,
+    /// Regions with console access enabled. Removing a Region restores the default.
+    pub(super) serial_console_access_enabled: BTreeSet<String>,
     /// Whether Reachability Analyzer has a trust relationship with Organizations.
     ///
     /// ONE value for the whole organization rather than a map keyed by Region, because the

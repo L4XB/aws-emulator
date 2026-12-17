@@ -1557,7 +1557,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The account's own IMDS defaults, read ONCE: they stand in for what the request left
         // out below, and the enforcement setting among them decides whether this launch may
         // happen at all.
-        let account_metadata_defaults = store.instance_metadata_defaults();
+        let account_metadata_defaults = store.instance_metadata_defaults(&region);
         let detail: InstanceDetail = InstanceDetail::launched(InstanceDetailSpec {
             metadata_options: input.metadata_options.as_ref(),
             enclave_options: input.enclave_options.as_ref(),

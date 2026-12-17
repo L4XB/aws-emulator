@@ -329,20 +329,25 @@ pub async fn write_stored_ami_object(
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// The account's IMDS defaults as they stand.
-    ///
-    /// A pure read: the defaults have no clock-owed move — a modify's own response reports
-    /// the settings it just put in place — so nothing about them changes with time.
-    pub fn instance_metadata_defaults(&self) -> AccountInstanceMetadataDefaults {
-        self.instance_metadata_defaults.clone()
+    /// New instances use only the defaults of their launch Region.
+    pub fn instance_metadata_defaults(&self, region: &str) -> AccountInstanceMetadataDefaults {
+        self.instance_metadata_defaults.get(region).cloned().unwrap_or_default()
     }
 
-    /// Put the account's IMDS defaults at `defaults`.
-    ///
-    /// The one writer, so what a later `GetInstanceMetadataDefaults` reports is always what
-    /// a modify left here.
-    pub fn set_instance_metadata_defaults(&mut self, defaults: AccountInstanceMetadataDefaults) {
-        self.instance_metadata_defaults = defaults;
+    /// Updates to an existing entry and clearing all preferences need no new slot.
+    pub fn metadata_region_limit(&self, region: &str, next: &AccountInstanceMetadataDefaults) -> bool {
+        self.instance_metadata_defaults.len() >= MAX_ENCRYPTION_BY_DEFAULT_REGIONS
+            && !self.instance_metadata_defaults.contains_key(region)
+            && next != &AccountInstanceMetadataDefaults::default()
+    }
+
+    /// Remove entries after the last preference is cleared.
+    pub fn set_instance_metadata_defaults(&mut self, region: &str, defaults: AccountInstanceMetadataDefaults) {
+        if defaults == AccountInstanceMetadataDefaults::default() {
+            self.instance_metadata_defaults.remove(region);
+        } else {
+            self.instance_metadata_defaults.insert(region.to_string(), defaults);
+        }
     }
 }
 

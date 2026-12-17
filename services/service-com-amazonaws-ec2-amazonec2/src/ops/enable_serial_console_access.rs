@@ -134,13 +134,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // "access to the EC2 serial console of ALL instances ... for your account": the
-        // setting is one account-level fact, and this store is per account, so nothing of
-        // the request beyond `DryRun` is read and `ctx` carries nothing this operation
-        // needs. The write is one flag, so it has no storage ceiling to check first.
-        let _ = ctx;
+        let region = state::request_region(ctx.parts());
 
         let store = state::require_service_state(&*self.engine)?;
+        let mut store = store.lock();
+        if store.serial_console_region_limit(&region) {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                "EC2 serial console regional setting limit reached".to_owned(),
+            ));
+        }
 
         // DryRun sits BEFORE the write: the flag asks whether the request WOULD have
         // worked, so one that would have succeeded leaves the setting untouched. "If you
@@ -152,7 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Answer the setting read back OUT of the store, so the caller sees what a later
         // `GetSerialConsoleAccessStatus` will see rather than what the request asked for.
-        let enabled = store.lock().set_serial_console_access_enabled(true);
+        let enabled = store.set_serial_console_access_enabled(&region, true);
         Ok(EnableSerialConsoleAccessOutput {
             serial_console_access_enabled: Some(enabled),
         })

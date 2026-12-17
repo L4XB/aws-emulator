@@ -359,3 +359,54 @@ async fn a_sagemaker_name_the_catalog_does_not_carry_is_refused() {
         elements(&body, "PolicyArn")
     );
 }
+
+/// The offline writer may put feature objects, but its S3 reads are scoped to metadata.
+#[tokio::test]
+async fn feature_store_access_serves_the_published_offline_store_grants() {
+    let router = router();
+    let arn = "arn:aws:iam::aws:policy/AmazonSageMakerFeatureStoreAccess";
+    let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn)]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(element(&body, "DefaultVersionId"), "v3");
+    assert_eq!(element(&body, "PolicyId"), "ANPAZKAPJZG4FO5MQNGJU");
+    let (status, body) = call(
+        &router,
+        "GetPolicyVersion",
+        &[("PolicyArn", arn), ("VersionId", "v3")],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&crate::user_lifecycle::document_element(&body, "Document")).unwrap();
+    let prefixes = ["SageMaker", "Sagemaker", "sagemaker"];
+    let rows = &doc["Statement"];
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    for row in rows.as_array().unwrap() {
+        assert_eq!(row["Effect"], "Allow");
+    }
+    assert_eq!(
+        rows[0]["Action"],
+        serde_json::json!(["s3:PutObject", "s3:GetBucketAcl", "s3:PutObjectAcl"])
+    );
+    assert_eq!(
+        rows[0]["Resource"],
+        serde_json::json!(prefixes.map(|name| format!("arn:aws:s3:::*{name}*")))
+    );
+    assert_eq!(rows[1]["Action"], serde_json::json!(["s3:GetObject"]));
+    assert_eq!(
+        rows[1]["Resource"],
+        serde_json::json!(prefixes.map(|name| format!("arn:aws:s3:::*{name}*/metadata/*")))
+    );
+    assert_eq!(
+        rows[2]["Action"],
+        serde_json::json!(["glue:GetTable", "glue:UpdateTable"])
+    );
+    assert_eq!(
+        rows[2]["Resource"],
+        serde_json::json!([
+            "arn:aws:glue:*:*:catalog",
+            "arn:aws:glue:*:*:database/sagemaker_featurestore",
+            "arn:aws:glue:*:*:table/sagemaker_featurestore/*"
+        ])
+    );
+}

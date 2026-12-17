@@ -1657,6 +1657,19 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // AWS Managed Policy Reference: AmazonSageMakerFeatureStoreAccess, v3.
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSageMakerFeatureStoreAccess.html
+    // IAM ListPolicies snapshot: z0ph/aws_managed_policies@cf8ec90b62161ba654f2419a183125615915e126.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerFeatureStoreAccess",
+        policy_id: "ANPAZKAPJZG4FO5MQNGJU",
+        default_version_id: "v3",
+        published: "2020-12-01T16:24:05Z",
+        revised: "2022-12-05T14:19:58Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:PutObject","s3:GetBucketAcl","s3:PutObjectAcl"],"Resource":["arn:aws:s3:::*SageMaker*","arn:aws:s3:::*Sagemaker*","arn:aws:s3:::*sagemaker*"]},{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::*SageMaker*/metadata/*","arn:aws:s3:::*Sagemaker*/metadata/*","arn:aws:s3:::*sagemaker*/metadata/*"]},{"Effect":"Allow","Action":["glue:GetTable","glue:UpdateTable"],"Resource":["arn:aws:glue:*:*:catalog","arn:aws:glue:*:*:database/sagemaker_featurestore","arn:aws:glue:*:*:table/sagemaker_featurestore/*"]}]}"#),
+    },
     // The full-access policy AWS publishes for Amazon SageMaker, which a client building a
     // SageMaker execution role attaches to it before it trains, deploys or benchmarks a
     // model. Its DOCUMENT is one this project has not read, so the entry carries none: what

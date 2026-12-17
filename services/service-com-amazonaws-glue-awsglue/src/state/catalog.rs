@@ -907,6 +907,7 @@ pub struct DatabaseEntry {
     pub tags: HashMap<String, String>,
     /// Tables keyed by their folded (lowercased) name.
     pub tables: HashMap<String, TableEntry>,
+    pub(crate) functions: std::collections::BTreeMap<String, super::functions::Entry>,
     /// The key material the write that last stored this database was encrypted under, or
     /// `None` when that write was encrypted under no key of the caller's.
     ///
@@ -948,6 +949,7 @@ impl DatabaseEntry {
             create_time: now,
             tags: tags.cloned().unwrap_or_default(),
             tables: HashMap::new(),
+            functions: std::collections::BTreeMap::new(),
             // The key material is not in any `DatabaseInput`: it is what the catalog's
             // own encryption setting had KMS produce for this write, so the handler
             // records it on the entry it has just built.
@@ -1000,6 +1002,9 @@ impl DatabaseEntry {
         let folded = fold_name(&input.name);
         for table in self.tables.values_mut() {
             table.database_name = folded.clone();
+        }
+        for entry in self.functions.values_mut() {
+            entry.definition.database_name = Some(folded.clone());
         }
         self.name = folded;
         self.description = input.description.clone();

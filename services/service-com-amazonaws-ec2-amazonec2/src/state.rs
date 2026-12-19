@@ -1183,7 +1183,7 @@
 //! setting is cleared with `no-preference`, then the instance launch considers the other
 //! instance metadata settings" (`ModifyInstanceMetadataDefaults`) — so a setting is either
 //! a member of its own catalog or absent, which is what
-//! [`ComAmazonawsEc2Amazonec2State::instance_metadata_defaults`] holds as an
+//! [`ComAmazonawsEc2Amazonec2State::instance_metadata_defaults`] stores per Region as an
 //! [`AccountInstanceMetadataDefaults`] of `Option`s. The enum settings hold `&'static str`
 //! catalog members for the same reason the snapshot setting does, and
 //! [`AccountInstanceMetadataDefaults::account_level`] is the one projection into the
@@ -2324,7 +2324,7 @@ pub use instance_event_windows::*;
 mod classic_link;
 pub use classic_link::*;
 
-/// The account's access to the EC2 serial console of its instances — the one flag
+/// The account's access to the EC2 serial console of its instances — a regional flag
 /// `EnableSerialConsoleAccess` and `DisableSerialConsoleAccess` move and
 /// `GetSerialConsoleAccessStatus` reports. Everything it holds is inherent methods of
 /// [`ComAmazonawsEc2Amazonec2State`], so there is nothing to re-export: a handler reaches

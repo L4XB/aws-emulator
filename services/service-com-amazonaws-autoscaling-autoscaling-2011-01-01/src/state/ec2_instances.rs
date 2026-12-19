@@ -1355,7 +1355,7 @@ fn launch_parameters(
         // reads no version, and its instances carry the documented defaults.
         detail: data
             .as_ref()
-            .map(|data| store.launch_template_instance_detail(data, image_id.as_deref()))
+            .map(|data| store.launch_template_instance_detail(data, image_id.as_deref(), request.region))
             .unwrap_or_default(),
         disable_api_termination: data
             .as_ref()

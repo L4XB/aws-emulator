@@ -135,11 +135,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // "Gets the default instance metadata service (IMDS) settings that are set at the
-        // ACCOUNT level": the defaults are one account-level fact, and this store is per
-        // account (`crate::state`'s module docs), so nothing of the request beyond `DryRun`
-        // is read and `ctx` carries nothing this operation needs.
-        let _ = ctx;
+        let region = state::request_region(ctx.parts());
 
         // A `DryRun` request that would have succeeded stops HERE, before the store is even
         // reached, so a dry run reports nothing: "If you have the required permissions, the
@@ -154,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // written back, so this call cannot change what a later caller sees. The projection
         // into the modelled shape lives on the stored value, so this reports exactly what
         // the last `ModifyInstanceMetadataDefaults` left.
-        let reported = store.lock().instance_metadata_defaults();
+        let reported = store.lock().instance_metadata_defaults(&region);
 
         Ok(GetInstanceMetadataDefaultsOutput {
             account_level: Some(reported.account_level()),

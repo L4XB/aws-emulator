@@ -965,6 +965,7 @@ impl ComAmazonawsEc2Amazonec2State {
         &self,
         data: &RequestLaunchTemplateData,
         image_id: Option<&str>,
+        region: &str,
     ) -> InstanceDetail {
         // The template spells each option set in its own `LaunchTemplate*Request` shape;
         // the member a launch carries is the shape the resolution below reads, so each one
@@ -1085,7 +1086,7 @@ impl ComAmazonawsEc2Amazonec2State {
                     .is_ok()
                 }),
             host_id,
-            account_metadata_defaults: self.instance_metadata_defaults(),
+            account_metadata_defaults: self.instance_metadata_defaults(region),
             image_imds_support: image_imds_support.as_deref(),
         })
         .unwrap_or_default()

@@ -4,6 +4,8 @@
 #![allow(clippy::default_trait_access, clippy::use_self, clippy::derivable_impls, clippy::default_constructed_unit_structs)]
 #![allow(non_camel_case_types)]
 #![forbid(unsafe_code)]
+// Computing the layout of the event API frame loop exceeds the default query depth on macOS.
+#![recursion_limit = "256"]
 #![doc(hidden)]
 //! Service crate for `com-amazonaws-appsync-awsdeepdishcontrolplaneservice`.
 

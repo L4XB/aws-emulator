@@ -29,7 +29,9 @@
 //! * a `Resource` it names is no resource of this service
 //!   ([`crate::state::policy_resource_fault`]), or is a general purpose bucket or object
 //!   resource of a bucket OTHER than the one the document is being attached to
-//!   ([`crate::state::policy_resource_outside_bucket`]);
+//!   ([`crate::state::policy_resource_outside_bucket`]). A directory session grant must
+//!   name the exact ARN returned for the stored directory bucket
+//!   ([`crate::state::directory_session_policy_target`]);
 //! * a `Condition` it holds the grant under names a condition key written in this service's
 //!   own namespace that the service publishes no such key in
 //!   ([`crate::state::policy_condition_key_fault`]);
@@ -377,17 +379,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .naming(crate::scaffolded::ErrorDetail::Detail(fault.detail())));
         }
 
-        // A statement's `Resource` names the resources its grant covers, and a resource is
-        // named by its ARN ([`crate::state::policy_resource_fault`] adds this service's half
-        // of that reading to the shared one). A value that is no resource of this service
-        // names nothing a bucket policy could grant on, so the document is refused.
-        if crate::state::policy_resource_fault(&input.policy).is_some() {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
+        // The general purpose forms can be checked immediately. A directory grant
+        // must also match the actual stored bucket before committing the write.
+        let invalid_resource = || {
+            crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 crate::state::INVALID_RESOURCE_MESSAGE,
-            ));
-        }
+            )
+        };
+        let directory_target = if crate::state::policy_resource_fault(&input.policy).is_some() {
+            Some(
+                crate::state::directory_session_policy_target(&input.policy)
+                    .ok_or_else(invalid_resource)?,
+            )
+        } else {
+            None
+        };
 
         // And a bucket policy governs the BUCKET it is attached to, so those resources are
         // that bucket's: a statement naming another general purpose bucket's bucket or object
@@ -458,6 +466,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::NO_SUCH_BUCKET_MESSAGE,
             ));
         };
+
+        // Only a directory can accept a session grant naming its own exact ARN.
+        // Use the canonical value reported by this bucket under the same lock as the
+        // write, including the partition, service, Region, owner and full bucket name.
+        if directory_target
+            .is_some_and(|target| !bucket.is_directory() || target != bucket.arn(&input.bucket))
+        {
+            return Err(invalid_resource());
+        }
 
         // "The `s3:PutBucketPolicy` permission is required in a policy" (this operation's own
         // documentation): a signed request is authorized against the documents in force on

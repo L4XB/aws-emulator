@@ -44,6 +44,45 @@ pub fn policy_resource_fault(policy: &str) -> Option<String> {
         .find(|value| !names_a_resource(value))
 }
 
+/// The precise directory ARN named by a session policy, pending comparison with the
+/// stored bucket. This is a separate resource family from the general purpose forms
+/// understood by [`policy_resource_fault`]. Every statement must make a positive
+/// resource selection and every action must address directory sessions. No mixed
+/// targets, complement selectors or inferred names are resolved here.
+#[must_use]
+pub fn directory_session_policy_target(policy: &str) -> Option<String> {
+    use ::service_common::iam_policy::element_values;
+
+    let document = ::serde_json::from_str::<::serde_json::Value>(policy).ok()?;
+    let mut target: Option<String> = None;
+    for statement in super::policy_statements(&document)? {
+        let actions = element_values(statement.get("Action")?);
+        if actions.is_empty()
+            || actions
+                .iter()
+                .any(|a| !a.eq_ignore_ascii_case("s3express:CreateSession"))
+            || statement.get("NotAction").is_some()
+            || statement.get("NotResource").is_some()
+        {
+            return None;
+        }
+        let resources = element_values(statement.get("Resource")?);
+        if resources.is_empty() {
+            return None;
+        }
+        for resource in resources {
+            let arn = ::service_common::arn::parse(&resource)?;
+            if arn.vendor != DIRECTORY_BUCKET_ARN_SERVICE
+                || target.as_ref().is_some_and(|first| first != &resource)
+            {
+                return None;
+            }
+            target = Some(resource);
+        }
+    }
+    target
+}
+
 /// Whether `resource` names a resource of this service: the element covering every resource,
 /// or an ARN whose vendor field is this service's (see the module docs).
 #[must_use]

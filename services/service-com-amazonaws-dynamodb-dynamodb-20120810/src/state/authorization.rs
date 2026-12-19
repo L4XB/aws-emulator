@@ -163,9 +163,10 @@
 //! really addressed, and the refusal names it — a grant written about the table does not cover
 //! an index of it, and one written about an index does not cover the table.
 //!
-//! The TABLE's own document is read for the table's ARN whichever source the call names: a
-//! resource-based policy is attached to the table, so its statements name the table, and what
-//! it says covers the table together with the indexes that project it.
+//! The table stores one resource policy for itself and its secondary indexes. A statement
+//! in that document is evaluated against the addressed source, just like the caller's own
+//! policies. The attachment point does not extend a table-only grant to every index.
+//! See <https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-examples.html>.
 
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
@@ -1672,8 +1673,8 @@ pub fn addressed_resource(table: &Table, index: Option<&str>) -> String {
 ///
 /// `index` is the index the request names, when it names one: the request then acts on that
 /// index's own ARN ([`addressed_resource`]), which is what the caller's documents and its
-/// credential's scope are read for and what the refusal names. The TABLE's own document is
-/// read for the table's ARN whichever source the request names (see the module docs).
+/// credential's scope are read for and what the refusal names. The policy attached to the
+/// table is evaluated against that same resource for both an explicit deny and a grant.
 ///
 /// Every other part of the decision is [`denial_keys`]'s, which is this with no index named.
 pub fn denial_indexed(
@@ -1711,7 +1712,7 @@ pub fn denial_indexed(
         // another id names the identity that id belongs to rather than this caller
         // ([`super::AttachedPolicy::spellings_decided`]).
         let named = policy.spellings_decided(&denied, &caller.unique_ids);
-        let denying = iam::Request::new(action, &table.arn, &named)
+        let denying = iam::Request::new(action, &resource, &named)
             .with_context(&context)
             .with_published_keys(&published);
         if policy.decision(&denying) == Decision::Denied {
@@ -1741,7 +1742,7 @@ pub fn denial_indexed(
             // Read by the same holding the deny above was: the document's principals name
             // the identities their unique ids belong to.
             let named = policy.spellings_decided(&caller.principals, &caller.unique_ids);
-            let granting = iam::Request::new(action, &table.arn, &named)
+            let granting = iam::Request::new(action, &resource, &named)
                 .with_context(&context)
                 .with_published_keys(&published);
             policy.decision(&granting) == Decision::Allowed

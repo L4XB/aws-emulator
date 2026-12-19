@@ -371,9 +371,9 @@ fn holds(operator: &str, held: Option<&Json>, wanted: &Json) -> bool {
     match operator {
         "eq" => held == wanted,
         "ne" => held != wanted,
-        "le" => ordered(held, wanted).is_some_and(|order| order.is_le()),
+        "le" | "lte" => ordered(held, wanted).is_some_and(|order| order.is_le()),
         "lt" => ordered(held, wanted).is_some_and(|order| order.is_lt()),
-        "ge" => ordered(held, wanted).is_some_and(|order| order.is_ge()),
+        "ge" | "gte" => ordered(held, wanted).is_some_and(|order| order.is_ge()),
         "gt" => ordered(held, wanted).is_some_and(|order| order.is_gt()),
         "contains" => contains(held, wanted),
         "notContains" => !contains(held, wanted),

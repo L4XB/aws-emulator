@@ -243,6 +243,43 @@ async fn the_evaluation_result_is_what_the_evaluated_function_returned() {
     }
 }
 
+/// The helper returns an object that can be installed directly, including strict rules.
+#[tokio::test]
+async fn subscription_transform_installation_preserves_the_filter_object() {
+    let router = router();
+    let code = r#"
+        import { util, extensions } from '@aws-appsync/utils';
+        export function response(ctx) {
+            const filter = util.transform.toSubscriptionFilter(
+                { kind: { eq: 'note' }, scope: { eq: 'ignored' } },
+                ['scope'], { scope: { eq: ctx.args.scope } }
+            );
+            extensions.setSubscriptionFilter(filter);
+            extensions.setSubscriptionInvalidationFilter(filter);
+            return filter;
+        }
+    "#;
+    let answer = evaluate(
+        &router,
+        code,
+        r#"{"args":{"scope":"local"}}"#,
+        Some("response"),
+    )
+    .await;
+    assert_eq!(answer.status, 200);
+    assert!(answer.body.get("error").is_none(), "{answer:?}");
+    let result: Value =
+        serde_json::from_str(answer.body["evaluationResult"].as_str().unwrap_or_default())
+            .expect("structured subscription filter");
+    assert_eq!(
+        result,
+        json!({"filterGroup":[{"filters":[
+            {"fieldName":"kind","operator":"eq","value":"note"},
+            {"fieldName":"scope","operator":"eq","value":"local"}
+        ]}]})
+    );
+}
+
 /// Rule 2: `logs` carries the lines the code wrote, in order, each naming the call that
 /// wrote it.
 #[tokio::test]

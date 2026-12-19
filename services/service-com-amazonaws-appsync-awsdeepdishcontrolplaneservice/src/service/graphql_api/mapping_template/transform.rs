@@ -4,25 +4,9 @@
 //! the AppSync resolver mapping-template utility reference, "to simplify the creation of
 //! resolvers for the data sources".
 //!
-//! What the family does is ONE translation, and it is not this module's: a filter stated as an
-//! object — one entry per attribute, whose value names the operators that attribute is compared
-//! under, with `and`, `or` and `not` grouping entries — comes to the `{expression,
-//! expressionNames, expressionValues}` document a DynamoDB request object carries it as, built
-//! by the one reading of that language this crate has
-//! ([`super::super::dynamodb::helpers::published_filter_expression`]), which a resolver written
-//! for the APPSYNC_JS runtime reaches as well. The helper answers that document as JSON TEXT,
-//! which is why a template that wants to read a member of it parses the answer first
-//! (`$util.parseJson($util.transform.…)`) and one that forwards it whole passes the text
-//! straight into the request object it is writing.
-//!
-//! What IS this module's is the one thing that reading does not decide: how a filter the
-//! translation cannot build an expression from is reported. It FAILS the field being resolved
-//! rather than the evaluation — the helper raises the error class AppSync classifies a
-//! transformation failure under ([`FILTER_ERROR_TYPE`]), stating the input it was handed as the
-//! Java collections a resolver runs over write themselves — so a client branching on
-//! `errorType` tells a filter failure apart from an authorization denial or a resolver-authored
-//! error. The translation's own sentence is not carried: AWS words this failure from the input,
-//! not from the clause the walk stopped at.
+//! DynamoDB filters and conditions yield JSON text containing the expression and
+//! its bindings. Enhanced subscription filters yield a structured object, consumed
+//! directly by the subscription extension helpers.
 //!
 //! Nothing here reads or writes any state: a helper is a pure transformation of the value the
 //! call was made with.
@@ -34,10 +18,21 @@ use super::super::dynamodb::helpers::{
 };
 use super::utilities::{Answer, Raised};
 
+mod subscription;
+
 /// What one `$util.transform.<helper>` call came to, or `None` when `helper` names no
 /// helper of this family — which the registry ([`super::utilities`]) reports as the fault
 /// naming it.
 pub fn call(helper: &str, args: &[Json]) -> Option<Answer> {
+    if helper == "toSubscriptionFilter" {
+        return Some(match subscription::transform(args) {
+            Ok(document) => Answer::Value(document),
+            Err(message) => Answer::Raised(Raised {
+                message: message.to_string(),
+                ..Raised::default()
+            }),
+        });
+    }
     let stated = args.first().cloned().unwrap_or(Json::Null);
     let built = match helper {
         TO_FILTER_EXPRESSION => published_filter_expression(&stated),

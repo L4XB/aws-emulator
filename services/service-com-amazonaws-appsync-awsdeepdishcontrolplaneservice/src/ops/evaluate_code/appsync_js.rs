@@ -2183,11 +2183,13 @@ const namespace = function (name, members) {
     });
     return published("util." + name, built);
 };
-// The TRANSFORM family answers the `{expression, expressionNames, expressionValues}` document
+// The DynamoDB helpers answer the `{expression, expressionNames, expressionValues}` document
 // a DynamoDB request object's own `filter` (or `condition`) member carries, as the JSON TEXT
 // of it: a resolver assigns that text where the member goes, and one that wants to read a
 // member of it parses the answer first.
+// The subscription helper returns a structured filter group for the extensions API.
 const transform = namespace("transform", [
+    "toSubscriptionFilter",
     "toDynamoDBFilterExpression",
     "toDynamoDBConditionExpression",
 ]);

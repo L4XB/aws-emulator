@@ -143,6 +143,62 @@ fn round_trip_cases() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
+            "region and account controls from the Backup Audit Manager CloudFormation example",
+            json!({
+                "FrameworkName": "CrossBoundaryCopies",
+                "FrameworkControls": [
+                    {
+                        "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION",
+                        "ControlInputParameters": [
+                            {"ParameterName": "crossRegionList", "ParameterValue": "eu-west-2"},
+                        ],
+                        "ControlScope": {"Tags": {"class": "archive"}},
+                    },
+                    {
+                        "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT",
+                        "ControlInputParameters": [
+                            {"ParameterName": "crossAccountList", "ParameterValue": "111122223333"},
+                        ],
+                    },
+                ],
+            }),
+        ),
+        (
+            "tagged plan and copy controls alongside global recovery point controls",
+            json!({
+                "FrameworkName": "ContinuityAudit",
+                "FrameworkControls": [
+                    {
+                        "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION",
+                        "ControlInputParameters": [
+                            {"ParameterName": "crossRegionList", "ParameterValue": "us-west-2"},
+                        ],
+                        "ControlScope": {"Tags": {"ProtectionClass": "regulated"}},
+                    },
+                    {
+                        "ControlName": "BACKUP_PLAN_MIN_FREQUENCY_AND_MIN_RETENTION_CHECK",
+                        "ControlInputParameters": [
+                            {"ParameterName": "requiredFrequencyUnit", "ParameterValue": "hours"},
+                            {"ParameterName": "requiredFrequencyValue", "ParameterValue": "12"},
+                            {"ParameterName": "requiredRetentionDays", "ParameterValue": "60"},
+                        ],
+                        "ControlScope": {"Tags": {"ProtectionClass": "regulated"}},
+                    },
+                    {
+                        "ControlName": "BACKUP_RECOVERY_POINT_MINIMUM_RETENTION_CHECK",
+                        "ControlInputParameters": [
+                            {"ParameterName": "requiredRetentionDays", "ParameterValue": "60"},
+                        ],
+                    },
+                    {"ControlName": "BACKUP_RECOVERY_POINT_ENCRYPTED"},
+                    {
+                        "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN",
+                        "ControlScope": {"Tags": {"ProtectionClass": "regulated"}},
+                    },
+                ],
+            }),
+        ),
+        (
             "a control scope naming resource types",
             json!({
                 "FrameworkName": "ScopedByType",

@@ -799,7 +799,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // out through the unmodelled channel with the sentence S3 words for this one — and
         // the envelope names the object's own storage class, the one thing that tells the
         // reader which archive it has to restore from.
-        if object.archived_at(now) {
+        if object.archived_at(now)
+            || store.archive_status(&input.bucket, &input.key, object).is_some()
+        {
             return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::INVALID_OBJECT_STATE_READ_MESSAGE,
                 &object.storage_class,
@@ -943,6 +945,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         );
 
+        if object.storage_class == "INTELLIGENT_TIERING" {
+            state.lock().record_tiering_read(&input.bucket, &input.key, &object);
+        }
         Ok(GetObjectOutput {
             // `Content-Length` is the length of the body actually being returned, which for
             // a part- or range-scoped read is the span's own length rather than the object's.

@@ -944,15 +944,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             object_lock_event_hold: lock.event_hold,
             object_lock_event_hold_duration_days: lock.event_hold_duration_days,
             object_lock_event_hold_duration_years: lock.event_hold_duration_years,
-            // Every remaining member is documented as reported only when something this
-            // slice does not serve is true of the object: it is a delete marker
-            // (`DeleteMarker`, which a delete records none of), it is in an
-            // S3 Intelligent-Tiering archive tier (`ArchiveStatus`, which no stored object
-            // here is: a restore is asked for on a storage CLASS), metadata could not be
-            // decoded (`MissingMeta`), a customer-provided key encrypted it
-            // (`SSECustomer*`, which `PutObject` refuses) or the requester was charged for
-            // the read (`RequestCharged`, which the owner of the bucket — the one account
-            // this emulator serves — never is).
+            // Metadata inspection does not count as a data access.
+            archive_status: store.archive_status(&input.bucket, &input.key, object),
             checksum_crc32: reported.crc32,
             checksum_crc32_c: reported.crc32c,
             checksum_crc64_nvme: reported.crc64nvme,

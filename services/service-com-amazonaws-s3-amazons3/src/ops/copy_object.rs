@@ -1209,7 +1209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // which object the class barred, so it travels with it through the unmodelled
         // channel, and the envelope names the SOURCE's own class: that is what decides the
         // restore a caller has to run before this copy can be served.
-        if source_object.archived_at(now) {
+        if source_object.archived_at(now)
+            || store.archive_status(&source.bucket, &source.key, &source_object).is_some()
+        {
             return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::INVALID_OBJECT_STATE_COPY_SOURCE_MESSAGE,
                 &source_object.storage_class,
@@ -1581,6 +1583,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             // And no restore: the copy is stored in a non-archived storage class (the source
             // had to be out of one for this copy to be served at all), so there is nothing
             // to restore; `RestoreObject` is what asks for one.
+            tiering_last_access: None,
             restore: None,
             // `COPY`, the default: the source's annotations come across with the bytes,
             // and `EXCLUDE` leaves them behind — the destination object then carries none,
@@ -1711,6 +1714,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 .and_then(|stored| stored.checksum.as_ref()),
         );
 
+        store.record_tiering_read(&source.bucket, &source.key, &source_object);
         let output = CopyObjectOutput {
             // "Container for all response elements" — the entity tag, last-modified
             // time and checksum of the object this copy created, which is what a client

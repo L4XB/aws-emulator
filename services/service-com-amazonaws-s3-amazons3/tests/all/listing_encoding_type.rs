@@ -94,6 +94,7 @@ fn object(body: &[u8]) -> Object {
         // Nor a legal hold; `PutObjectLegalHold` is what applies one.
         legal_hold: None,
         // A write initiates no restore either; `RestoreObject` is what does.
+        tiering_last_access: None,
         restore: None,
         // And it attaches no annotation; `PutObjectAnnotation` is what does.
         annotations: BTreeMap::new(),

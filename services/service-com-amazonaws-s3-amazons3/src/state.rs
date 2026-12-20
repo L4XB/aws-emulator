@@ -4529,6 +4529,7 @@ pub struct DeleteMarker {
 pub mod account_public_access_block;
 // One general purpose bucket and everything it carries.
 mod bucket;
+mod intelligent_tiering;
 // The schema an analytics configuration document has to validate against, and how S3
 // refuses one that does not.
 mod analytics_document;

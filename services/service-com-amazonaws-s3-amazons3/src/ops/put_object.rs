@@ -1421,6 +1421,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             legal_hold: requested_lock.legal_hold,
             // A write initiates no restore either: a restore is asked for on an
             // already-archived version afterwards, by `RestoreObject`.
+            tiering_last_access: None,
             restore: None,
             // And it attaches no annotation: a write REPLACES the whole object, so the
             // object it replaces takes its annotations with it, and

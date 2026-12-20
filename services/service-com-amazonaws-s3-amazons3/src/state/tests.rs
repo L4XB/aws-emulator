@@ -58,6 +58,7 @@ fn object(size: usize) -> Object {
         // Nor a legal hold; `replace_object_legal_hold` is what does.
         legal_hold: None,
         // A write initiates no restore; `restore_object_version` is what does.
+        tiering_last_access: None,
         restore: None,
         // And it attaches no annotation; `put_object_annotation` is what does.
         annotations: BTreeMap::new(),

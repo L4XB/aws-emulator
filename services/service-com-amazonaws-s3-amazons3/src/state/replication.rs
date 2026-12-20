@@ -555,6 +555,7 @@ pub fn replica_of(
         event_hold: object_lock_enabled
             .then_some(source_version.event_hold)
             .flatten(),
+        tiering_last_access: None,
         restore: None,
         annotations: std::collections::BTreeMap::new(),
         acl: source_version.acl.clone(),

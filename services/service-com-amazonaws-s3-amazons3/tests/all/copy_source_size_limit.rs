@@ -170,6 +170,7 @@ pub(crate) fn assembled_source(len: usize) -> Object {
         legal_hold: None,
         // Nor an Object Lock event hold, which an initiation or a write is what names.
         event_hold: None,
+        tiering_last_access: None,
         restore: None,
         annotations: BTreeMap::new(),
         acl: None,

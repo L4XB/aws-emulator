@@ -1096,6 +1096,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             retention: object_lock.retention.clone(),
             event_hold: object_lock.event_hold,
             legal_hold: object_lock.legal_hold,
+            tiering_last_access: None,
             restore: None,
             annotations: ::std::collections::BTreeMap::new(),
             acl: None,

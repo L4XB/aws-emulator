@@ -12,6 +12,8 @@ use super::*;
 /// stored is not reported either.
 #[derive(Debug, Clone)]
 pub struct Object {
+    /// Start of this version's current inactive interval, separate from Last-Modified.
+    pub tiering_last_access: Option<SystemTime>,
     /// The object's bytes, exactly as the request carried them.
     ///
     /// Held as [`StoredBytes`]: a server-side copy of an object or of a part "copies data from
@@ -1476,6 +1478,7 @@ impl Object {
             retention: None,
             event_hold: None,
             legal_hold: None,
+            tiering_last_access: None,
             restore: None,
             annotations: BTreeMap::new(),
             acl: None,

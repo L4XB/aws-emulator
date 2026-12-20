@@ -409,6 +409,7 @@ pub fn write_exported_objects<Eng: Send + Sync + 'static>(
             retention: None,
             event_hold: None,
             legal_hold: None,
+            tiering_last_access: None,
             restore: None,
             annotations: ::std::collections::BTreeMap::new(),
             // And no ACL of its own: it carries the one every object starts with, the

@@ -1000,6 +1000,7 @@ impl ComAmazonawsS3Amazons3State {
         mut object: Object,
         reserved_version: Option<&str>,
     ) -> Option<ObjectWrite> {
+        self.start_tiering(&mut object);
         // The media type the stored object carries, for a write that named NONE: the
         // default S3 documents for such an upload ([`DEFAULT_CONTENT_TYPE`]). Here, because
         // this is the one path EVERY writer of an object reaches — a client's `PutObject`,
@@ -2309,6 +2310,7 @@ impl ComAmazonawsS3Amazons3State {
                     retention: None,
                     event_hold: None,
                     legal_hold: None,
+                    tiering_last_access: None,
                     restore: None,
                     annotations: BTreeMap::new(),
                     // Nor an ACL: a published object carries the ACL every object starts

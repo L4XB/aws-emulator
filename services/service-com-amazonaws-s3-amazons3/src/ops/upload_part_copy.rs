@@ -624,7 +624,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // DEEP_ARCHIVE" — so a source whose bytes are archived with no restored copy available
         // bars the copy, exactly when a READ of that same version is barred, and `CopyObject`
         // answers the same cause with the same code and sentence.
-        if source_object.archived_at(now) {
+        if source_object.archived_at(now)
+            || store.archive_status(&source.bucket, &source.key, &source_object).is_some()
+        {
             return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::INVALID_OBJECT_STATE_COPY_SOURCE_MESSAGE,
                 &source_object.storage_class,
@@ -839,6 +841,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        store.record_tiering_read(&source.bucket, &source.key, &source_object);
         let reported = crate::state::reported_checksums(checksum.as_ref());
         Ok(UploadPartCopyOutput {
             // "Container for all response elements" — the entity tag of the part this copy

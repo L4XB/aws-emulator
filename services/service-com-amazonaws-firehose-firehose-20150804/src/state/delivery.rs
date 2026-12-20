@@ -2915,6 +2915,7 @@ fn write_objects<Eng: Send + Sync + 'static>(
             legal_hold: None,
             // And no restore: a delivered object is stored in a non-archive storage class,
             // so there is nothing to restore; S3's own `RestoreObject` is what asks for one.
+            tiering_last_access: None,
             restore: None,
             // And no annotation: one is attached to a stored object afterwards, by S3's own
             // `PutObjectAnnotation`.

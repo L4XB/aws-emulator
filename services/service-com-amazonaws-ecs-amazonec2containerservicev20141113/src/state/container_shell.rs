@@ -1410,6 +1410,8 @@ pub struct ContainerShell {
     /// Set when a write to the file a redirection named did not happen, which is what makes
     /// the command carrying it answer as one that failed rather than as one that wrote.
     redirect_failed: bool,
+    /// The active compound command's standard error destination, opened once per group.
+    group_stderr: Option<String>,
     /// Whether the program asked to be ENDED by the first command that fails (`set -e`).
     errexit: bool,
     /// How many CONDITIONS are being evaluated right now — an `if`'s, a loop's — inside which
@@ -1586,6 +1588,7 @@ impl ContainerShell {
             substitutions_left: MAX_SUBSTITUTIONS,
             piped_input: None,
             redirect_failed: false,
+            group_stderr: None,
             errexit: false,
             condition_depth: 0,
             compound_depth: 0,
@@ -2892,12 +2895,36 @@ impl ContainerShell {
                     self.run_simple_command(simple).await
                 }
                 ::brush_parser::ast::Command::Compound(compound, redirects) => {
-                    // A redirection names a file this container has no filesystem for, so a
-                    // command carrying one did not run.
-                    if redirects.is_some() {
+                    let Some(list) = redirects else {
+                        return self.run_compound_command(compound).await;
+                    };
+                    // Support a single stderr file for a compound command. Other
+                    // descriptor combinations still require their own semantics.
+                    let [redirect] = list.0.as_slice() else {
+                        return self.declined();
+                    };
+                    self.expansion_left = MAX_LINE_EXPANSION_BYTES;
+                    let mut io = Redirections::default();
+                    if !self.apply_redirect(redirect, &mut io).await {
+                        return self.word_failure().await;
+                    }
+                    let Some((path, _)) = io.error.as_ref() else {
+                        return self.declined();
+                    };
+                    if io.out.is_some() || io.input.is_some() || io.input_text.is_some()
+                        || io.error_to_out || io.out_to_error {
                         return self.declined();
                     }
-                    self.run_compound_command(compound).await
+                    let Some(target) = self.filesystem.resolved(path) else {
+                        return self.declined();
+                    };
+                    if let Err(status) = self.open_redirections(&io).await {
+                        return status;
+                    }
+                    let outer = self.group_stderr.replace(target);
+                    let status = self.run_compound_command(compound).await;
+                    self.group_stderr = outer;
+                    status
                 }
                 // "The function shall be defined": the definition RUNS as a command of the
                 // program, and what it does is bind the name — so every command after it that
@@ -4318,9 +4345,11 @@ impl ContainerShell {
     /// applied: the file a redirection of standard error names, and otherwise the container's
     /// own output.
     async fn write_error_stream(&mut self, text: &str, redirections: &Redirections) -> bool {
-        if let Some((path, _)) = redirections.error.clone() {
+        let destination = redirections.error.as_ref().map(|(path, _)| path)
+            .or(self.group_stderr.as_ref());
+        if let Some(path) = destination {
             // The file was opened before the command ran, so each write ADDS to it.
-            if self.filesystem.write(&path, text, true).is_err() {
+            if self.filesystem.write(path, text, true).is_err() {
                 self.redirect_failed = true;
                 return false;
             }

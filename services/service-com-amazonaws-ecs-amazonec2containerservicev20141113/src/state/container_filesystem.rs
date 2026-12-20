@@ -626,6 +626,12 @@ impl ContainerFilesystem {
             .is_some_and(|located| located.mount.is_some())
     }
 
+    /// The null device is independent of root layer access and disk accounting.
+    /// An explicit volume mounted over its path supplies its own namespace.
+    fn is_null_device(&self, path: &str) -> bool {
+        self.resolve(path).as_deref() == Some("/dev/null") && !self.is_in_a_mount(path)
+    }
+
     /// The FILESYSTEM `path` lies on, for a path inside a mount whose own block device this
     /// emulator holds the capacity of — a managed Amazon EBS volume — and `None` for every
     /// other path: the container's own layer, whose size is the task's ephemeral storage
@@ -789,6 +795,9 @@ impl ShellFiles for ContainerFilesystem {
     /// What reading `path` answers, or the error a read of it fails with: nothing at that
     /// path, or a directory, which is not something to read bytes out of.
     fn read(&self, path: &str) -> Result<String, FileRefusal> {
+        if self.is_null_device(path) {
+            return Ok(String::new());
+        }
         // What the KERNEL publishes to the container is read first: those paths are the
         // kernel's own and no tree of the container holds them ([`super::container_procfs`]).
         if let Some(published) = self.published(path) {
@@ -826,6 +835,9 @@ impl ShellFiles for ContainerFilesystem {
     /// a write are made with it. Nothing is invented for a READ: a path nothing wrote is still
     /// a path this filesystem holds nothing at.
     fn write(&mut self, path: &str, text: &str, append: bool) -> Result<(), FileRefusal> {
+        if self.is_null_device(path) {
+            return Ok(());
+        }
         // A file the kernel publishes is not the container's to write: the procfs it is on is
         // not a filesystem a program stores bytes in ([`super::container_procfs`]).
         if self.published(path).is_some() || self.is_published_directory(path) {
@@ -907,6 +919,9 @@ impl ShellFiles for ContainerFilesystem {
 
     /// Whether this filesystem holds anything at `path`.
     fn exists(&self, path: &str) -> bool {
+        if self.is_null_device(path) {
+            return true;
+        }
         if self.published(path).is_some() || self.is_published_directory(path) {
             return true;
         }
@@ -939,6 +954,9 @@ impl ShellFiles for ContainerFilesystem {
     /// false for a path on a read-only mount, one a directory holds, and one inside a mount
     /// whose own directory the volume does not hold.
     fn writable(&self, path: &str) -> bool {
+        if self.is_null_device(path) {
+            return true;
+        }
         if self.published(path).is_some() || self.is_published_directory(path) {
             return false;
         }

@@ -234,14 +234,27 @@ pub async fn serve<Eng: Send + Sync + 'static>(
             },
         ));
     };
-    // A load or an inference that could not be PERFORMED at all is a fault of this process
-    // rather than an answer about the artifact, so it is reported as one.
-    let loaded = sagemaker::state::load_served_artifact(ctx, region, variant)
-        .await
-        .ok_or(NoInference::Fault(
-            sagemaker::state::INTERNAL_FAILURE_REASON,
-        ))?;
-    let model = loaded.map_err(NoInference::Refused)?;
+    // Never hold the runtime lock during an S3 read or inference. Only successfully
+    // decoded artifacts can enter the cache. Misses remain eligible for a later load.
+    let key = super::model_cache::key(engine, region, endpoint_name, variant);
+    let state = key.as_ref().and_then(|_| super::service_state(engine));
+    let resident = state.as_ref().zip(key.as_ref())
+        .and_then(|(store, id)| store.lock().models.get(id));
+    let model = if let Some(resident) = resident {
+        resident
+    } else {
+        let loaded = sagemaker::state::load_served_artifact(ctx, region, variant)
+            .await
+            .ok_or(NoInference::Fault(
+                sagemaker::state::INTERNAL_FAILURE_REASON,
+            ))?;
+        let artifact = std::sync::Arc::new(loaded.map_err(NoInference::Refused)?);
+        if let Some((store, id)) = state.zip(key) {
+            store.lock().models.insert(id, artifact)
+        } else {
+            artifact
+        }
+    };
     // Applying the model to the payload's records is CPU-bound work bounded by the model's
     // own ceilings, so it runs off this worker too.
     let answered = sagemaker::state::serve_inference_off_worker(

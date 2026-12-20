@@ -46,13 +46,19 @@ async fn setup() -> Emulator {
 }
 
 async fn deploy(emu: &Emulator, endpoint: &str, path: &str, multi: bool) {
+    deploy_pool(emu, endpoint, path, multi, Some("Disabled")).await;
+}
+
+async fn deploy_pool(emu: &Emulator, endpoint: &str, path: &str, multi: bool, cache: Option<&str>) {
     let mut container = json!({
         "Image":"123456789012.dkr.ecr.us-east-1.amazonaws.com/demo:1",
         "ModelDataUrl":format!("s3://{BUCKET}/{path}")
     });
     if multi {
         container["Mode"] = json!("MultiModel");
-        container["MultiModelConfig"] = json!({"ModelCacheSetting":"Disabled"});
+        if let Some(setting) = cache {
+            container["MultiModelConfig"] = json!({"ModelCacheSetting":setting});
+        }
     }
     emu.control(
         "CreateModel",
@@ -149,4 +155,61 @@ async fn multi_model_requires_a_relative_target_and_a_multi_model_container() {
     }
     score(&emu, "ordinary", Some("team-b/model.tar.gz"), 400).await;
     assert_eq!(score(&emu, "ordinary", None, 200).await, Some(21.0));
+}
+
+#[tokio::test]
+async fn multi_model_caches_only_successful_loads_per_endpoint_and_key() {
+    let emu = setup().await;
+    deploy_pool(&emu, "default-pool", "fleet/", true, None).await;
+    deploy_pool(&emu, "warm-pool", "fleet/", true, Some("Enabled")).await;
+    deploy_pool(&emu, "cold-pool", "fleet/", true, Some("Disabled")).await;
+    // The second warm endpoint must not see the first endpoint's resident estimator.
+    deploy_pool(&emu, "independent", "fleet/", true, Some("Enabled")).await;
+    tokio::time::sleep(PAST_IN_SERVICE_DUE).await;
+    let a = Some("team-a/model.tar.gz");
+    let b = Some("team-b/model.tar.gz");
+    let next = Some("team-a/revision-2.tar.gz");
+    for name in ["default-pool", "warm-pool", "cold-pool"] {
+        assert_eq!(score(&emu, name, a, 200).await, Some(21.0));
+        score(&emu, name, next, 424).await;
+    }
+    // Same-key replacement is a local residency probe. New revisions get distinct names.
+    object(&emu, "fleet/team-a/model.tar.gz", 100).await;
+    object(&emu, "fleet/team-a/revision-2.tar.gz", 200).await;
+    for name in ["default-pool", "warm-pool", "cold-pool", "independent"] {
+        let expected = if matches!(name, "cold-pool" | "independent") {
+            111.0
+        } else {
+            21.0
+        };
+        assert_eq!(score(&emu, name, a, 200).await, Some(expected));
+        assert_eq!(score(&emu, name, b, 200).await, Some(51.0));
+        assert_eq!(score(&emu, name, next, 200).await, Some(211.0));
+    }
+}
+
+#[tokio::test]
+async fn multi_model_eviction_retains_the_recently_used_estimator() {
+    let emu = setup().await;
+    deploy_pool(&emu, "bounded", "fleet/", true, Some("Enabled")).await;
+    tokio::time::sleep(PAST_IN_SERVICE_DUE).await;
+    for i in 0..=8 {
+        object(&emu, &format!("fleet/{i}.tar.gz"), i * 10).await;
+    }
+    for i in 0..8 {
+        let key = format!("{i}.tar.gz");
+        assert_eq!(
+            score(&emu, "bounded", Some(&key), 200).await,
+            Some((i * 10 + 11) as f64)
+        );
+    }
+    object(&emu, "fleet/0.tar.gz", 100).await;
+    object(&emu, "fleet/1.tar.gz", 200).await;
+    for (key, expected) in [("0", 11.0), ("8", 91.0), ("1", 211.0), ("0", 11.0)] {
+        let name = format!("{key}.tar.gz");
+        assert_eq!(
+            score(&emu, "bounded", Some(&name), 200).await,
+            Some(expected)
+        );
+    }
 }

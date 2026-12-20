@@ -728,6 +728,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
             correlation,
             &crate::state::notifications::request_source_address(ctx.parts()),
         );
+        if !events.is_empty() {
+            ::service_common::file_repository_events::notify(
+                &*self.engine, &input.bucket, &input.key,
+                ::service_common::file_repository_events::Change::Delete,
+            );
+        }
         drop(store);
         crate::state::notifications::publish(ctx, pending);
 

@@ -59,6 +59,7 @@ const UNVALIDATED_BUCKET: &str =
 /// An emulator holding Amazon FSx, the owner of subnets and the owner of buckets over ONE
 /// shared engine, plus the subnets the account has in [`REGION`] as EC2 reports them.
 struct Emulator {
+    engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
     subnet: String,
 }
@@ -99,7 +100,7 @@ async fn emulator() -> Emulator {
         })
         .find_map(|subnet| subnet.subnet_id().map(str::to_string))
         .expect("the account must have a subnet in the region these requests are signed for");
-    Emulator { router, subnet }
+    Emulator { engine, router, subnet }
 }
 
 /// `PUT /<bucket>` against the emulator's S3 front door — `CreateBucket` in [`REGION`],

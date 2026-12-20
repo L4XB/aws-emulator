@@ -124,12 +124,12 @@ use std::time::SystemTime;
 
 use crate::state::{
     bucket_is_absent, data_repository_association_arn, data_repository_association_limit_message,
-    file_system_not_found_message, parse_s3_data_repository_path,
-    DataRepositoryAssociationRecord, PendingTransition, TransitionTarget,
-    DATA_REPOSITORY_LIFECYCLE_CREATING, DEFAULT_BATCH_IMPORT_META_DATA_ON_CREATE,
-    DEFAULT_IMPORTED_FILE_CHUNK_SIZE, DEFAULT_LUSTRE_DEPLOYMENT_TYPE, FILE_SYSTEM_TYPE_LUSTRE,
-    LUSTRE_DEPLOYMENT_SCRATCH_1, MALFORMED_S3_DATA_REPOSITORY_PATH_MESSAGE,
-    MAX_DATA_REPOSITORY_ASSOCIATIONS_PER_FILE_SYSTEM, UNVALIDATED_S3_BUCKET_MESSAGE,
+    file_system_not_found_message, parse_s3_data_repository_path, DataRepositoryAssociationRecord,
+    PendingTransition, TransitionTarget, DATA_REPOSITORY_LIFECYCLE_CREATING,
+    DEFAULT_BATCH_IMPORT_META_DATA_ON_CREATE, DEFAULT_IMPORTED_FILE_CHUNK_SIZE,
+    DEFAULT_LUSTRE_DEPLOYMENT_TYPE, FILE_SYSTEM_TYPE_LUSTRE, LUSTRE_DEPLOYMENT_SCRATCH_1,
+    MALFORMED_S3_DATA_REPOSITORY_PATH_MESSAGE, MAX_DATA_REPOSITORY_ASSOCIATIONS_PER_FILE_SYSTEM,
+    UNVALIDATED_S3_BUCKET_MESSAGE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -157,7 +157,8 @@ pub enum CreateDataRepositoryAssociationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_data_repository_association::CreateDataRepositoryAssociationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateDataRepositoryAssociationError = crate::scaffolded::Scaffolded<CreateDataRepositoryAssociationErrorModeled>;
+pub type CreateDataRepositoryAssociationError =
+    crate::scaffolded::Scaffolded<CreateDataRepositoryAssociationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -196,8 +197,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateDataRepositoryAssociationError;
 
     const NAME: &'static str = "CreateDataRepositoryAssociation";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_DATA_REPOSITORY_ASSOCIATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_DATA_REPOSITORY_ASSOCIATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_DATA_REPOSITORY_ASSOCIATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_DATA_REPOSITORY_ASSOCIATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -206,12 +209,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(CreateDataRepositoryAssociationErrorModeled::InternalServerError(
-                InternalServerError {
-                    message: Some("the FSx file-system store is unavailable".to_string()),
-                },
-            )
-            .into());
+            return Err(
+                CreateDataRepositoryAssociationErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some("the FSx file-system store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
         };
 
         // Every ARN this service mints is built for the region the caller signed for.
@@ -292,20 +297,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // where S3 holds it, with THIS service's guard released — nothing of this store is
         // held while another service is asked.
         let Some(path) = parse_s3_data_repository_path(&input.data_repository_path) else {
-            return Err(CreateDataRepositoryAssociationErrorModeled::BadRequest(BadRequest {
-                message: Some(MALFORMED_S3_DATA_REPOSITORY_PATH_MESSAGE.to_string()),
-            })
-            .into());
+            return Err(
+                CreateDataRepositoryAssociationErrorModeled::BadRequest(BadRequest {
+                    message: Some(MALFORMED_S3_DATA_REPOSITORY_PATH_MESSAGE.to_string()),
+                })
+                .into(),
+            );
         };
         if bucket_is_absent(ctx, &region, &path.bucket).await {
-            return Err(CreateDataRepositoryAssociationErrorModeled::BadRequest(BadRequest {
-                message: Some(UNVALIDATED_S3_BUCKET_MESSAGE.to_string()),
-            })
-            .into());
+            return Err(
+                CreateDataRepositoryAssociationErrorModeled::BadRequest(BadRequest {
+                    message: Some(UNVALIDATED_S3_BUCKET_MESSAGE.to_string()),
+                })
+                .into(),
+            );
         }
+
+        crate::state::metadata_import::attach(&*self.engine, state.clone());
+        let initial = input
+            .batch_import_meta_data_on_create
+            .unwrap_or(DEFAULT_BATCH_IMPORT_META_DATA_ON_CREATE);
+        let epoch = state.lock().repository_event;
+        let imported = if initial {
+            crate::state::metadata_import::initial(ctx, &region, &input.data_repository_path)
+                .await
+                .map_err(|reason| {
+                    CreateDataRepositoryAssociationErrorModeled::InternalServerError(
+                        InternalServerError {
+                            message: Some(reason.into()),
+                        },
+                    )
+                })?
+        } else {
+            Default::default()
+        };
 
         let mut store = state.lock();
         store.settle_due_transitions();
+        if initial && store.repository_event != epoch {
+            return Err(
+                CreateDataRepositoryAssociationErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some("The object store changed during the initial import.".into()),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // Re-read after the hop above: the file system may have been deleted while S3 was
         // being asked, and an association of a file system that is gone would belong to
@@ -328,10 +366,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  association {}.",
                 existing.association_id
             );
-            return Err(CreateDataRepositoryAssociationErrorModeled::BadRequest(BadRequest {
-                message: Some(message),
-            })
-            .into());
+            return Err(
+                CreateDataRepositoryAssociationErrorModeled::BadRequest(BadRequest {
+                    message: Some(message),
+                })
+                .into(),
+            );
         }
 
         // The record store is bounded by the service's own documented maximum per file
@@ -347,7 +387,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let association_id = store.mint_data_repository_association_id();
         let record = DataRepositoryAssociationRecord {
-            imported: Default::default(),
+            imported,
+            generation: 0,
             resource_arn: data_repository_association_arn(&region, &association_id),
             association_id: association_id.clone(),
             file_system_id: input.file_system_id.clone(),

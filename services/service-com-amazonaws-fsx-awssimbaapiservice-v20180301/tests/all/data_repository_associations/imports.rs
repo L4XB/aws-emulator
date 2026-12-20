@@ -188,3 +188,99 @@ async fn deleting_an_association_while_importing_fails_the_whole_batch() {
     assert_eq!(observed["Status"]["SucceededCount"], 0);
     success(&env, &job(&fs, json!([ROOT])), 1).await;
 }
+
+async fn auto(batch: bool, events: Value) -> (Emulator, String) {
+    let env = emulator().await;
+    assert_eq!(create_bucket(&env.router, BUCKET).await, 200);
+    let fs = lustre_file_system(&env).await;
+    put(&env, "frames/pre", "before").await;
+    put(&env, "frames-old/pre", "other").await;
+    let req = json!({"FileSystemId":fs,"FileSystemPath":"/in","DataRepositoryPath":ROOT,
+        "BatchImportMetaDataOnCreate":batch,"S3":{"AutoImportPolicy":{"Events":events}}});
+    ok(
+        &env.router,
+        "CreateDataRepositoryAssociation",
+        &with_client_request_token(&req),
+    )
+    .await;
+    tokio::time::sleep(PAST_TRANSITION).await;
+    assert_eq!(associations_of(&env.router, &fs).await.len(), 1);
+    (env, fs)
+}
+
+fn files(env: &Emulator) -> std::collections::BTreeMap<String, (String, i64)> {
+    let state =
+        service_com_amazonaws_fsx_awssimbaapiservice_v20180301::state::service_state(&*env.engine)
+            .unwrap();
+    let store = state.lock();
+    assert_eq!(store.data_repository_associations.len(), 1);
+    store
+        .data_repository_associations
+        .values()
+        .next()
+        .unwrap()
+        .file_metadata()
+}
+
+async fn delete(env: &Emulator, key: &str) {
+    let request = http::Request::builder()
+        .method("DELETE")
+        .uri(format!("https://s3.{REGION}.amazonaws.com/{BUCKET}/{key}"))
+        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .header("authorization", S3_AUTH)
+        .body(bytes::Bytes::new())
+        .unwrap();
+    assert_eq!(env.router.dispatch(request).await.status(), 204);
+}
+
+#[tokio::test]
+async fn initial_then_new_changed_and_deleted_are_visible_without_a_manual_task() {
+    let (env, fs) = auto(true, json!(["NEW", "CHANGED", "DELETED"])).await;
+    assert_eq!(files(&env).len(), 1);
+    assert_eq!(files(&env)["/in/pre"].1, 6);
+    put(&env, "frames/sub/file", "a").await;
+    let before = files(&env);
+    assert_eq!(before.len(), 2);
+    put(&env, "frames/sub/file", "b").await;
+    assert_ne!(files(&env)["/in/sub/file"].0, before["/in/sub/file"].0);
+    put(&env, "frames-old/add", "ignore").await;
+    delete(&env, "frames/pre").await;
+    assert_eq!(files(&env).len(), 1);
+    assert_eq!(files(&env)["/in/sub/file"].1, 1);
+    success(&env, &job(&fs, json!([ROOT])), 0).await;
+}
+
+#[tokio::test]
+async fn new_only_neither_backfills_nor_overwrites_nor_deletes() {
+    let (env, _) = auto(false, json!(["NEW"])).await;
+    assert!(files(&env).is_empty());
+    put(&env, "frames/new", "a").await;
+    let first = files(&env);
+    assert_eq!(first.len(), 1);
+    put(&env, "frames/new", "longer").await;
+    assert_eq!(files(&env), first);
+    delete(&env, "frames/new").await;
+    assert_eq!(files(&env), first);
+}
+
+#[tokio::test]
+async fn a_stale_manual_listing_cannot_resurrect_a_deleted_file() {
+    let (env, fs) = auto(true, json!(["DELETED"])).await;
+    let task = start(&env, &job(&fs, json!([ROOT]))).await;
+    delete(&env, "frames/pre").await;
+    let observed = finish(&env, &task["TaskId"]).await;
+    assert_eq!(observed["Lifecycle"], "FAILED");
+    assert_eq!(observed["Status"]["SucceededCount"], 0);
+    assert!(files(&env).is_empty());
+}
+
+#[tokio::test]
+async fn change_only_preserves_unseen_and_deleted_keys() {
+    let (env, _) = auto(true, json!(["CHANGED"])).await;
+    put(&env, "frames/new", "new").await;
+    put(&env, "frames/pre", "replacement").await;
+    assert_eq!(files(&env).len(), 1);
+    assert_eq!(files(&env)["/in/pre"].1, 11);
+    delete(&env, "frames/pre").await;
+    assert_eq!(files(&env)["/in/pre"].1, 11);
+}

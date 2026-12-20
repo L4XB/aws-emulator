@@ -306,6 +306,8 @@ impl FileSystemRecord {
 /// Per-service state for com-amazonaws-fsx-awssimbaapiservice-v20180301. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
+    /// Guard against committing a stale initial batch during concurrent S3 writes.
+    pub(crate) repository_event: u64,
     /// Stored file systems, keyed by `FileSystemId`. A `BTreeMap` (rather than a
     /// `HashMap`) because `DescribeFileSystems` pages over it: a cursor is only meaningful
     /// over a stable order, and minted ids sort in creation order.

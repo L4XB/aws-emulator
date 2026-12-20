@@ -1030,6 +1030,8 @@ pub mod ssm_client;
 /// The ONE read of an Amazon S3 object a service was pointed at, and the ONE reading of
 /// what the object store's answer about it established, over that same hop.
 pub mod s3_object_read;
+/// Metadata changes delivered to linked file systems in the same engine.
+pub mod file_repository_events;
 /// The ONE reading of the Amazon S3 SOURCE an ingestion into a search index reads: the
 /// bucket a name or an ARN addresses, the keys a listing answers, the documents one object
 /// holds and the ids they are indexed under, the record a failure is written as, and the

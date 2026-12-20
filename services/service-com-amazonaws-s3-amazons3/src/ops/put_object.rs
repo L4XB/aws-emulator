@@ -1455,6 +1455,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // the one memory guard that keeps its object store bounded whatever a caller does.
         // Each is answered as a refusal, so nothing is recorded and the caller is told; none
         // of them is a 501, which would claim the operation is unwritten.
+        let modified = object.last_modified;
         let Some(outcome) = store.put_object(&input.bucket, &input.key, object) else {
             return Err(PutObjectErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
@@ -1518,6 +1519,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             &crate::state::notifications::request_source_address(ctx.parts()),
         );
 
+        ::service_common::file_repository_events::notify(
+            &*self.engine, &input.bucket, &input.key,
+            ::service_common::file_repository_events::Change::Put {
+                etag: &etag, size: stored_size, modified,
+            },
+        );
         let output = PutObjectOutput {
             e_tag: Some(etag),
             // "If you enable versioning for a bucket, Amazon S3 automatically generates a

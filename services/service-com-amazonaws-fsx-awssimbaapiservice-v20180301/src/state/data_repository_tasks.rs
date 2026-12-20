@@ -11,7 +11,7 @@
 //! the records go when the file system does, which is also what keeps this store bounded by
 //! the live file systems.
 //!
-//! The work itself is ASYNCHRONOUS, and that is the whole of what this slice models: AWS
+//! The lifecycle is asynchronous. Imports stage S3 listings until completion. AWS
 //! documents the lifecycle as "`PENDING` - The task has not started", "`EXECUTING` - The task
 //! is in process" and "`SUCCEEDED` - The task has completed successfully", so a created task
 //! starts `PENDING` and the clock owes it its way through `EXECUTING` to `SUCCEEDED`. Each
@@ -51,8 +51,6 @@ pub const DATA_REPOSITORY_TASK_CANCELING: &str = "CANCELING";
 /// complete."
 pub const DATA_REPOSITORY_TASK_CANCELED: &str = "CANCELED";
 /// See [`DATA_REPOSITORY_TASK_PENDING`]. "`FAILED` - The task was not able to be completed."
-/// No task this slice runs fails, so this member is only ever read, when deciding whether a
-/// task has ENDED.
 pub const DATA_REPOSITORY_TASK_FAILED: &str = "FAILED";
 
 /// The lifecycles a task has ENDED in, from the sentence AWS words the retry rule with: "the
@@ -191,6 +189,9 @@ impl PendingTaskStage {
 /// source of truth.
 #[derive(Debug, Clone)]
 pub struct DataRepositoryTaskRecord {
+    pub(crate) staged: Option<super::metadata_import::Snapshot>,
+    pub(crate) processed: i64,
+    pub(crate) import_failure: Option<&'static str>,
     pub task_id: String,
     /// The file system this task runs on; the record is removed with it.
     pub file_system_id: String,
@@ -233,9 +234,11 @@ impl DataRepositoryTaskRecord {
             // "(Default) If `Paths` is not specified, Amazon FSx uses the file system root
             // directory": a task created without paths stored none, so it reports none.
             paths: (!self.paths.is_empty()).then(|| self.paths.clone()),
-            // "Failure message describing why the task failed, it is populated only when
-            // `Lifecycle` is set to `FAILED`", and no task this slice runs fails.
-            failure_details: None,
+            failure_details: self.import_failure.map(|message| {
+                crate::ops::types::DataRepositoryTaskFailureDetails {
+                    message: Some(message.into()),
+                }
+            }),
             status: Some(self.to_status()),
             report: Some(self.report.clone()),
             capacity_to_release: self.capacity_to_release,
@@ -250,15 +253,12 @@ impl DataRepositoryTaskRecord {
     /// to be processed, the number successfully processed, and the number of files the task
     /// failed to process", and when that status last changed.
     ///
-    /// The file systems this emulator serves have no file data plane — a client mounts
-    /// nothing, so there are no files on them and none in the linked repository — so a task
-    /// over them processes NO files, and the counts report exactly that rather than a number
-    /// nothing counted. The documented invariant holds: "when the task is complete,
-    /// `TotalCount` equals the sum of `SucceededCount` plus `FailedCount`".
+    /// Only completed metadata changes contribute to import counts.
+    /// This emulator does not model writes from mounted clients.
     fn to_status(&self) -> DataRepositoryTaskStatus {
         DataRepositoryTaskStatus {
-            total_count: Some(0),
-            succeeded_count: Some(0),
+            total_count: Some(self.processed),
+            succeeded_count: Some(self.processed),
             failed_count: Some(0),
             last_updated_time: Some(epoch_date_time(self.last_updated_time)),
             // "The total amount of data, in GiB, released by an Amazon File Cache
@@ -341,6 +341,22 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                     break;
                 }
                 record.apply_due_stage(pending);
+                if record.has_ended() {
+                    if let Some(staged) = record.staged.take() {
+                        if record.lifecycle == DATA_REPOSITORY_TASK_SUCCEEDED {
+                            match super::metadata_import::publish(
+                                &mut self.data_repository_associations,
+                                staged,
+                            ) {
+                                Ok(count) => record.processed = count,
+                                Err(reason) => {
+                                    record.lifecycle = DATA_REPOSITORY_TASK_FAILED.into();
+                                    record.import_failure = Some(reason);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

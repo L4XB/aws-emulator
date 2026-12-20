@@ -133,6 +133,8 @@ pub struct IdempotentDataRepositoryAssociation {
 /// never a second source of truth.
 #[derive(Debug, Clone)]
 pub struct DataRepositoryAssociationRecord {
+    /// Per-association metadata committed by completed explicit import tasks.
+    pub(crate) imported: super::metadata_import::Listing,
     pub association_id: String,
     /// The file system this association belongs to; the record is removed with it.
     pub file_system_id: String,

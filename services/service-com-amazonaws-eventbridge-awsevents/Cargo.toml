@@ -142,6 +142,9 @@ service-com-amazonaws-glue-awsglue = { workspace = true }
 # door, so the operation is handed to it in process, the way a Glue workflow
 # target's event is handed to Glue's own store.
 service-com-amazonaws-appsync-awsdeepdishcontrolplaneservice = { workspace = true }
+# Publication takes the current, already evaluated Route 53 assessment,
+# including disabled and inverted checks, from the shared engine.
+service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # A global endpoint's failover policy WATCHES an Amazon Route 53 health check,
 # which is Route 53's resource: `CreateEndpoint`/`UpdateEndpoint` resolve it
 # through that service's own `GetHealthCheck` over the in-process callback
@@ -214,10 +217,6 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 # The deployment package that suite uploads is a .zip archive it writes in memory.
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# The Route 53 health check a global endpoint's failover policy watches, mounted beside
-# EventBridge on one engine: the endpoint suites create the health check through that
-# service's own CreateHealthCheck, which is where the existence check reads it.
-service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # Secrets Manager, mounted beside EventBridge on one engine: a connection's credential
 # lives in a secret that service holds, so the suites that assert what the connection's
 # `SecretArn` names read it back through that service's own GetSecretValue and

@@ -561,3 +561,69 @@ async fn an_awslogs_task_runs_while_its_essential_containers_program_waits() {
         );
     }
 }
+
+#[tokio::test]
+async fn stream_creation_does_not_authorize_event_delivery() {
+    let router = emulator();
+    let case = "log delivery checks the execution role";
+    create_cluster(&router, CLUSTER, case).await;
+    let role = create_execution_role(&router, case).await;
+    let (status, _) = logs(&router, "CreateLogGroup", json!({"logGroupName":LOG_GROUP})).await;
+    assert_eq!(status, 200);
+    let row = Row {
+        case,
+        entry_point: None,
+        command: &["sh", "-c", "echo measured"],
+        delivered: &["measured"],
+        ends: Ends::Exits(0),
+    };
+    for deny in [false, true] {
+        if deny {
+            let policy = json!({"Version":"2012-10-17","Statement":[{
+                "Effect":"Deny","Action":"logs:PutLogEvents","Resource":"*"
+            }]});
+            iam(
+                &router,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", EXECUTION_ROLE.to_string()),
+                    ("PolicyName", "withhold-delivery".to_string()),
+                    ("PolicyDocument", policy.to_string()),
+                ],
+                case,
+            )
+            .await;
+        }
+        let arn = place(&router, usize::from(deny), &row, &role).await;
+        let done = poll_until(
+            case,
+            "batch stopped",
+            || describe(&router, &arn, case),
+            |task| task["lastStatus"] == STOPPED,
+        )
+        .await;
+        assert_eq!(only_container(&done, case)["exitCode"], 0);
+        let (http, body) = logs(
+            &router,
+            "GetLogEvents",
+            json!({
+                "logGroupName":LOG_GROUP,"logStreamName":stream_of(&arn),"startFromHead":true
+            }),
+        )
+        .await;
+        assert_eq!(
+            http, 200,
+            "the stream must exist even when writes are refused"
+        );
+        let events = list(&body, "events", case);
+        if deny {
+            assert!(
+                events.is_empty(),
+                "the execution role cannot publish events"
+            );
+        } else {
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0]["message"], "measured");
+        }
+    }
+}

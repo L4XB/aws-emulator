@@ -4,6 +4,8 @@
 #![allow(clippy::default_trait_access, clippy::use_self, clippy::derivable_impls, clippy::default_constructed_unit_structs)]
 #![allow(non_camel_case_types)]
 #![forbid(unsafe_code)]
+// Rust 1.99 needs more than 128 queries for the realtime frame future.
+#![recursion_limit = "256"]
 #![doc(hidden)]
 //! Service crate for `com-amazonaws-appsync-awsdeepdishcontrolplaneservice`.
 

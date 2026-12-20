@@ -5,35 +5,12 @@
 //! This synchronous subset models neither log batching nor the AWS delivery delay.
 
 use super::request_ids::RequestCorrelation;
-use super::{bucket_arn, canonical_user_id, object_arn, ComAmazonawsS3Amazons3State, Object};
+use super::{canonical_user_id, ComAmazonawsS3Amazons3State, Object};
 use crate::ops::types::LoggingEnabled;
 use chrono::{DateTime, Utc};
-use service_common::iam_authorization::{
-    resource_outcome_prepared, Decision, PreparedDocument, Request,
-};
 use std::time::SystemTime;
 
 const SERVICE: &str = "logging.s3.amazonaws.com";
-
-fn permitted(policy: &str, source: &str, account: &str, target: &str, path: &str) -> bool {
-    let principal = [SERVICE.to_owned()];
-    let context = [
-        ("aws:SourceArn".to_owned(), bucket_arn(source)),
-        ("aws:SourceAccount".to_owned(), account.to_owned()),
-        ("aws:SecureTransport".to_owned(), "true".to_owned()),
-        ("aws:PrincipalIsAWSService".to_owned(), "true".to_owned()),
-        ("aws:PrincipalServiceName".to_owned(), SERVICE.to_owned()),
-    ];
-    let published = context.each_ref().map(|(key, _)| key.as_str());
-    let resource = object_arn(target, path);
-    let result = resource_outcome_prepared(
-        &PreparedDocument::read(policy),
-        &Request::new("s3:PutObject", &resource, &principal)
-            .with_context(&context)
-            .with_published_keys(&published),
-    );
-    result.decision == Decision::Allowed && result.required_context_keys.is_empty()
-}
 
 /// EventTime partitions carry the event day and a literal 00-00-00. DeliveryTime and
 /// unpartitioned keys use the actual delivery timestamp, even across a UTC day boundary.
@@ -111,7 +88,14 @@ impl ComAmazonawsS3Amazons3State {
             &id.request_id,
         )?;
         if dest.object(&path).is_some()
-            || !permitted(dest.policy.as_deref()?, source, &account, &target, &path)
+            || !super::service_delivery::permitted(
+                SERVICE,
+                dest.policy.as_deref()?,
+                source,
+                &account,
+                &target,
+                &path,
+            )
         {
             return None;
         }

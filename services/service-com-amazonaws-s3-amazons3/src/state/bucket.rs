@@ -282,6 +282,8 @@ pub struct Bucket {
     pub(super) analytics_configurations: BTreeMap<String, crate::ops::types::AnalyticsConfiguration>,
     /// Time observed since each filter was installed or last sampled.
     pub(super) analytics_elapsed: BTreeMap<String, Duration>,
+    /// ETag of each producer's own most recent CSV.
+    pub(super) analytics_reports: BTreeMap<String, String>,
     /// The bucket's S3 Inventory configurations, by the inventory id each one is identified
     /// by: a put "adds an S3 Inventory configuration (identified by the inventory ID) to the
     /// bucket" (`PutBucketInventoryConfiguration`'s own documentation).
@@ -1881,6 +1883,7 @@ impl Bucket {
         let removed = self.analytics_configurations.remove(id).is_some();
         if removed {
             self.analytics_elapsed.remove(id);
+            self.analytics_reports.remove(id);
             self.record_configuration_write();
         }
         removed

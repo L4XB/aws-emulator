@@ -294,15 +294,16 @@ fn write_rows() -> Vec<WriteRow> {
             refused: true,
         },
         WriteRow {
-            case: "a canned ACL the policy denies, with a private write",
-            bucket: "write-authz-deny-acl-private",
+            // The nonmatching ACL still has to be allowed by BucketOwnerEnforced.
+            case: "a denied canned ACL condition with an owner-compatible write",
+            bucket: "write-authz-deny-acl-compatible",
             policy: Some(policy_document(&statement(
                 "Deny",
                 "s3:PutObject",
-                "arn:aws:s3:::write-authz-deny-acl-private/*",
+                "arn:aws:s3:::write-authz-deny-acl-compatible/*",
                 Some("{\"StringEquals\":{\"s3:x-amz-acl\":\"public-read\"}}"),
             ))),
-            headers: vec![("x-amz-acl", "private")],
+            headers: vec![("x-amz-acl", "bucket-owner-full-control")],
             refused: false,
         },
         WriteRow {

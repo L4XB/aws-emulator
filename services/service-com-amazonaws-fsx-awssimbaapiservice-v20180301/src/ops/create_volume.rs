@@ -2,9 +2,8 @@
 
 //! @op CreateVolume
 //!
-//! Create an OpenZFS child in the store used by DescribeVolumes and snapshots.
-//! This models lineage and configuration, without storing file contents.
-//! ONTAP requires the storage virtual machine API and still reports 501.
+//! Create an OpenZFS child or an ONTAP FlexVol on a live storage virtual machine.
+//! The store is shared with DescribeVolumes, tagging and snapshots. No file data is stored.
 //!
 //! # Modeled contract for `CreateVolume`
 //!
@@ -146,9 +145,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         if input.volume_type == "ONTAP" {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateVolume",
-            ));
+            return create_ontap(
+                &*self.engine,
+                input,
+                &state::request_region(&ctx.parts().headers),
+            );
         }
         if input.volume_type != VOLUME_TYPE_OPENZFS || input.ontap_configuration.is_some() {
             return Err(bad_request(
@@ -362,6 +363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
             creation_time: SystemTime::now(),
             resource_arn: state::fsx_arn(&region, state::VOLUME_RESOURCE_TYPE, &id),
+            ontap_configuration: None,
             open_zfs_configuration: Some(config),
             pending: Some(PendingTransition::due_now_plus_span(
                 TransitionTarget::Available,
@@ -458,4 +460,272 @@ fn validate_configuration(
         }
     }
     Ok(size)
+}
+
+/// Validate the unit-specific FSx limits in addition to the generic integer shape.
+/// https://docs.aws.amazon.com/fsx/latest/APIReference/API_RetentionPeriod.html
+fn duration(period: &RetentionPeriod, default: bool) -> Result<Option<i64>, CreateVolumeError> {
+    let bad = || bad_request("Invalid SnapLock retention period or unit.");
+    let (cap, seconds) = match period.r#type.as_str() {
+        "UNSPECIFIED" if default && period.value.is_none() => return Ok(None),
+        "INFINITE" if period.value.is_none() => return Ok(Some(i64::MAX)),
+        "SECONDS" => (65535, 1),
+        "MINUTES" => (65535, 60),
+        "HOURS" => (24, 3600),
+        "DAYS" => (365, 86400),
+        "MONTHS" => (12, 0),
+        "YEARS" => (100, 0),
+        _ => return Err(bad()),
+    };
+    let n = period
+        .value
+        .filter(|v| (0..=cap).contains(v))
+        .ok_or_else(bad)?;
+    // Calendar units have no exact conversion to seconds without a start date.
+    Ok((seconds != 0).then_some(i64::from(n) * seconds))
+}
+
+fn snaplock(
+    source: &CreateSnaplockConfiguration,
+) -> Result<SnaplockConfiguration, CreateVolumeError> {
+    if source.snaplock_type == "COMPLIANCE"
+        && source.privileged_delete.as_deref() == Some("ENABLED")
+    {
+        return Err(bad_request(
+            "Privileged delete cannot be enabled on a compliance volume.",
+        ));
+    }
+    if let Some(p) = source.autocommit_period.as_ref() {
+        let valid = match (p.r#type.as_str(), p.value) {
+            ("NONE", None)
+            | ("MINUTES", Some(5..=65535))
+            | ("HOURS", Some(1..=65535))
+            | ("DAYS", Some(1..=3650))
+            | ("MONTHS", Some(1..=120))
+            | ("YEARS", Some(1..=10)) => true,
+            _ => false,
+        };
+        if !valid {
+            return Err(bad_request("Invalid SnapLock autocommit period."));
+        }
+    }
+    if let Some(r) = source.retention_period.as_ref() {
+        let lo = duration(&r.minimum_retention, false)?;
+        let mid = duration(&r.default_retention, true)?;
+        let hi = duration(&r.maximum_retention, false)?;
+        for (lhs, rhs, a, b) in [
+            (&r.minimum_retention, &r.maximum_retention, lo, hi),
+            (&r.minimum_retention, &r.default_retention, lo, mid),
+            (&r.default_retention, &r.maximum_retention, mid, hi),
+        ] {
+            if a.zip(b).is_some_and(|(x, y)| x > y)
+                || (lhs.r#type == rhs.r#type && lhs.value > rhs.value)
+                || (lhs.r#type == "INFINITE"
+                    && !matches!(rhs.r#type.as_str(), "INFINITE" | "UNSPECIFIED"))
+            {
+                return Err(bad_request(
+                    "The retention settings must be in increasing order.",
+                ));
+            }
+        }
+    }
+    Ok(SnaplockConfiguration {
+        snaplock_type: Some(source.snaplock_type.clone()),
+        autocommit_period: source.autocommit_period.clone(),
+        retention_period: source.retention_period.clone(),
+        audit_log_volume: Some(source.audit_log_volume.unwrap_or(false)),
+        volume_append_mode_enabled: Some(source.volume_append_mode_enabled.unwrap_or(false)),
+        privileged_delete: Some(
+            source
+                .privileged_delete
+                .clone()
+                .unwrap_or_else(|| "DISABLED".into()),
+        ),
+    })
+}
+
+fn tiering(input: Option<&TieringPolicy>) -> Result<TieringPolicy, CreateVolumeError> {
+    let name = input
+        .and_then(|t| t.name.as_deref())
+        .unwrap_or("SNAPSHOT_ONLY");
+    let requested = input.and_then(|t| t.cooling_period);
+    let cooling_period = match name {
+        "SNAPSHOT_ONLY" => Some(requested.unwrap_or(2)),
+        "AUTO" => Some(requested.unwrap_or(31)),
+        "ALL" | "NONE" if requested.is_none() => None,
+        _ => {
+            return Err(bad_request(
+                "CoolingPeriod applies only to AUTO and SNAPSHOT_ONLY.",
+            ))
+        }
+    };
+    if cooling_period.is_some_and(|v| !(2..=183).contains(&v)) {
+        return Err(bad_request("CoolingPeriod must be between 2 and 183 days."));
+    }
+    Ok(TieringPolicy {
+        name: Some(name.into()),
+        cooling_period,
+    })
+}
+
+fn create_ontap<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    input: CreateVolumeInput,
+    region: &str,
+) -> Result<CreateVolumeOutput, CreateVolumeError> {
+    use CreateVolumeErrorModeled as E;
+    if input.open_zfs_configuration.is_some() {
+        return Err(bad_request(
+            "OpenZFSConfiguration is incompatible with ONTAP.",
+        ));
+    }
+    let req = input.ontap_configuration.as_ref().ok_or_else(|| {
+        E::MissingVolumeConfiguration(MissingVolumeConfiguration {
+            message: Some("Specify OntapConfiguration.".into()),
+        })
+    })?;
+    if req.clone_configuration.is_some()
+        || req.aggregate_configuration.is_some()
+        || req.volume_style.as_deref().is_some_and(|v| v != "FLEXVOL")
+    {
+        return Err(crate::scaffolded::Scaffolded::not_implemented(
+            "CreateVolume",
+        ));
+    }
+    let tags: BTreeMap<_, _> = input
+        .tags
+        .iter()
+        .flatten()
+        .map(|t| (t.key.clone(), t.value.clone()))
+        .collect();
+    if tags.len() != input.tags.as_ref().map_or(0, Vec::len) {
+        return Err(bad_request("Duplicate volume tag."));
+    }
+    let fingerprint = ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+        format!("{:?}", ("ONTAP", region, &input.name, req, &tags)).as_bytes(),
+    ));
+    let svc = state::service_state(engine).ok_or_else(|| {
+        E::InternalServerError(InternalServerError {
+            message: Some("The FSx store is unavailable.".into()),
+        })
+    })?;
+    let mut store = svc.lock();
+    store.settle_due_transitions();
+    if let Some(token) = input.client_request_token.as_deref() {
+        if let Some(previous) = store.volume_tokens.get(token) {
+            if let Some(volume) = store.volumes.get(&previous.resource_id) {
+                if previous.fingerprint != fingerprint {
+                    return Err(E::IncompatibleParameterError(IncompatibleParameterError {
+                        parameter: "ClientRequestToken".into(),
+                        message: Some("Different volume request for this token.".into()),
+                    })
+                    .into());
+                }
+                return Ok(CreateVolumeOutput {
+                    volume: Some(volume.to_volume()),
+                });
+            }
+            store.volume_tokens.forget(token);
+        }
+    }
+    let svm_id = &req.storage_virtual_machine_id;
+    let svm = store
+        .svms
+        .get(svm_id)
+        .filter(|s| {
+            s.arn
+                == state::fsx_arn(
+                    region,
+                    state::SVM_RESOURCE_TYPE,
+                    &format!("{}/{svm_id}", s.fs),
+                )
+        })
+        .ok_or_else(|| {
+            E::StorageVirtualMachineNotFound(StorageVirtualMachineNotFound {
+                message: Some(state::storage_virtual_machine_not_found_message(svm_id)),
+            })
+        })?
+        .clone();
+    if std::time::Instant::now() < svm.ready
+        || !store
+            .file_systems
+            .get(&svm.fs)
+            .is_some_and(|fs| fs.lifecycle == state::LIFECYCLE_AVAILABLE)
+    {
+        return Err(bad_request(
+            "The storage virtual machine and file system must be ready.",
+        ));
+    }
+    const MIB: i64 = 1024 * 1024;
+    let bytes = match (req.size_in_bytes, req.size_in_megabytes) {
+        (Some(n), None) if (20 * MIB..=314_572_800 * MIB).contains(&n) => n,
+        (None, Some(n)) if (20..=314_572_800).contains(&n) => i64::from(n) * MIB,
+        _ => {
+            return Err(bad_request(
+                "Specify a single volume size between 20 and 314572800 MiB.",
+            ))
+        }
+    };
+    if req.junction_path.as_deref().is_some_and(|p| {
+        !p.starts_with('/') || p[1..].split('/').any(|n| matches!(n, "" | "." | ".."))
+    }) {
+        return Err(bad_request("Specify an absolute non-root junction path."));
+    }
+    for existing in store.volumes.values() {
+        let Some(config) = existing.ontap_configuration.as_ref() else {
+            continue;
+        };
+        if config.storage_virtual_machine_id.as_ref() == Some(svm_id)
+            && (existing.name == input.name
+                || (req.junction_path.is_some() && config.junction_path == req.junction_path))
+        {
+            return Err(bad_request(
+                "The storage virtual machine already uses this volume name or junction.",
+            ));
+        }
+    }
+    let config = OntapVolumeConfiguration {
+        junction_path: req.junction_path.clone(),
+        security_style: Some(
+            req.security_style
+                .clone()
+                .unwrap_or_else(|| svm.style.clone()),
+        ),
+        size_in_megabytes: i32::try_from(bytes / MIB).ok().filter(|_| bytes % MIB == 0),
+        size_in_bytes: Some(bytes),
+        storage_efficiency_enabled: req.storage_efficiency_enabled,
+        storage_virtual_machine_root: Some(false),
+        tiering_policy: Some(tiering(req.tiering_policy.as_ref())?),
+        ontap_volume_type: Some(req.ontap_volume_type.clone().unwrap_or_else(|| "RW".into())),
+        snapshot_policy: req.snapshot_policy.clone(),
+        copy_tags_to_backups: req.copy_tags_to_backups,
+        snaplock_configuration: req
+            .snaplock_configuration
+            .as_ref()
+            .map(snaplock)
+            .transpose()?,
+        volume_style: Some("FLEXVOL".into()),
+        ..Default::default()
+    };
+    let id = store.mint_volume_id();
+    let record = svm.volume(region, id.clone(), input.name, tags, config);
+    let volume = record.to_volume();
+    store.insert_volume(record).map_err(|limit| {
+        E::ServiceLimitExceeded(ServiceLimitExceeded {
+            limit: state::SERVICE_LIMIT_VOLUMES_PER_FILE_SYSTEM.into(),
+            message: Some(state::volume_count_limit_message(limit)),
+        })
+    })?;
+    if let Some(token) = input.client_request_token {
+        store.volume_tokens.remember(
+            token,
+            CreatedByToken {
+                resource_id: id,
+                fingerprint,
+            },
+        );
+    }
+    Ok(CreateVolumeOutput {
+        volume: Some(volume),
+    })
 }

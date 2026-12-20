@@ -31,6 +31,8 @@ mod describe_backups_filter_selection;
 mod file_system_lifecycle;
 #[path = "all/not_found_messages.rs"]
 mod not_found_messages;
+#[path = "all/ontap_volumes.rs"]
+mod ontap_volumes;
 #[path = "all/open_zfs_child_volume.rs"]
 mod open_zfs_child_volume;
 #[path = "all/open_zfs_root_volume.rs"]

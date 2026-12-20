@@ -160,7 +160,8 @@ pub enum CreateDataRepositoryTaskErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_data_repository_task::CreateDataRepositoryTaskError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateDataRepositoryTaskError = crate::scaffolded::Scaffolded<CreateDataRepositoryTaskErrorModeled>;
+pub type CreateDataRepositoryTaskError =
+    crate::scaffolded::Scaffolded<CreateDataRepositoryTaskErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -199,8 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateDataRepositoryTaskError;
 
     const NAME: &'static str = "CreateDataRepositoryTask";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_DATA_REPOSITORY_TASK_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_DATA_REPOSITORY_TASK_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_DATA_REPOSITORY_TASK_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_DATA_REPOSITORY_TASK_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -226,6 +229,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|tag| (tag.key.clone(), tag.value.clone()))
             .collect();
         let fingerprint = task_parameter_fingerprint(&input, &requested_tags);
+
+        // Snapshot only fresh imports. Validate the token and the current store again
+        // after S3 returns, including competing creates or an intervening deletion.
+        let staged = if input.r#type == "IMPORT_METADATA_FROM_REPOSITORY" {
+            let links = {
+                let mut store = state.lock();
+                store.settle_due_transitions();
+                let replay = input
+                    .client_request_token
+                    .as_deref()
+                    .and_then(|token| store.data_repository_task_tokens.get(token))
+                    .is_some_and(|prev| {
+                        store.data_repository_tasks.contains_key(&prev.resource_id)
+                    });
+                if replay
+                    || store
+                        .unfinished_data_repository_task_of_file_system(&input.file_system_id)
+                        .is_some()
+                {
+                    None
+                } else {
+                    Some(store.import_links(&input.file_system_id))
+                }
+            };
+            if let Some(links) = links {
+                Some(
+                    crate::state::metadata_import::snapshot(
+                        ctx,
+                        &region,
+                        &links,
+                        input.paths.as_deref().unwrap_or_default(),
+                    )
+                    .await,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let mut store = state.lock();
         store.settle_due_transitions();
@@ -304,10 +347,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Scope` each have exactly one supported value, so a request naming neither is stored
         // with them rather than refused (see `crate::state::stored_completion_report`).
         if input.report.enabled && input.report.path.is_none() {
-            return Err(CreateDataRepositoryTaskErrorModeled::BadRequest(BadRequest {
-                message: Some(report_path_required_message()),
-            })
-            .into());
+            return Err(
+                CreateDataRepositoryTaskErrorModeled::BadRequest(BadRequest {
+                    message: Some(report_path_required_message()),
+                })
+                .into(),
+            );
         }
 
         // "An existing data repository task is currently executing on the file system. Wait
@@ -339,9 +384,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        if input.r#type == "IMPORT_METADATA_FROM_REPOSITORY" && staged.is_none() {
+            return Err(CreateDataRepositoryTaskErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("The file system task changed during import.".into()),
+                },
+            )
+            .into());
+        }
         let task_id = store.mint_data_repository_task_id();
         let created_at = SystemTime::now();
         let record = DataRepositoryTaskRecord {
+            staged,
+            processed: 0,
+            import_failure: None,
             resource_arn: data_repository_task_arn(&region, &task_id),
             task_id: task_id.clone(),
             file_system_id: input.file_system_id.clone(),

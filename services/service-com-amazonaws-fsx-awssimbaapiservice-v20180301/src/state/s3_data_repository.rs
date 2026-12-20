@@ -47,27 +47,11 @@ pub fn parse_s3_data_repository_path(path: &str) -> Option<S3DataRepositoryPath>
     })
 }
 
-/// Whether Amazon S3 reports that it holds no bucket under `bucket`.
-///
-/// `false` means the association may be created. That INCLUDES every answer that is not S3
-/// reporting the bucket absent — an emulator assembled with no object store to ask, or any
-/// other failure to ask it: nothing is then established about the bucket, and a refusal has to
-/// be grounded in what S3 answered rather than assumed. (This service GATES on the bucket
-/// existing and keeps only the path the request named, so silence refuses nothing; the
-/// reading that refuses on silence belongs to a resolution that keeps something OF the other
-/// service's record — `services/common/src/network.rs` states which is which.)
-pub async fn bucket_is_absent(
+/// Share the same in-process transport and region rules for all S3 operations.
+pub(super) fn client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    bucket: &str,
-) -> bool {
-    // A name outside the published general-purpose bucket naming rules
-    // ([`service_common::s3_bucket_name::is_well_formed`], the one place this tree states
-    // them) names no bucket in any object store, so there is nothing to ask about: S3 holds
-    // none under it, whatever it answers.
-    if !::service_common::s3_bucket_name::is_well_formed(bucket) {
-        return true;
-    }
+) -> ::aws_sdk_s3::Client {
     // Which Region the bucket is looked up in decides nothing here — the emulator serves one
     // object store over the in-process callback — so a scope that carries no Region label
     // falls back to the default rather than putting caller text in the authority.
@@ -91,7 +75,31 @@ pub async fn bucket_is_absent(
         .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
         .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
         .build();
-    let answer = ::aws_sdk_s3::Client::from_conf(config)
+    ::aws_sdk_s3::Client::from_conf(config)
+}
+
+/// Whether Amazon S3 reports that it holds no bucket under `bucket`.
+///
+/// `false` means the association may be created. That INCLUDES every answer that is not S3
+/// reporting the bucket absent — an emulator assembled with no object store to ask, or any
+/// other failure to ask it: nothing is then established about the bucket, and a refusal has to
+/// be grounded in what S3 answered rather than assumed. (This service GATES on the bucket
+/// existing and keeps only the path the request named, so silence refuses nothing; the
+/// reading that refuses on silence belongs to a resolution that keeps something OF the other
+/// service's record — `services/common/src/network.rs` states which is which.)
+pub async fn bucket_is_absent(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+) -> bool {
+    // A name outside the published general-purpose bucket naming rules
+    // ([`service_common::s3_bucket_name::is_well_formed`], the one place this tree states
+    // them) names no bucket in any object store, so there is nothing to ask about: S3 holds
+    // none under it, whatever it answers.
+    if !::service_common::s3_bucket_name::is_well_formed(bucket) {
+        return true;
+    }
+    let answer = client(ctx, region)
         .head_bucket()
         .bucket(bucket)
         .send()

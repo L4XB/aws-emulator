@@ -432,6 +432,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Validate the effective spec and configuration together, before
+        // allocating an ID or scheduling the synthetic download group.
+        let batch_config = crate::state::effective_build_batch_config(
+            input.build_batch_config_override.clone().or(project.build_batch_config),
+        );
+        let restrictions = batch_config.restrictions.as_ref();
+        if let Some(limit) = restrictions.and_then(|r| r.maximum_builds_allowed) {
+            if declarations.len() > usize::try_from(limit).unwrap_or_default() {
+                return Err(invalid_input(format!(
+                    "Invalid input: a batch build may declare no more than {limit} builds"
+                )));
+            }
+        }
+        for child in &declarations {
+            let compute = child.compute_type.as_ref().unwrap_or(&environment.compute_type);
+            if let Some(message) = child.compute_type.as_deref()
+                .and_then(crate::state::batch_compute_type_violation)
+            {
+                return Err(invalid_input(message));
+            }
+            if restrictions.and_then(|r| r.compute_types_allowed.as_ref())
+                .is_some_and(|allowed| !allowed.is_empty() && !allowed.contains(compute))
+            {
+                return Err(invalid_input(
+                    "The build's compute type is not allowed by the batch configuration.".to_string(),
+                ));
+            }
+            let names: ::std::collections::BTreeSet<_> = environment.environment_variables
+                .iter().flatten().map(|variable| variable.name.as_str())
+                .chain(child.variables.iter().map(|(name, _)| name.as_str()))
+                .collect();
+            if names.len() > crate::state::MAX_ENVIRONMENT_VARIABLES {
+                return Err(invalid_input(
+                    "The build's environment contains too many variables.".to_string(),
+                ));
+            }
+        }
+
         // The destination the batch combines its builds' artifacts to — the same
         // destination each build of the batch carries, reported the same way
         // (`crate::state::build_artifacts_of`: its type in the token form the service puts
@@ -525,12 +563,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .unwrap_or_else(|| crate::state::default_encryption_key(&region)),
             ),
             file_system_locations: project.file_system_locations,
-            build_batch_config: Some(crate::state::effective_build_batch_config(
-                input
-                    .build_batch_config_override
-                    .clone()
-                    .or(project.build_batch_config),
-            )),
+            build_batch_config: Some(batch_config),
             // Which builds a batch is made of is declared by the `batch` section of
             // the buildspec, which CodeBuild reads out of the project's source in the
             // batch's `DOWNLOAD_BATCHSPEC` phase. That declaration is read here

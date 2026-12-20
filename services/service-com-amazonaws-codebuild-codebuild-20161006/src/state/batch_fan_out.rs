@@ -130,6 +130,27 @@ pub fn batch_group_build(
     if let Some(buildspec) = declaration.buildspec.clone() {
         source.buildspec = Some(buildspec);
     }
+    // Resolve against a fresh copy for every child. Retried children
+    // use this same path and the batch's original source declaration.
+    let mut environment = build_batch.environment.clone();
+    if let Some(env) = environment.as_mut() {
+        if let Some(compute) = &declaration.compute_type {
+            env.compute_type = compute.clone();
+        }
+        if !declaration.variables.is_empty() {
+            let variables = declaration.variables.iter().map(|(name, value)| {
+                crate::ops::types::EnvironmentVariable {
+                    name: name.clone(),
+                    value: value.clone(),
+                    r#type: Some("PLAINTEXT".to_string()),
+                }
+            }).collect();
+            env.environment_variables = Some(super::merge_environment_variables(
+                env.environment_variables.take().unwrap_or_default(),
+                variables,
+            ));
+        }
+    }
     Build {
         id: Some(build_id.to_string()),
         arn: Some(build_arn(region, build_id)),
@@ -157,7 +178,7 @@ pub fn batch_group_build(
                 .collect()
         }),
         cache: build_batch.cache.clone(),
-        environment: build_batch.environment.clone(),
+        environment,
         service_role: build_batch.service_role.clone(),
         // Where this build's output goes, under the log configuration the BATCH runs
         // with — every build of the batch delivers under that one configuration, each to

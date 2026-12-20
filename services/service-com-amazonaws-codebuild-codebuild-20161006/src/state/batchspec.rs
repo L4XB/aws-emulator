@@ -33,6 +33,10 @@ pub struct BatchBuildDeclaration {
     /// names one (`buildspec` in the batchspec, which `StartBuild`'s
     /// `buildspecOverride` is the per-build equivalent of).
     pub buildspec: Option<String>,
+    /// Plain variables declared by this build-list or build-graph member.
+    pub variables: Vec<(String, String)>,
+    /// The requested compute type when this child selects its own.
+    pub compute_type: Option<String>,
 }
 
 /// How many build groups one batch build may fan out into here.
@@ -285,7 +289,21 @@ fn declaration_of(entry: &::yaml_rust2::Yaml) -> Option<BatchBuildDeclaration> {
     if identifier.is_empty() {
         return None;
     }
+    let env = mapping_get(entry, "env").and_then(::yaml_rust2::Yaml::as_hash);
+    let variables = env
+        .and_then(|env| mapping_get(env, "variables"))
+        .and_then(::yaml_rust2::Yaml::as_hash)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.as_str()?.to_string(), scalar_string(value)?)))
+        .take(super::MAX_ENVIRONMENT_VARIABLES.saturating_add(1))
+        .collect();
+    let compute_type = env
+        .and_then(|env| mapping_get(env, "compute-type"))
+        .and_then(scalar_string);
     Some(BatchBuildDeclaration {
+        variables,
+        compute_type,
         identifier,
         depends_on: mapping_get(entry, "depends-on")
             .and_then(::yaml_rust2::Yaml::as_vec)
@@ -325,6 +343,8 @@ const SOURCE_DOWNLOAD_BUILDSPEC: &str = "version: 0.2";
 pub fn source_download_declaration() -> BatchBuildDeclaration {
     BatchBuildDeclaration {
         identifier: SOURCE_DOWNLOAD_IDENTIFIER.to_string(),
+        variables: Vec::new(),
+        compute_type: None,
         depends_on: Vec::new(),
         ignore_failure: false,
         buildspec: Some(SOURCE_DOWNLOAD_BUILDSPEC.to_string()),

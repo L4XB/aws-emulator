@@ -486,3 +486,112 @@ async fn batch_get_build_batches_names_what_it_could_not_resolve_by_arn() {
         "every identifier resolved, so the not-found half must be [], got {body}"
     );
 }
+
+/// The coordinator's download is not a user-declared build. The limit
+/// applies to the effective batchspec, including start-time changes.
+#[tokio::test]
+async fn the_configured_limit_counts_only_declared_builds_before_fan_out() {
+    let router = emulator();
+    let mut project = merged(
+        batch_enabled(),
+        source_with(&build_list_spec(&["red", "blue"])),
+    );
+    project["buildBatchConfig"]["restrictions"] = json!({"maximumBuildsAllowed":2});
+    create_project(&router, "pair", project).await;
+    let (status, body) = call(
+        &router,
+        "StartBuildBatch",
+        json!({
+            "projectName":"pair","buildspecOverride":build_list_spec(&["red","blue","extra"])
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "expected the project limit to refuse a third build"
+    );
+    assert!(
+        body["__type"]
+            .as_str()
+            .unwrap()
+            .ends_with("InvalidInputException"),
+        "{body}"
+    );
+    let (status, listed) = call(
+        &router,
+        "ListBuildBatchesForProject",
+        json!({"projectName":"pair"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{listed}");
+    assert!(listed["ids"].as_array().is_none_or(Vec::is_empty));
+    let batch = start_build_batch(&router, json!({"projectName":"pair"})).await;
+    assert_eq!(reported_groups(&batch).len(), 3);
+}
+
+/// An entry's variables are local to its child, including a value with
+/// the same name as a project default.
+#[tokio::test]
+async fn list_and_graph_children_receive_only_their_own_build_environment() {
+    for mode in ["build-list", "build-graph"] {
+        let router = emulator();
+        let spec = format!("version: 0.2\nbatch:\n  {mode}:\n    - identifier: red\n      env:\n        variables:\n          COLOR: scarlet\n          INDEX: 1\n    - identifier: blue\n      env:\n        variables:\n          COLOR: cyan\n");
+        let project = merged(
+            merged(batch_enabled(), source_with(&spec)),
+            json!({"environment":{
+                "type":"LINUX_CONTAINER","image":"aws/codebuild/standard:7.0","computeType":"BUILD_GENERAL1_SMALL",
+                "environmentVariables":[{"name":"COLOR","value":"base","type":"PLAINTEXT"},
+                                        {"name":"SHARED","value":"common","type":"PLAINTEXT"}]
+            }}),
+        );
+        create_project(&router, "colors", project).await;
+        let batch = start_build_batch(&router, json!({"projectName":"colors"})).await;
+        let groups = reported_groups(&batch);
+        assert_eq!(groups.len(), 3);
+        for (name, arn) in groups {
+            let (status, read) = call(&router, "BatchGetBuilds", json!({"ids":[arn]})).await;
+            assert_eq!(status, 200, "{read}");
+            let vars = read["builds"][0]["environment"]["environmentVariables"]
+                .as_array()
+                .unwrap();
+            let value = |key: &str| {
+                vars.iter()
+                    .find(|var| var["name"] == key)
+                    .and_then(|v| v["value"].as_str())
+            };
+            assert_eq!(value("SHARED"), Some("common"));
+            let expected = match name.as_str() {
+                "red" => "scarlet",
+                "blue" => "cyan",
+                "DOWNLOAD_SOURCE" => "base",
+                _ => panic!("unexpected child"),
+            };
+            assert_eq!(value("COLOR"), Some(expected), "{mode} / {name}");
+            assert_eq!(value("INDEX"), (name == "red").then_some("1"));
+            assert_eq!(vars.len(), if name == "red" { 3 } else { 2 });
+        }
+    }
+}
+
+/// Compute restrictions apply to each child after resolving its override.
+#[tokio::test]
+async fn per_child_compute_types_must_be_allowed_by_the_effective_batch() {
+    let router = emulator();
+    let mut project = merged(batch_enabled(), source_with(&build_list_spec(&["one"])));
+    project["buildBatchConfig"]["restrictions"] =
+        json!({"computeTypesAllowed":["BUILD_GENERAL1_SMALL"]});
+    create_project(&router, "small-only", project).await;
+    for spec in [
+        json!({"computeTypeOverride":"BUILD_GENERAL1_LARGE","projectName":"small-only"}),
+        json!({"buildspecOverride":"version: 0.2\nbatch:\n  build-list:\n    - identifier: large\n      env:\n        compute-type: BUILD_GENERAL1_LARGE\n","projectName":"small-only"}),
+    ] {
+        let (status, response) = call(&router, "StartBuildBatch", spec).await;
+        assert_eq!(status, 400, "disallowed compute type was admitted");
+        assert!(response["__type"]
+            .as_str()
+            .unwrap()
+            .ends_with("InvalidInputException"));
+    }
+    let accepted = start_build_batch(&router, json!({"projectName":"small-only"})).await;
+    assert_eq!(reported_groups(&accepted).len(), 2);
+}

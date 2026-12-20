@@ -635,6 +635,7 @@ pub fn write_objects_into(
             ),
             version_id: None,
             last_modified: SystemTime::now(),
+            tiering_last_access: None,
             storage_class: ::service_com_amazonaws_s3_amazons3::state::DEFAULT_STORAGE_CLASS
                 .to_string(),
             content_type: None,

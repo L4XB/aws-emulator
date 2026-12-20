@@ -136,10 +136,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it — a service
-        // and an endpoint are each named by id. The store is reached through the engine
-        // held on `self`.
-        let _ = ctx;
         use crate::state;
 
         // "The IDs of the interface VPC endpoints" (`VpcEndpointIds`, `@required`): the
@@ -281,6 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state.
         for endpoint_id in accepted {
             store.accept_vpc_endpoint_connection(&endpoint_id);
+            store.notify_vpc_connection(ctx, &endpoint_id, "Accept");
         }
 
         Ok(AcceptVpcEndpointConnectionsOutput {

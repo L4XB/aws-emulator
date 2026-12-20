@@ -3640,6 +3640,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// by that id, which is the order `DescribeVpcEndpointConnectionNotifications` reports
     /// and pages over.
     pub vpc_endpoint_connection_notifications: BTreeMap<String, ConnectionNotification>,
+    /// Regional create retries map to the original request digest and notification id.
+    pub(crate) connection_notification_tokens: BTreeMap<(String, String), (u64, String)>,
     /// Every VPC endpoint association the account holds, by `VpcEndpointAssociation$Id`, as
     /// the modelled [`VpcEndpointAssociation`] shape itself — see the module docs. Ordered
     /// by that id, which is the order `DescribeVpcEndpointAssociations` reports and pages

@@ -1352,6 +1352,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // its service holds for it.
                 tags: Vec::new(),
             });
+            store.notify_vpc_connection(ctx, &endpoint_id, "Connect");
+            if created_state == state::VPC_ENDPOINT_STATE_PENDING {
+                store.notify_vpc_connection(ctx, &endpoint_id, "Accept");
+            }
             // A service that waived acceptance accepts it itself — "if you don't enable
             // acceptance required, endpoint connections are automatically accepted" (the same
             // guide) — so the connection is in the endpoint's own non-terminal state with the

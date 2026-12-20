@@ -462,6 +462,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // when it provisioned its own value, and otherwise the documented default computed
         // from the capacity this restore stored, which the request may have grown.
         record.materialize_provisioned_disk_iops();
+        if let Err(message) = store.prepare_lustre(&mut record, input.lustre_configuration.is_none()) {
+            return Err(CreateFileSystemFromBackupErrorModeled::BadRequest(BadRequest {
+                message: Some(message.to_owned()),
+            })
+            .into());
+        }
+        record.materialize_lustre_iops();
 
         // The restored file system gets its OWN root volume — a new resource, minted and
         // stored here, never the one the backup was taken of: configured as this request

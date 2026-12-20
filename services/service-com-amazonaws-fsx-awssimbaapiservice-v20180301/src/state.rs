@@ -860,6 +860,7 @@ pub fn fsx_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
 /// reaches [`resolve_requested_subnets`] through `crate::state` the way it reaches
 /// everything else here.
 mod ec2_subnets;
+mod lustre;
 pub use ec2_subnets::resolve_requested_subnets;
 
 /// The backup slice: the records `CreateBackup` writes and `DescribeBackups` reads, and
@@ -1327,8 +1328,7 @@ pub fn stored_windows_configuration(
 
 /// The stored Lustre configuration for a `CreateFileSystemLustreConfiguration`.
 ///
-/// `MountName` is server-generated and `DataRepositoryConfiguration` belongs to the data
-/// repository operations still at 501, so both stay absent.
+/// The store assigns a mount identity when it creates the file system.
 pub fn stored_lustre_configuration(
     requested: &CreateFileSystemLustreConfiguration,
 ) -> LustreFileSystemConfiguration {

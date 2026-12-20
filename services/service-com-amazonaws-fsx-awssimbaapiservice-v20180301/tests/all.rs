@@ -29,6 +29,8 @@ mod disk_iops_configuration;
 mod describe_backups_filter_selection;
 #[path = "all/file_system_lifecycle.rs"]
 mod file_system_lifecycle;
+#[path = "all/lustre_mount.rs"]
+mod lustre_mount;
 #[path = "all/not_found_messages.rs"]
 mod not_found_messages;
 #[path = "all/ontap_volumes.rs"]

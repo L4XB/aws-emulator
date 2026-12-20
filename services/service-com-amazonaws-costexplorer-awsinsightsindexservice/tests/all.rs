@@ -21,6 +21,8 @@ mod anomaly_monitors;
 mod anomaly_subscription_update;
 #[path = "all/anomaly_subscriptions.rs"]
 mod anomaly_subscriptions;
+#[path = "all/cost_allocation.rs"]
+mod cost_allocation;
 #[path = "all/cost_category_definitions.rs"]
 mod cost_category_definitions;
 #[path = "all/get_dimension_values_context.rs"]

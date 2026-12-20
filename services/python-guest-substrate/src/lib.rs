@@ -324,14 +324,24 @@ pub fn process_held_bytes() -> u64 {
     }
 }
 
-/// How many bytes of memory THIS THREAD has faulted in, as the host reports it.
+/// Upper bound on bytes faulted in by this thread.
+///
+/// On targets without thread-level rusage, include all threads in the process.
+/// Concurrent allocations can then trigger a conservative early limit.
 ///
 /// The interpreter exposes no allocation seam, so the memory a run holds is sampled from
 /// outside it, on the thread the run happens on. The count never falls, so the reading is an
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+    {
+        page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
+    {
+        process_faulted_bytes()
+    }
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.

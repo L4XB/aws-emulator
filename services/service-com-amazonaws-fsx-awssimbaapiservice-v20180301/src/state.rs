@@ -306,6 +306,8 @@ impl FileSystemRecord {
 /// Per-service state for com-amazonaws-fsx-awssimbaapiservice-v20180301. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
+    /// Guard against committing a stale initial batch during concurrent S3 writes.
+    pub(crate) repository_event: u64,
     /// Stored file systems, keyed by `FileSystemId`. A `BTreeMap` (rather than a
     /// `HashMap`) because `DescribeFileSystems` pages over it: a cursor is only meaningful
     /// over a stable order, and minted ids sort in creation order.
@@ -364,6 +366,11 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// through [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::insert_volume`], which
     /// enforces both.
     pub volumes: BTreeMap<String, VolumeRecord>,
+    pub svms: BTreeMap<String, SvmRecord>,
+    pub next_svm_id: u64,
+    pub svm_tokens: IdempotentCreates<CreatedByToken>,
+    /// Bounded replays for explicit child volume requests, separate from file system tokens.
+    pub volume_tokens: IdempotentCreates<CreatedByToken>,
     /// Source of minted `VolumeId`s.
     pub next_volume_id_counter: u64,
     /// Stored data repository associations, keyed by `AssociationId`. A `BTreeMap` for the
@@ -455,6 +462,7 @@ pub enum ResourceLookup {
     Backup(String),
     /// A volume this service stores, by `VolumeId`.
     Volume(String),
+    StorageVirtualMachine(String),
     /// A data repository association this service stores, by `AssociationId`.
     DataRepositoryAssociation(String),
     /// A cluster peer this service stores, by `ClusterPeerId`.
@@ -529,6 +537,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             // A volume belongs to its file system, so the records go with it rather than
             // outliving the file system that had them.
             self.remove_volumes_of_file_system(&id);
+            self.svms.retain(|_,svm|svm.fs!=id);
             // A data repository association belongs to its file system too, for the same
             // reason, and so does a data repository task: it is work ON the file system.
             self.remove_data_repository_associations_of_file_system(&id);
@@ -608,9 +617,14 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         {
             return ResourceLookup::Backup(arn.resource_id);
         }
-        if arn.resource_type == VOLUME_RESOURCE_TYPE && self.volumes.contains_key(&arn.resource_id)
-        {
-            return ResourceLookup::Volume(arn.resource_id);
+        let leaf = arn.resource_id.rsplit('/').next().unwrap_or_default();
+        if arn.resource_type == VOLUME_RESOURCE_TYPE
+            && self.volumes.get(leaf).is_some_and(|v|v.resource_arn==resource_arn) {
+            return ResourceLookup::Volume(leaf.to_string());
+        }
+        if arn.resource_type == SVM_RESOURCE_TYPE
+            && self.svms.get(leaf).is_some_and(|s|s.arn==resource_arn) {
+            return ResourceLookup::StorageVirtualMachine(leaf.to_string());
         }
         if arn.resource_type == ASSOCIATION_RESOURCE_TYPE
             && self
@@ -652,10 +666,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 return ResourceLookup::Snapshot(snapshot_id.to_string());
             }
         }
-        // An FSx resource type this slice does not store yet (an SVM, a file cache) holds no
-        // record either, because the operations that would create one are still 501 — so
-        // there is genuinely no such resource. The id the ARN named travels with the
-        // answer, so the error can name it.
+        // Preserve the requested identifier when no record matches the ARN.
         ResourceLookup::NotFound(arn.resource_id)
     }
 
@@ -672,6 +683,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             }
             ResourceLookup::Backup(id) => self.backups.get(id).map(|record| &record.tags),
             ResourceLookup::Volume(id) => self.volumes.get(id).map(|record| &record.tags),
+            ResourceLookup::StorageVirtualMachine(id) => self.svms.get(id).map(|record| &record.tags),
             ResourceLookup::DataRepositoryAssociation(id) => self
                 .data_repository_associations
                 .get(id)
@@ -704,6 +716,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             }
             ResourceLookup::Backup(id) => self.backups.get_mut(id).map(|record| &mut record.tags),
             ResourceLookup::Volume(id) => self.volumes.get_mut(id).map(|record| &mut record.tags),
+            ResourceLookup::StorageVirtualMachine(id) => self.svms.get_mut(id).map(|record| &mut record.tags),
             ResourceLookup::DataRepositoryAssociation(id) => self
                 .data_repository_associations
                 .get_mut(id)
@@ -849,6 +862,7 @@ pub fn fsx_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
 /// reaches [`resolve_requested_subnets`] through `crate::state` the way it reaches
 /// everything else here.
 mod ec2_subnets;
+mod lustre;
 pub use ec2_subnets::resolve_requested_subnets;
 
 /// The backup slice: the records `CreateBackup` writes and `DescribeBackups` reads, and
@@ -883,6 +897,8 @@ pub use data_repository_tasks::*;
 
 /// Resolving the Amazon S3 bucket an association's `DataRepositoryPath` names against the
 /// service that OWNS buckets, which is not this one. Re-exported, as above.
+pub(crate) mod metadata_import;
+pub mod file_exports;
 mod s3_data_repository;
 pub use s3_data_repository::*;
 
@@ -891,6 +907,8 @@ pub use s3_data_repository::*;
 /// and the UUID ONTAP gives it. Re-exported, as above.
 mod ontap_resources;
 pub use ontap_resources::*;
+mod svm;
+pub use svm::*;
 
 /// The cluster-peer slice: the peer relationships `CreateClusterPeer` writes between an FSx
 /// for NetApp ONTAP file system and another ONTAP cluster, and what `DescribeClusterPeers`
@@ -1314,8 +1332,7 @@ pub fn stored_windows_configuration(
 
 /// The stored Lustre configuration for a `CreateFileSystemLustreConfiguration`.
 ///
-/// `MountName` is server-generated and `DataRepositoryConfiguration` belongs to the data
-/// repository operations still at 501, so both stay absent.
+/// The store assigns a mount identity when it creates the file system.
 pub fn stored_lustre_configuration(
     requested: &CreateFileSystemLustreConfiguration,
 ) -> LustreFileSystemConfiguration {

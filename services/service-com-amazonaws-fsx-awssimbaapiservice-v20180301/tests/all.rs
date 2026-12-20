@@ -29,8 +29,14 @@ mod disk_iops_configuration;
 mod describe_backups_filter_selection;
 #[path = "all/file_system_lifecycle.rs"]
 mod file_system_lifecycle;
+#[path = "all/lustre_mount.rs"]
+mod lustre_mount;
 #[path = "all/not_found_messages.rs"]
 mod not_found_messages;
+#[path = "all/ontap_volumes.rs"]
+mod ontap_volumes;
+#[path = "all/open_zfs_child_volume.rs"]
+mod open_zfs_child_volume;
 #[path = "all/open_zfs_root_volume.rs"]
 mod open_zfs_root_volume;
 #[path = "all/state_roundtrip.rs"]

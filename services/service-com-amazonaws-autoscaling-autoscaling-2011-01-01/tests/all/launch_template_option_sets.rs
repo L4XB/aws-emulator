@@ -369,3 +369,48 @@ async fn a_version_that_declares_nothing_matches_what_run_instances_reports() {
         );
     }
 }
+
+/// A write in a different Region must not change the defaults used by Auto Scaling.
+/// Exercise both template paths and verify the resulting instance through EC2.
+#[tokio::test]
+async fn groups_inherit_defaults_from_the_launch_region_and_keep_template_overrides() {
+    const PEER: &str = "us-east-1";
+    assert_ne!(REGION, PEER);
+    for source in [Source::Own, Source::MixedPolicy] {
+        let router = emulator();
+        for (region, hops, tokens) in [(REGION, "4", "required"), (PEER, "6", "optional")] {
+            let (status, body) = crate::support::ec2_query_in(
+                &router,
+                region,
+                "ModifyInstanceMetadataDefaults",
+                &[p("HttpPutResponseHopLimit", hops), p("HttpTokens", tokens)],
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+        }
+        let inherited = create_launch_template(&router, "regional-defaults", &[]).await;
+        let overridden = create_launch_template(
+            &router,
+            "regional-override",
+            &[("MetadataOptions.HttpPutResponseHopLimit", "2")],
+        )
+        .await;
+        for (name, template, expected) in [
+            ("regional-base", inherited, "4"),
+            ("regional-explicit", overridden, "2"),
+        ] {
+            let id = launched_instance(&router, name, &template, source).await;
+            let fields = reported_metadata_options(&router, &id).await;
+            assert_eq!(
+                tag_value(&fields, "httpPutResponseHopLimit"),
+                expected,
+                "{source:?} {name}"
+            );
+            assert_eq!(
+                tag_value(&fields, "httpTokens"),
+                "required",
+                "{source:?} {name}"
+            );
+        }
+    }
+}

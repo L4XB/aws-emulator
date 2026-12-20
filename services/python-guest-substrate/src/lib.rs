@@ -280,8 +280,20 @@ fn refusing_runtime_function(
     .into()
 }
 
-/// The size of a page of this process's memory, which a faulted-page count is scaled by.
-const PAGE_BYTES: u64 = 4_096;
+/// Use the host page size, including on Apple Silicon. Keep the existing
+/// lower bound on platforms with the original 4 KiB pages.
+fn host_page_bytes() -> u64 {
+    static SIZE: ::std::sync::OnceLock<u64> = ::std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        ::nix::unistd::sysconf(::nix::unistd::SysconfVar::PAGE_SIZE)
+            .ok()
+            .flatten()
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .filter(|bytes| bytes.is_power_of_two())
+            .unwrap_or(65_536)
+            .max(4_096)
+    })
+}
 
 /// The allocator every allocation of this process goes through, which is what makes the reading
 /// below possible: it counts the bytes the system allocator hands out and takes back, so memory a
@@ -324,14 +336,24 @@ pub fn process_held_bytes() -> u64 {
     }
 }
 
-/// How many bytes of memory THIS THREAD has faulted in, as the host reports it.
+/// The page fault budget charged to this thread.
+///
+/// On hosts without thread-level getrusage, use the process count. This
+/// conservatively charges concurrent activity to the run as well.
 ///
 /// The interpreter exposes no allocation seam, so the memory a run holds is sampled from
 /// outside it, on the thread the run happens on. The count never falls, so the reading is an
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+    {
+        page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
+    {
+        process_faulted_bytes()
+    }
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.
@@ -351,7 +373,7 @@ fn page_bytes(who: ::nix::sys::resource::UsageWho) -> u64 {
             let pages = usage
                 .minor_page_faults()
                 .saturating_add(usage.major_page_faults());
-            u64::try_from(pages).unwrap_or(0).saturating_mul(PAGE_BYTES)
+            u64::try_from(pages).unwrap_or(0).saturating_mul(host_page_bytes())
         }
         Err(_) => 0,
     }
@@ -412,4 +434,20 @@ fn start_watch_thread() {
                 }
             });
     });
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod darwin_accounting {
+    #[test]
+    fn uses_process_faults_and_the_reported_page_size() {
+        let bytes = ::nix::unistd::sysconf(::nix::unistd::SysconfVar::PAGE_SIZE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(super::host_page_bytes(), u64::try_from(bytes).unwrap());
+        let before = super::process_faulted_bytes();
+        let charged = super::faulted_bytes();
+        assert!(charged >= before && charged > 0);
+        assert!(charged <= super::process_faulted_bytes());
+        assert_eq!(charged % super::host_page_bytes(), 0);
+    }
 }

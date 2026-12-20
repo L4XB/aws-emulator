@@ -233,6 +233,7 @@ impl FileSystemRecord {
             // The provisioned SSD IOPS of an `AUTOMATIC` configuration are derived from the
             // capacity, so they move with it the moment the capacity does.
             self.materialize_provisioned_disk_iops();
+            self.materialize_lustre_iops();
         }
     }
 }

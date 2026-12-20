@@ -179,3 +179,61 @@ fn kms_client(
         .build();
     ::aws_sdk_kms::Client::from_conf(config)
 }
+
+/// Regional EBS defaults are independent of whether unencrypted requests are upgraded.
+impl super::ComAmazonawsEc2Amazonec2State {
+    /// A customer choice takes precedence over the managed alias in this Region.
+    pub(crate) fn ebs_key_override(&self, region: &str) -> Option<String> {
+        self.ebs_key_overrides.get(region).cloned()
+    }
+
+    pub(crate) fn has_ebs_key_slot(&self, region: &str) -> bool {
+        self.ebs_key_overrides.contains_key(region)
+            || self.ebs_key_overrides.len() < super::MAX_ACCOUNT_SETTING_REGIONS
+    }
+
+    pub(crate) fn set_ebs_key_override(&mut self, region: String, arn: Option<String>) {
+        if let Some(value) = arn {
+            self.ebs_key_overrides.insert(region, value);
+        } else {
+            self.ebs_key_overrides.remove(&region);
+        }
+    }
+}
+
+/// Resolve references through the same local KMS router as CreateVolume. Store a canonical
+/// ARN so retargeting a customer alias cannot silently change the regional default.
+pub(crate) async fn ebs_default_candidate(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Option<String> {
+    let output = kms_client(ctx, region)
+        .describe_key()
+        .key_id(name)
+        .send()
+        .await
+        .ok()?;
+    let key = output.key_metadata()?;
+    if !key.enabled()
+        || key.key_usage()?.as_str() != "ENCRYPT_DECRYPT"
+        || key.key_spec()?.as_str() != "SYMMETRIC_DEFAULT"
+        || key.key_manager()?.as_str() != "CUSTOMER"
+    {
+        return None;
+    }
+    let arn = key.arn()?;
+    let mut parts = arn.split(':');
+    if parts.nth(3)? != region || parts.next()? != ::engine::emulator_account_id() {
+        return None;
+    }
+    Some(arn.to_owned())
+}
+
+/// KMS materializes the pre-defined regional alias on its first DescribeKey.
+pub(crate) async fn ebs_managed_key(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> Option<String> {
+    volume_key_arn(ctx, region, "alias/aws/ebs").await
+}

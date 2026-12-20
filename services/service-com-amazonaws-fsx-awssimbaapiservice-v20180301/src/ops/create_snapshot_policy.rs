@@ -104,6 +104,7 @@ use crate::state::{
     PendingTransition, RequestedPolicyScope, SnapshotPolicyRecord, TransitionTarget,
     DEFAULT_SNAPSHOT_POLICY_ENABLED, FILE_SYSTEM_TYPE_ONTAP, MAX_POLICIES_PER_FILE_SYSTEM,
     ONTAP_LIFECYCLE_CREATING, POLICY_SCOPE_FILE_SYSTEM, POLICY_SCOPE_MESSAGE,
+    POLICY_SCOPE_STORAGE_VIRTUAL_MACHINE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -277,22 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 file_system_id.clone()
             }
-            // A policy created on an SVM belongs to that SVM, and this store holds no SVM
-            // records at all: the operation that mints one (`CreateStorageVirtualMachine`)
-            // is still at 501 under its own stub issue, so the account has no SVM for a
-            // policy to be created on and the id resolves to nothing — the modelled
-            // `StorageVirtualMachineNotFound`.
-            RequestedPolicyScope::StorageVirtualMachine(storage_virtual_machine_id) => {
-                return Err(
-                    CreateSnapshotPolicyErrorModeled::StorageVirtualMachineNotFound(
+            RequestedPolicyScope::StorageVirtualMachine(id) => {
+                let Some(machine) = store.svms.get(id) else {
+                    return Err(CreateSnapshotPolicyErrorModeled::StorageVirtualMachineNotFound(
                         StorageVirtualMachineNotFound {
-                            message: Some(storage_virtual_machine_not_found_message(
-                                storage_virtual_machine_id,
-                            )),
+                            message: Some(storage_virtual_machine_not_found_message(id)),
                         },
-                    )
-                    .into(),
-                );
+                    ).into());
+                };
+                machine.fs.clone()
             }
         };
 
@@ -320,7 +314,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports the behaviour it really has.
             enabled: input.enabled.unwrap_or(DEFAULT_SNAPSHOT_POLICY_ENABLED),
             schedules: input.schedules.clone(),
-            scope: POLICY_SCOPE_FILE_SYSTEM.to_string(),
+            scope: match scope {
+                RequestedPolicyScope::FileSystem(_) => POLICY_SCOPE_FILE_SYSTEM,
+                RequestedPolicyScope::StorageVirtualMachine(_) => POLICY_SCOPE_STORAGE_VIRTUAL_MACHINE,
+            }.to_string(),
             // "The CreateSnapshotPolicy operation returns while the snapshot policy's
             // lifecycle state is still CREATING", so the clock owes it its way to `CREATED`.
             lifecycle: ONTAP_LIFECYCLE_CREATING.to_string(),

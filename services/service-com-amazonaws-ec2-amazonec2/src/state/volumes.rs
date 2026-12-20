@@ -615,6 +615,8 @@ pub fn multi_az_configuration_reported(
 /// different words for it.
 #[derive(Debug, Clone)]
 pub struct VolumeRecord {
+    /// Distinguish an effective regional default from an explicit ClientToken request parameter.
+    pub(crate) inherited_kms_key: bool,
     /// The volume as the model shapes it, with `State` left for `view_at` to fill.
     pub view: VolumeView,
     /// The instant from which this volume's `creating` -> `available` move is due.
@@ -725,6 +727,7 @@ impl VolumeRecord {
     /// reaching `available` at `available_at`.
     pub fn created(view: VolumeView, available_at: Instant) -> Self {
         Self {
+            inherited_kms_key: false,
             view,
             available_at,
             // Every path that MINTS a volume starts its `autoEnableIO` here, so no

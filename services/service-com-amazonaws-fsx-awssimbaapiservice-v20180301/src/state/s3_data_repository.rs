@@ -47,6 +47,44 @@ pub fn parse_s3_data_repository_path(path: &str) -> Option<S3DataRepositoryPath>
     })
 }
 
+/// Share the same in-process transport and region rules for all S3 operations.
+pub(super) fn client(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> ::aws_sdk_s3::Client {
+    embedded_client(ctx.callback(), region)
+}
+
+pub(super) fn embedded_client(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> ::aws_sdk_s3::Client {
+    // Which Region the bucket is looked up in decides nothing here — the emulator serves one
+    // object store over the in-process callback — so a scope that carries no Region label
+    // falls back to the default rather than putting caller text in the authority.
+    let region =
+        ::service_common::arn::region_label(region).unwrap_or(crate::state::DEFAULT_REGION);
+    let config = ::aws_sdk_s3::Config::builder()
+        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
+        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
+        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
+        // The emulator serves one endpoint for every service, so the bucket travels in the
+        // path rather than in a per-bucket host the router could not resolve.
+        .force_path_style(true)
+        // The transport is in-process: there is nothing to retry, time out or watch for a
+        // stalled stream, and each of those would need a sleep implementation this client is
+        // not given. The same goes for caching the identity: the credentials the callback
+        // hands over are used directly, and they only sign this in-process call.
+        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
+        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
+        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
+        .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
+        .build();
+    ::aws_sdk_s3::Client::from_conf(config)
+}
+
 /// Whether Amazon S3 reports that it holds no bucket under `bucket`.
 ///
 /// `false` means the association may be created. That INCLUDES every answer that is not S3
@@ -68,30 +106,7 @@ pub async fn bucket_is_absent(
     if !::service_common::s3_bucket_name::is_well_formed(bucket) {
         return true;
     }
-    // Which Region the bucket is looked up in decides nothing here — the emulator serves one
-    // object store over the in-process callback — so a scope that carries no Region label
-    // falls back to the default rather than putting caller text in the authority.
-    let region =
-        ::service_common::arn::region_label(region).unwrap_or(crate::state::DEFAULT_REGION);
-    let config = ::aws_sdk_s3::Config::builder()
-        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
-        // The emulator serves one endpoint for every service, so the bucket travels in the
-        // path rather than in a per-bucket host the router could not resolve.
-        .force_path_style(true)
-        // The transport is in-process: there is nothing to retry, time out or watch for a
-        // stalled stream, and each of those would need a sleep implementation this client is
-        // not given. The same goes for caching the identity: the credentials the callback
-        // hands over are used directly, and they only sign this in-process call.
-        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    let answer = ::aws_sdk_s3::Client::from_conf(config)
+    let answer = client(ctx, region)
         .head_bucket()
         .bucket(bucket)
         .send()

@@ -484,17 +484,18 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // An account that has never called `ModifyInstanceMetadataDefaults` has no
             // account-level IMDS default at all: every setting is absent, which is what
             // `AccountInstanceMetadataDefaults::default()` is.
-            instance_metadata_defaults: AccountInstanceMetadataDefaults::default(),
+            instance_metadata_defaults: BTreeMap::new(),
             // A fresh account has no Spot Instance data feed: one is created by
             // `CreateSpotDatafeedSubscription` and by nothing else.
             spot_datafeed_subscription: None,
             // No Region has EBS encryption by default turned on until something enables
             // it there, so a fresh account holds the empty set.
             ebs_encryption_by_default_regions: BTreeSet::new(),
+            ebs_key_overrides: BTreeMap::new(),
             // "By default, access to the EC2 serial console is disabled for your account"
             // (`GetSerialConsoleAccessStatus`), so a fresh account has it off until
             // `EnableSerialConsoleAccess` turns it on.
-            serial_console_access_enabled: false,
+            serial_console_access_enabled: BTreeSet::new(),
             // An organization that has never called
             // `EnableReachabilityAnalyzerOrganizationSharing` has no trust relationship
             // between Reachability Analyzer and Organizations.

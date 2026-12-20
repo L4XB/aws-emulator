@@ -489,17 +489,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "KmsKeyId", "Encrypted",
             ));
         }
-        // "If this parameter is not specified, your KMS key for Amazon EBS is used"
-        // (`CopySnapshotRequest$KmsKeyId`) — this emulator models no KMS keys, so an unnamed
-        // default key is reported as no key, the way `CreateVolume` and `CopyVolumes` report
-        // it. An encrypted source whose key the request does not override keeps being
-        // encrypted under that key.
+        // An explicit choice and an existing source key precede the destination's
+        // regional preference when encryption is first enabled by this copy.
         let kms_key_id = input.kms_key_id.clone().or_else(|| {
             source
                 .as_ref()
                 .and_then(|source| source.kms_key_id.clone())
                 .filter(|_| encrypted)
-        });
+        }).or_else(|| if encrypted { store.ebs_key_override(&region) } else { None });
 
         // The ceilings are asked BEFORE anything is minted, so a copy this emulator cannot
         // hold is refused rather than half-written.

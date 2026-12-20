@@ -241,6 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        if let Some(update) = input.lustre_configuration.as_ref() {
+            if let Err(message) = record.validate_lustre_update(update) {
+                return Err(UpdateFileSystemErrorModeled::BadRequest(BadRequest {
+                    message: Some(message.to_owned()),
+                })
+                .into());
+            }
+        }
+
         // Pre-flight, BEFORE anything is mutated: a route-table merge must stay within the
         // modelled maximum, so a refused update leaves the record exactly as it was. The
         // count is a client-request problem the model gives no more specific error for, so
@@ -351,6 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an update that changed the storage capacity or the HA pairs moves the
         // `AUTOMATIC` IOPS count with it, and one that provisioned its own value keeps it.
         record.materialize_provisioned_disk_iops();
+        record.materialize_lustre_iops();
 
         // An accepted capacity target is work Amazon FSx STARTS rather than a value it
         // writes: the response still reports the capacity the file system has, and carries a

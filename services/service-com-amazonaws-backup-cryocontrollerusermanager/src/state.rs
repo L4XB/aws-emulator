@@ -237,6 +237,7 @@ pub use backup_job_view::*;
 /// notification write, read and delete all answer from. Re-exported for the
 /// reason given on `events`.
 mod vault_notifications;
+mod vault_delivery;
 pub use vault_notifications::*;
 
 /// The local backup vault of a backup appliance: how the appliance's one vault

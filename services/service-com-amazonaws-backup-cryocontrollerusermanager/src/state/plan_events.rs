@@ -221,6 +221,7 @@ fn plan_change(plan: &BackupPlanRecord, transition: PlanTransition) -> JobStateC
     insert_instant(&mut detail, "deletionDate", plan.deletion_date);
     insert_instant(&mut detail, "lastExecutionDate", plan.last_execution_date);
     JobStateChange {
+        notification_topic: None,
         detail_type: BACKUP_PLAN_STATE_CHANGE,
         // A plan belongs to the Region its own ARN names, so that Region's default bus is
         // the one its events arrive on — whichever call or Region drains the queue.

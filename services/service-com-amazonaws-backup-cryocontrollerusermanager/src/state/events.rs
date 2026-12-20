@@ -133,6 +133,8 @@ const MAX_PUBLISHED_PER_DRAIN: usize = 50;
 /// kind of record.
 #[derive(Debug, Clone)]
 pub struct JobStateChange {
+    /// Selected vault subscription, frozen before releasing the state lock.
+    pub(crate) notification_topic: Option<String>,
     /// The `detail-type` the event carries.
     pub detail_type: &'static str,
     /// The Region whose default bus this change is published onto: the Region the job
@@ -208,6 +210,7 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             restore_jobs,
             recovery_points,
             job_events,
+            vaults,
             ..
         } = self;
         for (job_id, job) in backup_jobs.iter() {
@@ -219,7 +222,9 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
                 .backup_jobs
                 .insert(job_id.clone(), job.state.clone());
             if published.is_some() {
-                enqueue(&mut job_events.pending, backup_job_change(job));
+                let mut change = backup_job_change(job);
+                super::vault_delivery::record(vaults, &mut change);
+                enqueue(&mut job_events.pending, change);
             }
         }
         for (copy_job_id, job) in copy_jobs.iter() {
@@ -231,7 +236,9 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
                 .copy_jobs
                 .insert(copy_job_id.clone(), job.state.clone());
             if published.is_some() {
-                enqueue(&mut job_events.pending, copy_job_change(job));
+                let mut change = copy_job_change(job);
+                super::vault_delivery::record(vaults, &mut change);
+                enqueue(&mut job_events.pending, change);
             }
         }
         for (restore_job_id, job) in restore_jobs.iter() {
@@ -243,7 +250,9 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
                 .restore_jobs
                 .insert(restore_job_id.clone(), job.status.clone());
             if published.is_some() {
-                enqueue(&mut job_events.pending, restore_job_change(job));
+                let mut change = restore_job_change(job);
+                super::vault_delivery::record(vaults, &mut change);
+                enqueue(&mut job_events.pending, change);
             }
         }
         // A recovery point moves on a clock of its own — the `CREATING` -> `COMPLETED` the
@@ -591,6 +600,7 @@ fn backup_job_change(job: &BackupJob) -> JobStateChange {
         );
     }
     JobStateChange {
+        notification_topic: None,
         detail_type: BACKUP_JOB_STATE_CHANGE,
         // A backup job belongs to the vault it backs up INTO, so that vault's Region is
         // the one its events are published in.
@@ -640,6 +650,7 @@ fn copy_job_change(job: &CopyJobRecord) -> JobStateChange {
         detail.insert("statusMessage".to_string(), status_message.clone().into());
     }
     JobStateChange {
+        notification_topic: None,
         detail_type: COPY_JOB_STATE_CHANGE,
         // A copy job runs where it was started, which is the Region of the vault it reads
         // FROM: the destination vault may be in another Region, and the copy's own events
@@ -695,6 +706,7 @@ fn restore_job_change(job: &RestoreJobRecord) -> JobStateChange {
         detail.insert("statusMessage".to_string(), status_message.clone().into());
     }
     JobStateChange {
+        notification_topic: None,
         detail_type: RESTORE_JOB_STATE_CHANGE,
         // A restore belongs to the vault holding the point it restores FROM, so that
         // vault's Region is the one its events are published in.
@@ -760,6 +772,7 @@ fn recovery_point_change(point: &RecoveryPoint) -> JobStateChange {
         detail.insert("indexStatus".to_string(), index_status.clone().into());
     }
     JobStateChange {
+        notification_topic: None,
         detail_type: RECOVERY_POINT_STATE_CHANGE,
         // A recovery point belongs to the vault that HOLDS it, so that vault's Region is
         // the one its events are published in — the destination vault's own Region for a
@@ -875,6 +888,7 @@ pub async fn publish_queued(
     while !changes.is_empty() {
         let mut by_region: BTreeMap<&str, Vec<&JobStateChange>> = BTreeMap::new();
         for change in &changes {
+            super::vault_delivery::publish(callback, change).await;
             by_region
                 .entry(change.region.as_str())
                 .or_default()

@@ -42,6 +42,8 @@ chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # the emulator supplies the transport, so the SDK's own HTTPS stack and runtime are
 # left out.
 aws-sdk-eventbridge = { version = "1", default-features = false }
+# Native message attributes on vault job notifications.
+aws-sdk-sns = { version = "1", default-features = false }
 # The AWS SDK for DynamoDB, driven over the in-process callback
 # (`OperationContext::callback`): a restore re-creates the protected resource in
 # the service that owns it, so the restore of a DynamoDB table recovery point

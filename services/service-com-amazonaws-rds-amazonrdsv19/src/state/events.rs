@@ -292,6 +292,10 @@ impl super::ComAmazonawsRdsAmazonrdsv19State {
             .entry(region.to_string())
             .or_default()
             .record_at(event, source_identifier, source_arn, date);
+        self.queue_bus_event(region, record);
+    }
+
+    pub(super) fn queue_bus_event(&mut self, region: &str, record: EventRecord) {
         // The same change, queued for the account's default event bus: Amazon RDS publishes
         // every lifecycle change it records, and the envelope is rendered from the record
         // just written so the two cannot disagree (see [`super::bus_events`]).
@@ -357,6 +361,24 @@ impl EventLog {
         source_arn: String,
         date: ::aws_smithy_types::DateTime,
     ) -> EventRecord {
+        self.record_message_at(
+            event,
+            source_identifier,
+            source_arn,
+            date,
+            event.message.to_owned(),
+        )
+    }
+
+    /// Keep a change-specific description identical in history and downstream events.
+    pub(super) fn record_message_at(
+        &mut self,
+        event: LifecycleEvent,
+        source_identifier: &str,
+        source_arn: String,
+        date: ::aws_smithy_types::DateTime,
+        message: String,
+    ) -> EventRecord {
         self.next_sequence += 1;
         let record = EventRecord {
             sequence: self.next_sequence,
@@ -364,7 +386,7 @@ impl EventLog {
             source_type: event.source_type,
             event_id: event.event_id,
             category: event.category,
-            message: event.message.to_string(),
+            message,
             source_arn,
             // At the resolution an event is dated at, applied where every record is
             // written so the two renderings of one record cannot disagree on its digits

@@ -256,9 +256,17 @@ pub async fn publish_recorded_events<Eng: ::std::marker::Send + ::std::marker::S
     // awaited.
     let pending = {
         let mut store = state.lock();
-        store.take_pending_bus_events()
+        store
+            .take_pending_bus_events()
+            .into_iter()
+            .map(|event| {
+                let topics = super::parameter_notices::topics(&store, &event);
+                (event, topics)
+            })
+            .collect::<Vec<_>>()
     };
-    for event in pending {
+    for (event, topics) in pending {
+        super::parameter_notices::deliver(callback, &event, &topics).await;
         event.publish(callback).await;
     }
 }

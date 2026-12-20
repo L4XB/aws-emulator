@@ -193,6 +193,7 @@ mod recommendations;
 mod event_subscriptions;
 mod option_groups;
 mod parameter_groups;
+pub(crate) mod parameter_notices;
 // WHICH names an engine has a setting for at all — the engine's configuration namespace,
 // which is what decides whether a parameter group of one of its families HAS the parameter a
 // request names. Its own file beside the parameter-group records, because it is reference

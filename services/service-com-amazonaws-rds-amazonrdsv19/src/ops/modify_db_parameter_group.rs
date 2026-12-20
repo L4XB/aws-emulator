@@ -307,12 +307,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MAX_PARAMETERS_PER_GROUP
             )));
         }
-        for (name, setting) in settings {
+        // A repeated name in one batch has one resulting value. Only a
+        // committed change emits an event, never a partial or rejected edit.
+        let mut changed = Vec::new();
+        for (name, setting) in settings
+            .into_iter()
+            .collect::<::std::collections::BTreeMap<_, _>>()
+        {
+            if group.parameters.get(&name).is_none_or(|old| {
+                old.value != setting.value || old.apply_method != setting.apply_method
+            }) {
+                changed.push((name.clone(), setting.clone()));
+            }
             group.parameters.insert(name, setting);
+        }
+        let name = group.name.clone();
+        let arn = group.arn();
+        for (parameter, setting) in changed {
+            store.record_parameter_change(&key.0, &name, &arn, &parameter, &setting);
         }
 
         Ok(ModifyDBParameterGroupOutput {
-            db_parameter_group_name: Some(group.name.clone()),
+            db_parameter_group_name: Some(name),
         })
     }
 }

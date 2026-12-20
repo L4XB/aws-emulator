@@ -295,6 +295,7 @@ pub struct ContainerLaunch {
     /// ([`super::container_firelens`]); `None` for a container whose `logConfiguration`
     /// describes neither.
     log_target: Option<AwsLogsTarget>,
+    execution_role_arn: Option<String>,
     /// What that router makes of each line, for a container whose output it carries, and
     /// `None` for one delivering through its own driver ([`ContainerOutput::new`]).
     log_records: Option<FirelensRecords>,
@@ -728,6 +729,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     program,
                     environment,
                     log_target,
+                    execution_role_arn: task.execution_role_arn.clone(),
                     log_records,
                     // The values the agent fetches for this container, read where the run
                     // is performed: reading one is a call to the service that holds it,
@@ -1406,11 +1408,10 @@ async fn run_container<Eng: Send + Sync + 'static>(
         super::publish_data_plane_task_state_changes(&callback, &engine, &launch.region);
         return;
     };
-    let output = Arc::new(ContainerOutput::new(
-        &callback,
-        launch.log_target,
-        launch.log_records,
-    ));
+    let output = Arc::new(
+        ContainerOutput::new(&callback, launch.log_target, launch.log_records)
+            .with_execution_role(&*engine, launch.execution_role_arn, &launch.task_arn),
+    );
     // The stream the driver delivers to exists before the container writes its first line,
     // which is the order the driver itself does it in.
     output.open().await;

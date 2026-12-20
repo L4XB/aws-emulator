@@ -265,6 +265,17 @@ struct OutputBudget {
     bytes_left: usize,
 }
 
+use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::log_stream_creation::{
+    DeliveryPlane, DeliveryPrincipal,
+};
+
+#[derive(Debug)]
+struct ExecutionRoleDelivery {
+    plane: DeliveryPlane,
+    role_arn: String,
+    session_arn: Option<String>,
+}
+
 /// One container's STDOUT, as the thing its program writes lines to.
 ///
 /// Held behind an `Arc` by the session that runs the container's program, so every part of
@@ -292,6 +303,8 @@ pub struct ContainerOutput {
     /// `logConfiguration` routes its output through one ([`super::container_firelens`]), and
     /// `None` for a container whose own driver delivers what it wrote as it wrote it.
     records: Option<FirelensRecords>,
+    /// Only the direct awslogs driver uses the task execution role.
+    delivery: Option<ExecutionRoleDelivery>,
     /// What is left of this run's output budget.
     budget: Mutex<OutputBudget>,
 }
@@ -316,12 +329,35 @@ impl ContainerOutput {
             client,
             target,
             collected: None,
+            delivery: None,
             records,
             budget: Mutex::new(OutputBudget {
                 lines_left: MAX_CONTAINER_LOG_LINES,
                 bytes_left: MAX_CONTAINER_LOG_BYTES,
             }),
         }
+    }
+
+    /// Keep a live view of CloudWatch Logs and IAM for each direct driver with a role.
+    pub fn with_execution_role<Eng: Send + Sync + 'static>(
+        mut self,
+        engine: &Eng,
+        role: Option<String>,
+        task_arn: &str,
+    ) -> Self {
+        if self.target.is_some() && self.records.is_none() {
+            if let Some(role_arn) = role {
+                let task_id = task_arn.rsplit('/').next().unwrap_or(task_arn);
+                self.delivery = Some(ExecutionRoleDelivery {
+                    plane: DeliveryPlane::of(engine),
+                    session_arn: super::container_secrets::execution_role_session_arn(
+                        &role_arn, task_id,
+                    ),
+                    role_arn,
+                });
+            }
+        }
+        self
     }
 
     /// The output of a session whose lines are COLLECTED into `collected` rather than
@@ -336,6 +372,7 @@ impl ContainerOutput {
             client: None,
             target: None,
             collected: Some(collected),
+            delivery: None,
             records: None,
             budget: Mutex::new(OutputBudget {
                 lines_left: MAX_CONTAINER_LOG_LINES,
@@ -437,6 +474,26 @@ impl ContainerOutput {
             .as_millis();
         let timestamp = i64::try_from(at).unwrap_or(i64::MAX);
         for chunk in split_event_messages(&delivered) {
+            // Stream creation and event delivery are separate operations. A refusal
+            // leaves the program's exit status and the existing stream intact.
+            if let Some(delivery) = self.delivery.as_ref() {
+                let principal = DeliveryPrincipal {
+                    role_arn: &delivery.role_arn,
+                    session_arn: delivery.session_arn.as_deref(),
+                };
+                if delivery
+                    .plane
+                    .serve_log_events_delivery(
+                        &target.region,
+                        &target.log_group,
+                        &target.log_stream,
+                        Some(principal),
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+            }
             let Ok(event) = ::aws_sdk_cloudwatchlogs::types::InputLogEvent::builder()
                 .timestamp(timestamp)
                 .message(chunk)

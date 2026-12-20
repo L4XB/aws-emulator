@@ -31,9 +31,8 @@
 //! `ENABLED` and Amazon S3 `DISABLED` — the delivery CodeBuild performs for a project that
 //! configures no logs at all.
 //!
-//! `s3DeepLink` and `s3LogsArn` are left absent: both address the S3 object an upload of the
-//! build's log file created, which happens only for a build whose output was delivered to a
-//! bucket.
+//! `s3DeepLink` and `s3LogsArn` are absent at start. The store fills both from the
+//! confirmed S3 upload when it records the run.
 
 use crate::ops::types::{CloudWatchLogsConfig, LogsConfig, LogsLocation, S3LogsConfig};
 

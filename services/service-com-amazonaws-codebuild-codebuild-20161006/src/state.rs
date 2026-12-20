@@ -76,6 +76,7 @@ mod build_image;
 mod image_tools;
 /// WHERE one build's output went: the log group and stream it reports.
 mod build_logs;
+mod s3_log;
 /// The CloudWatch metrics a build that ENDED publishes about itself.
 pub mod build_metrics;
 /// What a build's `PARAMETER_STORE` environment variable is worth inside the build: the

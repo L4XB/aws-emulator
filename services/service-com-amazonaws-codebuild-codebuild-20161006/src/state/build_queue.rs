@@ -646,6 +646,12 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         let mut completed = None;
         if let Some(stored) = self.builds.get_mut(&claimed.id) {
             let was_complete = stored.build.build_complete;
+            if !was_complete {
+                if let (Some(logs), Some(delivery)) = (stored.build.logs.as_mut(), recorded.s3_log) {
+                    logs.s3_logs_arn = Some(delivery.arn);
+                    logs.s3_deep_link = Some(delivery.link);
+                }
+            }
             stored.record_run(
                 recorded.run,
                 recorded.artifacts,

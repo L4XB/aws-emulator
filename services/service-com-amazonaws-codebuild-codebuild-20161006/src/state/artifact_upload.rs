@@ -507,7 +507,7 @@ pub async fn upload(
 /// knows nothing about, and a bucket carrying no policy, withhold nothing: a build's service
 /// role is routinely provisioned out of band, so refusing on evidence this emulator does not
 /// have would deny an upload AWS performs.
-async fn withheld_upload(
+pub(super) async fn withheld_upload(
     callback: &EmbeddedEmulator,
     region: &str,
     destination: &ArtifactDestination,

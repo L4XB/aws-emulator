@@ -203,6 +203,8 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
 /// What one build's run came to, as the store records it.
 #[derive(Debug, Clone)]
 pub struct RecordedRun {
+    /// Address of the log file after a successful S3 upload.
+    pub(super) s3_log: Option<super::s3_log::Delivered>,
     /// What running the build answered: its status, its phases and its exported
     /// variables.
     pub run: BuildRun,
@@ -475,6 +477,7 @@ async fn perform<Eng: Send + Sync + 'static>(
     {
         return RecordedRun {
             run: super::environment_failure(claimed.start_millis, claimed.due_millis, context),
+            s3_log: None,
             artifacts: None,
             secondary_artifacts: Vec::new(),
             cache_saved_millis: None,
@@ -494,6 +497,7 @@ async fn perform<Eng: Send + Sync + 'static>(
         build_secrets::ResolvedEnvironment::Refused(context) => {
             return RecordedRun {
                 run: super::environment_failure(claimed.start_millis, claimed.due_millis, context),
+                s3_log: None,
                 artifacts: None,
                 secondary_artifacts: Vec::new(),
                 cache_saved_millis: None,
@@ -608,6 +612,7 @@ async fn perform<Eng: Send + Sync + 'static>(
                     claimed.due_millis,
                     super::build_source::client_error(SESSION_NOT_STARTED_MESSAGE),
                 ),
+                s3_log: None,
                 artifacts: None,
                 secondary_artifacts: Vec::new(),
                 cache_saved_millis: None,
@@ -625,6 +630,23 @@ async fn perform<Eng: Send + Sync + 'static>(
     records.extend(agent_lines(&run.phases));
     let records = build_secrets::masked_records(&resolved_variables, &records);
     deliver_log(callback, region, &claimed.build, &records).await;
+    // The id the store keys this build by, which is the id it reports: the destination's
+    // namespace is composed from it, so it is never an empty segment.
+    let build_id = claimed.id.as_str();
+    // As WHOM this build puts its output there: the role it runs as, and the session CodeBuild
+    // assumes that role in for it — the same principal every other call made for the build is
+    // authorized and refused as. A build that names no role is authorized against nothing.
+    let identity = claimed
+        .build
+        .service_role
+        .as_deref()
+        .map(|role_arn| artifact_upload::UploadIdentity {
+            role_arn: role_arn.to_string(),
+            principal: super::role_session_arn(role_arn, build_id)
+                .unwrap_or_else(|| role_arn.to_string()),
+        });
+
+    let s3_log = super::s3_log::upload(callback, region, claimed, identity.as_ref(), &records).await;
 
     // The report runs the buildspec declared are read from the result files the commands
     // wrote, which is part of the build's own finishing work: a build a phase failure ABORTED
@@ -646,6 +668,7 @@ async fn perform<Eng: Send + Sync + 'static>(
     if !run.reached_output {
         return RecordedRun {
             run: super::finish_build(run, None),
+            s3_log,
             artifacts: None,
             secondary_artifacts: Vec::new(),
             cache_saved_millis: None,
@@ -654,22 +677,6 @@ async fn perform<Eng: Send + Sync + 'static>(
     }
     let spec = run.spec.clone();
     let produced = run.produced.clone();
-    // The id the store keys this build by, which is the id it reports: the destination's
-    // namespace is composed from it, so it is never an empty segment.
-    let build_id = claimed.id.as_str();
-    // As WHOM this build puts its output there: the role it runs as, and the session CodeBuild
-    // assumes that role in for it — the same principal every other call made for the build is
-    // authorized and refused as. A build that names no role is authorized against nothing.
-    let identity = claimed
-        .build
-        .service_role
-        .as_deref()
-        .map(|role_arn| artifact_upload::UploadIdentity {
-            role_arn: role_arn.to_string(),
-            principal: super::role_session_arn(role_arn, build_id)
-                .unwrap_or_else(|| role_arn.to_string()),
-        });
-
     // The primary destination, and then each secondary one: the same upload, each taking
     // the files the buildspec declared for it.
     //
@@ -759,6 +766,7 @@ async fn perform<Eng: Send + Sync + 'static>(
 
     RecordedRun {
         run: super::finish_build(run, refusal),
+        s3_log,
         artifacts: uploaded,
         secondary_artifacts,
         cache_saved_millis: cached.then_some(claimed.due_millis),

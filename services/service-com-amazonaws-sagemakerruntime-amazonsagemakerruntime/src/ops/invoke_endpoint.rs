@@ -482,7 +482,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deploys, or the one behind the variant it selected — is the question the STREAMING
         // route asks too, so it is asked once (`crate::state::inference::route`) and each
         // route maps the answer onto its own modelled errors.
-        let serving = match crate::state::inference::route(
+        let mut serving = match crate::state::inference::route(
             &*self.engine,
             ctx,
             Self::NAME,
@@ -516,6 +516,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(internal_failure(reason))
             }
         };
+
+        if let Err(message) = crate::state::inference::resolve_target_model(
+            &*self.engine,
+            serving.as_mut(),
+            input.target_model.as_deref(),
+        ) {
+            return Err(refuse(
+                crate::state::InvocationOutcome::InvalidTargetModel,
+                message.to_string(),
+            ));
+        }
 
         // The payload is examined HERE, after everything the request's addressing resolved:
         // the endpoint a request names is resolved from the URI before its body is looked

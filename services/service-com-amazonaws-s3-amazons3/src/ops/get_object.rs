@@ -824,6 +824,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let expiration = store
             .bucket(&input.bucket)
             .and_then(|bucket| bucket.read_object_expiration_header(&input.key, object));
+        let log_read = input.range.is_none() && input.part_number.is_none() && input.version_id.is_none()
+            && store.bucket(&input.bucket).is_some_and(|bucket| bucket.logging().is_some());
         let object = object.clone();
         drop(store);
 
@@ -947,6 +949,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if object.storage_class == "INTELLIGENT_TIERING" {
             state.lock().record_tiering_read(&input.bucket, &input.key, &object);
+        }
+        if log_read {
+            // Bind the delivered record to the identifier returned to this client. No awaits
+            // between publishing the correlation and handing the response to the serializer.
+            let correlation = crate::state::request_ids::RequestCorrelation::mint();
+            let _ = state.lock().deliver_access_log(&input.bucket, &input.key, body.len(), now, &correlation);
+            correlation.answer();
         }
         Ok(GetObjectOutput {
             // `Content-Length` is the length of the body actually being returned, which for

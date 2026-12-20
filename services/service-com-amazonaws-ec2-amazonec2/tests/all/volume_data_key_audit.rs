@@ -342,3 +342,38 @@ async fn a_key_named_without_the_encryption_it_belongs_to_is_refused_with_its_se
         "case {case:?}: {volume_id} must reach available, got {settled:?}"
     );
 }
+
+/// The effective regional key participates in the same post-acceptance decision as
+/// an explicit key. A repeat with the same client token must not allocate another disk.
+#[tokio::test]
+async fn inherited_key_is_checked_once_for_the_accepted_volume_and_again_for_a_new_one() {
+    let (router, engine) = emulator();
+    let case = "inherited regional key";
+    let key_id = key(&router, case).await;
+    let (status, body) = call(
+        &router,
+        REGION,
+        "ModifyEbsDefaultKmsKeyId",
+        &[p("KmsKeyId", &key_id)],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        call(&router, REGION, "EnableEbsEncryptionByDefault", &[])
+            .await
+            .0,
+        200
+    );
+    let params = vec![p("ClientToken", "same-local-request")];
+    let first = create_volume(&router, case, params.clone()).await;
+    assert_eq!(fate(&router, case, &first).await, "available");
+    assert_eq!(create_volume(&router, case, params).await, first);
+    let history = data_key_records(&engine);
+    assert_eq!(history.len(), 1);
+    assert_eq!(recorded_context(&history[0]), context_naming(&first));
+    kms_ok(&router, case, "DisableKey", json!({"KeyId": key_id})).await;
+    let next = create_volume(&router, case, vec![]).await;
+    assert_ne!(next, first);
+    assert_eq!(fate(&router, case, &next).await, "InvalidVolume.NotFound");
+    assert_eq!(fate(&router, case, &first).await, "available");
+}

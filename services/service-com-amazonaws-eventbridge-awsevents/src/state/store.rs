@@ -724,9 +724,14 @@ impl ComAmazonawsEventbridgeAwseventsState {
     /// is offered to an ACCOUNT), so the bus it is matched with is sought
     /// wherever that account created it rather than in one Region.
     pub fn matching_bus(&self, name: &str) -> Option<&EventBus> {
+        self.matching_bus_entry(name).map(|(_, bus)| bus)
+    }
+
+    /// Keep the associated bus's Region when resolving its rule targets.
+    pub(crate) fn matching_bus_entry(&self, name: &str) -> Option<(&BusKey, &EventBus)> {
         self.buses
-            .values()
-            .find(|bus| bus.name == name && bus.event_source_name.as_deref() == Some(name))
+            .iter()
+            .find(|(_, bus)| bus.name == name && bus.event_source_name.as_deref() == Some(name))
     }
 
     /// The accounts a partner event source was offered to, as

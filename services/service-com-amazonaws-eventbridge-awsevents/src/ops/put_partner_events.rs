@@ -63,6 +63,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use super::put_events::{self, CompiledRule, DeliveryBatch};
+use std::sync::Arc;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -169,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // bus matched with each source. Each rule's `EventPattern` is parsed
             // ONCE here rather than once per (entry, rule) pair, and no pattern
             // is evaluated under the lock.
-            let mut routing: ::std::collections::BTreeMap<String, Vec<crate::state::MatchableRule>> =
+            let mut routing: ::std::collections::BTreeMap<String, Arc<Routing>> =
                 ::std::collections::BTreeMap::new();
             for slot in screened {
                 let accepted = match slot {
@@ -229,17 +231,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // a partner event source is not a Region-keyed resource, so the
                 // bus matched with it is found through the source rather than in
                 // one Region ([`crate::state::ComAmazonawsEventbridgeAwseventsState::matching_bus`]).
-                let matched = ingesting
-                    .then(|| store.matching_bus(&accepted.source))
+                let snapshot = ingesting
+                    .then(|| store.matching_bus_entry(&accepted.source))
                     .flatten()
-                    .map(|bus| (bus.name.clone(), bus.matchable_rules()));
-                let bus = matched.as_ref().map(|(name, _)| name.clone());
-                if let Some((name, rules)) = matched {
-                    routing.entry(name).or_insert(rules);
-                }
-
+                    .map(|(key, bus)| {
+                        Arc::clone(routing.entry(bus.name.clone()).or_insert_with(|| {
+                            Arc::new(Routing {
+                                region: key.region.clone(),
+                                rules: bus.rules.values()
+                                    .filter_map(|rule| CompiledRule::of(rule, &store))
+                                    .collect(),
+                            })
+                        }))
+                    });
                 let event_id = store.next_event_id(now);
-                if let Some(bus) = bus {
+                if let Some(snapshot) = snapshot {
                     publications.push(Publication {
                         envelope: crate::state::event_envelope(
                             &event_id,
@@ -250,10 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &accepted.resources,
                             accepted.time,
                         ),
-                        rules: routing.get(&bus).cloned().unwrap_or_default(),
+                        snapshot,
+                        index: entries.len(),
                         delivery: crate::state::DeliveredEvent {
                             event_id: event_id.clone(),
-                            bus,
+                            bus: accepted.source.clone(),
                             source: Some(accepted.source),
                             detail_type: accepted.detail_type,
                             detail: accepted.detail,
@@ -283,41 +290,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the lock, under one budget per event: the same bound `PutEvents`
         // spends on an entry, which is what caps the (entries x rules x bytes)
         // product.
-        let mut deliveries: Vec<crate::state::DeliveredEvent> = Vec::new();
-        for mut publication in publications {
-            let mut budget = crate::state::event_pattern::Budget::new(
-                crate::state::MAX_MATCH_BYTES_PER_ENTRY,
+        let mut batch = DeliveryBatch::default();
+        for publication in publications {
+            let Some(matched) = put_events::route(&publication.envelope, &publication.snapshot.rules) else {
+                // Refuse the whole entry rather than handing it to a partial
+                // set of targets. Preserve the order of the batch's results.
+                failed += 1;
+                entries[publication.index] = refused(
+                    INVALID_ARGUMENT,
+                    format!(
+                        "This entry could not be matched against the rules of event bus {} \
+                         within this emulator's matching budget of {} bytes per entry.",
+                        publication.delivery.bus,
+                        crate::state::MAX_MATCH_BYTES_PER_ENTRY
+                    ),
+                );
+                continue;
+            };
+            batch.partner(
+                publication.delivery,
+                &publication.snapshot.region,
+                &publication.envelope,
+                matched,
+                now,
             );
-            for rule in &publication.rules {
-                if budget.spent() {
-                    break;
-                }
-                if rule.matches(&publication.envelope, &mut budget) {
-                    publication.delivery.matched_rules.push(rule.name.clone());
-                    publication
-                        .delivery
-                        .target_arns
-                        .extend(rule.target_arns.iter().cloned());
-                }
-            }
-            deliveries.push(publication.delivery);
         }
-
-        // A partner's event is matched by the customer bus's own rules, so each
-        // match is counted on the matched rule's `MatchedEvents` and
-        // `TriggeredRules` metrics, as a publication through `PutEvents` is.
+        batch.deliver(&*self.engine, state, ctx, now).await;
         let cloudwatch = crate::state::cloudwatch_state(&*self.engine);
-        crate::state::count_rule_matches(cloudwatch.as_ref(), &deliveries).await;
-
-        // PASS 4 — back under the lock, briefly, to append the routing log: what
-        // the customer's bus did with each event the partner published.
-        if !deliveries.is_empty() {
-            let mut store = state.lock();
-            for delivery in deliveries {
-                store.record_delivery(delivery);
-            }
-        }
-
         let output = PutPartnerEventsOutput {
             failed_entry_count: i32::try_from(failed).unwrap_or(i32::MAX),
             entries: Some(entries),
@@ -336,12 +335,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// One immutable snapshot per matching bus in a batch.
+struct Routing {
+    region: String,
+    rules: Vec<CompiledRule>,
+}
+
 /// One accepted entry on its way onto the bus matched with its source: the
 /// envelope a pattern is evaluated against, that bus's rules with their patterns
 /// already parsed, and the routing-log record the matching pass fills in.
 struct Publication {
     envelope: ::serde_json::Value,
-    rules: Vec<crate::state::MatchableRule>,
+    snapshot: Arc<Routing>,
+    index: usize,
     delivery: crate::state::DeliveredEvent,
 }
 

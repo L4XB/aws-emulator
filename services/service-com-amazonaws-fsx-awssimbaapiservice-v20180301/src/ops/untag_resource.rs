@@ -161,6 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ResourceLookup::FileSystem(id)
             | ResourceLookup::Backup(id)
             | ResourceLookup::Volume(id)
+            | ResourceLookup::StorageVirtualMachine(id)
             | ResourceLookup::DataRepositoryAssociation(id)
             | ResourceLookup::ClusterPeer(id)
             | ResourceLookup::SnapmirrorPolicy(id)

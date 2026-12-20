@@ -8,6 +8,8 @@ use super::*;
 /// Per-service state for com-amazonaws-s3-amazons3. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsS3Amazons3State {
+    /// Engine-local deterministic clock for inactivity only. Never set by an S3 request.
+    tiering_clock: Option<SystemTime>,
     /// Buckets by name.
     ///
     /// Keyed by name ALONE because that is the scope of S3's bucket namespace: "General
@@ -181,6 +183,7 @@ impl Default for ComAmazonawsS3Amazons3State {
     /// for a managed name.
     fn default() -> Self {
         let mut store = Self {
+            tiering_clock: None,
             buckets: BTreeMap::new(),
             minted_versions: 0,
             minted_notification_configuration_ids: 0,
@@ -203,6 +206,18 @@ impl Default for ComAmazonawsS3Amazons3State {
 }
 
 impl ComAmazonawsS3Amazons3State {
+    /// Freeze on the first step, then advance only this engine's inactivity clock.
+    /// A step that would overflow leaves the clock unchanged.
+    pub fn advance_tiering_clock(&mut self, step: Duration) -> Option<SystemTime> {
+        let next = self.tiering_now().checked_add(step)?;
+        self.tiering_clock = Some(next);
+        Some(next)
+    }
+
+    pub(super) fn tiering_now(&self) -> SystemTime {
+        self.tiering_clock.unwrap_or_else(SystemTime::now)
+    }
+
     /// The key this store's continuation tokens are minted and read under.
     ///
     /// `Copy`, so a paginated read takes the key off the store and goes on to borrow the

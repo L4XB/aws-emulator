@@ -1450,7 +1450,7 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
         (
             "a write naming the private canned ACL",
             vec![("x-amz-acl", "private".to_string())],
-            true,
+            false,
         ),
         (
             "a write naming the public-read canned ACL",

@@ -43,6 +43,7 @@
 //! constraint report a value of another namespace is refused with, is in [`arn_shapes`] for
 //! the same reason.
 
+pub mod allocation;
 mod anomaly_references;
 mod anomaly_subscriptions;
 mod arn_shapes;
@@ -839,6 +840,8 @@ impl AnomalyMonitorRecord {
 /// Per-service state for com-amazonaws-costexplorer-awsinsightsindexservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCostexplorerAwsinsightsindexserviceState {
+    /// Activation status by tag key for this account.
+    pub allocation: allocation::Allocation,
     /// Every Cost Category definition the registry still holds, keyed by its ARN. A
     /// deleted definition is TOMBSTONED (its `effective_end` is set) rather than dropped,
     /// so a Describe at a date inside its lifetime still answers — but only for as long
